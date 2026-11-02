@@ -84,6 +84,20 @@ export const savePatrolConfig = (hours: number) =>
 
 /* ---------------- /api/diag ---------------- */
 
+/**
+ * `#732` 外链脚本「请手动下载」提示（同 URL 只提示一次，服务端持久化）。
+ * 语义：**网络优先 → 镜像兜底 → 连续失败到阈值提示用户手动下载**。
+ */
+export interface JsLibHint {
+  url: string;
+  /** 应放置的绝对路径（Windows 反斜杠） */
+  absPath: string;
+  fails: number;
+  reason: string;
+  notifiedAt: string;
+  text: string;
+}
+
 export interface DiagInfo {
   mem: {
     heapUsedMB: number;
@@ -117,6 +131,8 @@ export interface DiagInfo {
   };
   blocks: Record<string, number>;
   blocksText: string;
+  /** `#732` 外链脚本连续失败 ⇒ 「请手动下载」提示（空数组 = 无） */
+  jslibHints?: JsLibHint[];
   [k: string]: unknown;
 }
 

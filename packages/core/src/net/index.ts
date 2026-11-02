@@ -1325,12 +1325,19 @@ export {
   jsMirrorEnabled,
   jsMirrorRoot,
   jsMirrorRelPath,
+  jsMirrorAbsPath,
   readJsMirror,
   writeJsMirror,
   jsMirrorEtag,
+  // `#732` 网络优先：连续失败到阈值 ⇒ 一次「请手动下载」提示（设置页 / `/api/diag` 共用）
+  jsMirrorHintThreshold,
+  noteJsMirrorFailure,
+  noteJsMirrorSuccess,
+  listJsMirrorHints,
+  __resetJsMirrorHintsForTest,
   __resetJsMirrorWarningsForTest,
 } from './jslib-mirror';
-export type { JsMirrorHit, JsMirrorMeta } from './jslib-mirror';
+export type { JsMirrorHit, JsMirrorMeta, JsMirrorHint } from './jslib-mirror';
 /** `D11`：闸页（年满18岁声明）静默过闸的判据 + 会话 Cookie 前置条件（引擎出口与 java.* 出口共用） */
 export { planAgeGatePass, planCookieGatePass, isAgeGatePage, sessionCookieOverride, applySessionCookie } from './gate-pass';
 export type { AgeGatePlan } from './gate-pass';

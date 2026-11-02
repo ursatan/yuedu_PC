@@ -26,9 +26,10 @@ import {
    * （唯一实现在 `core/selector/js-file.ts`）—— 两处各写一份正则就是漂移的开始。
    */
   isTransientScriptFetchError,
-  // `#732` 外链脚本本地镜像 / 离线缓存（jsLib 与 java.importScript 的共同出口）
+  // `#732` 外链脚本本地镜像 / 离线缓存（jsLib 与 java.importScript 的共同出口；网络优先、镜像兜底）
   readJsMirror,
   writeJsMirror,
+  noteJsMirrorFailure,
   resolveUrl,
   // `AnalyzeUrl.isLoginHeaderSite`（新版本）：登录头只发给源同站请求
   isLoginHeaderSite,
@@ -288,13 +289,7 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
   await Promise.all(
     urls.map(async (u) => {
       if (jsLibCache.has(u)) return;
-      // ① 本地镜像（`#732`：用户已下载好的外链脚本；优先于持久层，便于手工更新后立即生效）
-      const mirror = readJsMirror(u);
-      if (mirror) {
-        jsLibCache.set(u, mirror.text);
-        return;
-      }
-      // ② 磁盘（上游 ACache 等价物，跨进程）
+      // ① 磁盘（上游 ACache 等价物，跨进程）—— 原行为，属网络结果的缓存
       try {
         const stored = await ctx.storage.get(JSLIB_STORE_PREFIX + md5Hex(u));
         if (typeof stored === 'string' && stored) {
@@ -304,9 +299,14 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
       } catch {
         /* 存储读失败按「没有」处理，继续走网络 */
       }
-      // ③ 负缓存（5 分钟内不再重试，避免一次行动里反复打同一个死站）
+      // ② 负缓存（5 分钟内不再重试，避免一次行动里反复打同一个死站）⇒ 阴性时走镜像兜底
       const failedAt = jsLibFailedAt.get(u);
       if (failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS) {
+        const cachedMirror = readJsMirror(u, { reason: '网络失败负缓存（5 分钟内不再重试）' });
+        if (cachedMirror) {
+          jsLibCache.set(u, cachedMirror.text);
+          return;
+        }
         failures.push(u);
         return;
       }
@@ -366,7 +366,7 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
           if (resp.status >= 200 && resp.status < 300 && body) {
             jsLibCache.set(u, body);
             jsLibFailedAt.delete(u);
-            // `#732` 网络成功 ⇒ 回写本地镜像（下次直接离线命中）
+            // `#732` 网络成功 ⇒ 回写本地镜像（下次离线可用；成功时绝不改用旧镜像）
             writeJsMirror(u, body);
             try {
               await ctx.storage.set(JSLIB_STORE_PREFIX + md5Hex(u), body);
@@ -392,12 +392,21 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
       {
         const e = lastErr;
         jsLibFailedAt.set(u, Date.now());
+        // `#732` 网络重试全失败 ⇒ **镜像兜底**（命中即用，日志写「兜底 + 原因」）
+        const reason = e instanceof Error ? e.message.slice(0, 120) : String(e).slice(0, 120);
+        const mirror = readJsMirror(u, { reason });
+        if (mirror) {
+          jsLibCache.set(u, mirror.text);
+          return;
+        }
+        // 镜像也未命中 ⇒ 明确失败 + 连续失败计数（到阈值提示「请手动下载」，同 URL 只提示一次）
+        noteJsMirrorFailure(u, reason || '内容为空');
         failures.push(u);
         warnOnce(
           'jslib-prime',
           u,
-          `jsLib 预下载失败（按无该库继续，源内 Get/Map/Reload 会未定义）：${u.slice(0, 110)}` +
-            ` · 耗时 ${Date.now() - t0}ms · ${e instanceof Error ? e.message.slice(0, 120) : String(e).slice(0, 120)}`,
+          `jsLib 预下载失败（本地镜像未命中；按无该库继续，源内 Get/Map/Reload 会未定义）：${u.slice(0, 110)}` +
+            ` · 耗时 ${Date.now() - t0}ms · ${reason}`,
         );
       }
     }),
@@ -464,14 +473,16 @@ function resolveLib(lib?: string): string | undefined {
   const fetchJs = (url: string): string | null => {
     const hit0 = jsLibCache.get(url);
     if (hit0 !== undefined) return hit0;
-    // `#732` 本地镜像先于同步 curl（同 RSS 引擎：镜像命中是慢站唯一稳定路径）
-    const mirror = readJsMirror(url);
-    if (mirror) {
-      jsLibCache.set(url, mirror.text);
-      return mirror.text;
-    }
     const failedAt = jsLibFailedAt.get(url);
-    if (failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS) return null;
+    if (failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS) {
+      // `#732` 网络已判死 ⇒ 镜像兜底（没有镜像才当无该库）
+      const cachedMirror = readJsMirror(url, { reason: '网络失败负缓存（5 分钟内不再重试）' });
+      if (cachedMirror) {
+        jsLibCache.set(url, cachedMirror.text);
+        return cachedMirror.text;
+      }
+      return null;
+    }
     const t0 = Date.now();
     /**
      * ★ **URL 必须 percent-encode 再交给 curl**（`#606`，2026-10-24）。
@@ -498,11 +509,13 @@ function resolveLib(lib?: string): string | undefined {
        * 规则连 `Reload` 都没定义（`#607` 的误导性症状就是从这里来的）。
        * 8s 足够覆盖「健康站点」（实测 2~8s），慢站交给异步 prime 去等。
        */
+      // `#732` **网络优先**：curl 成功（且非空）⇒ 用网络内容 + 回写镜像，不因镜像存在而跳过请求
       const body = execFileSync(
         'curl',
         ['-sS', '-L', '--max-time', '8', '-A', 'Mozilla/5.0 (compatible; yuedu/0.1)', target],
         { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024, windowsHide: true },
       );
+      if (!String(body).trim()) throw new Error('HTTP 200 空响应');
       jsLibCache.set(url, body);
       jsLibFailedAt.delete(url);
       writeJsMirror(url, body);
@@ -513,11 +526,20 @@ function resolveLib(lib?: string): string | undefined {
        * 症状长得像规则写错，排查成本极高（`#606` 就是这样被误判成源缺陷的）。
        */
       jsLibFailedAt.set(url, Date.now()); // 负缓存：5 分钟内不再重试（挡住一次请求内的重复下载）
+      const reason = summarizeCurlError(e);
+      // `#732` 网络失败 ⇒ **镜像兜底**（命中即用；日志写「兜底 + 原因」）
+      const mirror = readJsMirror(url, { reason });
+      if (mirror) {
+        jsLibCache.set(url, mirror.text);
+        return mirror.text;
+      }
+      // 两者都失败 ⇒ 连续失败计数（到阈值提示「请手动下载」，同 URL 只提示一次）
+      noteJsMirrorFailure(url, reason || '内容为空');
       warnOnce(
         'jslib-fetch',
         url,
-        `jsLib 远端下载失败（按无该库继续，源内 Get/Map/Reload 等会未定义）：${url.slice(0, 120)}` +
-          ` · 耗时 ${Date.now() - t0}ms · ${summarizeCurlError(e)}`,
+        `jsLib 远端下载失败（本地镜像未命中；按无该库继续，源内 Get/Map/Reload 等会未定义）：${url.slice(0, 120)}` +
+          ` · 耗时 ${Date.now() - t0}ms · ${reason}`,
       );
       return null; // 跳过该库，不让单个源拖死
     } finally {

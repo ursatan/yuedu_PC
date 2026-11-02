@@ -85,7 +85,7 @@ test('对偶：变量有值时取变量本身（防空转 —— 证明不是恒
 
 /* ===== `#381`：jsLib 异步预下载（prime）——映射表/单 URL 走 ctx.http，绕开 curl 子进程 ===== */
 
-import { primeJsLib } from './env';
+import { primeJsLib, __jsLibCacheForTest } from './env';
 import { resolveJsLibText } from '@yuedu/core';
 
 test('#381 prime：映射表形态的两个 URL 都经 ctx.http 预下载进缓存（resolveJsLibText 随后命中）', async () => {
@@ -241,22 +241,30 @@ test('#708 prime：失败后 5 分钟内不再重试（负缓存挡住「一次�
   assert.equal(calls, 1, '失败负缓存（5 分钟）内不得再打同一个死站');
 });
 
-/* ══ `#732` 外链脚本本地镜像：命中不回源 / 未命中回源并回写 / 损坏回退网络 ══
+/* ══ `#732` 外链脚本镜像：**网络优先 → 镜像兜底 → 连续失败提示手动下载** ══
  *
- * 实测（2026-11-02，同机 20 次 https.request）：qyyuapi.com 只有 6 次成功，其余 14 次
- * TCP/TLS 阶段挂死（无状态码）；Node 全局 fetch（undici）0/4 成功。`#708` 的重试/预算
- * 治不了「十次里八次连不上」⇒ 镜像必须排在持久层/网络之前，网络成功后回写。
+ * 顺序是用户 2026-11-02 **反转**后的语义（早先「镜像优先」会挡住站点的新版本）：
+ *  - 每次先走网络；成功 ⇒ 用网络内容 + 回写镜像（成功时**不读**镜像）；
+ *  - 失败（超时 / 空响应 / 非 2xx / 连接错误）⇒ 才用 `data/jslib-mirror/<host>/<path…>` 兜底；
+ *  - 两者都失败 ⇒ 明确失败（缓存里没有该库）+ 同一 URL 连续失败到阈值只提示一次「请手动下载」。
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { readJsMirror, writeJsMirror, __resetJsMirrorWarningsForTest } from '@yuedu/core';
+import {
+  readJsMirror,
+  writeJsMirror,
+  listJsMirrorHints,
+  noteJsMirrorFailure,
+  jsMirrorAbsPath,
+  __resetJsMirrorWarningsForTest,
+} from '@yuedu/core';
 
 function withMirrorDir<T>(fn: (dir: string) => T | Promise<T>): Promise<T> {
   const prevDir = process.env['YUEDU_JSLIB_MIRROR_DIR'];
   const prevOn = process.env['YUEDU_JSLIB_MIRROR'];
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-mirror-731-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rss-mirror-732-'));
   process.env['YUEDU_JSLIB_MIRROR_DIR'] = dir;
   delete process.env['YUEDU_JSLIB_MIRROR'];
   __resetJsMirrorWarningsForTest();
@@ -278,75 +286,147 @@ function withMirrorDir<T>(fn: (dir: string) => T | Promise<T>): Promise<T> {
   }
 }
 
-const MIRROR_PREFIX = 'function FromMirror() { return "mirror"; }\n';
+/** 让某个源只依赖一个 jsLib URL（prime 的入口） */
+function ruleWithJsLib(url: string, name = '镜像源') {
+  const raw = { sourceUrl: 'https://t732.test', sourceName: name, jsLib: JSON.stringify({ k: url }) };
+  return compileRssSource(raw as RssSourceRaw);
+}
 
-test('#732 prime：镜像命中 ⇒ 零网络，且内容直接可用（qyyuapi 抖到连不上也能跑）', async () => {
-  await withMirrorDir(async () => {
-    const url = 'https://t731.test/mirror-hit.js';
-    writeJsMirror(url, MIRROR_PREFIX, 'manual');
-    let calls = 0;
-    const ctx2 = makeCtx();
-    (ctx2 as unknown as { http: { request: unknown } }).http = {
-      request: async () => {
-        calls++;
-        throw new Error('镜像已命中，不应发网络');
-      },
-    };
-    const raw = { sourceUrl: 'https://t731.test', sourceName: '镜像源', jsLib: JSON.stringify({ k: url }) };
-    const rule2 = compileRssSource(raw as RssSourceRaw);
-    await primeJsLib(ctx2, rule2);
-    assert.equal(calls, 0, '镜像命中必须零网络');
-    const out = resolveJsLibText(String(raw.jsLib), (u) => readJsMirror(u)?.text ?? null);
-    assert.equal(out, MIRROR_PREFIX, '镜像内容必须能被 jsLib 归一取到');
-    assert.equal(readJsMirror(url)?.text, MIRROR_PREFIX);
-  });
-});
+/** 把 ctx.http 换成「恒成功」或「恒失败」的桩（只关心 prime 的取数顺序） */
+function stubHttp(ctx: unknown, handler: (u: string) => Promise<unknown>): void {
+  (ctx as { http: { request: unknown } }).http = { request: handler };
+}
 
-test('#732 prime：未命中 ⇒ 回源，成功后回写镜像（下次离线命中）', async () => {
+test('#732 prime：网络成功 ⇒ 用网络内容，并回写镜像（内容 + meta 一致）', async () => {
   await withMirrorDir(async (dir) => {
-    const url = 'https://t731.test/network-writeback.js';
+    const url = 'https://t732.test/network-first.js';
     const body = 'function FromNetwork() { return 1; }\n';
     let calls = 0;
     const ctx2 = makeCtx();
-    (ctx2 as unknown as { http: { request: unknown } }).http = {
-      request: async (u: string) => {
-        calls++;
-        return { status: 200, headers: {}, body, url: u };
-      },
-    };
-    const raw = { sourceUrl: 'https://t731.test', sourceName: '回写源', jsLib: JSON.stringify({ k: url }) };
-    const rule2 = compileRssSource(raw as RssSourceRaw);
+    stubHttp(ctx2, async (u) => {
+      calls++;
+      return { status: 200, headers: {}, body, url: u };
+    });
+    const rule2 = ruleWithJsLib(url, '网络优先源');
     assert.equal(readJsMirror(url), null, '前置：镜像必须未命中');
     await primeJsLib(ctx2, rule2);
-    assert.equal(calls, 1);
+    assert.equal(calls, 1, '网络优先：必须先发请求');
+    assert.equal(__jsLibCacheForTest().get(url), body, '必须用网络内容');
     assert.equal(readJsMirror(url)?.text, body, '网络成功必须回写镜像');
-    const abs = path.join(dir, 't731.test', 'network-writeback.js');
-    assert.ok(fs.existsSync(abs), '镜像文件必须落在 <host>/<path…>');
-    assert.ok(fs.existsSync(`${abs}.meta.json`), '旁挂 meta 必须落盘（URL/时间/字节数/sha256）');
+    const abs = path.join(dir, 't732.test', 'network-first.js');
+    const meta = JSON.parse(fs.readFileSync(`${abs}.meta.json`, 'utf-8')) as {
+      url: string;
+      bytes: number;
+      sha256: string;
+      fetchedAt: string;
+    };
+    assert.equal(meta.url, url);
+    assert.equal(meta.bytes, Buffer.byteLength(body, 'utf-8'));
+    assert.equal(meta.sha256, createHash('sha256').update(body, 'utf-8').digest('hex'));
   });
 });
 
-test('#732 prime：镜像损坏（与 meta 不一致）⇒ 回退网络并重写镜像', async () => {
+test('#732 prime：网络成功但镜像已存在 ⇒ 仍用网络内容，并覆盖旧镜像', async () => {
+  await withMirrorDir(async () => {
+    const url = 'https://t732.test/stale-mirror.js';
+    const stale = 'function Stale() { return 0; }\n';
+    const fresh = 'function Fresh() { return 1; }\n';
+    writeJsMirror(url, stale, 'manual');
+    assert.equal(readJsMirror(url)?.text, stale, '前置：镜像里是旧版本');
+    let calls = 0;
+    const ctx2 = makeCtx();
+    stubHttp(ctx2, async (u) => {
+      calls++;
+      return { status: 200, headers: {}, body: fresh, url: u };
+    });
+    const rule2 = ruleWithJsLib(url, '旧镜像源');
+    await primeJsLib(ctx2, rule2);
+    assert.equal(calls, 1, '镜像存在也必须发请求');
+    assert.equal(__jsLibCacheForTest().get(url), fresh, '必须用网络内容，不能返回旧镜像');
+    assert.equal(readJsMirror(url)?.text, fresh, '网络成功必须覆盖旧镜像');
+  });
+});
+
+test('#732 prime：网络失败 + 镜像命中 ⇒ 镜像兜底（且不催用户下载）', async () => {
+  await withMirrorDir(async () => {
+    const url = 'https://t732.test/fallback-hit.js';
+    const mirrorText = 'function FromMirror() { return "mirror"; }\n';
+    writeJsMirror(url, mirrorText, 'manual');
+    const ctx2 = makeCtx();
+    stubHttp(ctx2, async () => {
+      throw new Error('请求超时（>12000ms）');
+    });
+    const rule2 = ruleWithJsLib(url, '兜底源');
+    await primeJsLib(ctx2, rule2);
+    assert.equal(__jsLibCacheForTest().get(url), mirrorText, '网络失败必须用镜像内容继续');
+    assert.deepEqual(listJsMirrorHints(), [], '兜底成功 ⇒ 不应提示「请手动下载」');
+  });
+});
+
+test('#732 prime：网络失败 + 无镜像 ⇒ 明确失败；连续 3 次只提示一次，第 4 次不再提示', async () => {
+  await withMirrorDir(async () => {
+    const url = 'https://t732.test/both-fail.js';
+    const ctx2 = makeCtx();
+    stubHttp(ctx2, async () => {
+      throw new Error('请求超时（>12000ms）');
+    });
+    const rule2 = ruleWithJsLib(url, '双失败源');
+    for (let i = 0; i < 3; i++) await primeJsLib(ctx2, rule2);
+    assert.equal(__jsLibCacheForTest().has(url), false, '失败不能返回内容（也不得返回空串）');
+    const hints1 = listJsMirrorHints();
+    assert.equal(hints1.length, 1, '达到阈值（3 次）必须提示一次');
+    assert.equal(hints1[0]?.url, url);
+    assert.equal(hints1[0]?.fails, 3);
+    assert.ok(hints1[0]?.notifiedAt);
+    const firstNotifiedAt = hints1[0]?.notifiedAt;
+    await primeJsLib(ctx2, rule2); // 第 4 次
+    const hints2 = listJsMirrorHints();
+    assert.equal(hints2.length, 1, '同一 URL 只提示一次');
+    assert.equal(hints2[0]?.notifiedAt, firstNotifiedAt, '第 4 次不得刷新提示时间（不重复打扰）');
+  });
+});
+
+test('#732 提示：不同 URL 独立计数；路径按 URL 映射成绝对路径（Windows 反斜杠）', () => {
+  return withMirrorDir(async () => {
+    const u1 = 'https://t732.test/dy/js/Movieffm/loginUrl.js';
+    const u2 = 'https://t732.test/js/common.js';
+    assert.equal(noteJsMirrorFailure(u1, '请求超时（>12000ms）')?.url, undefined);
+    noteJsMirrorFailure(u1, '请求超时（>12000ms）');
+    assert.equal(listJsMirrorHints().length, 0, '未到阈值（3）不得提示');
+    const h1 = noteJsMirrorFailure(u1, '请求超时（>12000ms）');
+    assert.equal(h1?.url, u1);
+    assert.equal(jsMirrorAbsPath(u1), path.join(process.env['YUEDU_JSLIB_MIRROR_DIR'] ?? '', 't732.test', 'dy', 'js', 'Movieffm', 'loginUrl.js'));
+    assert.match(h1?.text ?? '', /loginUrl\.js/);
+    assert.match(h1?.text ?? '', /浏览器下载后按此路径保存，重启服务生效/);
+    if (process.platform === 'win32') assert.ok((h1?.absPath ?? '').includes('\\'), 'Windows 绝对路径要用反斜杠');
+    assert.equal(noteJsMirrorFailure(u1, '请求超时（>12000ms）'), null, '已提示过 ⇒ 第 4 次不再提示');
+    // 另一个 URL 各自独立计数
+    noteJsMirrorFailure(u2, '连接错误');
+    noteJsMirrorFailure(u2, '连接错误');
+    assert.equal(listJsMirrorHints().length, 1, 'u2 还没到阈值');
+    assert.equal(noteJsMirrorFailure(u2, '连接错误')?.url, u2);
+    assert.equal(listJsMirrorHints().length, 2, '不同 URL 各自独立提示');
+  });
+});
+
+test('#732 prime：镜像损坏（与 meta 不一致）⇒ 视为未命中，网络成功则重写修复', async () => {
   await withMirrorDir(async (dir) => {
-    const url = 'https://t731.test/corrupt.js';
+    const url = 'https://t732.test/corrupt.js';
     const good = 'function Good() { return 1; }\n';
     const body = 'function Fresh() { return 2; }\n';
     writeJsMirror(url, good, 'manual');
-    const abs = path.join(dir, 't731.test', 'corrupt.js');
+    const abs = path.join(dir, 't732.test', 'corrupt.js');
     fs.writeFileSync(abs, `${good}// tampered\n`, 'utf-8');
     assert.equal(readJsMirror(url), null, '前置：损坏镜像必须按未命中');
     let calls = 0;
     const ctx2 = makeCtx();
-    (ctx2 as unknown as { http: { request: unknown } }).http = {
-      request: async (u: string) => {
-        calls++;
-        return { status: 200, headers: {}, body, url: u };
-      },
-    };
-    const raw = { sourceUrl: 'https://t731.test', sourceName: '损坏源', jsLib: JSON.stringify({ k: url }) };
-    const rule2 = compileRssSource(raw as RssSourceRaw);
+    stubHttp(ctx2, async (u) => {
+      calls++;
+      return { status: 200, headers: {}, body, url: u };
+    });
+    const rule2 = ruleWithJsLib(url, '损坏源');
     await primeJsLib(ctx2, rule2);
-    assert.equal(calls, 1, '损坏镜像必须回源');
+    assert.equal(calls, 1, '损坏镜像必须视为未命中 ⇒ 回源');
     assert.equal(readJsMirror(url)?.text, body, '回源成功后必须用新内容修复镜像');
   });
 });

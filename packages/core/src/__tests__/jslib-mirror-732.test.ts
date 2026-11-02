@@ -1,9 +1,9 @@
 /**
- * `#732` 外链脚本本地镜像 / 离线缓存 —— 判据回归锁。
+ * `#732` 外链脚本本地镜像 —— 判据回归锁。
  *
- * 为什么要锁住这些行为：Movieffm（qyyuapi 系）的外链主机在本机十次里八次 TCP/TLS 挂死，
- * 镜像命中是唯一稳定路径。任何一条判据回退（比如「镜像与 meta 不一致却照用」、
- * 「关闭开关无效」），都会让引擎回到「明明有本地文件还去赌网络」的形态。
+ * ⚠️ 顺序是用户 2026-11-02 **反转**后的语义：**网络优先 → 镜像兜底 → 连续失败提示手动下载**。
+ * 早先的「镜像优先」已被否定（镜像一旦过期会挡住站点新版本）。本文件锁的是**镜像层判据**
+ * （路径映射 / meta 校验 / 开关 / etag / 提示持久化）；取数顺序由 `engine-rss` 的用例锁。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,6 +19,11 @@ import {
   readJsMirror,
   writeJsMirror,
   jsMirrorEtag,
+  jsMirrorHintThreshold,
+  noteJsMirrorFailure,
+  noteJsMirrorSuccess,
+  listJsMirrorHints,
+  __resetJsMirrorHintsForTest,
   __resetJsMirrorWarningsForTest,
 } from '../net/jslib-mirror';
 
@@ -31,6 +36,7 @@ function withMirrorDir<T>(fn: (dir: string) => T): T {
   process.env['YUEDU_JSLIB_MIRROR_DIR'] = dir;
   delete process.env['YUEDU_JSLIB_MIRROR'];
   __resetJsMirrorWarningsForTest();
+  __resetJsMirrorHintsForTest();
   try {
     return fn(dir);
   } finally {
@@ -153,4 +159,121 @@ test('镜像根：YUEDU_JSLIB_MIRROR_DIR 覆盖，缺省落在 <data>/jslib-mirr
     if (prevMirror === undefined) delete process.env['YUEDU_JSLIB_MIRROR_DIR'];
     else process.env['YUEDU_JSLIB_MIRROR_DIR'] = prevMirror;
   }
+});
+
+/* ===== 「请手动下载」提示（连续失败到阈值 ⇒ 一次；持久化；路径映射） ===== */
+
+test('提示阈值：默认 3，YUEDU_JSLIB_MIRROR_HINT_AFTER 可调（最小 1）', () => {
+  withMirrorDir(() => {
+    assert.equal(jsMirrorHintThreshold(), 3);
+    process.env['YUEDU_JSLIB_MIRROR_HINT_AFTER'] = '2';
+    assert.equal(jsMirrorHintThreshold(), 2);
+    process.env['YUEDU_JSLIB_MIRROR_HINT_AFTER'] = '0';
+    assert.equal(jsMirrorHintThreshold(), 3, '非法值回落默认 3');
+    delete process.env['YUEDU_JSLIB_MIRROR_HINT_AFTER'];
+  });
+});
+
+test('连续失败 3 次 ⇒ 只提示 1 次；第 4 次不再提示；成功回写后计数清零', () => {
+  withMirrorDir(() => {
+    const url = 'https://qyyuapi.com/dy/js/Movieffm/loginUrl.js';
+    assert.equal(noteJsMirrorFailure(url, '请求超时（>12000ms）'), null);
+    assert.equal(noteJsMirrorFailure(url, '请求超时（>12000ms）'), null);
+    const hint = noteJsMirrorFailure(url, '请求超时（>12000ms）');
+    assert.ok(hint, '第 3 次必须提示');
+    assert.equal(hint!.fails, 3);
+    assert.equal(hint!.reason, '请求超时（>12000ms）');
+    // 用户应当看到的文案三要素：URL / 绝对路径 / 一句话操作说明
+    assert.ok(hint!.text.includes(url));
+    assert.ok(hint!.text.includes(hint!.absPath));
+    assert.match(hint!.text, /浏览器下载后按此路径保存，重启服务生效/);
+    // 路径按 URL 映射：<镜像根>/qyyuapi.com/dy/js/Movieffm/loginUrl.js（Windows 反斜杠）
+    assert.equal(
+      hint!.absPath,
+      path.join(process.env['YUEDU_JSLIB_MIRROR_DIR'] ?? '', 'qyyuapi.com', 'dy', 'js', 'Movieffm', 'loginUrl.js'),
+    );
+    if (process.platform === 'win32') assert.ok(hint!.absPath.includes('\\'));
+
+    assert.equal(noteJsMirrorFailure(url, '请求超时（>12000ms）'), null, '同一 URL 只提示一次');
+    const listed = listJsMirrorHints();
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0]?.fails, 4, '计数继续累加，但不再提示');
+
+    // 网络恢复（回写镜像）⇒ 连续失败计数清零；已提示标记保留（不重复打扰）
+    noteJsMirrorSuccess(url);
+    const after = listJsMirrorHints();
+    assert.equal(after[0]?.fails, 0, '成功一次即清零连续失败');
+    assert.equal(after[0]?.notifiedAt, listed[0]?.notifiedAt, '提示时间不变（同 URL 只提示一次）');
+  });
+});
+
+test('提示持久化到 .hints.json（跨进程重读仍只提示一次）', () => {
+  withMirrorDir((dir) => {
+    const url = 'https://qyyuapi.com/js/common.js';
+    noteJsMirrorFailure(url, '请求超时');
+    noteJsMirrorFailure(url, '请求超时');
+    assert.ok(noteJsMirrorFailure(url, '请求超时'));
+    const file = path.join(dir, '.hints.json');
+    assert.ok(fs.existsSync(file), '提示必须落盘（跨进程 / 重启不重复弹）');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf-8'));
+    assert.equal(raw.version, 1);
+    assert.ok(raw.urls[url].notifiedAt, '已提示标记必须持久化');
+    assert.equal(noteJsMirrorFailure(url, '请求超时'), null, '重读后仍然只提示一次');
+  });
+});
+
+test('提示：YUEDU_JSLIB_MIRROR=0 ⇒ 不记账也不提示（镜像已关，提示无处可放）', () => {
+  withMirrorDir(() => {
+    process.env['YUEDU_JSLIB_MIRROR'] = '0';
+    assert.equal(noteJsMirrorFailure('https://qyyuapi.com/js/off.js', '超时'), null);
+    assert.deepEqual(listJsMirrorHints(), []);
+  });
+});
+
+/* ===== 运行期出口（L1 `java.importScript`）：网络优先 → 镜像兜底 → 明确失败 ===== */
+
+import { createJsEvaluator } from '../selector/js';
+import { createVariableStore } from '../store';
+
+function evalImport(url: string, status: number, body: string): unknown {
+  const ev = createJsEvaluator({
+    variables: createVariableStore(),
+    syncFetch: () => ({ status, headers: {}, setCookie: [], body }),
+  });
+  return ev(`java.importScript("${url}")`, {});
+}
+
+test('L1 importScript：网络成功 ⇒ 用网络内容，并回写镜像（不读旧镜像）', () => {
+  withMirrorDir(() => {
+    const url = 'https://qyyuapi.com/js/runtime-net.js';
+    writeJsMirror(url, 'var OLD = 0;\n', 'manual');
+    const out = evalImport(url, 200, 'var NEW = 1;\n');
+    assert.match(String(out), /var NEW = 1;/, '网络成功必须用网络内容');
+    assert.equal(readJsMirror(url)?.text, 'var NEW = 1;\n', '网络成功必须覆盖旧镜像');
+  });
+});
+
+test('L1 importScript：网络失败 + 镜像命中 ⇒ 返回镜像内容（兜底，且不催下载）', () => {
+  withMirrorDir(() => {
+    const url = 'https://qyyuapi.com/js/runtime-fallback.js';
+    writeJsMirror(url, 'var MIRROR = 2;\n', 'manual');
+    const out = evalImport(url, 500, '');
+    assert.match(String(out), /var MIRROR = 2;/, '网络失败必须用镜像内容继续');
+    assert.deepEqual(listJsMirrorHints(), [], '兜底成功不提示');
+  });
+});
+
+test('L1 importScript：网络失败 + 无镜像 ⇒ 抛明确错误（不返回空串），第 3 次起提示一次', () => {
+  withMirrorDir(() => {
+    const url = 'https://qyyuapi.com/js/runtime-both-fail.js';
+    for (let i = 0; i < 3; i++) {
+      assert.throws(() => evalImport(url, 500, ''), /内容获取失败或者为空/);
+    }
+    const hints = listJsMirrorHints();
+    assert.equal(hints.length, 1, '连续 3 次失败必须提示一次');
+    assert.equal(hints[0]?.url, url);
+    assert.match(hints[0]?.text ?? '', /浏览器下载后按此路径保存，重启服务生效/);
+    assert.throws(() => evalImport(url, 500, ''), /内容获取失败或者为空/);
+    assert.equal(listJsMirrorHints().length, 1, '第 4 次不再重复提示');
+  });
 });

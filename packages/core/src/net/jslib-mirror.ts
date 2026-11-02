@@ -12,12 +12,25 @@
  * ⇒ 站点侧（Cloudflare LAX 出口）对本机**极不稳定**，不是 UA / Referer / TLS 指纹 / 代理问题
  * （UA+Referer 复测同样 20s 超时；本机 `ProxyEnable=0` 且无任何本地代理进程/端口）。
  *
- * 本仓既有 `#636`/`#708`（重试 + 预算 + 失败负缓存）只能把「偶发超时」变成「多试几次」，
- * 治不了「十次里八次连不上」。用户已把三个文件下载到本地 ⇒ **镜像作为主路径**：
- *   ① 先查 `data/jslib-mirror/<host>/<path…>`（默认开，`YUEDU_JSLIB_MIRROR=0` 关闭）；
- *   ② 未命中再走网络；
- *   ③ 网络成功 ⇒ 回写镜像（旁挂 `.meta.json` 记录 URL / 抓取时间 / 字节数 / sha256）。
- * 日志要能区分「命中镜像 / 走了网络 / 两者都失败」，不再只报 `HTTP 0 空响应`。
+ * ## ⚠️ 顺序已反转（用户 2026-11-02 决定）：**网络优先 → 镜像兜底**
+ *
+ * 早先的实现是「镜像优先」，用户明确否定：正常站点不该被本地文件挡住（镜像一旦过期，
+ * 用户永远拿不到站点的新版本）。现在的语义：
+ *   ① **先走网络**（HEAD/GET 走既有代码路径），成功 ⇒ 使用网络内容，并**回写镜像**
+ *      （旁挂 `.meta.json` 记录 URL / 抓取时间 / 字节数 / sha256）；
+ *      网络成功时**不读镜像**，也不会因镜像存在而跳过请求；
+ *   ② **失败才用镜像**：超时 / 空响应 / 非 2xx / 连接错误 ⇒ 查 `data/jslib-mirror/<host>/<path…>`，
+ *      命中 ⇒ 用镜像内容继续执行，日志写「镜像兜底命中（原因：<失败类型>）」；
+ *   ③ 镜像也未命中 ⇒ 按原逻辑报失败（带明确原因，不返回静默空串）；
+ *   ④ 同一 URL **连续失败达到阈值**（默认 3，`YUEDU_JSLIB_MIRROR_HINT_AFTER` 可调）⇒
+ *      记一条「请手动下载」提示（同一 URL 只提示一次，跨进程持久化，见 §提示）。
+ *
+ * 开关：`YUEDU_JSLIB_MIRROR=0` 同时关闭**兜底读取**与**回写缓存**；`.meta.json` 校验失败按未命中回源。
+ *
+ * ## 提示（失败到阈值时给谁看、怎么看）
+ * 本模块只负责**持久化与文案**（`data/jslib-mirror/.hints.json`），展示交给应用自己的反馈通道：
+ * 服务端 `/api/diag` 的 `jslibHints` → 设置页「外链脚本」条目。
+ * **不用** `java.toast` 那条通道（那是给源脚本用的）。
  *
  * ## 目录约定（用户手动放文件的地方）
  * `data/jslib-mirror/qyyuapi.com/dy/js/Movieffm/loginUrl.js`
@@ -50,6 +63,35 @@ export interface JsMirrorHit {
   /** 相对镜像根的路径（`host/path…`，用于日志） */
   rel: string;
   meta: JsMirrorMeta | null;
+}
+
+/** 一条「请手动下载」提示（`/api/diag` 的 `jslibHints` 与设置页共用这一份形状） */
+export interface JsMirrorHint {
+  /** 失败的外链 URL */
+  url: string;
+  /** 用户应放置的**绝对路径**（Windows 反斜杠） */
+  absPath: string;
+  /** 连续失败次数 */
+  fails: number;
+  /** 最近一次失败原因（超时 / 非 2xx / 空响应…） */
+  reason: string;
+  /** 首次提示时间（ISO）；同一 URL 只提示一次 */
+  notifiedAt: string;
+  /** 完整中文提示（含 URL / 路径 / 一句话操作说明） */
+  text: string;
+}
+
+interface JsMirrorHintEntry {
+  fails: number;
+  reason: string;
+  /** 已提示过的时间（ISO）；存在 ⇒ 不再重复提示 */
+  notifiedAt?: string;
+  updatedAt: string;
+}
+
+interface JsMirrorHintState {
+  version: 1;
+  urls: Record<string, JsMirrorHintEntry>;
 }
 
 const warned = new Set<string>();
@@ -122,10 +164,12 @@ function absPathOf(rel: string): string | null {
 }
 
 /**
- * 读镜像。未命中 / 关闭 / 内容损坏 ⇒ null（调用方据此回源）。
- * `opts.quiet` 用于 HEAD 探测等重复读，避免刷屏。
+ * 读镜像。未命中 / 关闭 / 内容损坏 ⇒ null（调用方据此走「无该库」）。
+ * `opts.quiet` 用于 HEAD 探测等重复读，避免刷屏；
+ * `opts.reason` 是**兜底读**的失败原因（超时 / 非 2xx / 空响应…），带它时日志改为
+ * 「镜像兜底命中（原因：…）」—— 网络优先后，镜像命中只可能发生在兜底路径。
  */
-export function readJsMirror(url: string, opts: { quiet?: boolean } = {}): JsMirrorHit | null {
+export function readJsMirror(url: string, opts: { quiet?: boolean; reason?: string } = {}): JsMirrorHit | null {
   if (!jsMirrorEnabled()) return null;
   const rel = jsMirrorRelPath(url);
   if (!rel) return null;
@@ -157,12 +201,16 @@ export function readJsMirror(url: string, opts: { quiet?: boolean } = {}): JsMir
       return null;
     }
   }
-  if (!opts.quiet) console.log(`[jslib-mirror] 命中本地镜像：${rel} ← ${url}`);
+  if (!opts.quiet) {
+    if (opts.reason) console.log(`[jslib-mirror] 镜像兜底命中（原因：${opts.reason}）：${rel} ← ${url}`);
+    else console.log(`[jslib-mirror] 命中本地镜像：${rel} ← ${url}`);
+  }
   return { text, rel, meta };
 }
 
 /**
- * 回写镜像（网络成功 / 手工导入）。空内容不写（避免把一次失败固化成永久空）。
+ * 回写镜像（**网络成功**时调用；也可手工导入）。空内容不写（避免把一次失败固化成永久空）。
+ * 成功回写意味着「这个 URL 的网络最近一次是通的」⇒ 顺手清零连续失败计数（提示不重复打扰）。
  * @returns 写入的相对路径；未开启 / 非 http(s) / 写失败 ⇒ null
  */
 export function writeJsMirror(
@@ -171,23 +219,29 @@ export function writeJsMirror(
   source: 'network' | 'manual' = 'network',
 ): string | null {
   if (!jsMirrorEnabled()) return null;
-  if (!String(text ?? '').trim()) return null;
+  /**
+   * 统一转成**原始字符串**再落盘：求值期回调进来的可能是沙箱侧的 `String` 包装对象，
+   * `fs.writeFileSync` 只接受原始字符串/Buffer（否则 `The "data" argument must be …`）。
+   */
+  const body = String(text ?? '');
+  if (!body.trim()) return null;
   const rel = jsMirrorRelPath(url);
   if (!rel) return null;
   const abs = absPathOf(rel);
   if (!abs) return null;
   try {
     fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, text, 'utf-8');
+    fs.writeFileSync(abs, body, 'utf-8');
     const meta: JsMirrorMeta = {
       url: String(url),
       fetchedAt: new Date().toISOString(),
-      bytes: Buffer.byteLength(text, 'utf-8'),
-      sha256: sha256(text),
+      bytes: Buffer.byteLength(body, 'utf-8'),
+      sha256: sha256(body),
       source,
     };
     fs.writeFileSync(`${abs}.meta.json`, `${JSON.stringify(meta, null, 2)}\n`, 'utf-8');
     console.log(`[jslib-mirror] 已回写镜像（${source}）：${rel} ← ${url}`);
+    noteJsMirrorSuccess(url);
     return rel;
   } catch (e) {
     warnOnce(`write:${rel}`, `回写镜像失败（不影响本次结果）：${rel} · ${(e as Error)?.message ?? e}`);
@@ -203,6 +257,135 @@ export function jsMirrorEtag(url: string): string | null {
   const hit = readJsMirror(url, { quiet: true });
   if (!hit) return null;
   return hit.meta?.sha256 || sha256(hit.text);
+}
+
+/* ============================================================================
+ * 「请手动下载」提示（连续失败到阈值 ⇒ 一次；跨进程持久化，防刷屏）
+ * ========================================================================== */
+
+/** 提示阈值（默认 3 次；`YUEDU_JSLIB_MIRROR_HINT_AFTER` 可调，最小 1） */
+export function jsMirrorHintThreshold(): number {
+  const n = Number(process.env['YUEDU_JSLIB_MIRROR_HINT_AFTER']);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 3;
+}
+
+/** URL → 应放置的**绝对路径**（Windows 反斜杠）；非 http(s) ⇒ null */
+export function jsMirrorAbsPath(url: string): string | null {
+  const rel = jsMirrorRelPath(url);
+  if (!rel) return null;
+  return absPathOf(rel);
+}
+
+function hintsFile(): string {
+  return path.join(jsMirrorRoot(), '.hints.json');
+}
+
+function loadHints(): JsMirrorHintState {
+  try {
+    const raw = JSON.parse(fs.readFileSync(hintsFile(), 'utf-8')) as JsMirrorHintState;
+    if (raw && raw.version === 1 && raw.urls && typeof raw.urls === 'object') return raw;
+  } catch {
+    /* 首次 / 损坏 ⇒ 空表 */
+  }
+  return { version: 1, urls: {} };
+}
+
+function saveHints(state: JsMirrorHintState): void {
+  try {
+    fs.mkdirSync(jsMirrorRoot(), { recursive: true });
+    fs.writeFileSync(hintsFile(), `${JSON.stringify(state, null, 2)}\n`, 'utf-8');
+  } catch (e) {
+    warnOnce('hints-write', `写提示记录失败（不影响取数）：${(e as Error)?.message ?? e}`);
+  }
+}
+
+/** 提示文案（三要素：URL / 应放路径 / 一句话操作说明） */
+function hintText(url: string, fails: number, reason: string, absPath: string): string {
+  return (
+    `外链脚本连续 ${fails} 次下载失败（最近一次：${reason}）。\n` +
+    `请用浏览器下载 ${url} ，保存到：${absPath}\n` +
+    `浏览器下载后按此路径保存，重启服务生效。`
+  );
+}
+
+/**
+ * 记一次**网络失败**（同一 URL 连续失败计数）。
+ *
+ * @returns 达到阈值且**首次**提示时返回提示载荷；其余情况 null（同 URL 只提示一次）。
+ *          `YUEDU_JSLIB_MIRROR=0` 时完全不记账（镜像已关，提示无处可放也没有意义）。
+ */
+export function noteJsMirrorFailure(url: string, reason: string): JsMirrorHint | null {
+  if (!jsMirrorEnabled()) return null;
+  const absPath = jsMirrorAbsPath(url);
+  if (!absPath) return null;
+  const key = String(url);
+  const state = loadHints();
+  const prev = state.urls[key];
+  const entry: JsMirrorHintEntry = {
+    fails: (prev?.fails ?? 0) + 1,
+    reason: String(reason || '未知原因'),
+    notifiedAt: prev?.notifiedAt,
+    updatedAt: new Date().toISOString(),
+  };
+  let hint: JsMirrorHint | null = null;
+  if (entry.fails >= jsMirrorHintThreshold() && !entry.notifiedAt) {
+    entry.notifiedAt = new Date().toISOString();
+    hint = {
+      url: key,
+      absPath,
+      fails: entry.fails,
+      reason: entry.reason,
+      notifiedAt: entry.notifiedAt,
+      text: hintText(key, entry.fails, entry.reason, absPath),
+    };
+    // 服务端日志也要有（设置页读的是同一份 `.hints.json`）
+    console.warn(`[jslib-mirror] ${hint.text}`);
+  }
+  state.urls[key] = entry;
+  saveHints(state);
+  return hint;
+}
+
+/** 网络成功（或手工回写镜像）⇒ 清零连续失败计数（已提示过的 `notifiedAt` 保留，不重复弹）。 */
+export function noteJsMirrorSuccess(url: string): void {
+  if (!jsMirrorEnabled()) return;
+  const key = String(url);
+  const state = loadHints();
+  const entry = state.urls[key];
+  if (!entry || entry.fails === 0) return;
+  entry.fails = 0;
+  entry.updatedAt = new Date().toISOString();
+  state.urls[key] = entry;
+  saveHints(state);
+}
+
+/** 已提示过的条目（`/api/diag` 的 `jslibHints`；设置页原样展示） */
+export function listJsMirrorHints(): JsMirrorHint[] {
+  if (!jsMirrorEnabled()) return [];
+  const state = loadHints();
+  return Object.entries(state.urls)
+    .filter(([, e]) => Boolean(e.notifiedAt))
+    .map(([url, e]) => {
+      const absPath = jsMirrorAbsPath(url) ?? '';
+      return {
+        url,
+        absPath,
+        fails: e.fails,
+        reason: e.reason,
+        notifiedAt: String(e.notifiedAt),
+        text: hintText(url, e.fails, e.reason, absPath),
+      };
+    })
+    .sort((a, b) => a.notifiedAt.localeCompare(b.notifiedAt));
+}
+
+/** 测试专用：清空提示记录（含已提示标记） */
+export function __resetJsMirrorHintsForTest(): void {
+  try {
+    fs.rmSync(hintsFile(), { force: true });
+  } catch {
+    /* 不存在就算了 */
+  }
 }
 
 /** 测试专用：清空 warnOnce 去重表 */

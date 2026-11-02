@@ -1930,6 +1930,24 @@ watch(section, (s) => {
         </table>
         <div v-else class="hint" data-up-empty>还没有更新记录 —— 点「立即更新」跑一轮试试。</div>
 
+        <h3 style="margin-top: 24px">外链脚本（镜像兜底）</h3>
+        <div class="sh-sub">
+          jsLib / loginUrl / sortUrl 这类外链脚本先走网络，失败才用本地镜像兜底。
+          同一个地址连续失败到阈值只提示一次：看到下面条目说明浏览器能下、引擎下不了，
+          按路径手动放一份即可（不用改源）。
+        </div>
+        <template v-if="diag?.jslibHints?.length">
+          <div v-for="h in diag.jslibHints" :key="h.url" class="wd-msg warn" data-jslib-hint>
+            <div class="mono" style="word-break: break-all">{{ h.url }}</div>
+            <div>连续失败 {{ h.fails }} 次（最近一次：{{ h.reason }}），请用浏览器下载后保存到：</div>
+            <div class="mono" style="word-break: break-all">{{ h.absPath }}</div>
+            <div class="hint">浏览器下载后按此路径保存，重启服务生效。</div>
+          </div>
+        </template>
+        <div v-else class="hint" data-jslib-hint-empty>
+          没有待处理的提示 —— 外链脚本都在正常下载，或已放到 <code>data/jslib-mirror/</code>。
+        </div>
+
         <h3 style="margin-top: 24px">性能面板</h3>
         <div class="sh-sub">
           服务端进程的实时读数（5 秒刷新）。跑批量任务前后各看一眼，能回答「堆顶到多少」「请求有没有堆积」。

@@ -36,9 +36,10 @@ import {
   // `#708`：外链脚本取数的「重试 + 总预算」——与 worker 的 `java.importScript` 同一份策略
   fetchScriptTextRetry,
   SCRIPT_FETCH_POLICY,
-  // `#732`：外链脚本本地镜像 / 离线缓存（jsLib · loginUrl · sortUrl 的共同出口）
+  // `#732`：外链脚本本地镜像 / 离线缓存（jsLib · loginUrl · sortUrl 的共同出口；网络优先、镜像兜底）
   readJsMirror,
   writeJsMirror,
+  noteJsMirrorFailure,
   type ScriptFetchAttempt,
   curlSyncFetch,
   type AnalyzeEnv,
@@ -69,6 +70,11 @@ export function warnOnce(key: string, msg: string): void {
 /** jsLib 远程下载缓存（进程内；上游 `SharedJsScope` 也是按 md5(url) 缓存） */
 const jsLibCache = new Map<string, string>();
 
+/** 测试专用：读进程内 jsLib 缓存（判断「网络内容 / 镜像兜底 / 都没拿到」三种结局） */
+export function __jsLibCacheForTest(): Map<string, string> {
+  return jsLibCache;
+}
+
 /**
  * `#708` **失败负缓存 + 在飞去重**（与 `engine-legado` 的 `jsLibFailedAt` 同语义）。
  *
@@ -97,23 +103,28 @@ function resolveJsLib(lib?: string | null): string | undefined {
     const hit = jsLibCache.get(url);
     if (hit !== undefined) return hit;
     /**
-     * `#732` 本地镜像先于同步 curl：本机到 qyyuapi 的 TCP/TLS 抖动时，
-     * 同步 curl 是「单次 + 阻塞主线程」，镜像命中是唯一稳定的路径。
+     * `#732` **网络优先、镜像兜底**（用户 2026-11-02 反转顺序）：
+     * 同步 curl 先按原行为发请求；失败（异常 / 非 2xx / 空体）才查镜像。
      */
-    const mirror = readJsMirror(url);
+    let failure = '';
+    try {
+      const r = curlSyncFetch({ url, method: 'GET', headers: { 'user-agent': 'Mozilla/5.0 (compatible; yuedu/0.1)' }, timeoutMs: 20000 });
+      if (r && r.status >= 200 && r.status < 300 && r.body) {
+        jsLibCache.set(url, r.body);
+        writeJsMirror(url, r.body);
+        return r.body;
+      }
+      failure = r && r.status ? `HTTP ${r.status} 空响应` : '请求超时或空响应';
+    } catch (e) {
+      failure = `连接错误：${(e as Error)?.message ?? e}`;
+    }
+    const mirror = readJsMirror(url, { reason: failure });
     if (mirror) {
       jsLibCache.set(url, mirror.text);
       return mirror.text;
     }
-    try {
-      const r = curlSyncFetch({ url, method: 'GET', headers: { 'user-agent': 'Mozilla/5.0 (compatible; yuedu/0.1)' }, timeoutMs: 20000 });
-      if (!r || r.status < 200 || r.status >= 300 || !r.body) return null;
-      jsLibCache.set(url, r.body);
-      writeJsMirror(url, r.body);
-      return r.body;
-    } catch {
-      return null;
-    }
+    noteJsMirrorFailure(url, failure);
+    return null;
   };
   const out = resolveJsLibText(s, fetchJs);
   if (out === undefined) {
@@ -147,16 +158,10 @@ export async function primeJsLib(ctx: EngineContext, rule: RssSourceRule): Promi
       if (running) return running;
       const run = (async (): Promise<void> => {
         /**
-         * `#732` ① **本地镜像**（用户已下载好的文件；默认 `data/jslib-mirror/<host>/<path…>`）：
-         * 本机到 qyyuapi 的直连十次里八次挂死 ⇒ 镜像必须排在持久层/网络之前，且用户更新镜像
-         * 文件后应立即生效（不能被旧的 `jslib:<md5>` 持久缓存挡住）。
+         * `#732` **网络优先**（用户 2026-11-02 反转了原「镜像优先」）：先正常发请求；
+         * 只有失败才查本地镜像兜底，两者都失败才报错并累计「请手动下载」提示。
          */
-        const mirror = readJsMirror(u);
-        if (mirror) {
-          jsLibCache.set(u, mirror.text);
-          return;
-        }
-        // ② 持久层（跨进程；与 engine-legado 共用 `jslib:<md5>`）
+        // ① 持久层（跨进程；与 engine-legado 共用 `jslib:<md5>`）—— 原行为，属网络结果的缓存
         try {
           const stored = await ctx.storage.get(jsLibStoreKey(u));
           if (typeof stored === 'string' && stored) {
@@ -166,50 +171,66 @@ export async function primeJsLib(ctx: EngineContext, rule: RssSourceRule): Promi
         } catch {
           /* 存储读失败按「没有」处理，继续走网络 */
         }
-        // ③ 失败负缓存（5 分钟内不再重试）
+        // ② 失败负缓存（5 分钟内不再重试；视为「网络已知失败」⇒ 直接进镜像兜底）
         const failedAt = jsLibFailedAt.get(u);
-        if (failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS) return;
+        const knownFailed = failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS;
         // jsLib 里的 URL 常含**中文路径**（qyyuapi.com/dy/js/剧迷/jsLib.js）——
         // encodeURI 只编码非 ASCII 与空格，不破坏结构；已编码的 % 序列原样保留。
         const url = encodeURI(u);
-        /**
-         * `#708` 与 worker `java.importScript` 用**同一份策略**（`SCRIPT_FETCH_POLICY`）：
-         * 单次 20s、最多 3 次、总预算 45s；4xx 不重试。旧实现走 `ctx.http` 默认 12s 且不重试，
-         * 实测 qyyuapi 的 jsLib/common.js 在 12~40s 之间抖动 ⇒ 首次必死 ⇒ 熔断误伤后续请求。
-         */
-        const outcome = await fetchScriptTextRetry(async (timeoutMs): Promise<ScriptFetchAttempt> => {
-          const resp = await ctx.http.request(url, {
-            method: 'GET',
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            },
-            timeout: timeoutMs,
-          });
-          const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body).toString('utf-8');
-          return { text: body, code: resp.status };
-        });
-        if (!outcome.text.trim()) {
-          jsLibFailedAt.set(u, Date.now());
+        let text = '';
+        let failure = knownFailed ? '网络失败负缓存（5 分钟内不再重试）' : '';
+        let attempts = 0;
+        if (!knownFailed) {
           /**
-           * 失败必须带上每次的原因（超时/DNS/4xx/空体）——旧日志只有一句「异常」，
-           * #636 卡两轮就是因为「12s 超时」和「站点回空」在日志里长得一样。
+           * `#708` 与 worker `java.importScript` 用**同一份策略**（`SCRIPT_FETCH_POLICY`）：
+           * 单次 20s、最多 3 次、总预算 45s；4xx 不重试。旧实现走 `ctx.http` 默认 12s 且不重试，
+           * 实测 qyyuapi 的 jsLib/common.js 在 12~40s 之间抖动 ⇒ 首次必死 ⇒ 熔断误伤后续请求。
            */
-          warnOnce(`jslib-prime:${u}`, `jsLib 预下载失败（本地镜像未命中；网络：${outcome.failure || '内容为空'}），按无该库处理：${u}`);
+          const outcome = await fetchScriptTextRetry(async (timeoutMs): Promise<ScriptFetchAttempt> => {
+            const resp = await ctx.http.request(url, {
+              method: 'GET',
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+              },
+              timeout: timeoutMs,
+            });
+            const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body).toString('utf-8');
+            return { text: body, code: resp.status };
+          });
+          text = outcome.text;
+          attempts = outcome.attempts;
+          failure = outcome.failure || (text.trim() ? '' : '内容为空');
+        }
+        if (text.trim()) {
+          // 网络成功 ⇒ 用网络内容 + 回写镜像（失败计数清零；不因镜像存在而改用旧镜像）
+          jsLibCache.set(u, text);
+          jsLibFailedAt.delete(u);
+          writeJsMirror(u, text);
+          try {
+            await ctx.storage.set(jsLibStoreKey(u), text);
+          } catch {
+            /* 落盘失败只是下次要重下，不影响本次 */
+          }
+          if (attempts > 1) {
+            console.log(`[rss] jsLib 第 ${attempts} 次尝试成功（预算 ${SCRIPT_FETCH_POLICY.totalBudgetMs}ms）：${u.slice(0, 110)}`);
+          }
           return;
         }
-        jsLibCache.set(u, outcome.text);
-        jsLibFailedAt.delete(u);
-        // `#732` 网络成功 ⇒ 回写本地镜像（下次直接离线命中，不再赌这台主机的连通性）
-        writeJsMirror(u, outcome.text);
-        try {
-          await ctx.storage.set(jsLibStoreKey(u), outcome.text);
-        } catch {
-          /* 落盘失败只是下次要重下，不影响本次 */
+        jsLibFailedAt.set(u, Date.now());
+        // ③ 网络失败 ⇒ **镜像兜底**（`readJsMirror` 会打「镜像兜底命中（原因：…）」）
+        const mirror = readJsMirror(u, { reason: failure });
+        if (mirror) {
+          jsLibCache.set(u, mirror.text);
+          return;
         }
-        if (outcome.attempts > 1) {
-          console.log(`[rss] jsLib 第 ${outcome.attempts} 次尝试成功（预算 ${SCRIPT_FETCH_POLICY.totalBudgetMs}ms）：${u.slice(0, 110)}`);
-        }
+        // ④ 两者都失败 ⇒ 明确报错 + 连续失败计数（到阈值提示「请手动下载」，同 URL 只提示一次）
+        noteJsMirrorFailure(u, failure);
+        /**
+         * 失败必须带上每次的原因（超时/DNS/4xx/空体）——旧日志只有一句「异常」，
+         * #636 卡两轮就是因为「12s 超时」和「站点回空」在日志里长得一样。
+         */
+        warnOnce(`jslib-prime:${u}`, `jsLib 预下载失败（本地镜像未命中；网络：${failure}），按无该库处理：${u}`);
       })();
       const wrapped = run.finally(() => {
         jsLibInFlight.delete(u);

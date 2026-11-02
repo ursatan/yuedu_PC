@@ -6,6 +6,9 @@
 > **未改** `docs/live/backlog.md`；**未改**他人正在写的 `apps/server/**`、`packages/facade/**`、`packages/core/src/diag/**`、
 > `packages/core/src/contract/engine.ts`。
 > 用户 `3000` 未动；验证实例 `31231` 已停。
+>
+> ⚠️ **口径已反转（2026-11-02 同日，用户否定「镜像优先」）**：现行为 **网络优先 → 镜像兜底 → 连续失败提示手动下载**，
+> 见 **§8**。§2.2 表格里的「镜像排在网络之前」是本轮早先的历史口径，**已作废**（保留作对照）。
 
 ## 一句话结论
 
@@ -215,3 +218,85 @@ data/jslib-mirror/qyyuapi.com/de.js                      (+ .meta.json)
 | `.tmp-731-data/`（数据副本 + 运行期镜像回写） | 用后删除，**不提交** |
 | `tmp-mirror-seed.mjs` / `tmp-mirror-download/` / `tmp-*.log` | 用后删除，**不提交** |
 | 本轮探针 | 无新增 `tmp/probe-*` |
+
+---
+
+## 8. 语义反转：网络优先 → 镜像兜底 → 连续失败提示手动下载
+
+### 8.0 为什么追加在本条而不新起编号
+
+用户否定的是**同一条能力的取数顺序**（`#732` 的「镜像优先」会挡住站点新版本），不是新能力；
+沿用 `#732` 便于「能力 ↔ 轮次」一对一追溯，也避免再与并行会话抢编号。故**在原记录追加本节**，`docs/live/backlog.md` 无 `#732` 条目，未编辑。
+
+### 8.1 新顺序（每个出口一致）
+
+1. **先走网络**（HEAD/GET 按原代码路径：L1 单次同步、worker/RSS 走 `fetchScriptTextRetry` 的 20s×3/45s 预算）；
+2. 网络**成功** ⇒ 用网络内容 + **同时回写** `data/jslib-mirror/<host>/<path…>` 与 `.meta.json`（url / fetchedAt / bytes / sha256 / source=network）；
+   **成功时绝不读镜像**，镜像存在也不会跳过网络；
+3. 网络**失败**（超时 / 空响应 / 非 2xx / 连接错误）⇒ 才读镜像；命中日志固定为
+   `[jslib-mirror] 镜像兜底命中（原因：<失败类型>）：<rel> ← <url>`；
+4. 镜像也**未命中** ⇒ 按原语义明确失败（`importScript` 抛 `… 内容获取失败或者为空（<失败类型>；本地镜像未命中）`，
+   RSS/Legado 返回无该库并 `warnOnce`），**不返回空串**；
+5. 同一 URL 连续失败达阈值 ⇒ 提示一次手动下载（见 §8.2）。
+
+### 8.2 「请自行下载」提示（新能力）
+
+| 项 | 约定 |
+|---|---|
+| 阈值 | `YUEDU_JSLIB_MIRROR_HINT_AFTER`（默认 **3**，最小 1，非法回落 3） |
+| 同 URL 只提示一次 | 标记持久化在 `<镜像根>/.hints.json`（`{version:1,urls:{[url]:{fails,reason,notifiedAt,updatedAt}}}`），跨进程/重启不再弹 |
+| 成功即清零 | 网络成功回写时 `noteJsMirrorSuccess(url)` 把 `fails` 归零（`notifiedAt` 保留，不二次打扰） |
+| 提示通道 | **应用自身反馈**：`GET /api/diag` 新增 `jslibHints` → Web 设置页「外链脚本（镜像兜底）」条目（URL / 连续失败次数与原因 / 绝对路径 / 操作说明）。**未使用**源脚本的 `java.toast` |
+| 文案三要素 | ① 失败 URL ② 应放置的**绝对路径**（Windows 反斜杠，例 `F:\yuedu_PC\data\jslib-mirror\qyyuapi.com\dy\js\Movieffm\loginUrl.js`）③「浏览器下载后按此路径保存，重启服务生效。」 |
+
+### 8.3 逐出口改法
+
+| 出口 | 反转后 |
+|---|---|
+| `engine-rss/src/env.ts` `primeJsLib` | 内存 → 在飞去重 → 持久层 `jslib:<md5>` → 负缓存 → **网络**（成功：缓存 + 回写镜像）→ **镜像兜底** → 记账/`warnOnce` |
+| `engine-rss/src/env.ts` `resolveJsLib` | 内存 → **网络 curl 先**（非 2xx/空体即失败）→ 成功回写 → **镜像兜底** → `noteJsMirrorFailure` |
+| `engine-legado/src/engine.ts` `primeJsLibCached` | 磁盘 → 负缓存（阴性时先镜像兜底）→ **网络**（成功回写）→ 全败再镜像兜底 → 记账 |
+| `engine-legado/src/engine.ts` `resolveLib` | 内存 → 负缓存（阴性时镜像兜底）→ **curl 网络先**（`HTTP 200 空响应` 算失败）→ 成功回写 → catch 中镜像兜底 → 记账 |
+| `core/selector/js.ts` L1 `cacheFile` / `importScript` | 文件层 → **网络**（成功回写镜像）→ **镜像兜底** → 明确失败 + 记账 |
+| `core/selector/js.ts` worker RPC | 文件层 → **网络（重试+预算）** → 成功回写 → **镜像兜底** → 明确失败 + 记账 |
+| `core/selector/js.ts` `java.head`（L1 + worker） | 先发真 HEAD；**失败**才用镜像合成响应（`etag = 内容 sha256`、`x-yuedu-mirror:1`、`code=200`），无镜像则按原 HEAD 失败 |
+
+**保留**：`YUEDU_JSLIB_MIRROR=0` 同时关闭**镜像兜底与缓存回写**（也不记账、不提示）；`.meta.json` 校验失败视为未命中并回源；空内容不写盘。
+
+### 8.4 反转过程顺手修掉的两个真 bug（都只在「网络优先」下暴露）
+
+1. **求值期 `globalThis.URL` 被 shim 覆盖后自递归**：`js.ts` 给源脚本装了 `URL(...)` 函数式 shim，
+   而 shim 内部 `new URL(...)` 解析到的正是被覆盖的自己 ⇒ 求值期间回调进镜像路径映射时
+   `Maximum call stack size exceeded`。修法：模块加载时快照 `NativeURL`，shim 只用快照。
+2. **空响应的 `String` 包装对象是 truthy**：沙箱侧回传的是跨 realm 的 `String` 对象，
+   `''` 的包装对象在 `if (fetched)` 下为真 ⇒ 空响应被当成功 ⇒ 抛「内容获取失败或者为空」且不走镜像兜底。
+   修法：L1 `cacheFile`/`importScript` 与 `writeJsMirror` 统一 `String(...)` 转原始串。
+
+### 8.5 验证数字
+
+| 项 | 结果 |
+|---|---|
+| `jslib-mirror-732.test.ts`（core，含 L1 三出口） | **22 pass / 0 fail**（9 → 22，新增提示 5 条 + L1 3 条 + 阈值/持久化等） |
+| `packages/core` 全量 | **1275 pass / 0 fail** |
+| `@yuedu/engine-rss` 全量 | **141 pass / 0 fail**（新增 6 条反转用例取代旧「镜像优先」3 条） |
+| `@yuedu/engine-legado` 全量 | **303 pass / 0 fail** |
+| `pnpm -r typecheck` | 8 个 workspace 全 `Done` |
+| `java-file-411.test.ts`（镜像关闭时仍绿） | **6 pass / 0 fail** |
+
+反转判据覆盖：网络成功⇒网络内容+写镜像/meta；网络成功但旧镜像存在⇒仍用网络并覆盖；网络失败+镜像命中⇒镜像+日志标「兜底」；
+网络失败+无镜像⇒明确失败（不返回空串）；连续 3 次只提示 1 次、第 4 次不再提示、不同 URL 独立计数；提示路径为 Windows 绝对路径（反斜杠、按 URL 映射）。
+
+### 8.6 用户操作
+
+失败 3 次后，**设置页 →「外链脚本（镜像兜底）」**会列出：失败的 URL、应放的绝对路径与一句操作说明。
+把浏览器下载到的 `.js` **按该路径原样保存**（例 `F:\yuedu_PC\data\jslib-mirror\qyyuapi.com\dy\js\Movieffm\loginUrl.js`），
+**重启服务即生效**（无需 `.meta.json`，手工文件按内容信任）。
+
+### 8.7 提交与产物
+
+- 本轮改动：`packages/core/src/net/{jslib-mirror.ts,index.ts}`、`packages/core/src/selector/js.ts`、
+  `packages/engine-rss/src/{env.ts,env.test.ts}`、`packages/engine-legado/src/engine.ts`、
+  `packages/core/src/__tests__/jslib-mirror-732.test.ts`、`apps/web/src/{ops-api.ts,views/SettingsView.vue}`、本文档。
+- `apps/server/src/index.ts` 的 `/api/diag.jslibHints` 已被并行会话的 `106dc92 (#731)` 一并提交（当前与 HEAD 一致），本轮不重复带入。
+- **未重打** `apps/desktop/server-bundle.mjs`（另一路刚打过，产物归它管）⇒ **需重打 + 重启**才能让桌面端看到新顺序与提示。
+- 按路径显式 `git add`，**不 amend、不 push**。
