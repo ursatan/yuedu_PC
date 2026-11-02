@@ -84,6 +84,18 @@ const CHALLENGE_SIGNATURES: { via: string; re: RegExp; maxLen?: number }[] = [
    *   **完整措辞**，正常正文里不会出现（对比：不能收裸 `verify`）。
    */
   { via: 'WAF 人机验证页（Verify Yourself）', re: /verify yourself/i },
+  /**
+   * `#705` **SafeLine（雷池 WAF）人机校验页**（厂长资源 `www.cz4k.com` 实测）。
+   *
+   * 形态：全站（首页与分类页）回 **HTTP 468** + 14,454 字节挑战页；正文 144 字节处就是
+   * `/.safeline/static/favicon.png`，尾部加载 `/.safeline/challenge/v2/challenge.js`。
+   * 页面里**没有** `captcha`、也没有「安全验证」字样 —— 旧判据（403/503 弱词 / CF 强特征）
+   * 一条都不命中 ⇒ 拦截页被当正文解析 ⇒ 列表静默 0 条（`SELECTOR_MISS`，见 `hub.ts` 的 468）。
+   *
+   * 体积门 20KB：挑战页 14KB；`/.safeline/` 与 `slg-*` 都是 SafeLine 挑战 UI 的专有痕迹，
+   * 正常正文页不会引用（对比不能收泛化的 `waf` / `安全` 字样）。
+   */
+  { via: 'SafeLine（雷池 WAF）人机校验页', re: /\/\.safeline\/|__sc_clearance|\bslg-(?:title|bg|box)\b/i, maxLen: 20000 },
 ];
 
 /**

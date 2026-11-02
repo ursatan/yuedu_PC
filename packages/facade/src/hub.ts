@@ -312,8 +312,13 @@ export interface ChallengeHit {
   status: number;
 }
 
-/** 挑战页判据会用的「拦截状态码」：`#642` 之前只看 403/503，CF 硬拦截实际常回 404/429/1020 */
-const CHALLENGE_STATUS = new Set([403, 404, 429, 503, 1020]);
+/**
+ * 挑战页判据会用的「拦截状态码」：`#642` 之前只看 403/503，CF 硬拦截实际常回 404/429/1020。
+ * `#705` 补 **468**：SafeLine（雷池 WAF）人机校验页的专有状态码（厂长资源 `www.cz4k.com` 实测，
+ * 全站含首页都回 468 + `/.safeline/static/` 挑战页）——不在表里时它走「任意状态」以外的分支，
+ * 一个都不命中 ⇒ 拦截页被当正文 ⇒ 列表静默 0 条。
+ */
+const CHALLENGE_STATUS = new Set([403, 404, 429, 468, 503, 1020]);
 
 export class EngineHub {
   readonly registry = new EngineRegistry();
