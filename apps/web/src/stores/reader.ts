@@ -352,12 +352,22 @@ export const useReaderStore = defineStore('reader', () => {
     title?: string; paragraphs?: string[]; subContent?: string; imageStyle?: string; imageDecode?: boolean;
     /**
      * `#308` 正文 HTML（与 `paragraphs` 互斥）—— 订阅源/组装型正文走它。
-     * ⚠️ 有它时 `ReaderOverlay` 必须走 `<iframe srcdoc>`（`v-html` **不执行 `<script>`**），
-     * 且**不能**再过简繁转换 / 净化等按段落做的处理（那些是按 `paragraphs` 下标寻址的）。
+     * ⚠️ 有它时 `ReaderOverlay` 默认必须走 `<iframe srcdoc>`（`v-html` **不执行 `<script>`**）。
+     * `#712` 例外：该站点开了「阅读模式」时书籍正文会被抽成 `paragraphs` 并置
+     * `readerModeText`（见该字段），此时改走文本分支，`html` 只留作原始来源（看源码/关掉后恢复）。
      */
     html?: string;
     /** `#308` `html` 的相对地址基准 */
     htmlBaseUrl?: string;
+    /**
+     * `#712` 本 HTML 章**已按阅读模式抽成文本**：`paragraphs` 是抽取结果，`html` 保留原文。
+     *
+     * `ReaderOverlay` 见到它为 true ⇒ **不走 iframe**，改走文本分支（阅读样式/划词/高亮/分页全接管）。
+     * 只在内存里生效，写缓存仍存引擎原文（与简繁转换同一条纪律）。
+     */
+    readerModeText?: boolean;
+    /** `#712` 应用阅读模式前的原始段落（退出阅读模式时还原；HTML 章通常为空数组） */
+    readerModeRawParagraphs?: string[];
     /**
      * `#583` 正文里的「源脚本 UI 按钮」（段评 / 本章说 / 神评 / 书评）——
      * 与 `paragraphs` 并存：正文仍按段落渲染，按钮挂在对应段落末尾（`para: -1` = 章末）。
@@ -2469,16 +2479,69 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   /**
-   * **`#144` 用户全局净化规则的应用入口（唯一）**。
+   * `#712` 书籍 HTML 正文的「阅读模式文本化」（**显示层**，不写缓存）。
    *
-   * ⚠️ 只在**展示时**用，写缓存时**必须用原文**（`putCachedChapter` 那里直接写 `r.paragraphs`）：
-   * 上游 `BookHelp` 存的也是原文、`ContentProcessor` 在展示时处理 ——
-   * 反过来做的话，用户关掉规则后缓存里仍是净化过的正文，而且**没有任何提示**。
+   * 与简繁转换同族：只在内存里改写 `chapter.paragraphs`，缓存仍存引擎给的原文
+   * （写入点在 `openChapter` 的 `putCachedChapter`，用的是网络结果 `r`，不读本函数结果）。
    *
-   * ⚠️ 本书级开关（`BookReadConfig.useReplaceRule`）**`#260` 起已接上** ——
-   * 值来自 `ShelfBook.useReplaceRule`（`null` = 跟随全局），判据走 `useReplaceRuleFor()`。
+   * - 传段落 ⇒ 置 `readerModeText`，`html` **保留**（站点定制弹窗要看原始 HTML，
+   *   关掉阅读模式也要能恢复 iframe）；
+   * - 传 `null` ⇒ 还原成应用前的原始段落（用户关掉该站点的阅读模式时）。
+   *
+   * ⚠️ 只对「本来就有 `html` 的章」生效 —— 纯文本章没有可抽的东西，也不该被改写。
+   * ⚠️ 抽取结果与引擎给的 `uiMarks.para` 下标体系不一致 ⇒ 调用方不得再渲染 `uiMarks`
+   * （`ReaderOverlay` 的 `uiMarksAt` 已按本标记短路）。
+   *
+   * `#726` 三条约束：
+   *  ① 入参是**未净化**的抽取原文，这里统一走 `purifyReaderModeParagraphs()`（否则全局替换规则失效）；
+   *  ② `readerModeRawParagraphs` 只存**关掉时要还原的引擎段落**，绝不存抽取/净化结果
+   *     ⇒ 还原拿到的是原文，再次应用也不会「净化两次」；
+   *  ③ 改写 `chapter` 后清掉 `convertedChapter`：简繁转换的重算是异步的，不清掉会让
+   *     旧段落的转换结果在新正文之前显示一帧（`displayParagraphs` 优先读转换缓存）。
    */
-  function purify(title: string, paragraphs: string[]): { title: string; paragraphs: string[] } {
+  function applyReaderModeText(paragraphs: string[] | null): void {
+    const ch = chapter.value;
+    if (!ch?.html) return;
+    if (paragraphs?.length) {
+      const purified = purifyReaderModeParagraphs(paragraphs);
+      const cur = ch.paragraphs ?? [];
+      // 相同内容不重复赋值（watcher 每次重算都会走到这里，避免无谓的渲染风暴）
+      if (ch.readerModeText && cur.length === purified.length && cur.every((x, i) => x === purified[i])) return;
+      chapter.value = {
+        ...ch,
+        paragraphs: purified,
+        readerModeText: true,
+        // 首次应用时备份原始段落；后续切换不能覆盖备份（否则还原会丢原文）
+        readerModeRawParagraphs: ch.readerModeRawParagraphs ?? cur,
+      };
+      convertedChapter.value = null;
+      return;
+    }
+    if (!ch.readerModeText) return;
+    chapter.value = {
+      ...ch,
+      paragraphs: ch.readerModeRawParagraphs ?? [],
+      readerModeText: false,
+    };
+    convertedChapter.value = null;
+  }
+
+  /**
+   * `#726` 净化规则的书/全局上下文 —— `purify()` 与 `purifyReaderModeParagraphs()` 的**唯一构造点**。
+   *
+   * 两处各拼一份 `book`（含手动规则集、本书开关、`isImage`）就是漂移的开始，所以抽出来。
+   */
+  function replaceContext(title: string): {
+    book: {
+      name: string; origin: string; useReplaceRule: boolean | null; isImage: boolean;
+      manualRuleIds: number[] | null; manualMode: boolean;
+    };
+    g: boolean;
+    jsCtx: {
+      chapter: { title: string; index: number; isVolume: boolean; isVip: boolean; isPay: boolean; tag: string };
+      book: { name: string; origin: string; author: string; kind: string; intro: string; coverUrl: string };
+    };
+  } {
     const book = {
       name: detail.value?.title ?? '',
       origin: sourceId.value,
@@ -2517,6 +2580,37 @@ export const useReaderStore = defineStore('reader', () => {
         coverUrl: detail.value?.cover ?? '',
       },
     };
+    return { book, g, jsCtx };
+  }
+
+  /**
+   * `#726` 把净化规则应用到**阅读模式抽取出的段落**（`applyReaderModeText` 的唯一入口）。
+   *
+   * 为什么必须走这里：`openChapter` 的 `purify()` 处理的是**引擎给的** `r.paragraphs`；
+   * 书籍 HTML 章文本化后 `paragraphs` 被抽取结果整体替换 ⇒ 不重新净化就会「全局替换/净化规则失效」
+   * （且 `#712` 的 `readerModeRawParagraphs` 备份的是**引擎段落**，不能把净化结果写进去，
+   * 否则关闭还原时拿到的是净化文本）。
+   */
+  function purifyReaderModeParagraphs(paragraphs: string[]): string[] {
+    const { book, g, jsCtx } = replaceContext(chapter.value?.title ?? '');
+    const c = replaceRules.applyContent(paragraphs, book, g, jsCtx);
+    // 「起效的替换规则」列表的数据源（上游 `TextChapter.effectiveReplaceRules`）：只收正文。
+    effectiveReplaceIds.value = c.used;
+    return c.paragraphs;
+  }
+
+  /**
+   * **`#144` 用户全局净化规则的应用入口（唯一）**。
+   *
+   * ⚠️ 只在**展示时**用，写缓存时**必须用原文**（`putCachedChapter` 那里直接写 `r.paragraphs`）：
+   * 上游 `BookHelp` 存的也是原文、`ContentProcessor` 在展示时处理 ——
+   * 反过来做的话，用户关掉规则后缓存里仍是净化过的正文，而且**没有任何提示**。
+   *
+   * ⚠️ 本书级开关（`BookReadConfig.useReplaceRule`）**`#260` 起已接上** ——
+   * 值来自 `ShelfBook.useReplaceRule`（`null` = 跟随全局），判据走 `useReplaceRuleFor()`。
+   */
+  function purify(title: string, paragraphs: string[]): { title: string; paragraphs: string[] } {
+    const { book, g, jsCtx } = replaceContext(title);
     const t = replaceRules.applyTitle(title, book, g, jsCtx);
     const c = replaceRules.applyContent(paragraphs, book, g, jsCtx);
     // 「起效的替换规则」列表的数据源（上游 `TextChapter.effectiveReplaceRules`）：只收正文。
@@ -3333,6 +3427,8 @@ export const useReaderStore = defineStore('reader', () => {
     exportUiThemesText, importUiThemes, importThemeRules, exportCurrentUiThemeText,
     // 简繁转换（`#146`）：显示层转换，不动 `chapter`/缓存里的原文
     displayTitle, displayParagraphs, tocTitleAt, convertedChapter, convertedTocTitles,
+    // `#712` 阅读模式文本化（显示层，同上：不动缓存原文）
+    applyReaderModeText,
     it0, shelf,
     watchHistory, watchSorted, recordWatch, removeWatch, clearHistory, recordProgress, bookShelf, videoShelf,
     beginReadSession, endReadSession,

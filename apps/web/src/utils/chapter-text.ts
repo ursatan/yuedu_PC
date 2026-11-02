@@ -199,6 +199,32 @@ export function reanchor(
 }
 
 /**
+ * `#726` 高亮/书签的**整章文本锚定**：先走本地窗口纠偏，失败再做一次「唯一命中」兜底。
+ *
+ * 为什么需要：阅读模式开启/关闭会把整章段落整体替换（引擎段落 ↔ 抽取段落），
+ * 段落下标与整章偏移都会**整体变化**，`reanchor` 的 ±256 窗口在这种位移面前必然找不到。
+ *
+ * 为什么必须「唯一命中」才采用：`#146` 已经踩过 `text.indexOf(bookText)` 的坑 ——
+ * 全章第一次出现的位置可能远在几百字外，会把划线挪到另一处相同句子上（实测 `第1章` 被挪走）。
+ * 所以：整章里只出现一次才移动；出现 0 次或 ≥2 次一律**原样返回**（宁可略偏，也不悄悄挪错）。
+ */
+export function anchorRange(
+  text: string,
+  start: number,
+  end: number,
+  snippet: string,
+  window = 256,
+): [number, number] {
+  const local = reanchor(text, start, end, snippet, window);
+  if (!snippet || text.slice(local[0], local[1]) === snippet) return local;
+  const first = text.indexOf(snippet);
+  if (first < 0) return local;
+  const second = text.indexOf(snippet, first + 1);
+  if (second >= 0) return local;
+  return [first, first + snippet.length];
+}
+
+/**
  * 把**整章**坐标的区间裁剪成**某一段内**的局部区间（渲染时逐段用）。
  *
  * 跨段高亮（拖选跨了好几段）在每一段里都要显示 —— 所以这里是「裁剪」而不是「归属」：

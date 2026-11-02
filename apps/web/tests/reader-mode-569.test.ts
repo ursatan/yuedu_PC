@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
-import { extractReaderContent, readerModeDocument } from '../src/utils/reader-mode';
+import { extractReaderContent, readerModeDocument, type ReaderModeResult } from '../src/utils/reader-mode';
 
 function docOf(html: string): Document {
   return new JSDOM(html).window.document;
@@ -81,7 +81,23 @@ test('#569 阅读模式：抽不出就返回 null（调用方回落原文）', (
 });
 
 test('#569 readerModeDocument：标题转义后拼成最小文档', () => {
-  const out = readerModeDocument({ title: 'A&B <x>', html: '<p>正文</p>', textLength: 2 });
+  const res: ReaderModeResult = { title: 'A&B <x>', html: '<p>正文</p>', textLength: 2, paragraphs: ['正文'] };
+  const out = readerModeDocument(res);
   assert.ok(out.includes('A&amp;B &lt;x&gt;'));
   assert.ok(out.includes('<article class="rd-article">'));
+});
+
+test('#712 阅读模式：书籍正文抽出段落（图片给 [图] 占位、噪声不进段落）', () => {
+  const r = extractReaderContent(RICH_PAGE, { document: docOf(RICH_PAGE) });
+  assert.ok(r);
+  // 段落是独立于 html 的第二出口：书籍正文走文本分支时用它，样式/划词/分页全部接管
+  assert.ok(r.paragraphs.length >= 2, `应抽出多段：${JSON.stringify(r.paragraphs)}`);
+  assert.ok(r.paragraphs.some((p) => p.includes('这是一段足够长的正文内容')), '正文段落要在');
+  assert.ok(r.paragraphs.includes('[图]'), '图片必须有 [图] 占位（与引擎同口径）');
+  // 标题会被单独显示（文本分支用 `displayTitle`、网页型用 `rd-article-title`）⇒ 正文里不能再来一遍
+  assert.ok(!r.paragraphs.includes('这是正文标题'), '正文里不能重复章节标题');
+  const all = r.paragraphs.join('\n');
+  for (const noise of ['广告位', '侧栏', '评论评论', '首页', '版权']) {
+    assert.ok(!all.includes(noise), `噪声不得进段落：${noise}`);
+  }
 });

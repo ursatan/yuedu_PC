@@ -48,7 +48,7 @@ import { cachedChapterKeys, chapterKey } from '../utils/chapter-cache';
 import { READER_THEME_MODES } from '../styles/reader-theme';
 // `#146` 划线高亮：正文偏移坐标系（**只此一份**，说明见该文件顶部）
 import {
-  bodyPosToPara, buildChapterText, domRangeToBodyEx, localRangesForPara, reanchor, segmentText, trimRange,
+  bodyPosToPara, buildChapterText, domRangeToBodyEx, localRangesForPara, anchorRange, segmentText, trimRange,
 } from '../utils/chapter-text';
 // `#144` 净化规则：选区菜单「替换」直接新建一条规则（对齐 Legado 的菜单 Replace 项）
 import { useReplaceRulesStore } from '../stores/replaceRules';
@@ -91,7 +91,7 @@ import ReaderTipBar from './ReaderTipBar.vue';
 import PdfPages from './PdfPages.vue';
 // `#568`/`#569` P3 站点定制 + 阅读模式
 import SiteCustomizeDialog from './SiteCustomizeDialog.vue';
-import { readerModeDocument, extractReaderContent } from '../utils/reader-mode';
+import { readerModeDocument, extractReaderContent, canExtractBookHtml } from '../utils/reader-mode';
 import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 import { hostOfUrl, readerModeAppliesTo, siteCustomizeHeadHtml, type SiteCustomize } from '@yuedu/core/site-customize';
 import {
@@ -1186,7 +1186,7 @@ const comicImgCount = computed(() => (isComic.value ? (r.chapter?.paragraphs?.le
  * 页面里的 `<script>`（hls.js 播放器、`atob()` 拼图）**必须真的执行**。
  * ⇒ 这里必须用 `<iframe srcdoc>`；`v-html` 只会插 DOM，**不会执行** `<script>`。
  */
-const isHtmlChapter = computed(() => !!r.chapter?.html);
+const isHtmlChapter = computed(() => !!r.chapter?.html && !r.chapter?.readerModeText);
 /**
  * `#432` HTML 正文的 iframe **不再按内容高度撑开**（`htmlFrameH` 已删）。
  *
@@ -1271,6 +1271,59 @@ const rawChapterHtml = computed(() => {
   return typeof raw === 'string' ? raw : '';
 });
 
+/**
+ * `#712` **书籍 HTML 正文的阅读模式**：抽正文 → 降级为 `paragraphs`（文本分支）。
+ *
+ * ## 为什么书籍不走 iframe（与网页型相反）
+ * 网页型（`r.webDoc`）的正文里有源作者的播放器/图集脚本，必须执行 ⇒ 保留 iframe。
+ * 书籍正文要的是「阅读体验」：字号/行距/主题/划词/高亮/分页都长在文本分支上
+ * （`#583` 用户已否决过「书籍正文走 iframe」）。⇒ 这里只把抽出的正文**写回段落**，
+ * 由阅读样式体系完全接管（评估见 `docs/rounds/2026-11-02-06-book-content-reading-mode-eval.md`）。
+ *
+ * ## 边界
+ *  · 只对**本来就有 `html`** 的章节生效（纯文本章没有可抽的）；`webDoc` 会话跳过；
+ *  · 该站点必须**显式开启** `readerMode`（抽正文会丢章内播放器/源自绘 UI）；
+ *  · 抽不出（字数不足/没有候选）⇒ 还原段落、继续走 iframe，**绝不给空白正文**；
+ *  · `siteCfg` 为 null 只是「还没查完」——此时**不动**，避免开→关→开的来回切换。
+ */
+watch(
+  [rawChapterHtml, siteCfg, () => r.webDoc],
+  () => {
+    const raw = rawChapterHtml.value;
+    const cfg = siteCfg.value;
+    if (!raw || r.webDoc || !cfg) return;
+    // `#726` 漫画（图集）/ PDF 章不能文本化：`<img>` 会被抽成 `[图]` 占位 ⇒ 图集分支破图。
+    // 判据是 `reader-mode.ts` 的 `canExtractBookHtml()`（唯一实现，单测直接覆盖）。
+    if (!cfg.readerMode || !readerModeAppliesTo('book') ||
+        !canExtractBookHtml({ html: raw, isComic: isComic.value, isPdf: isPdfChapter.value })) {
+      r.applyReaderModeText(null);
+      return;
+    }
+    try {
+      const ex = extractReaderContent(raw);
+      r.applyReaderModeText(ex?.paragraphs?.length ? ex.paragraphs : null);
+    } catch {
+      r.applyReaderModeText(null); // 抽取异常 ⇒ 回落 iframe（与「抽不出」同一出口）
+    }
+  },
+  { immediate: true },
+);
+
+/**
+ * `#726` 文本化后 `uiMarks`（本章说/段评）不渲染是**有意取舍**（见 `uiMarksAt`）。
+ * 会给用户「按钮凭空消失」的错觉，所以本章确实有源按钮时给**一次性**轻提示（每会话一次）。
+ */
+let uiMarksHintShown = false;
+watch(
+  () => r.chapter?.readerModeText,
+  (on) => {
+    if (!on || uiMarksHintShown) return;
+    if (!(r.chapter?.uiMarks?.length)) return;
+    uiMarksHintShown = true;
+    toast('阅读模式下本章的「本章说/段评」不显示（抽取后的段落与源按钮位置无法对齐）', 'info', 6000);
+  },
+);
+
 const htmlDoc = computed(() =>
   buildHtmlDoc(
     // ⚠️ `#349`（2026-10-08）**撤销 `#345` 在这里的 `decorateRssHtml`**：真浏览器 A/B 实测
@@ -1279,8 +1332,8 @@ const htmlDoc = computed(() =>
     // 资源改写统一交给壳里的 `buildResourceBridge`（运行时、能同时看 `src`/`data-original`/相对地址）。
     //
     // `#569` 阅读模式：先把整页抽成正文（去导航/侧栏/广告），再交给壳层补样式与桥。
-    // ⚠️ 只对「网页即正文」（`r.webDoc`，openWeb 会话）生效 —— 书籍正文暂不启用（用户 10-22
-    //    拍板 + `readerModeAppliesTo('book') === false` 的挂账闸门）。
+    // ⚠️ 这里只处理「网页即正文」（`r.webDoc`，openWeb 会话）—— 它的脚本/播放器必须执行 ⇒ 留 iframe。
+    //     `#712` 书籍 HTML 正文不走这条：它在上面被抽成 `paragraphs`（文本分支，样式体系接管）。
     (() => {
       const raw = rawChapterHtml.value;
       const cfg = siteCfg.value;
@@ -1551,6 +1604,9 @@ const sourceUiBusy = ref(false);
  */
 const uiMarksAt = computed(() => {
   const map = new Map<number, ContentUiMark[]>();
+  // `#712` 阅读模式文本化后，段落下标来自抽取结果，与引擎 `uiMarks.para` 不再对应 ⇒ 不渲染
+  // （错位渲染比不渲染更糟：点「段评」会挂到别的段落上）
+  if (r.chapter?.readerModeText) return map;
   for (const m of r.chapter?.uiMarks ?? []) {
     const list = map.get(m.para) ?? [];
     list.push(m);
@@ -2720,7 +2776,9 @@ const hlLayout = computed(() => buildChapterText(r.displayParagraphs ?? []));
 const hlRanges = computed<Array<[number, number]>>(() => {
   const layout = hlLayout.value;
   return r.currentChapterHighlights.map((h) =>
-    reanchor(layout.text, h.chapterPos, h.chapterPosEnd, h.bookText),
+    // `#726`：阅读模式切换会让整章文本整体变化 ⇒ 本地 ±256 窗口失效时，
+    // 再按 `bookText` 的唯一命中兜底（多处命中不动，见 `anchorRange` 注释）
+    anchorRange(layout.text, h.chapterPos, h.chapterPosEnd, h.bookText),
   );
 });
 
@@ -3064,25 +3122,43 @@ function lookupLocalDict(): void {
   hideSelMenu();
 }
 
-/** 书签跳转：换到那一章并把位置滚进视区（Legado 用 chapterPos 定位） */
-async function jumpBookmark(b: { chapterIndex: number; chapterPos: number }): Promise<void> {
+/**
+ * 书签跳转：换到那一章并把位置滚进视区（Legado 用 chapterPos 定位）。
+ *
+ * `#726`：书签存的是**打开时的整章偏移**。阅读模式开关会让整章段落整体替换
+ * （引擎段落 ↔ 抽取段落），偏移因此失效。这里用书签自带的 `content`（选中文本）
+ * 做一次文本锚定（`anchorRange`：本地窗口 → 唯一命中兜底）；仍对不上就给出轻提示，
+ * **不静默停在一个错段**（用户至少知道要重找）。
+ */
+async function jumpBookmark(b: { chapterIndex: number; chapterPos: number; content?: string }): Promise<void> {
   const ch = r.detail?.chapters?.[b.chapterIndex];
   if (!ch) return;
   sidePanel.value = false;
   await r.openChapter(ch);
   await nextTick();
-  scrollToChapterPos(b.chapterPos);
+  const snippet = b.content ?? '';
+  const layout = buildChapterText(r.displayParagraphs ?? []);
+  const [start] = anchorRange(layout.text, b.chapterPos, b.chapterPos + snippet.length, snippet);
+  if (snippet && layout.text.slice(b.chapterPos, b.chapterPos + snippet.length) !== snippet && start === b.chapterPos) {
+    toast('书签原文未在当前正文中找到（可能因阅读模式切换），已按原偏移定位', 'warn', 6000);
+  }
+  scrollToChapterPos(start);
 }
-/** 标注跳转：换到那一章并把位置滚进视区 */
-async function jumpHighlight(h: { chapterIndex: number; chapterPos: number; chapterPosEnd: number }): Promise<void> {
+/** 标注跳转：换到那一章并把位置滚进视区（同上做文本锚定） */
+async function jumpHighlight(h: {
+  chapterIndex: number; chapterPos: number; chapterPosEnd: number; bookText?: string;
+}): Promise<void> {
   const ch = r.detail?.chapters?.[h.chapterIndex];
   if (!ch) return;
   sidePanel.value = false;
   await r.openChapter(ch);
   await nextTick();
-  scrollToChapterPos(h.chapterPos);
+  const snippet = h.bookText ?? '';
+  const layout = buildChapterText(r.displayParagraphs ?? []);
+  const [start, end] = anchorRange(layout.text, h.chapterPos, h.chapterPosEnd, snippet);
+  scrollToChapterPos(start);
   // 临时闪一下划线区间（与正文内点击高亮一致）
-  flashRange.value = [h.chapterPos, h.chapterPosEnd];
+  flashRange.value = [start, end];
   window.setTimeout(() => { flashRange.value = null; }, 2600);
 }
 function scrollToChapterPos(pos: number): void {

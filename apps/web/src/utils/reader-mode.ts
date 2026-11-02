@@ -1,10 +1,12 @@
 /**
  * `#569` **P3 阅读模式**：从「网页即正文」的整页 HTML 里抽出正文并重排（唯一实现）。
  *
- * ## 为什么先只在「网页即正文」生效（用户 2026-10-22 拍板）
- * 书籍章节 HTML 通常已经是干净正文；里面可能有章内播放器、漫画图组、源作者自绘 UI ——
- * 抽正文会误删。要扩到书籍正文时，只改 core `readerModeAppliesTo('book')` + 把挂账号关掉，
- * 本模块**无需改动**（它只负责「给定 HTML 抽正文」，不判断作用范围）。
+ * ## 作用范围（`#712` 起两类会话共用本模块）
+ *  · `web`（`openWeb` 网页即正文）：抽正文 → 仍走 iframe（源脚本/播放器要执行）；
+ *  · `book`（RSS 文章 / 组装型 / 本地 epub 含图章）：抽正文 → **降级为 paragraphs**
+ *    （`paragraphsOf`），交给阅读样式体系接管。
+ * 抽正文会丢掉章内播放器 / 漫画图组 / 源自绘 UI ⇒ 必须由用户对该站点**显式开启**
+ * `readerMode`；本模块只负责「给定 HTML 抽正文」，不判断作用范围（闸门在 core）。
  *
  * ## 为什么用 DOMParser 而不是正则
  * 正文判定要看**结构**（段落密度、链接占比、容器嵌套）。正则只能做到「删标签」，
@@ -25,6 +27,13 @@ export interface ReaderModeResult {
   html: string;
   /** 抽出正文的纯文本长度（验收/诊断用） */
   textLength: number;
+  /**
+   * `#712` 正文的**纯文本段落**（书籍 HTML 正文走文本分支时用它）。
+   *
+   * 与 `html` 同时产出：网页型正文仍用 `html` 走 iframe；书籍正文改用这份段落，
+   * 让字号/行距/主题/划词/高亮/分页全部由阅读样式体系接管。
+   */
+  paragraphs: string[];
 }
 
 export interface ReaderModeOptions {
@@ -137,20 +146,112 @@ export function extractReaderContent(html: string, opts: ReaderModeOptions = {})
     const text = (work.textContent ?? '').trim();
     if (text.length < minLen) return null;
     sanitize(work);
-    return { title, html: work.innerHTML, textLength: text.length };
+    return { title, html: work.innerHTML, textLength: text.length, paragraphs: paragraphsOf(work) };
   }
 
   const content = descend(best, bestScore);
   sanitize(content);
   const textLength = ((content.textContent ?? '').trim()).length;
   if (textLength < minLen) return null;
-  return { title, html: content.innerHTML, textLength };
+  stripTitleHeading(content, title);
+  return { title, html: content.innerHTML, textLength, paragraphs: paragraphsOf(content) };
+}
+
+/**
+ * `#712` 删掉正文里与「已抽出标题」同名的 `h1`。
+ *
+ * 不删的话，书籍正文（文本分支）会显示成「章节标题 + 正文第一段又是同一个标题」；
+ * 网页型也少一层重复（`readerModeDocument` 会自己补一个 `rd-article-title`）。
+ */
+function stripTitleHeading(root: Element, title: string): void {
+  if (!title) return;
+  for (const h of Array.from(root.querySelectorAll('h1'))) {
+    const t = (h.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 200);
+    if (t === title) h.remove();
+  }
+}
+
+/** 块级标签：与 core `htmlToParagraphs` 同一口径（段内空白折叠、空段丢弃）。 */
+const BLOCK_TAGS = new Set([
+  'p', 'div', 'section', 'article', 'main', 'header', 'footer', 'aside',
+  'li', 'ul', 'ol', 'dl', 'dt', 'dd',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'blockquote', 'pre', 'table', 'tr', 'td', 'th', 'figure', 'figcaption',
+]);
+
+/**
+ * `#712` 正文容器 → 段落文本（图片给 `[图]` 占位，与引擎同口径）。
+ *
+ * 为什么用 DOM 遍历而不是 `innerHTML` 正则：块级边界必须看结构，
+ * 正则切 `<div>` 套 `<div>` 必然切错（与本模块正文抽取同一条理由）。
+ */
+function paragraphsOf(root: Element): string[] {
+  const parts: string[] = [];
+  let buf = '';
+  const flush = (): void => {
+    const t = buf.replace(/[ \t\u00a0]+/g, ' ').trim();
+    if (t) parts.push(t);
+    buf = '';
+  };
+  const walk = (node: Node): void => {
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType === 3) {
+        buf += child.textContent ?? '';
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const el = child as Element;
+      const tag = el.tagName.toLowerCase();
+      // 换行 = 断段（`<br>` 本身没有文本）
+      if (tag === 'br') {
+        flush();
+        continue;
+      }
+      /**
+       * 图片无法进段落文本 ⇒ 用 `[图]` 占位（既保留「这里有一张图」，又与引擎
+       * `extractFromRaw` 的口径一致）。不带 `src` 的图同样给占位 —— 它也是源给的图位。
+       */
+      if (tag === 'img') {
+        flush();
+        parts.push('[图]');
+        continue;
+      }
+      if (tag === 'script' || tag === 'style' || tag === 'noscript') continue;
+      const isBlock = BLOCK_TAGS.has(tag);
+      if (isBlock) flush();
+      walk(el);
+      if (isBlock) flush();
+    }
+  };
+  walk(root);
+  flush();
+  return parts;
 }
 
 /** 给阅读壳用：把抽取结果包成「标题 + 正文」的最小文档（与原文一样走 `buildHtmlDoc`）。 */
 export function readerModeDocument(r: ReaderModeResult): string {
   const t = r.title ? `<h1 class="rd-article-title">${escapeText(r.title)}</h1>` : '';
   return `<article class="rd-article">${t}${r.html}</article>`;
+}
+
+/**
+ * `#726` 该章**能不能**做书籍阅读模式文本化（唯一判据；`ReaderOverlay` 与单测共用）。
+ *
+ * 为什么必须排除漫画/PDF：文本化会把 `<img>` 变成 `[图]` 占位，
+ * 图集章交给图集分支后只剩一张占位图（破图）；PDF 章走版式阅读器，同理不能抽成文本。
+ * `webDoc`（网页即正文）仍走 iframe，也不在这里抽。
+ */
+export function canExtractBookHtml(opts: {
+  html?: string;
+  isComic?: boolean;
+  isPdf?: boolean;
+  webDoc?: boolean;
+}): boolean {
+  if (!opts.html) return false;
+  if (opts.webDoc) return false;
+  if (opts.isComic) return false;
+  if (opts.isPdf) return false;
+  return true;
 }
 
 function escapeText(s: string): string {

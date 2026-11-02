@@ -126,14 +126,19 @@ export function matchSiteCustomize(list: readonly SiteCustomize[], url: unknown)
 }
 
 /**
- * `#569` 阅读模式的**作用范围闸门**（用户 2026-10-22：「先只覆盖网页即正文，预留书籍正文接口」）。
+ * `#569` 阅读模式的**作用范围闸门**。
  *
- * ⚠️ **书籍正文暂不启用**是刻意的：书籍章节 HTML 里可能有章内播放器、漫画图组、
- * 源作者自绘 UI —— 抽正文会误删。要开时改这里 + 把挂账号关掉即可（调用方无需改）。
- * 挂账：`backlog.md` `#569` 的「书籍正文」子项。
+ * `#712` 起书籍正文也放行，但**落地形态不同**（由调用方实现，本闸门只管「能不能用」）：
+ *  · `web`（`openWeb` 网页即正文）→ 抽正文后仍走 `iframe`（源脚本/播放器要执行）；
+ *  · `book`（RSS 文章 / 组装型 / 本地 epub 含图章）→ 抽正文后**降级为 `paragraphs`**，
+ *    交给阅读样式体系接管（评估结论：不新增书籍 iframe 分支，见
+ *    `docs/rounds/2026-11-02-06-book-content-reading-mode-eval.md`）。
+ *
+ * ⚠️ 两者都必须由用户对该站点**显式开启** `readerMode` 才生效 —— 抽正文会丢掉
+ * 章内播放器 / 漫画图组 / 源自绘 UI，默认不能替用户做这个决定。
  */
 export function readerModeAppliesTo(kind: 'web' | 'book'): boolean {
-  return kind === 'web';
+  return kind === 'web' || kind === 'book';
 }
 
 /** HTML 字面量转义：防止用户 CSS/JS 里的闭合标签提前结束我们的注入块。 */

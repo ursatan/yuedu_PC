@@ -106,7 +106,7 @@ test('#567 siteCustomizePayload：桌面通路拿到的就是原文（不做 HTM
   assert.deepEqual(siteCustomizePayload(null), { css: '', js: '' });
 });
 
-test('#567 readerModeAppliesTo：现阶段只放「网页即正文」，书籍正文挂账', () => {
+test('#567/#712 readerModeAppliesTo：网页与书籍正文都放行（书籍按文本化落地）', () => {
   assert.equal(readerModeAppliesTo('web'), true);
-  assert.equal(readerModeAppliesTo('book'), false, '书籍正文暂不启用（见 #569 挂账）');
+  assert.equal(readerModeAppliesTo('book'), true, '#712 书籍 HTML 正文按文本化启用（不新增 iframe 分支）');
 });
