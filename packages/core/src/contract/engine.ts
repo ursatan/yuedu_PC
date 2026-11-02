@@ -330,6 +330,19 @@ export interface EngineContext {
   renderHtmlScript?: (html: string, baseUrl: string, js: string) => Promise<string>;
 
   /**
+   * `#727` **`java.getVerificationCode(imageUrl)` 的人工输入通道**（Legado `JsExtensions.kt:442-449`）。
+   *
+   * 语义：宿主拉起/复用该源的常驻 Chromium，把验证码画面显示给用户，等用户输入后
+   * **把浏览器里的 Cookie 回收进该源 CookieStore**，并把用户输入的验证码原样返回给脚本。
+   *
+   * 边界（实现方必须遵守，否则 worker 会被永久卡住）：
+   *   · 必须有界（默认 60s，可用 `YUEDU_VERIFY_CODE_TIMEOUT_MS` 覆盖）；
+   *   · 用户取消 / 关闭窗口 / 浏览器不可用 ⇒ **reject**（worker 的同步 RPC 会原样抛出）；
+   *   · 不能用空串「成功」返回 —— 脚本会把空验证码提交上去，表现得像密码错误。
+   */
+  verificationCode?: (imageUrl: string) => Promise<string>;
+
+  /**
    * `#658` **渲染撞盾时的回传钩子**：`webRenderer` 拿到的是过闸/验证页 ⇒ 引擎把它交给宿主，
    * 由宿主决定「有头重放 / 开内嵌验证窗」（返回更好的 HTML 就用它；返回空 ⇒ 引擎照旧用原页面）。
    *

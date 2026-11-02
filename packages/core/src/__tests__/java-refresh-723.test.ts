@@ -61,27 +61,49 @@ test('#723 L1：canOpenSourceUi 缺省 false，注入 true 后为真', () => {
   assert.equal(on('java.canOpenSourceUi()', {}), true);
 });
 
-test('#723 L1：getVerificationCode 明确抛「需浏览器」，且错误能被登录流程定性为 needBrowser', () => {
+test('#723 L1：getVerificationCode 无注入时明确抛错；注入同步钩子时返回用户输入的 code', () => {
   const ev = createJsEvaluator({ variables: createVariableStore() }) as Ev;
   assert.throws(
     () => ev('java.getVerificationCode("https://x.test/captcha.png")', {}),
     /需要浏览器交互/,
   );
-  // 登录流程的定性判据（login-flow 的 needBrowserFromError 靠错误文案里的 API 名）
+  // 登录流程的定性判据：L1 无法等人工输入 ⇒ 仍应判为「需浏览器」
   assert.equal(
-    needBrowserFromError('java.getVerificationCode 需要浏览器交互（当前非登录通道不支持；请改用 startBrowserAwait 的登录流程）'),
+    needBrowserFromError('java.getVerificationCode 需要浏览器交互（L1 同步求值通道无法等待人工输入；该脚本应交给 worker 池执行）'),
     true,
   );
+
+  // `#727` 注入同步钩子（宿主自备弹窗/测试）⇒ 原样返回 code，并把 URL 传过去
+  let seenUrl = '';
+  const withHook = createJsEvaluator({
+    variables: createVariableStore(),
+    verificationCode: (u) => {
+      seenUrl = u;
+      return 'AB12';
+    },
+  }) as Ev;
+  assert.equal(withHook('java.getVerificationCode("https://x.test/captcha.png")', {}), 'AB12');
+  assert.equal(seenUrl, 'https://x.test/captcha.png');
+
+  // `#727` 超时/取消不算「需要浏览器」（浏览器已经拉起过，再开登录窗只会白等）
+  assert.equal(needBrowserFromError('java.getVerificationCode 验证码超时（60s 未收到输入）'), false);
+  assert.equal(needBrowserFromError('java.getVerificationCode 验证码输入已取消（用户关闭了验证码窗口）'), false);
 });
 
-test('#723 worker：refreshBook* 不抛；canOpenSourceUi 回宿主；getTag 取源字段；getVerificationCode 抛', async () => {
+test('#723 worker：refreshBook* 不抛；canOpenSourceUi 回宿主；getTag 取源字段；getVerificationCode 走宿主通道', async () => {
   const pool = createWorkerSandboxPool({ size: 1 });
   const seen: Array<'info' | 'toc' | 'content'> = [];
+  let seenUrl = '';
   const ev = createHybridJsEvaluator({
     variables: createVariableStore(),
     pool,
     onRefreshBook: (k) => seen.push(k),
     canOpenSourceUi: () => true,
+    // `#727` worker 的人工输入通道：同步 RPC 会等这个异步结果
+    verificationCodeAsync: async (u) => {
+      seenUrl = u;
+      return 'W9X8';
+    },
   }) as (code: string, bindings?: Record<string, unknown>) => Promise<unknown>;
   const bindings = { [SOURCE_FIELDS_KEY]: { bookSourceName: '测试源', bookSourceUrl: 'https://x.test' } };
 
@@ -94,10 +116,22 @@ test('#723 worker：refreshBook* 不抛；canOpenSourceUi 回宿主；getTag 取
 
   assert.equal(await ev('java.canOpenSourceUi()', bindings), true);
   assert.equal(await ev('String(java.getTag())', bindings), '测试源');
-  await assert.rejects(
-    () => ev('java.getVerificationCode("https://x.test/captcha.png")', bindings),
-    /需要浏览器交互/,
-  );
+  // `#727` 注入通道 ⇒ 返回用户输入的验证码（不是抛「需浏览器」）
+  assert.equal(await ev('java.getVerificationCode("https://x.test/captcha.png")', bindings), 'W9X8');
+  assert.equal(seenUrl, 'https://x.test/captcha.png');
 
+  await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+});
+
+test('#727 worker：未注入通道时 getVerificationCode 明确失败（不会静默返回空串）', async () => {
+  const pool = createWorkerSandboxPool({ size: 1 });
+  const ev = createHybridJsEvaluator({
+    variables: createVariableStore(),
+    pool,
+  }) as (code: string, bindings?: Record<string, unknown>) => Promise<unknown>;
+  await assert.rejects(
+    () => ev('java.getVerificationCode("https://x.test/captcha.png")', {}),
+    /需要浏览器交互|未提供验证码输入通道/,
+  );
   await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
 });

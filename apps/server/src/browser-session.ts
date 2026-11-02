@@ -754,6 +754,36 @@ export async function attachPageSession(
 }
 
 /**
+ * `#727` 在会话里**另开一个独立标签**（绝不碰 `pageTargetId` / `renderTargetId`）。
+ *
+ * 为什么必须新开：验证码请求常发生在「用户正在登录窗里操作」或「验证浮层正显示某页」的中途。
+ * `pickPageTarget` 会优先复用 `pageTargetId` ⇒ 直接复用它会把用户正在看的页面**导航走**。
+ * 这里用 `Target.createTarget` 单独建一个 tab，登录窗 / 验证浮层 / 渲染 tab 一个都不动。
+ *
+ * 调用方负责 `cdp.close()` 并关闭这个 target（恒留 ≥1 标签页，见 `#483`）。
+ */
+export async function openAuxTab(
+  s: BrowserSession,
+  url: string,
+): Promise<{ cdp: CdpClient; sessionId: string; targetId: string }> {
+  const cdp = await CdpClient.connect(s.wsUrl);
+  try {
+    const r = await cdp.send<{ targetId: string }>('Target.createTarget', targetParams(s, { url }));
+    const att = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId: r.targetId, flatten: true });
+    /**
+     * 只装指纹补丁，**不装** `installNavGuard`：验证码图片/页面可能落在**另一个域**
+     * （CDN、专业验证码服务），跳转拦截会把「换一张」的 `Page.navigate` 直接 fail 掉。
+     * 这个 tab 只用于看验证码，导航面很小，关掉拦截不会放大风险。
+     */
+    await installPageStealth(s, cdp, r.targetId, att.sessionId);
+    return { cdp, sessionId: att.sessionId, targetId: r.targetId };
+  } catch (e) {
+    cdp.close();
+    throw e;
+  }
+}
+
+/**
  * `#488` **把浏览器窗口挪出可视区**（保住有头指纹，但用户看不到弹窗）。
  *
  * ★★ 主路径其实是**启动参数** `--window-position=-3200,-2400`（新建进程即屏幕外，见

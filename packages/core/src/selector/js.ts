@@ -1710,6 +1710,14 @@ function makeJavaStub(
     getSource?: () => unknown;
     /** `java.getTag()` —— 源名（`BookSource.getTag()` = `bookSourceName`） */
     getTag?: () => string;
+    /**
+     * `#727` `java.getVerificationCode(imageUrl)` 的**同步**人工输入通道（L1 专用）。
+     *
+     * L1 在宿主主线程同步求值：这里只能接「已经拿到值」的同步实现（测试/宿主自备弹窗）。
+     * 服务端那边的人工输入是**异步**的（要等桌面端窗口提交），走
+     * `HybridEvalOptions.verificationCodeAsync` + worker 的同步 RPC。
+     */
+    verificationCode?: (imageUrl: string) => string;
   } = {},
 ): Record<string, unknown> {
   // `#411` 文件 API（同一份判据给 java.importScript/cacheFile/readTxtFile/deleteFile 四个键）
@@ -1990,13 +1998,21 @@ function makeJavaStub(
     },
     /**
      * `java.getVerificationCode(imageUrl)`（上游 `:442-449`）：弹图片验证码对话框、**阻塞等人输入**，
-     * 用户取消时上游 `check(result is Response)` 抛错。服务端没有交互通道 ⇒ 必须**明确失败**
-     * （不能落 Proxy 兜底静默返回空串 —— 那会让登录脚本把空验证码提交上去，看起来像「密码错」）。
-     * 错误文案里带 API 名：`login-flow` 的 `needBrowserFromError` 靠它把流程改判为「需浏览器」。
+     * 用户取消时上游 `check(result is Response)` 抛错。
+     *
+     * `#727` 本仓的语义（服务端）：
+     *   · **worker 通道**（主路径）→ `rpc('verificationCode')` 回宿主，宿主拉起/复用该源的常驻
+     *     Chromium、把验证码画面推给桌面端内置窗口，用户输入后**收回 Cookie**并把 code 返回给脚本；
+     *   · **L1 通道**（主线程同步）→ 只能接宿主注入的同步钩子；服务端不注入（60s 同步等待会冻住
+     *     事件循环，连提交验证码的 HTTP 端点都进不来）⇒ 明确失败，由引擎把这类脚本路由到 worker。
+     *
+     * ★ 不允许落 Proxy 兜底静默返回空串 —— 那会让登录脚本把空验证码提交上去，看起来像「密码错」。
      */
-    getVerificationCode: (_imageUrl: unknown): string => {
+    getVerificationCode: (imageUrl: unknown): string => {
+      const url = String(imageUrl ?? '').trim();
+      if (hooks.verificationCode) return String(hooks.verificationCode(url));
       throw new Error(
-        'java.getVerificationCode 需要浏览器交互（当前非登录通道不支持；请改用 startBrowserAwait 的登录流程）',
+        'java.getVerificationCode 需要浏览器交互（L1 同步求值通道无法等待人工输入；该脚本应交给 worker 池执行）',
       );
     },
     /**
@@ -2773,6 +2789,11 @@ export interface JsEvalOptions {
   getSource?: () => unknown;
   /** `java.getTag()` —— 源名（上游 `BookSource.getTag()` = `bookSourceName`） */
   getTag?: () => string;
+  /**
+   * `#727` `java.getVerificationCode(imageUrl)` 的**同步**通道（L1）。
+   * 服务端的人工输入是异步的 ⇒ 那条走 `HybridEvalOptions.verificationCodeAsync`。
+   */
+  verificationCode?: (imageUrl: string) => string;
 }
 
 /**
@@ -3209,6 +3230,7 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
     ...(opts.canOpenSourceUi ? { canOpenSourceUi: opts.canOpenSourceUi } : {}),
     ...(opts.getSource ? { getSource: opts.getSource } : {}),
     ...(opts.getTag ? { getTag: opts.getTag } : {}),
+    ...(opts.verificationCode ? { verificationCode: opts.verificationCode } : {}),
     baseHeaders,
     sync,
     contextValue: () => ctxHolder.value,
@@ -4151,6 +4173,16 @@ export interface HybridEvalOptions extends JsEvalOptions {
    * 才打开。也接受环境变量强制：`YUEDU_JS_LIBGLOBAL_OFF=1` 在 worker 侧整体关闭。
    */
   libGlobalNames?: boolean;
+  /**
+   * `#727` `java.getVerificationCode(imageUrl)` 的**异步**宿主通道（worker 专用）。
+   *
+   * worker 侧 `rpc('verificationCode')` 会同步阻塞 worker 线程（`Atomics.wait`），
+   * 宿主这段时间异步拉起/复用该源的 Chromium、等桌面端人工输入并回收 Cookie。
+   * 宿主等待期间不计入 worker 的 JS 预算（`beginHostWork` / `endHostWork`）。
+   *
+   * 超时/用户取消必须 **reject**（worker 侧会原样抛出），不能返回空串。
+   */
+  verificationCodeAsync?: (imageUrl: string) => Promise<string>;
 }
 
 /** 规则桥的元素描述符（worker 侧用 `__yueduJsoup().list()` 重建出「带 jsoup 方法的活列表」） */
@@ -4372,7 +4404,19 @@ export async function hostRpc(
   dom?: JsoupDom,
   /** `#676` `java.webView(html, url, js)` 的宿主实现（异步三段 CDP），见 HybridEvalOptions 同名注释 */
   renderHtmlJsAsync?: (html: string, baseUrl: string, js: string) => Promise<string>,
+  /** `#727` `java.getVerificationCode(imageUrl)` 的宿主人工输入通道（异步；超时/取消 reject） */
+  verificationCode?: (imageUrl: string) => Promise<string>,
 ): Promise<unknown> {
+  if (method === 'verificationCode') {
+    const a = (args ?? {}) as { url?: unknown };
+    const url = String(a.url ?? '').trim();
+    if (!verificationCode) {
+      throw new Error('java.getVerificationCode 需要浏览器交互（宿主未提供验证码输入通道）');
+    }
+    const code = String((await verificationCode(url)) ?? '').trim();
+    if (!code) throw new Error('java.getVerificationCode 未收到验证码（用户取消或超时）');
+    return code;
+  }
   if (method === 'browser') {
     // java.startBrowser 的 fire-and-forget 通道：只登记「要打开浏览器」，不做渲染、不返回内容。
     // 与 L1 的 makeJavaStub.startBrowser 同语义（Legado startActivity）。
@@ -5765,6 +5809,7 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
         },
         jsoupDom, // `#333`：worker 的 org.jsoup 回到宿主这份活节点表
         opts.renderHtmlJsAsync, // `#676`：worker 的 java.webView(html,url,js) → 宿主三段 CDP
+        opts.verificationCodeAsync, // `#727`：worker 的 java.getVerificationCode → 宿主人工输入通道
       );
     };
     /**

@@ -40,6 +40,14 @@ export const LOGIN_UI_RENDER_ACTION = '__yuedu_render_login_ui__';
  * 只在无关函数里、真正报错是 `this.setcsh is not a function`）被误报成「依赖浏览器」。
  */
 export function needBrowserFromError(msg: string): boolean {
+  /**
+   * `#727` **验证码通道的超时/取消不算「需要浏览器」**。
+   *
+   * 这两条发生时浏览器已经拉起过（chrome 起不来/用户关窗/60s 没输入），再走「打开登录窗」
+   * 只会让用户白等一轮；而且错误文案里带 `getVerificationCode` 会被下面的正则命中。
+   * L1 同步通道的「无法等待人工输入」**要**留在 needBrowser 里（那条确实需要换浏览器通道）。
+   */
+  if (/验证码超时|验证码输入已取消|验证码窗口/.test(msg)) return false;
   return /startBrowser|startBrowserAwait|webView|WebView|getVerificationCode|openVideoPlayer/i.test(msg);
 }
 

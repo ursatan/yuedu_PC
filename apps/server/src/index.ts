@@ -87,6 +87,18 @@ import {
   verificationForSource,
   verificationInput,
 } from './verification';
+// `#727` java.getVerificationCode：人工输入验证码 + Cookie 回收（桌面端内置窗口）
+import {
+  cancelVerificationCode,
+  captureVerificationCodeFrame,
+  getVerificationCodeMeta,
+  pendingVerificationCodes,
+  refreshVerificationCode,
+  renderVerificationCodePage,
+  requestVerificationCode,
+  setVerificationCodeSink,
+  submitVerificationCode,
+} from './verification-code';
 import { createLayeredRenderer } from './renderer';
 // `#568` P3 站点定制：本地配置存储（per-site CSS/JS · 阅读模式开关）
 import { createSiteCustomizeStore } from './site-customize-store';
@@ -616,6 +628,20 @@ hub = new EngineHub({
    */
   renderHtmlScript: (html: string, baseUrl: string, js: string, sid: string) =>
     renderHtmlScript(html, baseUrl, js, { sourceId: sid }),
+  /**
+   * `#727` `java.getVerificationCode(imageUrl)`：
+   * 拉起/复用该源常驻 Chromium（屏幕外）→ 桌面端内置窗口显示验证码画面 → 用户输入 →
+   * 回收 Cookie（与登录窗同一落点）→ 把 code 返回给脚本。60s 超时/关窗取消都会 reject。
+   */
+  verificationCode: (imageUrl: string, sourceId: string) => {
+    /**
+     * 收割 Cookie 的域候选要把**源站**带上：验证码图常挂在 CDN/第三方域，
+     * 只按图片地址筛会把「本次页面加载新种的源站 Cookie」一起丢掉（见 verification-code.ts）。
+     */
+    const raw = hub.sources.get(sourceId)?.raw as Record<string, unknown> | undefined;
+    const srcUrl = String(raw?.['bookSourceUrl'] ?? '');
+    return requestVerificationCode(sourceId, imageUrl, { hosts: harvestHosts([imageUrl, srcUrl]) });
+  },
   /**
    * `#481` **反爬自动重放**：引擎请求撞 403/503 + WAF 特征页 ⇒ 用该源的 CDP 常驻会话
    * 渲染重放（同一会话 = 带着登录态/已过的人机验证），并把会话 cookie 回收进源 CookieJar
@@ -3290,6 +3316,23 @@ setVerifyCookieSink((sourceId, map) => {
   }
 });
 
+/**
+ * `#727` `java.getVerificationCode` 收回的 Cookie / UA 落点 —— **与登录/验证窗同一条**：
+ * 内存（`hub.mergeSourceCookies`）→ 加密落盘（`persistSourceCookies`）→ UA 走 `sessionUaBySource`
+ * （`cf_clearance` 与 UA 绑定，见 `#658`）。后续 `/api/proxy` 与引擎请求读的是同一份。
+ */
+setVerificationCodeSink((sourceId, map, ua) => {
+  if (!sourceId) return;
+  if (ua) sessionUaBySource.set(sourceId, ua);
+  if (!Object.keys(map).length) return;
+  hub.mergeSourceCookies(sourceId, map);
+  try {
+    persistSourceCookies();
+  } catch {
+    /* 落盘失败不影响内存态 */
+  }
+});
+
 /** 该源当前有没有在跑的验证会话（前端据此决定是否弹浮层） */
 app.get<{ Params: { id: string } }>('/api/sources/:id/verify', async (req) => {
   return { id: req.params.id, session: verificationForSource(req.params.id) };
@@ -3463,6 +3506,57 @@ app.post<{ Params: { id: string }; Body: { hosts?: string[]; close?: boolean } }
 app.delete<{ Params: { id: string } }>('/api/verify/:id', async (req) => {
   const closed = await closeVerification(req.params.id);
   return { id: req.params.id, closed };
+});
+
+// ---------------------------------------------------------------------------
+// `#727` `java.getVerificationCode`：桌面端内置窗口的取画面 / 提交 / 取消
+// ---------------------------------------------------------------------------
+// 服务端负责「拉起/复用 Chromium + 抓画面 + 收 Cookie」；桌面端只负责「把页面开成窗口 + 轮询」。
+// 同一源串行、不同源互不串号（实现见 verification-code.ts）。
+
+/** 桌面端轮询：当前有哪些验证码请求在等用户输入 */
+app.get('/api/verify-code/pending', async () => {
+  return { ok: true, pending: pendingVerificationCodes() };
+});
+
+/** 输入页（由桌面端 BrowserWindow 加载；自包含，不依赖前端构建产物） */
+app.get<{ Params: { id: string } }>('/api/verify-code/:id', async (req, reply) => {
+  const meta = getVerificationCodeMeta(req.params.id);
+  if (!meta || meta.state !== 'waiting') {
+    return reply.code(404).type('text/plain; charset=utf-8').send('验证码请求已结束（可能已提交 / 已取消 / 超时）');
+  }
+  return reply.type('text/html; charset=utf-8').send(renderVerificationCodePage(meta));
+});
+
+/** 输入页轮询状态（等待中 / 已提交 / 取消 / 超时 / 失败 + 错误文案） */
+app.get<{ Params: { id: string } }>('/api/verify-code/:id/state', async (req, reply) => {
+  const meta = getVerificationCodeMeta(req.params.id);
+  if (!meta) return reply.code(404).send({ ok: false, error: 'NOT_PENDING' });
+  return { ok: true, ...meta };
+});
+
+/** 验证码画面（截图 data URL；1.2s 内复用缓存） */
+app.get<{ Params: { id: string } }>('/api/verify-code/:id/frame', async (req) => {
+  return captureVerificationCodeFrame(req.params.id);
+});
+
+/** 用户提交验证码（成功 = 已回收 Cookie + 已把 code 交给等待中的脚本） */
+app.post<{ Params: { id: string }; Body: { code?: string } }>('/api/verify-code/:id', async (req, reply) => {
+  const r = await submitVerificationCode(req.params.id, String(req.body?.code ?? ''));
+  if (!r.ok) return reply.code(r.error === 'NOT_PENDING' ? 410 : 400).send(r);
+  return r;
+});
+
+/** 取消（桌面端关窗必须调这个；否则 worker 会一直等到超时） */
+app.delete<{ Params: { id: string } }>('/api/verify-code/:id', async (req) => {
+  const cancelled = cancelVerificationCode(req.params.id);
+  return { ok: true, cancelled };
+});
+
+/** 「换一张」：重新加载验证码地址（一次性验证码图） */
+app.post<{ Params: { id: string } }>('/api/verify-code/:id/refresh', async (req) => {
+  const ok = await refreshVerificationCode(req.params.id);
+  return { ok };
 });
 
 /** 清除该源的浏览器登录数据（删 profile 目录；下次需重新登录） */

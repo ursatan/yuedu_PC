@@ -3270,11 +3270,17 @@ async function runEval(msg, retried) {
       },
       /**
        * java.getVerificationCode(imageUrl)（上游 :442-449）：上游弹图片验证码框、阻塞等人输入。
-       * 本线程无交互通道 => 必须明确抛错（不能静默返回空串，脚本会把空验证码提交上去）。
-       * 文案带 API 名，login-flow 的 needBrowserFromError 据此改判「需浏览器」。
+       *
+       * [#727] 本仓把这个「同步等人输入」做成 **有界同步 RPC**：worker 用 Atomics.wait 阻塞
+       * 自己的线程（宿主等待期间暂停 JS 预算），宿主拉起/复用该源 Chromium、把画面推给桌面端
+       * 内置窗口，用户输入后收回 Cookie 并把 code 回给脚本。超时/取消/关窗都由宿主 reject
+       * ⇒ 这里的 rpc 原样抛错（不会永久阻塞）。
+       * 本段位于模板串内：禁止反引号与美元花括号。
        */
-      getVerificationCode: () => {
-        throw new Error('java.getVerificationCode 需要浏览器交互（当前非登录通道不支持；请改用 startBrowserAwait 的登录流程）');
+      getVerificationCode: (imageUrl) => {
+        const code = rpc('verificationCode', { url: String(imageUrl ?? '') });
+        if (typeof code !== 'string') throw new Error('java.getVerificationCode 未收到验证码（用户取消或超时）');
+        return code;
       },
       ajaxAll: (urls) => {
         var arr = Array.isArray(urls) ? urls : [];

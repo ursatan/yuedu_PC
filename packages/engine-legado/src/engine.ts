@@ -856,6 +856,12 @@ function makeEnv(
       ...(ctx.renderHtmlScript
         ? { renderHtmlJsAsync: (h: string, b: string, j: string) => ctx.renderHtmlScript!(h, b, j) }
         : {}),
+      /**
+       * `#727` `java.getVerificationCode(imageUrl)`：worker 的同步 RPC 会等宿主异步结果。
+       * 宿主拉起/复用该源 Chromium、桌面端内置窗口人工输入 → Cookie 回灌 → 返回 code。
+       * L1（`syncEvalOpts`）**不传**：主线程同步等 60s 会冻住服务端（见 js.ts 的说明）。
+       */
+      ...(ctx.verificationCode ? { verificationCodeAsync: (u: string) => ctx.verificationCode!(u) } : {}),
       lib: resolveLib(lib),
       /**
        * `#636` 第二层：**jsLib 是「远程 URL 表」的源 ⇒ lib 名字镜像到 realm 全局**。

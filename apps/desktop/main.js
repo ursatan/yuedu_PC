@@ -1285,6 +1285,68 @@ ipcMain.handle('yuedu:login', async (_e, payload) => {
 });
 
 /* =========================================================================
+ * `#727` `java.getVerificationCode`：桌面端内置验证码窗口
+ *
+ * 服务端（`verification-code.ts`）负责拉起/复用该源 Chromium、抓画面、收 Cookie；
+ * 这里只做两件事：
+ *   ① 轮询 `/api/verify-code/pending`，有新请求就开一个**独立 BrowserWindow** 加载输入页；
+ *   ② 窗口关闭 ⇒ `DELETE /api/verify-code/:id`（让 worker 立刻收到「用户取消」，不等 60s 超时）。
+ *
+ * ★ 与登录窗（`yuedu:login`）**完全不同**的窗口：那个用 Electron 自己的 session 打开站点；
+ *   这里的页面数据来自服务端 Chromium 的截图，Cookie 也回收进**服务端源 CookieStore**。
+ *   服务端侧两者共用同一只 Chromium 会话，但验证码走 `openAuxTab` 另开标签，不抢登录页。
+ * ========================================================================= */
+const verifyCodeWins = new Map();
+let verifyCodeWatch = null;
+
+function startVerifyCodeWatch() {
+  if (verifyCodeWatch || quitting) return;
+  verifyCodeWatch = setInterval(() => { void pollVerifyCodes(); }, 1500);
+  verifyCodeWatch.unref?.();
+}
+
+async function pollVerifyCodes() {
+  if (quitting) return;
+  let pending = [];
+  try {
+    const r = await fetch(`${URL_BASE}/api/verify-code/pending`, { signal: AbortSignal.timeout(1200) });
+    const j = await r.json();
+    if (j && Array.isArray(j.pending)) pending = j.pending;
+  } catch {
+    return; // 服务端还没起来 / 正在重启：下一拍再看
+  }
+  const alive = new Set(pending.map((p) => p && p.id).filter(Boolean));
+  for (const [id, win] of [...verifyCodeWins]) {
+    if (alive.has(id) || (win.isDestroyed && win.isDestroyed())) continue;
+    // 服务端已结束（提交/取消/超时）⇒ 收起窗口（`closed` 里的 DELETE 是无害的兜底）
+    try {
+      if (typeof win.close === 'function') win.close();
+      else win.destroy();
+    } catch { /* 已关 */ }
+  }
+  for (const p of pending) {
+    if (!p || !p.id || verifyCodeWins.has(p.id)) continue;
+    openVerifyCodeWindow(p);
+  }
+}
+
+function openVerifyCodeWindow(meta) {
+  const win = new BrowserWindow({
+    width: 480,
+    height: 700,
+    title: '验证码 · 请输入',
+    autoHideMenuBar: true,
+  });
+  verifyCodeWins.set(meta.id, win);
+  win.on('closed', () => {
+    verifyCodeWins.delete(meta.id);
+    // 用户关窗 = 取消这次验证码输入（服务端已结束时会返回 cancelled:false，无害）
+    fetch(`${URL_BASE}/api/verify-code/${encodeURIComponent(meta.id)}`, { method: 'DELETE' }).catch(() => {});
+  });
+  win.loadURL(`${URL_BASE}/api/verify-code/${encodeURIComponent(meta.id)}`).catch(() => {});
+}
+
+/* =========================================================================
  * `#209` 桌面端 IPC
  * ========================================================================= */
 
@@ -1556,6 +1618,8 @@ async function bootstrap() {
   try { applyShortcut(); } catch (e) { log('[shortcut] 应用异常：', msg(e)); }
   splashStep('正在打开界面…');
   createWindow();
+  // `#727` 验证码输入窗：服务端一有 pending 就开内置窗口（失败不影响主界面）
+  try { startVerifyCodeWatch(); } catch (e) { log('[verify-code] 轮询启动异常：', msg(e)); }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -1654,6 +1718,7 @@ app.on('before-quit', () => { quitting = true; });
 
 app.on('will-quit', () => {
   quitting = true;
+  if (verifyCodeWatch) { clearInterval(verifyCodeWatch); verifyCodeWatch = null; }
   try { globalShortcut.unregisterAll(); } catch { /* 退都退了 */ }
   // 我们自己拉起的服务随窗口退出；复用的外部服务保持运行
   if (serverProc) serverProc.kill();
