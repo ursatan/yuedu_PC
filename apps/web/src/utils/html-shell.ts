@@ -1585,14 +1585,15 @@ export function buildHtmlDoc(raw: string, opts: HtmlShellOpts = {}): string {
     WRITE_GUARD + META + tag + '<style>' + buildStyle(opts.capTallImages !== false) + '</style>' +
     STORAGE + NAV + LAYERVP + WHEEL + LIVE + HLS + SRUN + OPTIMG + RES + NET + RDR + (opts.extraHead ?? '');
   /**
-   * `#627` 字体回落件**放在 `</head>` 之前**（页面自带 `<style>` 之后），
-   * 这样本地别名 `@font-face` 才能覆盖页面里失效的远程声明。
+   * `#627` 字体回落只注入**脚本**（放在 `</head>` 之前）：
+   * 脚本在 `document.fonts.ready` 后仅对 `status === "error"` 的 family
+   * 才追加本地 `@font-face` 别名并改元素栈。
+   * **不能静态预置别名** —— 同 family 的后声明会覆盖页面自带的 `@font-face`，
+   * 那会在远端字体正常时也把页面字体换成本地字体。
    * 页面没有远程 `@font-face` ⇒ `planFontFallback` 返回 null ⇒ 一字不加。
    */
   const fontPlan = planFontFallback(raw);
-  const fontInject = fontPlan
-    ? '<style>' + fontPlan.css + '</style><script>' + fontPlan.script + '<\/script>'
-    : '';
+  const fontInject = fontPlan ? '<script>' + fontPlan.script + '<\/script>' : '';
   const tailInject = opts.extraBody ?? '';
   if (/<html[\s>]/i.test(raw)) {
     // 已是完整文档：只在缺 head 时补一个；有 head 就把注入件插到开标签后

@@ -26,8 +26,9 @@ import {
 
 const REMOTE_FACE =
   '@font-face{font-family:"Source Han Sans CN";src:url("https://alanskycn.gitee.io/teachme/assets/font/Source Han Sans CN Regular.ttf") format("truetype")}';
+// 页面自带样式带 id：方便断言「没有额外插入静态 <style>@font-face」
 const REMOTE_DOC =
-  `<html><head><style>${REMOTE_FACE}</style></head><body><p>正文</p></body></html>`;
+  `<html><head><style id="page-font">${REMOTE_FACE}</style></head><body><p>正文</p></body></html>`;
 
 test('#627 只把「远程 @font-face」当需要回落的 family', () => {
   assert.deepEqual(extractRemoteFontFamilies(REMOTE_DOC), ['Source Han Sans CN']);
@@ -82,19 +83,22 @@ test('#627 planFontFallback：普通正文返回 null（零注入）', () => {
   assert.deepEqual(plan?.families, ['Source Han Sans CN']);
 });
 
-test('#627 buildHtmlDoc：远程字体文档注入、普通文档一字不加，且回落件在页面样式之后', () => {
+test('#627 buildHtmlDoc：远程字体文档注入、普通文档一字不加，且脚本在页面样式之后', () => {
   const plain = buildHtmlDoc('<p>纯文本</p>');
   assert.equal(plain.includes('yuedu-font-fallback'), false, '普通文档不得有任何字体回落代码');
 
   const doc = buildHtmlDoc(REMOTE_DOC);
   assert.ok(doc.includes('yuedu-font-fallback'), '远程字体文档必须注入回落');
-  assert.ok(doc.includes('local('), '回落必须带本地字体候选');
-  // 顺序：页面自带的 @font-face 在前，我们的本地别名在后（后者才能覆盖前者）
+  assert.ok(doc.includes('src:local('), '脚本内必须带本地字体候选（运行时按 error 才追加）');
+  // ★ 静态输出不得预置本地别名 @font-face：同 family 的后声明会覆盖页面自带的声明，
+  //   那样远端字体正常时也会被换成本地字体。别名只能由脚本在确认 error 后动态插入。
+  assert.equal(doc.includes('<style>@font-face{font-family'), false, '不得静态预置本地别名');
+  // 顺序：页面自带的 @font-face 在前，回落脚本在后（脚本运行时 append 的别名才是最后一条）
   const pageStyle = doc.indexOf(REMOTE_FACE);
-  const fallbackCss = doc.indexOf('@font-face{font-family:"Source Han Sans CN";src:local(');
-  assert.ok(pageStyle >= 0 && fallbackCss >= 0, '两块 @font-face 必须都在');
-  assert.ok(fallbackCss > pageStyle, '本地别名必须排在页面样式之后');
-  assert.ok(fallbackCss < doc.indexOf('</head>'), '回落件必须在 head 内（解析早于正文）');
+  const fallbackJs = doc.indexOf('src:local(');
+  assert.ok(pageStyle >= 0 && fallbackJs >= 0, '页面字体声明与回落脚本必须都在');
+  assert.ok(fallbackJs > pageStyle, '回落脚本必须排在页面样式之后');
+  assert.ok(fallbackJs < doc.indexOf('</head>'), '回落脚本必须在 head 内（解析早于正文）');
 });
 
 test('#627 html-shell 接线：唯一注入点在 buildHtmlDoc 的 </head> 之前', () => {

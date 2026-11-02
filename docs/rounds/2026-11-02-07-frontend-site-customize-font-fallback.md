@@ -55,22 +55,23 @@
 | 文件 | 改动 |
 |-|-|
 | `apps/web/src/utils/font-fallback.ts`（新增） | `extractRemoteFontFamilies` 只认「`@font-face` + 远程 `src`」；`fontFallbackCss` 仅用 `local()` 生成同 family 别名（**绝不带 http 地址**）；`fontFallbackScript` 在 `document.fonts.ready` 后按 **`FontFace.status === "error"`** 判定，追加本地别名 + 把**用到该 family 的元素**内联改为系统栈（不写全局 `*`，图标字体不受影响）；`planFontFallback` 为纯函数入口。字体栈含 `Kaiti SC / STKaiti / KaiTi / 楷体 / SimSun / 宋体 / Microsoft YaHei / PingFang SC / Noto Sans CJK SC / Source Han Sans CN`，末尾 `serif` |
-| `apps/web/src/utils/html-shell.ts` | `buildHtmlDoc` 在 `</head>` 前（页面自带样式之后）注入回落别名 + 脚本；**页面没有远程 `@font-face` ⇒ 零注入**，其它页面视觉不变 |
+| `apps/web/src/utils/html-shell.ts` | `buildHtmlDoc` 在 `</head>` 前（页面自带样式之后）注入回落**脚本**；静态输出**不预置**本地别名（否则远端正常时也会覆盖页面字体），别名由脚本确认 `status=error` 后再动态追加；**页面没有远程 `@font-face` ⇒ 零注入**，其它页面视觉不变 |
 | `apps/web/tests/font-fallback-627.test.ts`（新增） | 7 条：只认远程字体、栈含楷体/serif、别名 CSS 无 http、脚本用 `status==="error"` 且不出现反引号/`</script>`、普通正文 `null`、`buildHtmlDoc` 注入位置与普通文档零注入、接线锁 |
 
 ### 可验证判据（远端失败 → 本地回落）
 
 1. 页面无远程字体 ⇒ `planFontFallback` 返回 `null`，`buildHtmlDoc` 输出里**没有** `yuedu-font-fallback`。
-2. 页面有远程字体 ⇒ 注入两块：`@font-face{…src:local(…)}`（**无任何 URL**）+ 壳内脚本。
-3. 壳内脚本只在 `f.status === "error"` 时动手；成功加载的字体不会提前被本地字体替换。
+2. 页面有远程字体 ⇒ 注入壳内脚本；脚本确认 `status === "error"` 后才追加
+   `@font-face{…src:local(…)}`（**无任何 URL**）并改写元素栈。
+3. 成功加载的远端字体不会被本地字体替换（静态输出不预置别名）；`status` 未到 `error` 前也不动手。
 4. 动作为「按 computed `font-family` 含该 family 的元素内联改栈」，并留下 `data-yuedu-font-fallback` 标记。
 
 ## 3. 测试 / 类型 / 构建
 
 - `pnpm --filter web test`：**596 / 596 通过，0 失败**（本轮新增 `#627` 7 条 + `#635` 9 条）。
 - `pnpm --filter web typecheck`：`vue-tsc --noEmit` 无报错。
-- `pnpm --filter web build`：vite v5.4.21，**1968 modules transformed，✓ built in 1m 39s**；
-  `index-*.js 3,247.73 kB (gzip 1,076.51 kB)`、`index-*.css 608.05 kB (gzip 87.29 kB)`；
+- `pnpm --filter web build`：vite v5.4.21，**1968 modules transformed，✓ built in 42.09s**；
+  `index-B5IhxHnY.js 3,247.70 kB (gzip 1,076.50 kB)`、`index-BAFvHu3k.css 608.05 kB (gzip 87.29 kB)`；
   仅有仓库既有的「动态/静态混合导入」「chunk > 500 kB」提示，无新增告警。
 
 ## 4. 重启 / 刷新注意
