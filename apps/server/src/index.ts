@@ -5856,6 +5856,50 @@ function coverCachePut(key: string, buf: Buffer, type: string): void {
   }
 }
 
+/**
+ * `#747` **图片解密的串行闸**（同一时刻只跑一张，且每张之前让出一拍事件循环）。
+ *
+ * 证据（`data/stall-report.log`，2026-11-03 19:58）：
+ *   `cover-decode n=87 t=9371ms max=3268ms`、`l1-eval n=53 t=13649ms max=3454ms`，
+ *   并伴随 `[stall] recover ms=21351`（事件循环被占死）。
+ * 受控实验（本地 1612 章目录 + 本地图床，无公网噪声）：detail 基线 3338ms →
+ *   并发 8 张「300ms 同步解密」图 5398ms → 24 张 7595ms → 40 张 7038ms。
+ * 对照项：40 张**真实封面**并发时七猫 detail 只从 3477ms 涨到 3530ms（+53ms）⇒
+ *   排队不是连接池/调度问题（`/api/proxy` 按 `#424` 收响应头即释放槽，且图片域名与
+ *   API 域名不同 origin，undici 池不共享），而是**主线程同步 JS**。
+ *
+ * 为什么串行 + `setImmediate`：解密脚本在 L1 主线程同步求值，8 张并发就是 8 个
+ * 同步块连续占满一拍；串行化把「同时 8 个块」变成「一个块 + 一次让出」。
+ * 但**实测只串行还不够**（受控实验：8 张 300ms 解密图时 detail 仍从 1600ms 涨到 3883ms）——
+ * 因为队列会在每个块之间立刻接上下一个，只留一个宏任务 tick，目录解析需要很多 tick
+ * 才能推进。所以再加一层**前台优先级**：`/api/run`（搜索/发现/详情/目录/正文）在飞时
+ * 解密整体**暂停**（最长 5s，避免图片被彻底饿死），目录跑完再继续 ⇒ 图片变慢、API 不受拖。
+ * 代价是图片更慢（可接受：慢图走占位图），换 API 不再被拖住。失败不阻断后续（`catch` 保证链继续）。
+ */
+let imageDecodeChain: Promise<unknown> = Promise.resolve();
+/** `#747` 前台引擎请求在飞数（`/api/run` 的 enter/exit 维护）—— 图片解密见它 > 0 就让路 */
+let foregroundBusy = 0;
+/** 前台忙时最多让路多久（避免持续浏览时图片永远解不出来） */
+const FOREGROUND_YIELD_MAX_MS = 5_000;
+async function waitForegroundIdle(maxMs: number): Promise<void> {
+  if (foregroundBusy <= 0) return;
+  const until = Date.now() + maxMs;
+  while (foregroundBusy > 0 && Date.now() < until) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  }
+}
+function queuedDecodeImage(
+  sid: string,
+  opts: { url: string; bytes: Uint8Array; isCover?: boolean },
+): Promise<Uint8Array | null> {
+  const run = imageDecodeChain
+    .then(() => waitForegroundIdle(FOREGROUND_YIELD_MAX_MS))
+    .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+    .then(() => hub.decodeImage(sid, opts));
+  imageDecodeChain = run.catch(() => {});
+  return run;
+}
+
 app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; cs?: string; ty?: string; dnsIp?: string; h?: string } }>('/api/proxy', async (req, reply) => {
   // `#326` **本路由唯一的 CORS 例外：回显 `Origin: null`**（`/api/*` 白名单判据不动，见 `cors.ts`）。
   //
@@ -6216,7 +6260,15 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     let truncatedBody = false;
     let buf: Buffer | Uint8Array;
     if (res.stream) {
-      const got = await readStreamLimited(res.stream, netGuardConfig().maxBodyBytes * 4, raw);
+      /**
+       * `#747` **图片响应的体读取预算 = 10s**（文本/HLS 仍不设限，保持旧行为）：
+       * `timeout` 只管到响应头，慢镜像的体过去能挂 40~60s（用户日志里那条 60s 就是它），
+       * 挂着的请求会持续占浏览器同源连接、把图片洪峰拉长成持续 CPU 压力
+       * ⇒ 目录解析被挤到 9~18s。到点取消流 + 抛 `BODY_DEADLINE` ⇒ 前端占位图，不再拖整批。
+       */
+      const respType = String((res.headers?.['content-type'] ?? res.headers?.['Content-Type'] ?? '') as string);
+      const imageDeadline = !range && (req.query.cover === '1' || /^image\/|octet-stream/i.test(respType)) ? 10_000 : 0;
+      const got = await readStreamLimited(res.stream, netGuardConfig().maxBodyBytes * 4, raw, imageDeadline);
       truncatedBody = got.truncated;
       buf = Buffer.from(got.buf);
     } else {
@@ -6277,7 +6329,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     const notImageish = /^audio|^video|^text\/|json|xml|javascript|xhtml|mpegurl/i.test(type);
     if (sid && !partial && !notImageish) {
       try {
-        const decoded = await hub.decodeImage(sid, { url: raw, bytes: new Uint8Array(buf), isCover: req.query.cover === '1' });
+        const decoded = await queuedDecodeImage(sid, { url: raw, bytes: new Uint8Array(buf), isCover: req.query.cover === '1' });
         if (decoded?.length) {
           buf = Buffer.from(decoded);
           // 解密后按魔数纠正 content-type（上游常给 octet-stream，浏览器需要正确类型才渲染）
@@ -6836,6 +6888,12 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
     const uReq: UnifiedRequest = { action: act, keyword, page, filters, id, extra, nextUrl };
     // `#460`：登记在飞动作 —— 卡死时看门狗会把「卡死前在飞的是哪个源的哪个动作」写进报告
     const endTrack = trackStart(`src:${sourceId} ${act}`);
+    /**
+     * `#747` **前台在飞计数**：`/api/proxy` 的图片解密（主线程同步 JS）在它 > 0 时会让路。
+     * 用户实测「图片请求拖慢目录」的机制就是解密块把目录解析的推进挤掉（见
+     * `queuedDecodeImage` 头注的 stall 与受控实验数字）。
+     */
+    foregroundBusy += 1;
     // `#495` 记客户端身份（供 antibot 留痕；Map 有界，防长跑泄漏）
     lastClientOf.set(String(sourceId), {
       ua: String(req.headers['user-agent'] ?? '').slice(0, 70),
@@ -6939,6 +6997,7 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
         },
       });
     } finally {
+      foregroundBusy -= 1;
       endTrack();
     }
   },

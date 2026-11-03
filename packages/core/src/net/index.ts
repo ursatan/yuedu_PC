@@ -409,11 +409,31 @@ export async function readStreamLimited(
   body: ReadableStream<Uint8Array>,
   maxBodyBytes: number,
   url: string,
+  /**
+   * `#747` **响应体的总读取预算（毫秒）** —— 0/缺省 = 不设限（与从前一致）。
+   *
+   * `timeout` 只覆盖到「响应头到手」，头一到 core 就返回、并发槽即释放；**慢镜像的体
+   * 则可以无限期挂着**（实测 `s3.go2778.com` 单图 43~60s，用户日志「已 10s、已 20s…」）。
+   * 这些挂住的请求会持续占着浏览器的同源连接与用户视野里的「加载中」，还会把图片洪峰
+   * 拉长成持续的 CPU 压力（图片解密是主线程同步 JS）⇒ 目录解析被挤到 9~18s。
+   * 图片调用方传 10s，到点取消流并抛 `BODY_DEADLINE`（快速失败，客户端走占位图）。
+   */
+  deadlineMs?: number,
 ): Promise<{ buf: Uint8Array; truncated: boolean }> {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   let truncated = false;
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (deadlineMs && deadlineMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      // 取消会立刻让挂起的 `reader.read()` 以 done 结束（不必再 race 一个 reject Promise）
+      reader.cancel().catch(() => {});
+    }, deadlineMs);
+    timer.unref?.();
+  }
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -439,11 +459,17 @@ export async function readStreamLimited(
       total += value.length;
     }
   } finally {
+    if (timer) clearTimeout(timer);
     try {
       reader.releaseLock();
     } catch {
       /* ignore */
     }
+  }
+  if (timedOut) {
+    const err = new Error(`响应体读取超时（${deadlineMs}ms，${total}B 后放弃）：${url.slice(0, 120)}`);
+    (err as Error & { code?: string }).code = 'BODY_DEADLINE';
+    throw err;
   }
   netStats.bytes += total;
   if (truncated) {
