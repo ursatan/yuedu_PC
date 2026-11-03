@@ -131,11 +131,17 @@ export class JsoupDom {
     for (const a of Array.from((n as unknown as { attributes?: NamedNodeMap }).attributes ?? [])) {
       attrs[a.name] = a.value;
     }
+    const nid = this.idOf(n);
     return {
-      nid: this.idOf(n),
+      nid,
       outerHTML: (n as unknown as { outerHTML?: string }).outerHTML ?? '',
       innerHTML: (n as unknown as { innerHTML?: string }).innerHTML ?? '',
-      text: (n.textContent ?? '').trim(),
+      /**
+       * `#745` 必须与 `text(nid)` **同一判据**：解析根（`orig` 登记过的 nid）取 body 文本，
+       * 否则 `<head><title>` 的文字会混进根元素。worker 侧的读缓存直接复用这个字段
+       * （与 `text()` 逐字相等才敢用），两处判据不能分叉。
+       */
+      text: this.text(nid),
       attrs,
     };
   }

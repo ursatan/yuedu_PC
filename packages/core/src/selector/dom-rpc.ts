@@ -75,6 +75,14 @@ export interface DomRpcArgs {
   child?: number;
 }
 
+/** `op:'describe'` / `op:'describeAll'` 的单元素实现：**实时**读 nid 对应的值。 */
+function describeLive(dom: JsoupDom, nid: number): JsoupDesc | null {
+  const d = dom.descById(nid);
+  if (!d || d.nid === null || d.nid === undefined) return null;
+  const id = d.nid;
+  return { nid: id, outerHTML: dom.html(id, 'outer'), innerHTML: dom.html(id, 'inner'), text: dom.text(id), attrs: d.attrs };
+}
+
 /**
  * 执行一次 dom op。`dom` 为空（无 DOM 后端）时返回空值，与旧行为一致。
  * `track` 为 true 时把这次调用记进 `dom-select`（仅**宿主内执行**时调用；worker 路径
@@ -123,17 +131,41 @@ export function handleDomCall(dom: JsoupDom | null | undefined, args: unknown, t
      * 是 DOM worker 表），所以调用方随后必须把返回值 parse 回自己那张表（见 js.ts
      * `rehydrateWorkerJsoup`），不能把 nid 直接带过去。
      */
-    if (op === 'describe') {
-      const d = dom.descById(Number(a.nid));
-      if (!d || d.nid === null || d.nid === undefined) return null;
-      const nid = d.nid;
-      return {
-        nid,
-        outerHTML: dom.html(nid, 'outer'),
-        innerHTML: dom.html(nid, 'inner'),
-        text: dom.text(nid),
-        attrs: d.attrs,
-      };
+    if (op === 'describe') return describeLive(dom, Number(a.nid));
+    /**
+     * `#745` **批量 describe**（一次往返取 N 个活描述，逐项可为 null）。
+     *
+     * 为什么必须批量：`#531` 的「JS 返回 Elements」收尾要按 nid 逐个要实时描述 ——
+     * 1500 个元素就是 1500 次跨线程往返；而每次往返都要等宿主事件循环，量级上比
+     * 解析本身还贵。批量后一次往返即可（宿主再一次性 parse 回自己的表，见 js.ts
+     * `rehydrateWorkerJsoup`）。
+     */
+    if (op === 'describeAll') {
+      const list = Array.isArray(a.nids) ? (a.nids as unknown[]) : [];
+      return list.map((id) => {
+        const n = Number(id);
+        return Number.isFinite(n) ? describeLive(dom, n) : null;
+      });
+    }
+    /** `#745` 批量实时 text（一次往返取 N 个元素；未知/越界 nid 给空串） */
+    if (op === 'textAll') {
+      const list = Array.isArray(a.nids) ? (a.nids as unknown[]) : [];
+      return list.map((id) => dom.text(Number(id)));
+    }
+    /**
+     * `#745` 批量 `Elements.select(sel)`：逐元素子查询后**拼接**成一条结果。
+     *
+     * 与 worker 侧逐元素 `rpc('select')` 的结果顺序/内容完全一致（同一个 `dom.select`），
+     * 只是把 N 次往返压成 1 次 —— 正文规则里 `paragraphs.select(...)` 是常见写法。
+     */
+    if (op === 'selectList') {
+      const list = Array.isArray(a.nids) ? (a.nids as unknown[]) : [];
+      const out: JsoupDesc[] = [];
+      for (const id of list) {
+        const n = Number(id);
+        if (Number.isFinite(n)) out.push(...dom.select(n, String(a.sel ?? '')));
+      }
+      return out;
     }
     /** `#646` 批量实时 outerHTML（一次往返取 N 个元素；未知/越界 nid 给空串） */
     if (op === 'htmlAll') {
@@ -148,6 +180,17 @@ export function handleDomCall(dom: JsoupDom | null | undefined, args: unknown, t
     if (op === 'attr') return dom.attr(Number(a.nid), String(a.name ?? ''));
     if (op === 'setAttr') {
       dom.setAttr(Number(a.nid), String(a.name ?? ''), String(a.value ?? ''));
+      return '';
+    }
+    /** `#745` 批量写属性（`Elements.attr(k, v)` 一次往返写完 N 个元素） */
+    if (op === 'setAttrAll') {
+      const list = Array.isArray(a.nids) ? (a.nids as unknown[]) : [];
+      const name = String(a.name ?? '');
+      const value = String(a.value ?? '');
+      for (const id of list) {
+        const n = Number(id);
+        if (Number.isFinite(n)) dom.setAttr(n, name, value);
+      }
       return '';
     }
     if (op === 'remove') {

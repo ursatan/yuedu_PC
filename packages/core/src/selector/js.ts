@@ -103,7 +103,24 @@ export { jsoupSelect } from './dom-rpc';
  * 从 `makeElementList` 里提出来，因为 `Element.clone()` / `Element.child(i)` / `Document.child(i)`
  * 都要能**单独**造元素（不是列表）。与 `Elements`（列表）共用这一份 `buildEl` 语义 —— 同一判据只留一处。
  */
-function makeJsoupElement(dom: JsoupDom, e: JsoupDesc): Record<string, unknown> {
+/**
+ * `#745` 回流元素的**写回**句柄：`{client, nid}` 指向原始 DOM worker 那张表里的节点。
+ *
+ * 为什么需要：`rehydrateWorkerJsoup` 把 worker 元素「快照 → 宿主副本」重建后，宿主侧再改
+ * （`attr(k,v)` / `text(v)` / `remove()` / `appendChild`）只动了宿主副本，worker 树还停在旧值
+ * —— 下一阶段若又走 worker（同一源的另一条规则），读到的就是错的。
+ * 这里把写操作**同时异步派发**给原 client（fire-and-forget；读仍走宿主副本，因为方法面是同步的）。
+ */
+interface RemoteOrigin {
+  client: DomClient;
+  nid: number;
+}
+
+function makeJsoupElement(dom: JsoupDom, e: JsoupDesc, remote?: RemoteOrigin): Record<string, unknown> {
+  const wr = (args: Record<string, unknown>): void => {
+    if (!remote) return;
+    void Promise.resolve(remote.client.call(args)).catch(() => undefined);
+  };
   const el: Record<string, unknown> = {
     /**
      * `#640` `outerHTML` / `innerHTML` 必须**实时**读，不能存快照。
@@ -129,6 +146,7 @@ function makeJsoupElement(dom: JsoupDom, e: JsoupDesc): Record<string, unknown> 
     text: (v?: unknown) => {
       if (v === undefined) return dom.text(e.nid as number);
       dom.setText(e.nid as number, String(v));
+      wr({ op: 'setText', nid: remote?.nid, text: String(v) });
       return el;
     },
     /** jsoup `Element.ownText()`：只看直接子文本节点（次元小镇判付费关键词就用它） */
@@ -141,6 +159,7 @@ function makeJsoupElement(dom: JsoupDom, e: JsoupDesc): Record<string, unknown> 
     attr: (n: unknown, v?: unknown) => {
       if (v === undefined) return dom.attr(e.nid as number, String(n));
       dom.setAttr(e.nid as number, String(n), String(v));
+      wr({ op: 'setAttr', nid: remote?.nid, name: String(n), value: String(v) });
       return el;
     },
     /** `#528` jsoup `Element.clone()`：深拷贝，返回**独立元素**（不插父树）—— 找书啦 ruleToc 的净化套路 */
@@ -219,6 +238,7 @@ function makeJsoupElement(dom: JsoupDom, e: JsoupDesc): Record<string, unknown> 
     getAllElements: () => makeElementList(dom, dom.selectAll(e.nid as number)),
     remove: () => {
       dom.remove([e.nid as number]);
+      wr({ op: 'remove', nids: [remote?.nid] });
       return el;
     },
     /**
@@ -229,15 +249,21 @@ function makeJsoupElement(dom: JsoupDom, e: JsoupDesc): Record<string, unknown> 
      * （带 `__nid`），也可以是 `select()`/`child()` 拿到的活元素。
      */
     appendChild: (child: unknown) => {
-      const c = child as { __nid?: unknown; __desc?: { nid?: number } } | null;
+      const c = child as { __nid?: unknown; __desc?: { nid?: number }; __remote?: RemoteOrigin } | null;
       const cid = typeof c?.__nid === 'number' ? c.__nid : c?.__desc?.nid;
       if (typeof cid === 'number') dom.append(e.nid as number, cid);
+      // 写回：只有「同一个 DOM worker client」上的节点才能按远端 nid 追加
+      const cr = c?.__remote;
+      if (cr && remote && cr.client.id === remote.client.id) {
+        wr({ op: 'append', nid: remote.nid, child: cr.nid });
+      }
       return el;
     },
   };
   // `#528` 内部身份：`Elements.add(el)` / 列表级 `select()` 要按 nid 继续查，故留非枚举引用
   Object.defineProperty(el, '__nid', { value: e.nid, enumerable: false });
   Object.defineProperty(el, '__desc', { value: e, enumerable: false });
+  if (remote) Object.defineProperty(el, '__remote', { value: remote, enumerable: false });
   return el;
 }
 
@@ -268,10 +294,17 @@ function makeTextNodeBridge(text: string): Record<string, unknown> {
   };
 }
 
-function makeElementList(dom: JsoupDom, list: JsoupDesc[]): unknown {
+/**
+ * `#745` `remote` = 这批描述符在 DOM worker 里的原始 nid（逐项对齐），用于写回。
+ * 只有 `rehydrateWorkerJsoup` 会传；普通宿主路径传 undefined ⇒ 行为与改前一致。
+ */
+function makeElementList(dom: JsoupDom, list: JsoupDesc[], remote?: { client: DomClient; nids: Array<number | null> }): unknown {
   /** 造一个可链式元素（`Element`）；`list` 级方法是另一个面（`Elements`）。实现见模块级 `makeJsoupElement` */
-  const buildEl = (e: JsoupDesc): Record<string, unknown> => makeJsoupElement(dom, e);
-  const arr = list.map((e) => buildEl(e));
+  const buildEl = (e: JsoupDesc, i: number): Record<string, unknown> => {
+    const nid = remote?.nids[i];
+    return makeJsoupElement(dom, e, remote && typeof nid === 'number' ? { client: remote.client, nid } : undefined);
+  };
+  const arr = list.map((e, i) => buildEl(e, i));
   const def = Object.defineProperty;
   const nids = () => arr.map((e) => (e as Record<string, unknown>)['__nid']).filter((x): x is number => typeof x === 'number');
   def(arr, 'size', { value: () => arr.length });
@@ -363,39 +396,92 @@ async function rehydrateWorkerJsoup(v: unknown, dom: JsoupDom, domClient?: DomCl
    * 宿主这张 `jsoupDom` 没有这些 nid。若直接 `makeElementList(dom, descs)`，方法全都指不到
    * 节点 ⇒ `#531` 的「阶段一 attr(k,v) 写、阶段二读」全部读空（实测：`data-no`/`data-rid` 丢失）。
    *
-   * 收尾：按 nid 向 DOM worker 要一次**实时** `describe`（见 dom-rpc），把当前 `outerHTML`
-   * parse 回宿主自己的表 ⇒ 得到宿主 nid；属性用实时 attrs。
-   * 注意这仍是「快照 → 重解析」：它保证**跨阶段读值**正确，但不保证后续 remove 能影响原来的树
-   * （那属于第二批 mutation 语义，见 rounds `#743` §7）。
+   * 收尾：`describeAll` 取回**实时**描述 → 一次性 parse 回宿主表 ⇒ 得到宿主 nid；属性用实时 attrs。
+   * `#745` **写回**：重建出的元素带 `__remote = {client, nid}`，宿主的写操作（setText/setAttr/
+   * remove/append）会同时异步派发回原 DOM worker 树 ⇒ 两份树不再分叉。
+   * 读仍走宿主副本（方法面是同步的，跨线程读只能靠副本）；副本是在**重建那一刻**的实时值。
    */
-  const hydrate = async (d: JsoupDesc): Promise<JsoupDesc> => {
-    let live: JsoupDesc | null = null;
-    if (domClient) {
-      try {
-        live = (await domClient.call({ op: 'describe', nid: d.nid })) as JsoupDesc | null;
-      } catch {
-        live = null;
-      }
+  /**
+   * `#745` **一次 `describeAll`** 取回全部实时描述（旧实现是 N 次 `describe`，1500 个元素
+   * 就是 1500 次跨线程往返，把 DOM worker 的队列和宿主事件循环都拖住）。
+   */
+  let liveDescs: Array<JsoupDesc | null> = descs;
+  if (domClient) {
+    try {
+      const r = (await domClient.call({ op: 'describeAll', nids: descs.map((d) => d.nid) })) as unknown;
+      if (Array.isArray(r) && r.length === descs.length) liveDescs = r as Array<JsoupDesc | null>;
+    } catch {
+      liveDescs = descs;
     }
-    const html = typeof live?.outerHTML === 'string' ? live.outerHTML : typeof d.outerHTML === 'string' ? d.outerHTML : '';
-    const rootNid = dom.parse(html);
-    /**
-     * `dom.parse` 返回的是 `<html>` 根，不是片段元素；`html(root,'outer')` 又因「脱壳」语义
-     * 会直接回原始输入 ⇒ 只看根会拿到一个**属性为空**的空壳（实测：`data-rid` 恒空，而
-     * `outerHTML` 看着是对的）。这里在解析出的文档里按 outerHTML 找回**那个元素本身**。
-     */
-    let host = dom.descById(rootNid);
-    if (host && host.outerHTML !== html) {
-      const all = dom.selectAll(rootNid);
-      host = all.find((x) => typeof x.outerHTML === 'string' && x.outerHTML === html) ?? host;
-    }
-    if (!host) return d;
-    return live && live.attrs && typeof live.attrs === 'object' ? { ...host, attrs: live.attrs } : host;
-  };
-  const hostDescs = domClient ? await Promise.all(descs.map(hydrate)) : descs;
-  if (list) return makeElementList(dom, hostDescs);
-  const one = makeElementList(dom, hostDescs) as unknown[];
+  }
+  const htmls = descs.map((d, i) => {
+    const live = liveDescs[i];
+    return typeof live?.outerHTML === 'string' ? live.outerHTML : typeof d.outerHTML === 'string' ? d.outerHTML : '';
+  });
+  /**
+   * 没有 DOM worker 时，描述符里的 nid **本来就属于宿主这张表**（`hostRpc('dom')` 走的是
+   * `handleDomCall(dom)`）⇒ 原样放行即可，**不能**重解析（那会造出一份新节点：属性的活值
+   * 丢失，且同一元素在表里出现两份）。只有跨线程（nid 属于 worker 表）才需要重建。
+   */
+  const hostDescs = domClient
+    ? parseFragments(dom, htmls).map((h, i) => {
+      const live = liveDescs[i];
+      if (!h) return descs[i] as JsoupDesc;
+      return live && live.attrs && typeof live.attrs === 'object' ? { ...h, attrs: live.attrs } : h;
+    })
+    : descs;
+  const remote = domClient ? { client: domClient, nids: descs.map((d) => d.nid) } : undefined;
+  if (list) return makeElementList(dom, hostDescs, remote);
+  const one = makeElementList(dom, hostDescs, remote) as unknown[];
   return one[0] ?? null;
+}
+
+/**
+ * `#745` 把 N 个片段**一次 parse** 回宿主节点表（旧实现是逐片段 `dom.parse`）。
+ *
+ * 做法：每段包进一个标记元素 `<rh data-yrh="i">`，整串解析一次，再按标记取首个子元素。
+ * 为什么值得：`JsoupDom` 每 parse 一次会额外常驻 `<html>/<head>/<body>` 三个包装节点
+ * （`CAP=4096`）；1500 个元素就是多 4500 个节点 ⇒ **早期元素的 nid 直接被挤出表**
+ * （返回的元素方法全指空）。批处理把包装节点从 3N 降到 N（标记本身）。
+ *
+ * 兜底：解不出子元素的片段（`<td>` 这类必须处于表格上下文、或 `<html>/<body>` 这类会被
+ * 解析器合并的）逐个按旧路径 parse —— 正确性优先，只有少数形态付这个代价。
+ */
+function parseFragments(dom: JsoupDom, htmls: string[]): Array<JsoupDesc | null> {
+  const out: Array<JsoupDesc | null> = new Array(htmls.length).fill(null);
+  if (!htmls.length) return out;
+  if (htmls.length === 1) {
+    out[0] = parseOneFragment(dom, htmls[0] ?? '');
+    return out;
+  }
+  const markers = htmls.map((h, i) => `<rh data-yrh="${i}">${h}</rh>`).join('');
+  const rootNid = dom.parse(`<html><body>${markers}</body></html>`);
+  for (const m of dom.select(rootNid, 'rh')) {
+    if (typeof m.nid !== 'number') continue;
+    const i = Number(m.attrs['data-yrh']);
+    if (!Number.isInteger(i) || i < 0 || i >= htmls.length || out[i]) continue;
+    out[i] = dom.child(m.nid, 0) ?? null;
+  }
+  for (let i = 0; i < htmls.length; i += 1) {
+    if (!out[i]) out[i] = parseOneFragment(dom, htmls[i] ?? '');
+  }
+  return out;
+}
+
+/** 单个片段 → 宿主描述符（旧路径，也是批处理的兜底）。 */
+function parseOneFragment(dom: JsoupDom, html: string): JsoupDesc | null {
+  if (!html) return null;
+  const rootNid = dom.parse(html);
+  /**
+   * `dom.parse` 返回的是 `<html>` 根，不是片段元素；`html(root,'outer')` 又因「脱壳」语义
+   * 会直接回原始输入 ⇒ 只看根会拿到一个**属性为空**的空壳（实测：`data-rid` 恒空，而
+   * `outerHTML` 看着是对的）。这里在解析出的文档里按 outerHTML 找回**那个元素本身**。
+   */
+  let host = dom.descById(rootNid);
+  if (host && host.outerHTML !== html) {
+    host = dom.selectAll(rootNid).find((x) => typeof x.outerHTML === 'string' && x.outerHTML === html) ?? host;
+  }
+  return host ?? null;
 }
 
 /** `selectFirst` 的公共收尾：有命中返回**元素**（不是列表），否则 null */

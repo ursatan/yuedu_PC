@@ -10,9 +10,10 @@
  * 另加 `remove + outerHtml`（`#333` 活节点身份）：如果 worker 不是**同一个** `JsoupDom`，
  * remove 会作用在临时树，outerHtml 会把被删节点吐回来 —— 用例直接断言这一点。
  *
- * 两条路径必须结果一致：
- *   ① 默认（worker）= `createDomClient()` 有值，`domBackendStatus().calls > 0`，宿主 `dom-select` 计数为 0；
- *   ② 回落（`YUEDU_DOM_WORKER=0`）= 无 backend，宿主执行，`dom-select` 计数 > 0，worker 调用为 0。
+ * 三条路径必须结果一致（`#745` 起默认关，开关只认显式 `=1`）：
+ *   ⓪ **默认（不设环境变量）** = 宿主路径，`domBackendStatus().calls` 增量 0、`dom-select > 0`；
+ *   ① 显式 `YUEDU_DOM_WORKER=1` = 有 backend，`calls > 0`，宿主 `dom-select` 计数为 0；
+ *   ② 显式 `YUEDU_DOM_WORKER=0` = 无 backend，宿主执行，`dom-select > 0`，worker 调用为 0。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -62,27 +63,45 @@ async function run(): Promise<{ out: string; calls: number; domSelect: number }>
   return { out, calls, domSelect };
 }
 
-test('#743 worker 路径：parse/select/text/attr/html + remove 身份正确（宿主不阻塞）', async () => {
-  delete process.env['YUEDU_DOM_WORKER'];
-  const { out, calls, domSelect } = await run();
+function assertOutput(out: string): void {
   const [t = '', c = '', h = '', outer = ''] = out.split('|');
   assert.equal(t, '第一段0', `text：${t}`);
   assert.equal(c, 'a', `attr：${c}`);
   assert.ok(h.includes('第一段'), `html：${h}`);
   assert.ok(!outer.includes('cnt'), `remove 必须作用在同一棵活树：${outer}`);
-  assert.ok(calls > 0, `应走 DOM worker（实际 calls=${calls}）`);
-  assert.equal(domSelect, 0, `worker 路径不应在宿主记 dom-select（实际 ${domSelect}）`);
+}
+
+/**
+ * `#745` **默认关闭锁**（用户拍板：先默认关，等合并/预算收口后再评估默认开）。
+ *
+ * 缺省值不是 `0` 而是「非 1 一律关」—— 未设置也必须走宿主。这条锁就是防有人把
+ * 判据改回 `=== '0'`（那会让「不设环境变量」的默认行为悄悄变成起 worker）。
+ */
+test('#745 默认（不设 YUEDU_DOM_WORKER）走宿主路径，只有显式 =1 才起 worker', async () => {
+  delete process.env['YUEDU_DOM_WORKER'];
+  const { out, calls, domSelect } = await run();
+  assertOutput(out);
+  assert.equal(calls, 0, `默认必须走宿主（实际调用 worker ${calls} 次）`);
+  assert.ok(domSelect > 0, `默认应记宿主 dom-select（实际 ${domSelect}）`);
+});
+
+test('#745 worker 路径（YUEDU_DOM_WORKER=1）：parse/select/text/attr/html + remove 身份正确（宿主不阻塞）', async () => {
+  process.env['YUEDU_DOM_WORKER'] = '1';
+  try {
+    const { out, calls, domSelect } = await run();
+    assertOutput(out);
+    assert.ok(calls > 0, `显式 =1 应走 DOM worker（实际 calls=${calls}）`);
+    assert.equal(domSelect, 0, `worker 路径不应在宿主记 dom-select（实际 ${domSelect}）`);
+  } finally {
+    delete process.env['YUEDU_DOM_WORKER'];
+  }
 });
 
 test('#743 宿主回落（YUEDU_DOM_WORKER=0）：同一份代码，结果一致', async () => {
   process.env['YUEDU_DOM_WORKER'] = '0';
   try {
     const { out, calls, domSelect } = await run();
-    const [t = '', c = '', h = '', outer = ''] = out.split('|');
-    assert.equal(t, '第一段0', `text：${t}`);
-    assert.equal(c, 'a', `attr：${c}`);
-    assert.ok(h.includes('第一段'), `html：${h}`);
-    assert.ok(!outer.includes('cnt'), `remove 必须作用在同一棵活树：${outer}`);
+    assertOutput(out);
     assert.equal(calls, 0, `回落路径不应调用 worker（实际 ${calls}）`);
     assert.ok(domSelect > 0, `回落路径应记 dom-select（实际 ${domSelect}）`);
   } finally {

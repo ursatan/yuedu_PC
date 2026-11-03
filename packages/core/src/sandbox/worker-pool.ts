@@ -1298,6 +1298,15 @@ let SAB = null;
 let rpcSeq = 0;
 /** '#480-b' 批量求值：当前跑到批里的第几个作业（宿主据此把 RPC 路由回正确的作业） */
 var CUR_JOB = 0;
+/**
+ * #745 DOM 读缓存世代（worker 内）：mkList 快照里的 text/attrs/outerHTML 都是**建表那一刻**的值，
+ * 一旦同一棵树上发生过写操作（setText/setAttr/remove/append）就整体作废。
+ * 每次写 op 成功后自增一次 —— 判定只需一次整数比较，比「逐元素打 dirty 标记」便宜且不会漏标
+ * （元素对象可能在 Elements.add 里被共享/复制，逐对象标记反而容易漏）。
+ * 注意：本段位于模板串内，禁反引号与美元花括号。
+ */
+var __yueduDomEpoch = 0;
+var __YUEDU_DOM_MUT_OPS = { setText: 1, setAttr: 1, setAttrAll: 1, remove: 1, append: 1 };
 function rpc(method, args) {
   const callId = ++rpcSeq;
   try {
@@ -1312,6 +1321,8 @@ function rpc(method, args) {
   const len = Atomics.load(i32, 2);
   Atomics.store(i32, 1, 0); // 复位，供下一次调用
   const obj = JSON.parse(new TextDecoder().decode(new Uint8Array(SAB, SAB_DATA_OFF_BYTES, len)));
+  /* #745 写 op 成功后整体作废读缓存（失败不动：树没被改） */
+  if (obj.ok && method === 'dom' && args && __YUEDU_DOM_MUT_OPS[args.op]) __yueduDomEpoch++;
   if (obj.ok) return obj.value;
   throw new Error(obj.error || 'rpc failed');
 }
@@ -1425,16 +1436,50 @@ function __yueduJsoup() {
           ? rpc('dom', { op: 'select', html: e.outerHTML, sel: String(s) })
           : call('select', { sel: String(s) });
       }
+      /**
+       * #745 **读穿透缓存**：select/clone/child 回来的描述符里本就带了
+       * text / innerHTML / outerHTML / attrs（都是建表那一刻的**活值**）。
+       * 旧实现每个读都要打一次跨线程 RPC —— 1500 章 × 2 次读 = 3000 次往返，
+       * 实测比 jsdom 解析本身还贵（这就是 worker 模式 8.73s vs 宿主 5.49s 的差额）。
+       *
+       * 只要这棵树上**没发生过写操作**（世代一致），快照就是活值 ⇒ 直接返回，零往返；
+       * 写 op 后世代自增（见顶层 __yueduDomEpoch），所有旧快照自动作废、退回 RPC。
+       * 判据只此一处，text() / outerHtml() / html() / attr() 四读共用。
+       */
+      var snap = __yueduDomEpoch;
+      function fresh() { return __yueduDomEpoch === snap; }
+      function textNow() {
+        if (nid == null) return e.text;
+        if (fresh() && typeof e.text === 'string') return e.text;
+        return call('text');
+      }
+      function htmlNow(kind) {
+        if (nid == null) return kind === 'inner' ? e.innerHTML : e.outerHTML;
+        if (fresh()) {
+          var v = kind === 'inner' ? e.innerHTML : e.outerHTML;
+          if (typeof v === 'string') return v;
+        }
+        return call('html', { kind: kind });
+      }
+      function attrNow(n) {
+        var k = String(n);
+        if (nid == null) return e.attrs[k] === undefined ? '' : e.attrs[k];
+        // abs: 前缀要走文档基址（快照里没有）⇒ 必须回宿主，与 JsoupDom.attr 同一判据
+        if (/^abs:/i.test(k)) return call('attr', { name: k });
+        if (fresh() && e.attrs) return e.attrs[k] === undefined ? '' : e.attrs[k];
+        return call('attr', { name: k });
+      }
       var el = {
+        /* 快照字段：仍是建表时刻的值（活值请用 outerHtml()/html()/text()/attr()） */
         outerHTML: e.outerHTML,
         innerHTML: e.innerHTML,
         attrs: e.attrs,
-        toString: function () { return nid == null ? e.outerHTML : call('html', { kind: 'outer' }); },
-        html: function () { return nid == null ? e.innerHTML : call('html', { kind: 'inner' }); },
-        outerHtml: function () { return nid == null ? e.outerHTML : call('html', { kind: 'outer' }); },
+        toString: function () { return htmlNow('outer'); },
+        html: function () { return htmlNow('inner'); },
+        outerHtml: function () { return htmlNow('outer'); },
         /* #528 jsoup Element.text() 两形态：无参读 / 有参 text(String) 写（返回自身便于链式） */
         text: function (v) {
-          if (v === undefined) return nid == null ? e.text : call('text');
+          if (v === undefined) return textNow();
           if (nid != null) call('setText', { text: String(v) });
           return el;
         },
@@ -1442,11 +1487,9 @@ function __yueduJsoup() {
         tagName: function () { return String(e.attrs && e.attrs.tagName ? e.attrs.tagName : ''); },
         data: function (k) { return e.attrs['data-' + String(k)] === undefined ? '' : e.attrs['data-' + String(k)]; },
         hasClass: function (c) { return (' ' + (e.attrs['class'] || '') + ' ').indexOf(' ' + String(c) + ' ') >= 0; },
-        isEmpty: function () { return nid == null ? false : String(call('html', { kind: 'inner' })).replace(/\s/g, '').length === 0; },
+        isEmpty: function () { return nid == null ? false : String(htmlNow('inner')).replace(/\s/g, '').length === 0; },
         attr: function (n, v) {
-          if (v === undefined) {
-            return nid == null ? (e.attrs[String(n)] === undefined ? '' : e.attrs[String(n)]) : call('attr', { name: String(n) });
-          }
+          if (v === undefined) return attrNow(n);
           if (nid != null) call('setAttr', { name: String(n), value: String(v) });
           return el;
         },
@@ -1477,6 +1520,8 @@ function __yueduJsoup() {
       try {
         Object.defineProperty(el, '__nid', { value: nid });
         Object.defineProperty(el, '__desc', { value: e });
+        /* #745 列表级批量读要判断「这个元素的快照还新不新」 */
+        Object.defineProperty(el, '__freshDom', { value: fresh });
       } catch (_e) { /* 极老引擎无 defineProperty：退化为不参与 add（不影响原有方法） */ }
       return el;
     });
@@ -1487,17 +1532,36 @@ function __yueduJsoup() {
     def('eq', function (i) { return arr[Number(i)]; });
     def('first', function () { return arr[0]; });
     def('last', function () { return arr[list.length - 1]; });
-    def('eachText', function () { return list.map(function (x) { return x.text; }); });
-    def('text', function () { return list.map(function (x) { return x.text; }).join(String.fromCharCode(10)); });
+    /**
+     * #745 列表级文本：快照新就零往返；有写操作后**一次 textAll 批量取**，
+     * 避免 1500 个元素各打一次 RPC（旧实现 list.map(x => x.text) 还是死快照，删改后不刷新）。
+     */
+    function eachTextNow() {
+      var staleIds = [], stalePos = [];
+      for (var i = 0; i < arr.length; i++) {
+        var id = arr[i].__nid;
+        if (typeof id === 'number' && arr[i].__freshDom && !arr[i].__freshDom()) { staleIds.push(id); stalePos.push(i); }
+      }
+      var live = null;
+      if (staleIds.length > 1) {
+        try { live = rpc('dom', { op: 'textAll', nids: staleIds }); } catch (e) { live = null; }
+      }
+      var liveMap = {};
+      if (live && live.length === staleIds.length) {
+        for (var j = 0; j < staleIds.length; j++) liveMap[stalePos[j]] = live[j];
+      }
+      var out = [];
+      for (var k = 0; k < arr.length; k++) out.push(liveMap[k] != null ? liveMap[k] : arr[k].text());
+      return out;
+    }
+    def('eachText', function () { return eachTextNow(); });
+    def('text', function () { return eachTextNow().join(String.fromCharCode(10)); });
     def('attr', function (n, v) {
       if (!list.length) return '';
-      if (v === undefined) {
-        // 读：走活节点（setAttr 之后快照会过期 ⇒ 必须实时读）
-        if (list[0].nid != null) return rpc('dom', { op: 'attr', nid: list[0].nid, name: String(n) });
-        return list[0].attrs[String(n)] === undefined ? '' : list[0].attrs[String(n)];
-      }
+      if (v === undefined) return arr[0].attr(n); // 读：元素级缓存（写后自动退回 RPC）
+      /* #745 写：一次 setAttrAll 写完 N 个元素 */
       var ids = nids();
-      for (var i = 0; i < ids.length; i++) rpc('dom', { op: 'setAttr', nid: ids[i], name: String(n), value: String(v) });
+      if (ids.length) rpc('dom', { op: 'setAttrAll', nids: ids, name: String(n), value: String(v) });
       return arr;
     });
     def('hasClass', function (c) { return list.length ? (' ' + (list[0].attrs['class'] || '') + ' ').indexOf(' ' + String(c) + ' ') >= 0 : false; });
@@ -1525,7 +1589,7 @@ function __yueduJsoup() {
       }
       return mkList(out);
     });
-    def('html', function () { return list.length ? list[0].innerHTML : ''; });
+    def('html', function () { return list.length ? arr[0].html() : ''; });
     /**
      * #646 jsoup Elements.outerHtml()：**遍历全部元素依次拼接**（上游无分隔符），
      * 且必须**实时序列化** —— 不能读描述符快照。
@@ -1546,8 +1610,21 @@ function __yueduJsoup() {
     def('toString', function () { return joinOuterHtml(); });
     function joinOuterHtml() {
       var ids = [], idx = [];
+      var allFresh = true;
       for (var i = 0; i < list.length; i++) {
-        if (list[i].nid != null) { ids.push(list[i].nid); idx.push(i); }
+        if (list[i].nid != null) {
+          ids.push(list[i].nid); idx.push(i);
+          if (arr[i].__freshDom && !arr[i].__freshDom()) allFresh = false;
+        }
+      }
+      /**
+       * #745 快路径：没发生过写操作 ⇒ 快照就是活值，直接拼，零往返。
+       * 写操作后仍走一次 htmlAll 批量取（不能逐元素 RPC）。
+       */
+      if (ids.length && allFresh) {
+        var fast = '';
+        for (var f = 0; f < list.length; f++) if (list[f].outerHTML != null) fast += String(list[f].outerHTML);
+        return fast;
       }
       var live = null;
       if (ids.length) {
@@ -1573,11 +1650,17 @@ function __yueduJsoup() {
       var out = [];
       var __dbgSel = __yueduEnvFlag('YUEDU_DEBUG_JSLIB', '1');
       if (__dbgSel) console.log('[dom:w] list.select "' + String(s).slice(0, 48) + '" 输入元素=' + list.length + ' 带nid=' + list.filter(function (x) { return x.nid != null; }).length);
-      for (var i = 0; i < list.length; i++) {
-        var r = (list[i].nid == null
-          ? rpc('dom', { op: 'select', html: list[i].outerHTML, sel: String(s) })
-          : rpc('dom', { op: 'select', nid: list[i].nid, sel: String(s) })) || [];
-        for (var j = 0; j < r.length; j++) out.push(r[j]);
+      var ids = nids();
+      if (ids.length === list.length && ids.length > 1) {
+        /* #745 全带 nid 的列表：一次 selectList 批量取（N 次往返 → 1 次） */
+        out = rpc('dom', { op: 'selectList', nids: ids, sel: String(s) }) || [];
+      } else {
+        for (var i = 0; i < list.length; i++) {
+          var r = (list[i].nid == null
+            ? rpc('dom', { op: 'select', html: list[i].outerHTML, sel: String(s) })
+            : rpc('dom', { op: 'select', nid: list[i].nid, sel: String(s) })) || [];
+          for (var j = 0; j < r.length; j++) out.push(r[j]);
+        }
       }
       if (__dbgSel) console.log('[dom:w] list.select 命中=' + out.length + ' 其中带nid=' + out.filter(function (x) { return x.nid != null; }).length);
       return mkList(out);
