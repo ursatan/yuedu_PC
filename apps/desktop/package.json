@@ -39,6 +39,7 @@
       "server-bundle.mjs",
       "dom-worker.mjs",
       "batch-child.mjs",
+      "xhr-sync-worker.js",
       "web-dist/**/*"
     ],
     "fileAssociations": [

@@ -34,7 +34,7 @@ if (!fs.existsSync(cssPath)) {
 const css = fs.readFileSync(cssPath, 'utf-8');
 const cssRe = /fs\d*\.readFileSync\(\s*path\d*\.resolve\(__dirname,\s*"\.\.\/\.\.\/\.\.\/browser\/default-stylesheet\.css"\),\s*\{\s*encoding:\s*"utf-8"\s*\}\s*\)/;
 if (cssRe.test(src)) {
-  src = src.replace(cssRe, JSON.stringify(css));
+  src = src.replace(cssRe, () => JSON.stringify(css));
   patched++;
 }
 
@@ -44,7 +44,7 @@ if (!fs.existsSync(patchPath)) throw new Error('找不到 apps/data/patch.json�
 const patchJson = JSON.stringify(JSON.parse(fs.readFileSync(patchPath, 'utf-8')));
 const patchRe = /require\d*\("\.\.\/data\/patch\.json"\)/;
 if (patchRe.test(src)) {
-  src = src.replace(patchRe, patchJson);
+  src = src.replace(patchRe, () => patchJson);
   patched++;
 }
 
@@ -61,6 +61,25 @@ if (verRe.test(src)) {
   patched++;
 }
 
+// 4) css-tree data.js 依赖的三份 mdn-data JSON：bundle 里 `require3("mdn-data/css/…")`
+//    在仓库内能顺着 node_modules 解析到，**打包态**（便携 exe 解包到 %TEMP%，旁边没有 node_modules）
+//    必崩 `Cannot find module 'mdn-data/css/at-rules.json'`（#764 实测）⇒ 与上面同理内联。
+let mdnDir = path.resolve(here, '../../node_modules/mdn-data');
+if (!fs.existsSync(mdnDir)) {
+  const pnpmRoot = path.resolve(here, '../../node_modules/.pnpm');
+  const hit = fs.existsSync(pnpmRoot) ? fs.readdirSync(pnpmRoot).find((n) => n.startsWith('mdn-data@')) : undefined;
+  if (hit) mdnDir = path.join(pnpmRoot, hit, 'node_modules/mdn-data');
+}
+if (!fs.existsSync(mdnDir)) throw new Error('找不到 mdn-data（css-tree 的 CSS 数据依赖）');
+for (const name of ['at-rules', 'properties', 'syntaxes']) {
+  const json = JSON.stringify(JSON.parse(fs.readFileSync(path.join(mdnDir, 'css', `${name}.json`), 'utf-8')));
+  const re = new RegExp(`require\\d*\\("mdn-data/css/${name}\\.json"\\)`);
+  if (re.test(src)) {
+    src = src.replace(re, () => json);
+    patched++;
+  }
+}
+
 if (patched < minPatched) throw new Error(`补丁未全部命中（命中 ${patched}，要求 ≥${minPatched}）——esbuild 输出形态可能变化`);
 fs.writeFileSync(bundlePath, src);
-console.log(`${path.basename(bundlePath)} 补丁完成：${patched}/3 处，最终大小 ${(src.length / 1048576).toFixed(1)}MB`);
+console.log(`${path.basename(bundlePath)} 补丁完成：${patched} 处（要求 ≥${minPatched}），最终大小 ${(src.length / 1048576).toFixed(1)}MB`);
