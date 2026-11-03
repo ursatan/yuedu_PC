@@ -50,7 +50,7 @@ Fastify 服务**（3000 端口归用户，服务端**无热更新**）。TS / No
 1. **3000 无热更新**：只改前端 ⇒ `pnpm --filter @yuedu/web build` 重建 dist、**不用重启**；
    改 `core`/`engine-*`/`apps/server` ⇒ `sh apps/desktop/build-server.sh` **重打 bundle + 告知用户重启**。
    ★ 判据：grep bundle 里本轮新符号（"补丁完成" ≠ 含最新改动）。
-2. **3000 归用户**：冒烟一律起**临时实例**（换端口 + `YUEDU_DATA_DIR`/`YUEDU_BOOK_DIR` 副本），
+2. **3000 归用户**：冒烟一律起**临时实例**（换端口 + `YUEDU_DATA_DIR` 副本，源库随 `yuedu.db`），
    **禁 `taskkill node.exe`**（按 PID 杀）；副本冒烟 finally 不要 `rmSync`。
 3. **改源走 `PUT /api/sources/:id`（传完整 raw）**：立即生效 + 自动落盘、免重启；
    直接改 `data/imported-sources.json` 会被运行中实例的内存态覆盖（修复白丢）。

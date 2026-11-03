@@ -92,8 +92,7 @@ while [ $n -lt "$MAX_SEG" ] && [ $seg -lt 40 ]; do
   tag="$TAGPREFIX$seg"
   port=$((PORT_BASE + seg))
   # ★ 护栏 env 必须挂在**启动服务**这条命令上（网络请求发生在服务端进程里，不是基线脚本里）
-  PORT=$port YUEDU_DATA_DIR="$DATA_DIR" YUEDU_BOOK_DIR=data/sources/book-482 \
-    YUEDU_WEB_DIST=apps/web/dist \
+  PORT=$port YUEDU_DATA_DIR="$DATA_DIR" YUEDU_WEB_DIST=apps/web/dist \
     YUEDU_NET_MAX_CONCURRENT=$NET_CONC YUEDU_NET_MAX_PER_HOST=$PER_HOST \
     YUEDU_NET_MAX_BPS=$MAX_BPS \
     node apps/desktop/server-bundle.mjs > "tmp/srv-$tag.log" 2>&1 &

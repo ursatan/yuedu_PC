@@ -32,8 +32,8 @@
 9. ★ `evaluate(\`...\`)` 模板字符串内**注释里不许出现反引号**（如 `.cv-col-t`）⇒ 提前结束字符串，报
    `ReferenceError: col is not defined` **指向注释行**（极具误导性）。根治见下面的 §D8-B。
 10. **测 demo 引擎的封面要走搜索页 `#/search?q=demo`** —— 发现页按 `s.kind==='legado'` 过滤，demo 是
-    `kind:'demo'` **永远进不去**。⚠️ `#651` 起源从 `data/yuedu.db` 读（`YUEDU_BOOK_DIR` 只用于首次迁移）；写不存在的路径只加载
-    2 个内置源 ⇒ 页面显示「服务在线 · 2 源」，看着像坏了。
+    `kind:'demo'` **永远进不去**。⚠️ `#651` 起源从 `data/yuedu.db` 读（`YUEDU_BOOK_DIR`/`YUEDU_CMS_DIR` 已退役）；
+    写不存在的路径只加载 2 个内置源 ⇒ 页面显示「服务在线 · 2 源」，看着像坏了。
 11. **CDP `Fetch` 域能确定性测图片三分支**，不依赖外网也不靠肉眼：补 1×1 PNG（success）· 挂住不响应
     （slow→loading）· `Fetch.failRequest`（fail→error）。
 12. ★ **列表 key 绝不能用数组下标**：`:key="i"` 在两批数据间 key 相同 ⇒ Vue 判定「同一批节点」⇒

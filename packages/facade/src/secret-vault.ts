@@ -22,7 +22,7 @@
  * 兼容：读路径**必须能吃旧明文**（升级前已存的 `kv.json` / `cookies.json`），
  *       读到明文就地加密回写一次（迁移），不丢数据。
  */
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -44,24 +44,14 @@ let keyWarned = false;
 /**
  * 取（或首次生成）保险箱密钥。
  *
- * 优先级：① `YUEDU_VAULT_KEY`（base64 32 字节，或任意口令 → scrypt 派生）—— 给「换机恢复」留的口子；
- *        ② `<DATA_DIR>/vault.key`（默认，随机 32 字节 base64，0600）。
+ * 优先级：① `<DATA_DIR>/vault.key`（默认，随机 32 字节 base64，0600）；
+ *            或用 `YUEDU_VAULT_KEY_FILE` 指定另一份密钥文件（换机恢复）。
  *
  * 拿不到密钥时**不加密**（fail-open）并留痕 —— 因为「登录态存不进去」比「明文落盘」更影响可用性，
  * 但按铁律 3 必须 warn，不能静默退化。
  */
 export function vaultKey(keyFile?: string): Buffer | null {
   if (cachedKey) return cachedKey;
-  const env = process.env.YUEDU_VAULT_KEY;
-  if (env) {
-    try {
-      const raw = Buffer.from(env, 'base64');
-      cachedKey = raw.length === 32 ? raw : deriveFromPassphrase(env);
-      return cachedKey;
-    } catch {
-      /* 落到文件分支 */
-    }
-  }
   const file =
     keyFile ?? process.env.YUEDU_VAULT_KEY_FILE ?? path.join(process.env.YUEDU_DATA_DIR ?? 'data', 'vault.key');
   try {
@@ -87,10 +77,6 @@ export function vaultKey(keyFile?: string): Buffer | null {
     }
     return null;
   }
-}
-
-function deriveFromPassphrase(pass: string): Buffer {
-  return scryptSync(pass, 'yuedu-vault-v1', 32);
 }
 
 /** 明文 → 密文串（无密钥时原样返回明文） */

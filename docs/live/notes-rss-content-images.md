@@ -125,9 +125,9 @@ htmlBaseUrl            = https://www.24ao.cc/Articles/Content/3536.html
 ## 七、复现命令（临时实例，勿碰 3000）
 
 ```bash
-# 起临时实例（3500 + 数据目录副本 + 全 BOOK_DIR/CMS_DIR/KV 变量）
+# 起临时实例（3500 + 数据目录副本；源库随 YUEDU_DATA_DIR 下的 yuedu.db）
 PORT=3500 YUEDU_DATA_DIR=F:/yuedu_PC/.tmp-r2/data \
-  YUEDU_BOOK_DIR=... YUEDU_CMS_DIR=... YUEDU_KV_FILE=... \
+  YUEDU_KV_FILE=... \
   NODE_OPTIONS=--no-network-family-autoselection \
   node --experimental-strip-types apps/desktop/server-bundle.mjs
 

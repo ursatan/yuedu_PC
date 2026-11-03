@@ -142,8 +142,8 @@ node scripts/faulty-sources.mjs $FB --only-net --out tmp/faulty-sources-2   # �
 1. **就绪竞态**：日志出现 `server listening` **不等于** `/api/sources` 已可服务。
    固定 `sleep 6` 会让基线拿到 **0 个源**并秒写空结果（看着像跑完了）。
    ⇒ 必须**轮询 `/api/sources` 直到 >0** 再开跑。
-2. **`--offset/--limit` 切片依赖 `/api/sources` 的顺序**；实例加载的源集合不同（有没有 `YUEDU_BOOK_DIR`、
-   有没有 overlay）⇒ 同一 `--offset` 在不同实例上是**不同的源**。分段必须用**同一套实例配置**。
+2. **`--offset/--limit` 切片依赖 `/api/sources` 的顺序**；实例加载的源集合不同（`YUEDU_DATA_DIR`、
+   `YUEDU_SOURCE_DB`、overlay）⇒ 同一 `--offset` 在不同实例上是**不同的源**。分段必须用**同一套实例配置**。
 3. **源的 id 会变**：`data/imported-sources.json` 被替换后，旧清单里的 id 会成**孤儿**
    （实测旧 overlay id 是数字 `1751`，新的是 url 规范化形态，名字交集仅 13/148）。
    ⇒ 复跑旧清单前先核对 id 还在不在；差距大就直接跑全量。

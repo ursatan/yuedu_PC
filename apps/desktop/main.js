@@ -945,12 +945,6 @@ async function waitReady(maxMs = 30000) {
 function startServer() {
   // 打包态：资源在 resourcesPath（extraResources）；开发态：仓库相对路径
   const isPackaged = app.isPackaged;
-  const bookDir = isPackaged
-    ? path.join(process.resourcesPath, 'book-482')
-    : path.join(REPO_ROOT, 'data', 'sources', 'book-482');
-  const cmsDir = isPackaged
-    ? path.join(process.resourcesPath, 'cms')
-    : path.join(REPO_ROOT, 'apps', 'server', 'sources', 'cms');
   const webDist = isPackaged
     ? path.join(process.resourcesPath, 'web-dist')
     : path.join(REPO_ROOT, 'apps', 'web', 'dist');
@@ -977,8 +971,6 @@ function startServer() {
     env.YUEDU_DATA_DIR = dataDir;
     if (!env.YUEDU_KV_FILE) env.YUEDU_KV_FILE = path.join(dataDir, 'kv.json');
   }
-  if (fs.existsSync(bookDir)) env.YUEDU_BOOK_DIR = bookDir;
-  if (fs.existsSync(cmsDir)) env.YUEDU_CMS_DIR = cmsDir;
   if (fs.existsSync(webDist)) env.YUEDU_WEB_DIST = webDist;
   if (renderPort) env.YUEDU_RENDER_PORT = String(renderPort);
 

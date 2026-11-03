@@ -180,8 +180,8 @@ const evaluate = async (expr) => {
 
    ```bash
    D="tmp/e2e-xxx-$(date +%s)"
-   PORT=3407 YUEDU_DATA_DIR="$D" YUEDU_SERVER_DIR=apps/desktop YUEDU_BOOK_DIR=data/sources/book-482 \
-     YUEDU_CMS_DIR=apps/server/sources/cms YUEDU_WEB_DIST=apps/web/dist YUEDU_COOKIES_FILE=data/cookies.json \
+   PORT=3407 YUEDU_DATA_DIR="$D" YUEDU_SERVER_DIR=apps/desktop \
+     YUEDU_WEB_DIST=apps/web/dist YUEDU_COOKIES_FILE=data/cookies.json \
      node --max-old-space-size=4096 apps/desktop/server-bundle.mjs > tmp/e2e-server.log 2>&1 &
    # 轮询 / 再 APP=http://127.0.0.1:3407 node scripts/probe-xxx.mjs / 最后 kill
    ```

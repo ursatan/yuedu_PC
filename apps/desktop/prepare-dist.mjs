@@ -2,7 +2,7 @@
  * electron-builder 打包前准备：把运行所需资源拷入 apps/desktop。
  *  - web-dist/   前端构建产物（服务端 YUEDU_WEB_DIST 指向）
  *  - ~~book-482/~~  已退役（）：开发构建也不再拷源，源只存在于 data/yuedu.db
- *  - cms/        CMS 源（YUEDU_CMS_DIR）——**仅开发/测试构建**
+ *  - cms/        CMS 源目录（历史遗留，仅开发/测试构建清理用，服务端不再读取）
  * server-bundle.mjs / xhr-sync-worker.js 由 build-server.sh 产出。
  *
  * ## ★★ 发布模式（`YUEDU_RELEASE=1`，用户 2026-09-28 明确要求）
@@ -12,8 +12,8 @@
  *   ① **不拷**源目录；② **主动删掉**上一次开发构建可能残留的 `book-482/` 与 `cms/`
  *      （否则「这次没拷」会被上次的残留悄悄补上 —— 这正是最容易漏的一步）；
  *   ③ 打印醒目提示。
- * 缺源目录是**正常且受支持**的状态：`hub.loadDir()` 对不存在的目录返回 `[]`（`hub.ts:310`），
- * `main.js:158` 也只在目录存在时才设置 `YUEDU_BOOK_DIR`/`YUEDU_CMS_DIR` ⇒ 应用照常启动、源列表为空。
+ * 缺源目录是**正常且受支持**的状态：源只从 `data/yuedu.db` 的 `sources` 表读取，
+ * 桌面端也不再注入 `YUEDU_BOOK_DIR`/`YUEDU_CMS_DIR` ⇒ 应用照常启动、源列表为空。
  *
  * 用法：
  *   开发构建（默认，带源）  node apps/desktop/prepare-dist.mjs

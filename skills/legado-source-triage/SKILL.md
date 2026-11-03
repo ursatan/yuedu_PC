@@ -25,7 +25,7 @@ git -C "F:/yuedu_PC" log --oneline -1
 ```
 
 改完代码必须：`sh apps/desktop/build-server.sh` → **杀旧进程并核实端口空出** → 重启
-`PORT=3000 YUEDU_SERVER_DIR=apps/desktop YUEDU_BOOK_DIR=data/sources/book-482 YUEDU_CMS_DIR=apps/server/sources/cms YUEDU_WEB_DIST=apps/web/dist YUEDU_COOKIES_FILE=data/cookies.json node --max-old-space-size=4096 apps/desktop/server-bundle.mjs`
+`PORT=3000 YUEDU_SERVER_DIR=apps/desktop YUEDU_WEB_DIST=apps/web/dist YUEDU_COOKIES_FILE=data/cookies.json node --max-old-space-size=4096 apps/desktop/server-bundle.mjs`
 
 > ⚠️ bash `taskkill` 失败是**静默**的 → 后续「验证」全打在旧 bundle 上，会误判「修复无效」。
 > 固定用 PowerShell：`Stop-Process -Id <pid> -Force` + `Get-NetTCPConnection -LocalPort 3000 -State Listen`。

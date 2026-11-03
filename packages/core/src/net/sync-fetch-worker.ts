@@ -23,7 +23,7 @@
  * | 失败 | 抛错 → 分类留痕 | 返回 `status:0` + 空 body，`err` 只进调试日志 |
  *
  * ## 兜底与开关（`#749` D2 收口后）
- * `YUEDU_SYNC_FETCH`：`worker`（默认）· `curl`（人工强制旧行为）· `auto`（兼容旧配置，与默认一致）。
+ * `YUEDU_SYNC_FETCH`：`worker`（默认）· `curl`（人工强制旧行为）。
  *
  * ⚠️ **`execFileSync curl` 默认不再参与自动回退**：它是**主线程子进程**（历史 `curl` 阻塞 max 20s、
  * 且 `spawn` 在受限环境恒失败），把它挂在 worker 失败之后，等于「异步失败 ⇒ 同步再冻一次」。
@@ -397,8 +397,6 @@ function onFallback(reason: 'worker-unavailable' | 'worker-link-fail' | 'worker-
 /**
  * **缺省同步传输**：worker 优先；worker 链路失败 ⇒ **同机制内重建重试一次**；
  * `execFileSync curl` 只在 `YUEDU_SYNC_FETCH=curl` 或 `YUEDU_CURL_FALLBACK=1` 下才会被调用。
- *
- * `YUEDU_SYNC_FETCH=auto` 与默认的差别：仅为兼容旧配置保留（两者现在行为一致 —— 都不自动 curl）。
  */
 export function defaultSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   const mode = (process.env.YUEDU_SYNC_FETCH ?? 'worker').toLowerCase();

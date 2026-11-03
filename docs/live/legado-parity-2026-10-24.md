@@ -208,7 +208,7 @@
 |---|---|---|---|
 | `#611` | **step1/2/3 全落地**：jsLib 顶层声明改挂**自己的作用域对象**（`Object.create` 原型链 = 上游 `chainTo`），不再写真 `globalThis`；step3 把 worker 侧也改成同语义（lib 独立作用域工厂 + runner 缓存 + lib 函数重绑） | `YUEDU_JS_CHAINSCOPE=1`（**默认开**，`=0` 才关）；`YUEDU_JS_VM`（**默认开**） | core 999 默认 + 三种回退配置各一遍全绿；32 真源码对拍 32/32 |
 | `#612` | 已落地：上游 49 全名 + 16 包前缀黑名单（`java-shutter.ts`，宿主 + worker 双侧）+ `System` 三个受保护名抛错 | 无开关（纯补齐语义） | core `java-shutter-612.test.ts` 5/5；完整审计见 `java-shutter-audit-2026-10-24.md` |
-| `#616` | 已落地：`login-info:`/`login-header:` 存 AES-256-GCM（透明加解密包在存储层，引擎 6 处读写点零改动）+ `cookies.json` 信封；兼容旧明文迁移一次 | `YUEDU_VAULT_KEY` / `YUEDU_VAULT_KEY_FILE`；拿不到密钥 fail-open + warn | facade `secret-vault-616.test.ts` 7/7 |
+| `#616` | 已落地：`login-info:`/`login-header:` 存 AES-256-GCM（透明加解密包在存储层，引擎 6 处读写点零改动）+ `cookies.json` 信封；兼容旧明文迁移一次 | `YUEDU_VAULT_KEY_FILE`（密钥文件，默认 `data/vault.key`）；拿不到密钥 fail-open + warn | facade `secret-vault-616.test.ts` 7/7 |
 | `#613`/`#615` | 已落地（2026-10-25）：新增 `selector/java-file.ts`，越界路径抛「非法路径」；语料复查 **0 命中**（482 源里没有源用这几个 API）⇒ 属**补齐上游 API 面**，不是修故障 | 无开关 | `java-file-613-615.test.ts` |
 | `#617` | ✅ 已落地（2026-10-25 深夜）：`runList` 在搜索分支判 `bookUrlPattern` **整串匹配**响应 URL ⇒ 用 `ruleBookInfo` 单本直出（复用已抓 body，**不重抓** —— 搜索常是 POST）；另补 `BookList.kt:100` 兜底「列表为空 + 源未配 pattern ⇒ 按详情页解析」。真源对照（106 个带 pattern 的源逐个真跑搜索）：**命中 0/106**（26 个未命中且原列表规则有结果；91 个真跑未抛错）⇒ 该分支是**安全网**而非主路径 | `YUEDU_DEBUG_BOOKURLPATTERN=1` 打 `[bup]` 留痕（判定 + 实际响应 URL） | engine-legado 256/256（`search-bookurlpattern-617.test.ts` 10 条） |
 | `#618` | ✅ 已落地（2026-10-25 深夜）：`aggregatePerSrc` 去重键**恒含作者**（`name+author`，上游判据）+ 四档分级排序（完全命中 > 标签命中 > 包含 > 其余；`precision` 丢末档）；聚合视图与源内搜索对话框都已开 `authorAware` | 无开关（纯对齐语义；`#511` 的 relevance 退为档内次级） | web 550/550（`search-merge.test.ts` 16 条，含「同名不同作者不合并」） |

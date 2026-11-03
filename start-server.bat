@@ -104,7 +104,8 @@ rem There is NO source directory any more: YUEDU_BOOK_DIR / YUEDU_CMS_DIR
 rem are retired (data\sources + tests\fixtures\sources were both deleted).
 rem Lookup from a shell:  npx tsx scripts\src.mts find <source-name>
 set YUEDU_COOKIES_FILE=F:\yuedu_PC\data\cookies.json
-set YUEDU_TOC_CONC=auto
+rem TOC concurrency: code default is 4 (#761). `auto` stays an explicit
+rem experiment switch only: set YUEDU_TOC_CONC=auto here to try it.
 rem NOTE: the web dist dir (apps/web/dist) is auto-detected by the server
 rem (source layout / bundle layout / electron web-dist), so YUEDU_WEB_DIST
 rem is no longer needed here. Only set it if the dist lives elsewhere.
