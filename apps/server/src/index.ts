@@ -174,6 +174,9 @@ import {
   trafficSnapshot,
   blockCounters,
   formatBlocks,
+  // `#749` D2：`YUEDU_L1_WORKER` 的默认开依据 —— 路由/丢绑定/超时/curl 回退计数（/api/diag 的 `l1`）
+  l1StatsSnapshot,
+  resetL1Stats,
   // `#743` P0：三个盲区阻塞埋点之一 —— `/api/proxy` 文本通道（解码/补丁/重写）
   recordBlock,
   lintSource, // #550 源医生·编辑器内联诊断（与 #542 同一判据）
@@ -2475,6 +2478,7 @@ app.get('/api/diag', async (req) => {
   const reset = (req.query as { reset?: string } | undefined)?.reset;
   if (reset === '1') {
     resetNetStats();
+    resetL1Stats();
     memPeakHeapMB = 0;
   }
   const m = process.memoryUsage();
@@ -2527,6 +2531,17 @@ app.get('/api/diag', async (req) => {
     traffic: trafficSnapshot(),
     blocks: blockCounters(),
     blocksText: formatBlocks(),
+    /**
+     * `#749` D2：L1 求值路由数据。
+     *   · `routed`   —— worker / L1 各多少段（默认关时 worker 只含本来就下放的段）
+     *   · `eligible` —— 命中「纯 HTTP + 文本」判据的段数（与 routed.worker 的差 = 判据漏放）
+     *   · `drops`    —— `l1w-drop` 具体丢了哪些绑定、各多少次
+     *   · `reasons`  —— 回落 L1 的**原因分布**（开关没开 / java 桥 / document / DOM 绑定 / 不可克隆）
+     *   · `timeout`  —— 单段硬超时 `L1_TIMEOUT` 的次数与最大值
+     *   · `curl`     —— `curl` 兜底实际启用 / 被默认策略拦下的次数与原因
+     * 用法：跑批前 `?reset=1`，跑完对比 `l1.reasons` 与 `blocks.l1-timeout`。
+     */
+    l1: l1StatsSnapshot(),
     // `#321` 源级限频：键 = 源 id，值 = {窗口内已放行 frequency, 窗口起点距今 ageMs, 规格 spec}。
     // 空对象 = 还没有任何设了 concurrentRate 的源发过请求（限频器不主动产生记录）。
     concurrentRate: concurrentRateSnapshot(),

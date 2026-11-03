@@ -37,6 +37,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { VariableStore, WebRendererHook } from '../contract/engine';
 import { recordBlock } from '../diag/block-stats';
+// `#749` D2：L1 路由 / l1w-drop / 单段硬超时 / curl 回退的计数（`/api/diag` 的数据来源）
+import { noteL1Eligible, noteL1RoutedWorker, noteL1RoutedL1, noteL1Drops, noteL1Timeout } from '../diag/l1-stats';
 import { handleDomCall } from './dom-rpc';
 import { createDomClient, type DomClient } from '../sandbox/dom-backend';
 import { RAW_REPLY_FIELD } from '../sandbox/worker-pool'; // `#537` ②：原始字节回包标记（SAB 协议归 worker-pool）
@@ -705,6 +707,93 @@ const SYNC_HTTP_TIMEOUT_DEFAULT_MS = 15_000;
 const HTTP_API_RE = /java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse|importScript|cacheFile|queryTTF|queryBase64TTF)\s*\(/;
 let syncBudgetUsed = 0;
 
+/**
+ * `#749` D2 **单段 L1 求值的硬超时**（`YUEDU_L1_MAX_MS`，默认 60s，`0` = 关闭）。
+ *
+ * 为什么需要：`l1-eval` 是**主线程同步求值**，历史最长单段 **145s**（`blocks` 里可直接读到）。
+ * 那段时间里服务完全不可抢占 —— 一个慢源就能把整站拖成「假死」。
+ *
+ * ## 能做到什么 / 做不到什么（必须写清楚，否则会高估这条护栏）
+ * L1 求值跑在 `new Function` 里，V8 **没有**从外部中断同步脚本的手段（`while(true)` 无法被
+ * setTimeout/AbortSignal 打断）。所以这里实现的是**协作式截止**：
+ *   · 在每个**同步 HTTP 出口**（`syncHttp`，L1 全部网络请求的唯一闸口）前后检查截止时刻；
+ *   · 到点 ⇒ 抛 `L1EvalTimeoutError`（`code='L1_TIMEOUT'`），中止本段并让调用方看到明确错误；
+ *   · 纯 CPU 死循环仍拦不住（那条路只能靠独立子进程，见 D2 ④ 的评估）。
+ *
+ * ## 为什么默认 60s
+ * 历史 max 145s 属于要收掉的长尾；而单次同步 HTTP 缺省 15s、`SYNC_BUDGET_MS` 20s，
+ * 一段规则卡到 60s 基本只剩三种原因：源站吊住 + 多次重试、闸页重放风暴、或超长 CPU 解析。
+ * 60s 给了 4 倍单请求余量，同时把 145s 长尾截掉一半以上。调参用 `YUEDU_L1_MAX_MS`。
+ */
+const L1_MAX_MS_DEFAULT = 60_000;
+/** 当前 L1 求值段的截止时刻（0 = 无截止）；嵌套求值取**更早**的那个 */
+let l1Deadline = 0;
+/** 当前截止对应的限制值（用于算 elapsed 与错误文案） */
+let l1LimitMs = 0;
+/** 求值嵌套深度（0 = 不在 L1 求值中；只有 >0 时 `syncHttp` 才按截止抛错） */
+let l1Depth = 0;
+/** 本段已发起的同步 HTTP 次数 / 最后一个 URL（诊断用） */
+let l1ReqCount = 0;
+let l1LastUrl = '';
+/** 超时后已跑完（无法中止）的段只留痕一次，避免刷屏 */
+let l1OverrunWarned = false;
+
+/**
+ * `L1_TIMEOUT`：**与 `JS_TIMEOUT` 刻意区分**。
+ *
+ * | 错误 | 来源 | 含义 | 处置 |
+ * |---|---|---|---|
+ * | `JS_TIMEOUT` | worker 池（`worker-pool.ts`） | worker **被 terminate**（纯计算超预算） | 重试/换 worker |
+ * | `L1_TIMEOUT` | 本文件（L1 同步求值） | 宿主主线程上的**单段 L1** 到点中止 | 降级/换源/缩减规则；**不是**死循环 |
+ *
+ * 混用会让日志里「到底是 worker 被杀还是主线程被拖住」分不开 —— 这两类问题的修法完全不同。
+ */
+export class L1EvalTimeoutError extends Error {
+  readonly code = 'L1_TIMEOUT';
+  constructor(
+    readonly limitMs: number,
+    readonly elapsedMs: number,
+    readonly requestCount: number,
+    readonly lastUrl: string,
+  ) {
+    super(
+      `L1_TIMEOUT: 单段 L1 求值超过 ${limitMs}ms（已 ${elapsedMs}ms，同步 HTTP ${requestCount} 次` +
+        `${lastUrl ? `，最后一次 ${lastUrl.slice(0, 160)}` : ''}）——已中止，避免主线程继续被占用`,
+    );
+    this.name = 'L1EvalTimeoutError';
+  }
+}
+
+/** 判断是否本仓的 `L1_TIMEOUT`（跨 bundle/多实例时 `instanceof` 不可靠，故同时认 `code`） */
+export function isL1EvalTimeoutError(e: unknown): boolean {
+  if (e instanceof L1EvalTimeoutError) return true;
+  return typeof e === 'object' && e !== null && (e as { code?: unknown }).code === 'L1_TIMEOUT';
+}
+
+/** 读 `YUEDU_L1_MAX_MS`（未设 ⇒ 60s；`0` ⇒ 关闭；非法值 ⇒ 回默认） */
+function l1TimeoutLimitMs(): number {
+  const raw = process.env['YUEDU_L1_MAX_MS'];
+  if (raw === undefined || raw === '') return L1_MAX_MS_DEFAULT;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : L1_MAX_MS_DEFAULT;
+}
+
+/**
+ * 在同步 HTTP 闸口检查截止。**只在 L1 求值中生效**（`l1Depth > 0` + 有截止），
+ * 否则 `syncHttp` 被引擎/探针直接调用时会被误杀。
+ */
+function l1DeadlineCheck(phase: string, url?: string): void {
+  if (!l1Deadline || l1Depth === 0) return;
+  if (url) l1LastUrl = url;
+  const now = Date.now();
+  if (now <= l1Deadline) return;
+  const elapsed = Math.max(0, now - (l1Deadline - l1LimitMs));
+  const detail = `${phase} req=${l1ReqCount} ${l1LastUrl.slice(0, 120)}`;
+  noteL1Timeout(l1LimitMs, elapsed, detail);
+  recordBlock('l1-timeout', elapsed, detail);
+  throw new L1EvalTimeoutError(l1LimitMs, elapsed, l1ReqCount, l1LastUrl);
+}
+
 /** 同步 HTTP 请求（`syncFetch` 注入点的形状） */
 export interface SyncHttpRequest {
   /** `#529`：jsoup `Connection.Method` 全集（传输层原样交 `fetch`，见 `syncHttp` 同处注释） */
@@ -986,6 +1075,8 @@ function syncHttp(
 ): string {
   const merged: Record<string, unknown> = { ...(defaultHeaders?.(String(url)) ?? {}), ...(headers ?? {}) };
   if (syncBudgetUsed > SYNC_BUDGET_MS) return ''; // 预算耗尽：本次事件循环内不再阻塞
+  // `#749` D2：到点中止本段 L1（只在 L1 求值中生效；见 `l1DeadlineCheck` 头注）
+  l1DeadlineCheck('start', String(url));
   const t0 = Date.now();
   setImmediate(() => { syncBudgetUsed = 0; }); // 事件循环空闲即重置
   const plain: Record<string, string> = {};
@@ -1032,6 +1123,9 @@ function syncHttp(
     ...(extra?.dnsIp ? { dnsIp: extra.dnsIp } : {}),
   });
   syncBudgetUsed += Date.now() - t0;
+  l1ReqCount += 1;
+  // 请求本身可能刚好跨过截止（单次最长 15s）⇒ 返回后再判一次，避免「超时了还继续跑下一步」
+  l1DeadlineCheck('after', String(url));
   extra?.onResponse?.(res, String(url));
   // `#614`：二进制响应**只**经这个回调交给调用方（`syncHttp` 的返回值始终是字符串，
   // 保持既有 7 个绑定零改动）
@@ -1045,14 +1139,23 @@ function syncHttp(
   if (method === 'GET') {
     const gate = planAgeGatePass(String(res.body ?? ''), String(url));
     if (gate) {
-      const once = (u: string, h: Record<string, string>): SyncHttpResponse =>
-        (extra?.transport ?? defaultSyncFetch)({
+      /**
+       * `#749` D2：过闸的两次重放**不经过 `syncHttp` 的预算/埋点**（历史实现如此），
+       * 但硬超时必须覆盖它们 —— 否则「闸页 + 两次重放」能把一段规则拖到 3×15s。
+       */
+      const once = (u: string, h: Record<string, string>): SyncHttpResponse => {
+        l1DeadlineCheck('gate', u);
+        const r = (extra?.transport ?? defaultSyncFetch)({
           method: 'GET',
           url: u,
           headers: h,
           timeoutMs: extra?.timeoutMs ?? SYNC_HTTP_TIMEOUT_DEFAULT_MS,
           ...(extra?.dnsIp ? { dnsIp: extra.dnsIp } : {}),
         });
+        l1ReqCount += 1;
+        l1DeadlineCheck('gate-after', u);
+        return r;
+      };
       const gateRes = once(gate.target, reqHeaders);
       extra?.onResponse?.(gateRes, gate.target);
       // 重算源级默认头（= 源 header 规则 ⊕ 源 CookieStore 的**最新**会话）——不能复用首次那份（那时还没过闸）
@@ -3793,6 +3896,8 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
       return fn.call(g);
 
     } catch (e) {
+      // `#749` D2：`L1_TIMEOUT` 是**控制信号**，不能被语法错解释器改写消息/包一层新 Error
+      if (isL1EvalTimeoutError(e)) throw e;
       // 语法错补「出错位置 + 片段」（两条路径同逻辑，见 selector/js-error.ts）——
       // 原来只有一句 "Invalid or unexpected token"，看不出是哪条规则/哪一行
       const rawMsg = String(e instanceof Error ? e.message : e);
@@ -3846,11 +3951,50 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
     // `#196`：给 java-bridge 的「未实现的 Java 类」这类留痕带上**源身份**。
     // L1 求值是**同步**的 ⇒ 设/复位不会被并发源抢队（worker 路径是另一实例，另有挂账）。
     const resetLabel = setJavaBridgeSourceLabel(opts.sourceLabel ?? '');
+    /**
+     * `#749` D2 单段硬超时的进入/退出。
+     * 嵌套求值（如 `java.getString` → AnalyzeRule → `jsEvalSync`）**取更早的截止**，
+     * 保证内层不能把外层的总预算重新续期（否则一段规则可以被无限制地拆成多段）。
+     */
+    const limit = l1TimeoutLimitMs();
+    const prevDeadline = l1Deadline;
+    const prevLimit = l1LimitMs;
+    const prevDepth = l1Depth;
+    if (limit > 0) {
+      const now = Date.now();
+      l1Deadline = prevDeadline ? Math.min(prevDeadline, now + limit) : now + limit;
+      l1LimitMs = prevDeadline ? Math.min(prevLimit, limit) : limit;
+      l1Depth = prevDepth + 1;
+      if (prevDepth === 0) {
+        l1ReqCount = 0;
+        l1LastUrl = '';
+      }
+    }
     const t0 = Date.now();
+    /** 已按 `L1_TIMEOUT` 中止 ⇒ 不再重复报「跑完但超预算」 */
+    let abortedByTimeout = false;
     try {
       return l1Eval(code, bindings);
+    } catch (e) {
+      if (isL1EvalTimeoutError(e)) abortedByTimeout = true;
+      throw e;
     } finally {
-      recordBlock('l1-eval', Date.now() - t0, `${HTTP_IN_CODE.test(code) ? 'HTTP ' : ''}${code.replace(/\s+/g, ' ').slice(0, 90)}`);
+      const elapsed = Date.now() - t0;
+      recordBlock('l1-eval', elapsed, `${HTTP_IN_CODE.test(code) ? 'HTTP ' : ''}${code.replace(/\s+/g, ' ').slice(0, 90)}`);
+      /**
+       * **纯 CPU 段**：V8 无法从外部中断（见 `L1_MAX_MS_DEFAULT` 头注），所以到点也中止不了。
+       * 这里只留痕（一次/进程）—— 让「l1-eval 有长尾但 timeout.n=0」不再是无法解释的数据。
+       */
+      if (!abortedByTimeout && limit > 0 && prevDepth === 0 && elapsed > limit && !l1OverrunWarned) {
+        l1OverrunWarned = true;
+        recordBlock('l1-overrun', elapsed, `已跑完（无法中止）${code.replace(/\s+/g, ' ').slice(0, 90)}`);
+        console.warn(
+          `[l1] 单段求值 ${elapsed}ms 超过 YUEDU_L1_MAX_MS=${limit}ms，但已同步跑完（纯 CPU 段无法中止；需独立子进程，见 D2 ④）`,
+        );
+      }
+      l1Deadline = prevDeadline;
+      l1LimitMs = prevLimit;
+      l1Depth = prevDepth;
       resetLabel();
     }
   };
@@ -5782,8 +5926,14 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
    * （实数落点比从规则文本猜路由准得多；`engine.ts` 的目录求值即如此用）。
    */
   const routeStats = { l1: 0, worker: 0, fast: 0 };
-  const l1Counted = (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
+  /**
+   * `#749` D2：L1 落点计数 + **回落原因**（`/api/diag` 的 `l1.reasons`）。
+   * `reason` 取**第一个**拦下它的判据 —— 多条同时成立时只记最先触发的那条，
+   * 这样分布之和 = `routed.l1`（可直接当「为什么没默认开」的依据）。
+   */
+  const l1Counted = (code: string, bindings: Record<string, unknown>, reason: string): unknown | Promise<unknown> => {
     routeStats.l1 += 1;
+    noteL1RoutedL1(reason);
     return l1(code, bindings);
   };
   /**
@@ -5882,11 +6032,12 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     // `JavaImporter`、`Packages.javax.crypto.*` 写在 jsLib，规则代码里只有 `qmXxx.call(this,…)`
     // （语料 11 源桥在 jsLib、7 源代码里零字面量）。只看 code 会判漏 → 落 worker → 类桩缺失 → 静默失败。
     // `#628`：lib 侧结论已缓存（见 libNeedsJavaBridge 注释），这里只判 code。
-    if (libNeedsJavaBridge || needsJavaBridgeL1(code)) return l1Counted(code, bindings);
+    if (libNeedsJavaBridge || needsJavaBridgeL1(code)) return l1Counted(code, bindings, 'java-bridge');
     // 引用 `document` 且用到 worker facade 撑不起的成员（或内容不是可下发字符串）⇒ 留 L1。
     // 见 `documentNeedsL1` 注释：改为**成员白名单**后，`document` 只写在 webView 载荷字符串里的源
     // （以及只读白名单成员的源）可落 worker ⇒ 其 `java.ajax` 不再阻塞主线程。
     const l1WorkerOk = l1WorkerPureHttpText(code);
+    if (l1WorkerOk) noteL1Eligible();
     if (documentNeedsL1(code, typeof src[RULE_CONTENT_KEY] === 'string', src[JSON_CTX_KEY] === true, libHasDocument, libDocLeft)) {
       /**
        * `#748` D1：`documentNeedsL1` 在「内容不是可下发字符串」时**无条件**判 L1（`!hasContentString`
@@ -5896,13 +6047,13 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
        */
       const docSafeIfString = l1WorkerOk
         && !documentNeedsL1(code, true, src[JSON_CTX_KEY] === true, libHasDocument, libDocLeft);
-      if (!docSafeIfString) return l1Counted(code, bindings);
+      if (!docSafeIfString) return l1Counted(code, bindings, 'document');
     }
     const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {
       const v = src[k];
       return v != null && typeof v !== 'string';
     });
-    if (hostDomBound && DOM_ON_BINDING_RE.test(code)) return l1Counted(code, bindings);
+    if (hostDomBound && DOM_ON_BINDING_RE.test(code)) return l1Counted(code, bindings, 'dom-binding');
     const liveSource = src['source'] as Record<string, unknown> | undefined;
     const rawInfoMap = src[INFOMAP_RAW_KEY] instanceof Map
       ? (src[INFOMAP_RAW_KEY] as Map<string, string>)
@@ -6006,8 +6157,14 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
           (bad.length ? ` 不可克隆=[${bad.join(' ')}]` : ''),
       );
     }
-    if (!cloneable) return l1Counted(code, bindings);
+    if (!cloneable) {
+      // 纯 HTTP 子集但绑定不可克隆 ⇒ 记 `non-cloneable`；本来就不是纯子集 ⇒ `non-pure-http`；
+      // 开关没开 ⇒ `switch-off`（不把它算进「判据失败」，避免默认关时污染分布）。
+      return l1Counted(code, bindings, l1WorkerOk ? 'non-cloneable' : l1WorkerW ? 'non-pure-http' : 'switch-off');
+    }
     routeStats.worker += 1;
+    noteL1RoutedWorker();
+    if (l1wDropped.length) noteL1Drops(l1wDropped);
     const rpc = async (method: string, args: unknown) => {
       /**
        * worker 的**规则桥**（`java.setContent/getElements/getElement/getStringList`，`#108`）。

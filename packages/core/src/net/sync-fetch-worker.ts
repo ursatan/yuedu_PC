@@ -22,10 +22,17 @@
  * | 代理 | curl 读 `http_proxy` | undici **直连**（与引擎侧 `HttpClient` 一致） |
  * | 失败 | 抛错 → 分类留痕 | 返回 `status:0` + 空 body，`err` 只进调试日志 |
  *
- * ## 兜底与开关
- * `YUEDU_SYNC_FETCH`：`worker`（默认，不可用则自动回落）· `curl`（强制旧行为）· `auto`。
- * 本机没有 `SharedArrayBuffer` / `Atomics.wait` / `worker_threads` 时**自动回落 curl** ——
- * 这是「窄改 + 可回退」：新路径是默认，但旧路径一行不删。
+ * ## 兜底与开关（`#749` D2 收口后）
+ * `YUEDU_SYNC_FETCH`：`worker`（默认）· `curl`（人工强制旧行为）· `auto`（兼容旧配置，与默认一致）。
+ *
+ * ⚠️ **`execFileSync curl` 默认不再参与自动回退**：它是**主线程子进程**（历史 `curl` 阻塞 max 20s、
+ * 且 `spawn` 在受限环境恒失败），把它挂在 worker 失败之后，等于「异步失败 ⇒ 同步再冻一次」。
+ * 现在 worker 链路失败（发布超时）只在同一机制内**重建 worker 重试一次**；仍失败则：
+ *   · `YUEDU_CURL_FALLBACK=1`（人工开关）⇒ 起 curl；
+ *   · 否则 ⇒ 返回空响应（status 0）+ **一次性**留痕 + `/api/diag` 计数（不静默）。
+ *
+ * 本机没有 `SharedArrayBuffer` / `Atomics.wait` / `worker_threads` 时同理：默认返回空响应，
+ * 只有 `YUEDU_CURL_FALLBACK=1` 才回落 curl。
  */
 import { Worker } from 'node:worker_threads';
 import { createRequire } from 'node:module';
@@ -33,6 +40,8 @@ import type { SyncHttpRequest, SyncHttpResponse } from '../selector/js';
 import { curlSyncFetch } from '../selector/js';
 // `#476`：`Atomics.wait` 主线程同步阻塞的埋点（见本文件 wait 处注释）
 import { recordBlock } from '../diag/block-stats';
+// `#749` D2：`curl` 兜底默认关闭的取舍计数（`/api/diag` 的 `l1.curl`）
+import { noteCurlFallback } from '../diag/l1-stats';
 import { withDefaultUserAgent } from './user-agent';
 
 /** SAB 布局：`[0..255]` 元数据 · `[4096..+64K)` 头部 JSON · 其后为响应体 */
@@ -243,12 +252,25 @@ export function disposeSyncFetchWorker(): void {
 }
 
 /**
+ * `#749` worker 版的返回：除 `SyncHttpResponse` 外带一个**内部标记**。
+ *
+ * 为什么需要区分：`status 0` 有两种完全不同的成因 ——
+ *   · **站点/网络失败**（worker 正常出版，`err` 在头部 JSON 里）：重试同一 URL 是源脚本的事；
+ *   · **worker 链路失败**（发布超时 / worker 崩了）：这才允许「重建 worker 再试一次」。
+ * 混为一谈会让「站点 502」被盲目重打一次，凭空多等一个超时。
+ */
+export interface WorkerSyncFetchResult extends SyncHttpResponse {
+  /** true = 本次是**链路失败**（worker 未发布结果），不是站点返回的失败 */
+  yueduLinkFail?: true;
+}
+
+/**
  * 同步取回一次 HTTP 响应（`SyncHttpRequest` → `SyncHttpResponse`，与 `curlSyncFetch` 同形状）。
  *
  * ⚠️ 超时后**整个 worker 与 SAB 一起作废重建**：超时意味着 worker 可能还在写，
  * 复用它会让**下一次请求读到上一次的结果**（静默串数据，比慢一点糟得多）。
  */
-export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
+export function workerSyncFetch(req: SyncHttpRequest): WorkerSyncFetchResult {
   if (!slot) slot = makeSlot();
   const s = slot;
   gen += 1;
@@ -285,7 +307,7 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
     if (process.env.YUEDU_DEBUG_SYNCFETCH) {
       console.error('[syncfetch:worker] 超时', req.method, req.url, 'wait=', wait);
     }
-    return { status: 0, headers: {}, setCookie: [], body: '' };
+    return { status: 0, headers: {}, setCookie: [], body: '', yueduLinkFail: true };
   }
   const status = Atomics.load(s.meta, M_STATUS);
   const bodyLen = Atomics.load(s.meta, M_BODY_LEN);
@@ -317,31 +339,97 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   };
 }
 
+/** 空响应（与 worker 的失败形状一致；调用方按 status 0 + 空 body 处理） */
+function emptySyncResponse(): SyncHttpResponse {
+  return { status: 0, headers: {}, setCookie: [], body: '' };
+}
+
+/** `YUEDU_CURL_FALLBACK=1` 才允许 `execFileSync curl`（默认**不参与**自动回退，见文件头注） */
+function curlFallbackEnabled(): boolean {
+  return process.env.YUEDU_CURL_FALLBACK === '1';
+}
+
+let warnedCurlBlocked = false;
+
 /**
- * **缺省同步传输**：优先 worker，不可用则回落 curl（`#160`）。
+ * 测试钩子（仓库既有 `__reset*ForTest` 约定）：
+ *  · `__setSyncFetchDisabledForTest(true)` 模拟「本机不支持 worker / worker 已坏」；
+ *  · `__setWorkerSyncFetchForTest(fn)` 直接替掉 worker 请求实现，用来构造**链路失败**
+ *    （真造一次要等 `timeout + 5s` 的 Atomics 超时，单测里不值当）。
+ */
+let workerSyncFetchImpl: (req: SyncHttpRequest) => WorkerSyncFetchResult = workerSyncFetch;
+
+export function __setSyncFetchDisabledForTest(v: boolean): void {
+  if (v) {
+    cleanup();
+    disabled = true;
+  } else {
+    disabled = false;
+    warnedDisabled = false;
+    warnedCurlBlocked = false;
+  }
+}
+
+export function __setWorkerSyncFetchForTest(fn: ((req: SyncHttpRequest) => WorkerSyncFetchResult) | null): void {
+  workerSyncFetchImpl = fn ?? workerSyncFetch;
+}
+
+/**
+ * 链路失败 / 环境不支持的统一出口：
+ * 人工开关开了才起 curl，否则**空响应 + 一次性留痕 + diag 计数**（不静默）。
+ */
+function onFallback(reason: 'worker-unavailable' | 'worker-link-fail' | 'worker-threw', req: SyncHttpRequest): SyncHttpResponse {
+  if (curlFallbackEnabled()) {
+    noteCurlFallback(reason, 'curl');
+    return curlSyncFetch(req);
+  }
+  noteCurlFallback(reason, 'blocked');
+  if (!warnedCurlBlocked) {
+    warnedCurlBlocked = true;
+    console.warn(
+      `[syncfetch] 同步 HTTP 走不了 worker（${reason}）⇒ **不回落 curl**（默认关闭，避免主线程子进程冻结）。` +
+        `本次返回空响应；确需 curl 请显式设 YUEDU_CURL_FALLBACK=1。`,
+    );
+  }
+  return emptySyncResponse();
+}
+
+/**
+ * **缺省同步传输**：worker 优先；worker 链路失败 ⇒ **同机制内重建重试一次**；
+ * `execFileSync curl` 只在 `YUEDU_SYNC_FETCH=curl` 或 `YUEDU_CURL_FALLBACK=1` 下才会被调用。
  *
- * 回落条件：`YUEDU_SYNC_FETCH=curl`、或本机缺 `SharedArrayBuffer`/`Atomics.wait`/`worker_threads`、
- * 或 worker 曾抛错（`disabled`）。回落时**留痕一次**（静默回落等于把「环境决定能力」藏起来，铁律 4）。
+ * `YUEDU_SYNC_FETCH=auto` 与默认的差别：仅为兼容旧配置保留（两者现在行为一致 —— 都不自动 curl）。
  */
 export function defaultSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   const mode = (process.env.YUEDU_SYNC_FETCH ?? 'worker').toLowerCase();
+  // 人工强制旧路径：唯一「无需再设 YUEDU_CURL_FALLBACK」的 curl 入口（显式即知情）
   if (mode === 'curl') return curlSyncFetch(req);
   if (!canUseWorkerSyncFetch()) {
-    if (!warnedDisabled && mode !== 'auto') {
+    if (!warnedDisabled) {
       warnedDisabled = true;
-      console.warn('[syncfetch] 本机不支持 worker_threads/SharedArrayBuffer ⇒ 回落 curl（java.ajax 将依赖子进程）');
+      console.warn('[syncfetch] 本机不支持 worker_threads/SharedArrayBuffer ⇒ 默认不回落 curl（见 YUEDU_CURL_FALLBACK）');
     }
-    return curlSyncFetch(req);
+    return onFallback('worker-unavailable', req);
   }
-  if (mode === 'auto') {
-    // auto：worker 抛错就整轮回落，不再反复尝试
-    try {
-      return workerSyncFetch(req);
-    } catch (e) {
-      disabled = true;
-      console.warn('[syncfetch] worker 同步 HTTP 失败 ⇒ 本轮回落 curl：', String((e as Error)?.message ?? e));
-      return curlSyncFetch(req);
-    }
+  /**
+   * 第一次：正常 worker 请求。`yueduLinkFail` 只在**worker 没发布结果**（超时/崩溃）时置位；
+   * 站点 5xx / 网络错误仍走「status 0 + 头部 err」的既有语义，不重试。
+   */
+  let first: WorkerSyncFetchResult;
+  try {
+    first = workerSyncFetchImpl(req);
+  } catch {
+    // worker 抛错（构造失败 / postMessage 失败等）⇒ 本轮禁用，避免反复撞同一堵墙
+    disabled = true;
+    return onFallback('worker-threw', req);
   }
-  return workerSyncFetch(req);
+  if (!first.yueduLinkFail) return first;
+  // 链路失败：worker 已 cleanup，下一次调用会重建；**再试一次**（异步 HTTP，仍在 worker 线程）
+  try {
+    const second = workerSyncFetchImpl(req);
+    if (!second.yueduLinkFail) return second;
+  } catch {
+    /* 重试抛错按第二次链路失败处理 */
+  }
+  return onFallback('worker-link-fail', req);
 }
