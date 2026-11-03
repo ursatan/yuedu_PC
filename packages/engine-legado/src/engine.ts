@@ -1427,6 +1427,24 @@ const IMG_ATTR_RES: readonly RegExp[] = [
   /\s(?:data-[^=>]*|src)=\s*['"]([^'">]*)['"]/i,
 ];
 function extractImgUrl(tag: string): string {
+  /**
+   * `#744` **裸引号选项尾巴**：`src="http://<IP>/a.jpg,{"headers":{"Host":"storage-b…"}}"`。
+   *
+   * 源（哔咔 `picac_img`）把 URL 选项 JSON 用**裸双引号**拼进 `src`，内部的 `"` 会让
+   * ③ `\ssrc\s*=\s*"([^">]+)"` 在 `{` 后第一个引号处截断 ⇒ 拿到 `http://<IP>/a.jpg,{`
+   * （尾巴不完整 ⇒ 前端 `imgSrc` 拆不出来 ⇒ 丢了 `Host` ⇒ 代理按 IP 建连，CF `error code 1003`）。
+   * ⇒ 与 `mapImgTags`（`#583`）同一判据：取「`src="` 之后到标签内**最后一个** `"`」；
+   * 只在**含选项尾巴**（`,{`）时才走这条，其余属性优先级不变（懒加载 `data-src` 不受影响）。
+   */
+  const qm = /\ssrc\s*=\s*"/i.exec(tag);
+  if (qm) {
+    const q1 = (qm.index ?? 0) + qm[0].length;
+    const q2 = tag.lastIndexOf('"');
+    if (q2 > q1) {
+      const v = tag.slice(q1, q2);
+      if (v.includes(',{')) return v;
+    }
+  }
   for (const re of IMG_ATTR_RES) {
     const m = re.exec(tag);
     if (m && m[1]) return m[1];
@@ -1541,8 +1559,20 @@ function extractFromRaw(
     }
     const paragraphs = [...urls].map((u0) => {
       const comma = u0.indexOf(',{');
-      const url = comma >= 0 ? u0.slice(0, comma) : u0;
-      return /^(https?:\/\/|data:image)/i.test(url) ? url : resolveUrl(base, url) ?? url;
+      const head = comma >= 0 ? u0.slice(0, comma) : u0;
+      /**
+       * `#744` **图片 URL 的 `,{…}` 选项尾巴必须保留**（上游同样保留：Legado 的图片加载器
+       * 就是 `AnalyzeUrl` 拆尾巴，Glide 的 `getGlideUrl` 只带上 `url + headerMap`）。
+       *
+       * 实测（哔咔正文 40 张图）：源产出 `http://<CF IP>/static/…jpg,{"headers":{"Host":"storage-b…"}}`
+       * 这类「IP 进 URL + Host 头」。此前这里把尾巴**整个丢掉** ⇒ 前端 `imgSrc` 拿不到 `Host`
+       * ⇒ 只能把裸 `http://<IP>/…` 交给 `/api/proxy`（Host 头 = IP）⇒ CF 回
+       * `403 error code: 1003`（实测 6428ms/2788ms/3938ms）；保留尾巴后改写成
+       * `https://storage-b…/…jpg + dnsIp=<该 IP>` ⇒ **200 image/jpeg 269525/251754/250525 字节**。
+       */
+      const tail = comma >= 0 ? u0.slice(comma) : '';
+      const abs = /^(https?:\/\/|data:image)/i.test(head) ? head : resolveUrl(base, head) ?? head;
+      return abs + tail;
     });
     return { paragraphs };
   }

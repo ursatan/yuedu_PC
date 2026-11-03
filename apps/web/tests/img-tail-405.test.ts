@@ -128,3 +128,50 @@ test('#742 对偶：普通图片（无尾巴 / 非 IP 主机）行为完全不�
   const q = new URLSearchParams(imgSrc('https://cdn/x.jpg', { sourceId: 's' }).split('?')[1]!);
   assert.equal(q.get('u'), 'https://cdn/x.jpg');
 });
+
+// ---------------------------------------------------------------------------
+// `#744` 哔咔**正文内联 `<img>`**（阅读器，非封面）：`ruleContent` 产出的整串
+//   `http://<CF IP>/static/…jpg,{"method":"GET","timeout":30000,"headers":{"Host":"storage-b…"}}`
+//   引擎侧已改为**保留尾巴**（否则阅读器拿不到 Host ⇒ 代理按 IP 建连 ⇒ CF `error code: 1003`）。
+//   真机：改写后 200 image/jpeg 269525 / 251754 / 250525 字节（2271/1561/1664ms）；
+//   未改写（裸 `http://IP/…`）⇒ 403 `error code: 1003`。
+// ---------------------------------------------------------------------------
+
+const PICA_CHAPTER_IMG =
+  'http://104.21.91.145/static/sub_storage_1/ee/9d/ee9d3f08-4714-4ed2-9f33-ee97e591b94f.jpg,' +
+  '{"method":"GET","timeout":30000,"headers":{"Host":"storage-b.picacomic.com"}}';
+
+test('#744 正文内联 img 带 Host ⇒ 改写域名(https) + 透传 `dnsIp`（阅读器与封面同一判定）', () => {
+  const out = imgSrc(PICA_CHAPTER_IMG, { sourceId: 'pica' });
+  assert.ok(out.startsWith('/api/proxy?'), out);
+  const q = new URLSearchParams(out.slice(out.indexOf('?') + 1));
+  assert.equal(
+    q.get('u'),
+    'https://storage-b.picacomic.com/static/sub_storage_1/ee/9d/ee9d3f08-4714-4ed2-9f33-ee97e591b94f.jpg',
+    'IP 字面量必须换成域名（否则 Host 头与 SNI 不匹配，CF 1003）',
+  );
+  assert.equal(q.get('dnsIp'), '104.21.91.145', '按 IP 建连，Host/SNI 仍是域名');
+  assert.equal(q.get('h'), null, '有域名就不该再传 h');
+  assert.equal(q.get('cover'), null);
+});
+
+test('#744 正文内联 `http://IP` 无尾巴 ⇒ 行为不变（原样交给代理，不做猜测）', () => {
+  const noTail = 'http://104.21.91.145/static/a.jpg';
+  assert.deepEqual(splitImageUrlTail(noTail), { url: noTail });
+  const q = new URLSearchParams(imgSrc(noTail, { sourceId: 'pica' }).split('?')[1]!);
+  assert.equal(q.get('u'), noTail);
+  assert.equal(q.get('dnsIp'), null);
+});
+
+test('#744 正文内联 域名 + `{"dnsIp":…}` ⇒ 域名/协议不动、只带 dnsIp', () => {
+  const out = imgSrc('https://storage-b.picacomic.com/a.jpg,{"dnsIp":"104.19.53.76"}', { sourceId: 'pica' });
+  const q = new URLSearchParams(out.slice(out.indexOf('?') + 1));
+  assert.equal(q.get('u'), 'https://storage-b.picacomic.com/a.jpg');
+  assert.equal(q.get('dnsIp'), '104.19.53.76');
+  assert.equal(q.get('h'), null);
+});
+
+test('#744 正文内联 `data:image` 内联图不吃这一跳（无源 id 时原样）', () => {
+  const d = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==';
+  assert.equal(imgSrc(d), d);
+});

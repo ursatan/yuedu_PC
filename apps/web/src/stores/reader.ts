@@ -2333,7 +2333,18 @@ export const useReaderStore = defineStore('reader', () => {
        * 这里把「三样全无」的缓存当未命中 ⇒ 直接走网络，下一次成功后就覆盖掉那条坏缓存。
        */
       const hitHasContent = !!hit && !!(hit.paragraphs?.length || hit.html || hit.media?.url);
-      if (hit && hit.uiMarks !== undefined && hitHasContent) {
+      /**
+       * `#744` **旧缓存自愈**：`#744` 之前引擎在「图片源」分支会把图片 URL 的 `,{…}` 选项尾巴
+       * （里面就有 `Host`）整个丢掉 ⇒ 旧缓存里的漫画段落是**裸 `http(s)://<IP>/…`**；
+       * 阅读器 `imgSrc` 拿不到 `Host` ⇒ `/api/proxy` 按 `Host: <IP>` 建连 ⇒ CF
+       * `403 error code: 1003`，图永远裂（且缓存命中路径不会自己好）。
+       * 判据只认「IP 字面量 URL 且**没有** `,{`」这一种形态：普通站点图片（域名）与
+       * 文本段落都不受影响，宁可多拉一次也不要把用户的离线正文清掉。
+       */
+      const staleImgTail = (hit?.paragraphs ?? []).some(
+        (p) => /^https?:\/\/(?:\d{1,3}\.){3}\d{1,3}\//.test(p) && !p.includes(',{'),
+      );
+      if (hit && hit.uiMarks !== undefined && hitHasContent && !staleImgTail) {
         /**
          * `#144`：缓存里存的是**原文**（净化只在展示时做，见 `utils/replace-rules.ts` 文件头）
          * ⇒ **读缓存这条路径也必须过一遍净化**，否则会变成「第一次读净化了、再读就没有」——
