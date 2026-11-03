@@ -1743,7 +1743,30 @@ if (!singleInstance.lost) {
  * ⇒ 被 `closeToTray` 拦下 ⇒ **点了退出却退不掉**（只把窗口收进托盘）。
  * 这条由 `tests/main-smoke.test.mjs`「退出时不再拦截关闭」钉住。
  */
-app.on('before-quit', () => { quitting = true; });
+/** `#757` E：关闭前的 KV flush 只做一次（否则 app.quit() 会再次进本回调） */
+let flushBeforeQuitDone = false;
+
+app.on('before-quit', (e) => {
+  quitting = true;
+  /**
+   * `#757` E：**桌面关闭前先把服务端的异步写队列 flush 掉**。
+   *
+   * Windows 的 `serverProc.kill()` 是 `TerminateProcess`（不走 POSIX 信号）⇒ 服务端
+   * `process.on('exit')` 里的 `kvStore.flushSync()` 不会执行，300ms 防抖窗口内的
+   * 源变量 / 登录信息 / 章节缓存会丢。这里改为「先 POST /api/system/flush 并等响应，再真正退出」。
+   *
+   * 只延后一次、最多 2s（服务端卡住不能反过来卡死用户退出）；复用的外部服务不归我们管，不等。
+   * 自检探针会**不带事件参数**调用本监听（见 tests/main-smoke.test.mjs），故必须判 `e.preventDefault` 是否存在。
+   */
+  if (!e || typeof e.preventDefault !== 'function' || flushBeforeQuitDone || !serverProc) return;
+  flushBeforeQuitDone = true;
+  e.preventDefault();
+  const finish = () => { try { app.quit(); } catch { /* 退都退了 */ } };
+  Promise.race([
+    fetch(`${URL_BASE}/api/system/flush`, { method: 'POST', signal: AbortSignal.timeout(2000) }).catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 2200)),
+  ]).finally(finish);
+});
 
 app.on('will-quit', () => {
   quitting = true;

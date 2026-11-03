@@ -27,6 +27,7 @@ export { createTraceSink } from './trace';
 export type { TraceEntry, TraceSink, TraceTimer } from './trace';
 export { EngineRegistry, registry } from './registry';
 export { createVariableStore, createMemoryKeyValueStore, createFileKeyValueStore } from './store';
+export type { FileKeyValueStore, FileKeyValueStoreOptions, StoreWriteStats } from './store';
 export { parseJsonLoose, parseJsonLooseObject } from './json-loose';
 // `#457`「响应体像不像 HTML 文档」的唯一判据（`/api/proxy` 的文档补丁与 web 取页共用）
 export { looksLikeHtmlDocument } from './net/doc-shape';

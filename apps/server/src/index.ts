@@ -660,7 +660,12 @@ const sessionUaOf = (id: string): string | undefined => sessionUaBySource.get(id
 
 /** `#746` 键值存储文件（子进程只读同一份；写回统一由主进程执行） */
 const KV_FILE = process.env.YUEDU_KV_FILE ?? path.join(DATA_DIR, 'kv.json');
-const hubKvStore = createVaultStore(createFileKeyValueStore(KV_FILE));
+/**
+ * `#757` E：把「文件 KV」本体单独留一份引用 —— 加解密包装层（`createVaultStore`）只暴露
+ * `get/set/delete`，拿不到 `stats()/flushSync()`；`/api/diag.kv` 与退出 flush 都要用本体。
+ */
+const kvStore = createFileKeyValueStore(KV_FILE);
+const hubKvStore = createVaultStore(kvStore);
 
 /** `#668` 先声明后赋值：`antibotPreflight` 要回调 `hub` 自己（清关状态唯一真源），
  *  直接 `const hub = new EngineHub({ antibotPreflight: () => hub.… })` 会形成类型自引用（TS7022）。 */
@@ -2551,6 +2556,14 @@ app.get('/api/diag', async (req) => {
       sourceCount: hub.sources.size(),
       trashCount: sourceLayer.removedIds().length,
       dataDir: DATA_DIR,
+      /**
+       * `#757` E 源库连接级 PRAGMA：`journal_mode` 应为 `wal`、`synchronous` 应为 `1`(NORMAL)。
+       * 若 `synchronous` 显示 `2`(FULL) ⇒ 单行源开关/编辑又会回到每次提交 fsync（实测 p50 17ms）。
+       */
+      sourceDbPragma: {
+        journalMode: sourceDbOpen.db.pragma('journal_mode'),
+        synchronous: sourceDbOpen.db.pragma('synchronous'),
+      },
       ...(sourceDbOpen.warnings.length ? { warning: sourceDbOpen.warnings.join('；') } : {}),
     },
     // 进程内存（2026-09-23 加）：定位「跑全量基线到一半 OOM」这类问题。
@@ -2605,6 +2618,13 @@ app.get('/api/diag', async (req) => {
     // `#321` 源级限频：键 = 源 id，值 = {窗口内已放行 frequency, 窗口起点距今 ageMs, 规格 spec}。
     // 空对象 = 还没有任何设了 concurrentRate 的源发过请求（限频器不主动产生记录）。
     concurrentRate: concurrentRateSnapshot(),
+    /**
+     * `#757` E **KV 写队列现场**：`kv.json`（源变量 / 源缓存 / 登录信息）落盘是否还压在主线程。
+     * `queued/flushed/coalesced/errors` 是累计计数（`?reset=1` 不清，便于跨窗口观察）；
+     * `inFlight/pending` = 此刻是否有快照在飞 / 有未落盘数据。
+     * 判据：`writer:on` + `inFlight:0 + pending:0` ⇒ 空闲；`errors` 持续增长说明写线程在回落。
+     */
+    kv: kvStore.stats(),
   };
 });
 
@@ -2767,6 +2787,23 @@ app.post('/api/system/shutdown', async (_req, reply) => {
       process.exit(0);
     })();
   }, 150);
+});
+
+/**
+ * `#757` E **显式落盘端点**（桌面外壳关闭前调用）。
+ *
+ * ## 为什么需要
+ * Windows 下 `child.kill()` 等价于 `TerminateProcess` ⇒ 服务端的 `process.on('exit'/'SIGTERM')`
+ * **不会执行**，`kv.json` 里 300ms 防抖窗口内/写线程在飞的最后一次源变量、登录信息、章节缓存
+ * 只能靠这条 RPC 先 flush。桌面端在 `before-quit` 里等它响应之后再杀服务进程。
+ */
+app.post('/api/system/flush', async (_req, reply) => {
+  try {
+    await kvStore.flush();
+    reply.send({ ok: true, kv: kvStore.stats() });
+  } catch (e) {
+    reply.code(500).send({ ok: false, message: e instanceof Error ? e.message : String(e), kv: kvStore.stats() });
+  }
 });
 
 /**
@@ -7592,6 +7629,12 @@ function clearPidFile(): void {
 // （这正是「页面还没操作完就被关掉」那条反馈的根因之一）。
 for (const sig of ['SIGINT', 'SIGTERM', 'exit'] as const) {
   process.on(sig, () => {
+    /**
+     * `#757` E：**KV 的异步写队列必须先 flush** —— 否则 300ms 防抖窗口内/写线程在飞的
+     * 源变量、登录信息、章节缓存会在「保存后立刻重启」时丢掉（与 `#507` 源覆盖层同一条纪律）。
+     * `flushSync()` 把最终快照排到写线程队尾并等它落完（FIFO ⇒ 文件最终态 = 此刻内存态）。
+     */
+    try { kvStore.flushSync(); } catch (e) { console.error('[yuedu] KV flushSync 失败：', e); }
     // 关库：SQLite 实现的 close() 体内全是同步操作（checkpoint + db.close()），
     // 所以在 'exit' 事件里调用也能跑完；JSON 实现同理（flush 索引）。
     // `#507`：源覆盖层是**异步落盘**（`#478` 为治 3.3s 阻塞改的）⇒ 退出前必须同步补一次，

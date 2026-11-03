@@ -212,3 +212,17 @@ test('⑨ 落盘层：remember 排队 → persist 一次事务；forget 进回�
   layer.purgeSome(layer.removedIds());
   db.close();
 });
+
+/**
+ * `#757` E：源库连接必须是 **WAL + synchronous=NORMAL**。
+ *
+ * 判据来源（实测 `data/yuedu.db` 副本、F 盘、100 次单行 UPDATE）：
+ * FULL（默认）p50 17.1ms、p90 25.7ms；NORMAL p50 0.31ms ——「点一下源开关 = 主线程停 17ms」。
+ * `synchronous` 是**连接级**设置，外部另开连接查不到 ⇒ 用 `SourceDb.pragma()` 钉住。
+ */
+test('⑩ 源库连接使用 WAL + synchronous=NORMAL（单行开关更新不再每次 fsync）', () => {
+  const db = open(tmpDir('pragma'));
+  assert.equal(db.pragma('journal_mode').toLowerCase(), 'wal');
+  assert.equal(db.pragma('synchronous'), '1', '1=NORMAL；若变回 2(FULL) 则单行写又回到 17ms 级');
+  db.close();
+});

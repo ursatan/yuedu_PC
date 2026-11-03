@@ -293,6 +293,18 @@ export class SourceDb {
     const conn = new DatabaseSync(opts.file);
     // WAL：读写不互斥（user-store 也用这个；同一文件两个连接是正常用法）
     conn.exec('PRAGMA journal_mode = WAL');
+    /**
+     * `#757` E：`synchronous=NORMAL`（与 user-store 的既定选择一致）。
+     *
+     * 实测（`data/yuedu.db` 副本、F 盘、100 次单行 UPDATE）：
+     * 默认 `FULL` p50 **17.1ms** / p90 25.7ms（每次提交都 fsync WAL）；`NORMAL` p50 **0.31ms**。
+     * 源开关/编辑/巡检收尾都是「一次点击 = 一次提交」⇒ FULL 下每点一下主线程就停 17ms。
+     *
+     * 耐久性取舍（WAL + NORMAL 的标准语义）：**进程崩溃不丢已提交事务**；只有 OS 崩溃/断电
+     * 可能丢最后一个事务（WAL 已写但 fsync 未完成）。本仓已用 `stopFile`/WAL 承担进程级恢复，
+     * 且用户级数据（书架/进度）走 user-store 同为 NORMAL —— 这里与它对齐，不再让源库单独更严格。
+     */
+    conn.exec('PRAGMA synchronous = NORMAL');
     conn.exec('PRAGMA busy_timeout = 5000');
     conn.exec(SQL.createSources);
     conn.exec(SQL.createIdentityIndex);
@@ -331,6 +343,15 @@ export class SourceDb {
   }
 
   /* ---------------- 读 ---------------- */
+
+  /**
+   * `#757` E 连接级 PRAGMA 读数（**只读诊断**，给 `/api/diag` 与回归锁用）。
+   * `synchronous` 是连接级设置，从外部另开连接查不到本连接的取值 ⇒ 必须由本实例报。
+   */
+  pragma(name: 'journal_mode' | 'synchronous' | 'busy_timeout'): string {
+    const row = this.conn.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
+    return String(row?.[name] ?? '');
+  }
 
   /** 全量读（启动装载 / 导出）。坏行跳过（调用方用 {@link loadWithStats} 拿计数） */
   all(): SourceRow[] {
