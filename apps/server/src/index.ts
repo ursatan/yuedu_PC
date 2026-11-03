@@ -16,6 +16,8 @@ import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
 import { EngineHub, createVaultStore, sealJsonFile, openJsonFile, deriveId } from '@yuedu/facade';
 import { createDoctorPatrol, type PatrolCollectRow } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
+// `#756` C：交互优先级闸（前台在飞计数 + 图片解密让路 + `/api/diag.priority` 计数）
+import { createForegroundGate } from './foreground-gate';
 // `#746` B1：源体检 / 批量校验搬到独立子进程（默认由 `YUEDU_BATCH_PROCESS` 控制，`=0` 回落同进程）
 // `#753` B2：登录求值 / Cookie 写 / 源变更失效钩子（`YUEDU_B2_PROCESS=1` 才启用，默认关）
 import { createBatchRunner, batchProcessEnabled, b2ProcessEnabled, type BatchRunner } from './batch-runner';
@@ -2529,6 +2531,7 @@ app.get('/api/diag', async (req) => {
     resetNetStats();
     resetL1Stats();
     memPeakHeapMB = 0;
+    foregroundGate.resetCounters();
   }
   const m = process.memoryUsage();
   const mb = (n: number) => Math.round(n / 1048576);
@@ -2578,6 +2581,12 @@ app.get('/api/diag', async (req) => {
      * `warnings`（**占用 ≥80% 的告警**，参考设置要求）。
      */
     traffic: trafficSnapshot(),
+    /**
+     * `#756` C **交互优先级现场**：前台请求在飞数（`busy/peak`）与图片解密让路情况
+     * （`decode.queue/peakQueue`、`runs`、`deferred`、`deferredMs`）。
+     * `deferred > 0` = 有解密因交互请求在飞被推迟；空闲时这些值全为 0。
+     */
+    priority: foregroundGate.snapshot(),
     blocks: blockCounters(),
     blocksText: formatBlocks(),
     /**
@@ -5944,30 +5953,36 @@ function coverCachePut(key: string, buf: Buffer, type: string): void {
  * 同步块连续占满一拍；串行化把「同时 8 个块」变成「一个块 + 一次让出」。
  * 但**实测只串行还不够**（受控实验：8 张 300ms 解密图时 detail 仍从 1600ms 涨到 3883ms）——
  * 因为队列会在每个块之间立刻接上下一个，只留一个宏任务 tick，目录解析需要很多 tick
- * 才能推进。所以再加一层**前台优先级**：`/api/run`（搜索/发现/详情/目录/正文）在飞时
- * 解密整体**暂停**（最长 5s，避免图片被彻底饿死），目录跑完再继续 ⇒ 图片变慢、API 不受拖。
+ * 才能推进。所以再加一层**前台优先级**：交互请求（`/api/run`、`/api/run/stream`、
+ * `/api/aggregate/search`）在飞时解密整体**暂停**（最长 5s，避免图片被彻底饿死），
+ * 交互跑完再继续 ⇒ 图片变慢、API 不受拖。
  * 代价是图片更慢（可接受：慢图走占位图），换 API 不再被拖住。失败不阻断后续（`catch` 保证链继续）。
  */
 let imageDecodeChain: Promise<unknown> = Promise.resolve();
-/** `#747` 前台引擎请求在飞数（`/api/run` 的 enter/exit 维护）—— 图片解密见它 > 0 就让路 */
-let foregroundBusy = 0;
-/** 前台忙时最多让路多久（避免持续浏览时图片永远解不出来） */
-const FOREGROUND_YIELD_MAX_MS = 5_000;
-async function waitForegroundIdle(maxMs: number): Promise<void> {
-  if (foregroundBusy <= 0) return;
-  const until = Date.now() + maxMs;
-  while (foregroundBusy > 0 && Date.now() < until) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 50));
-  }
-}
+/**
+ * `#756` C 前台在飞闸（`#747` 的 `foregroundBusy` 升级为可观测模块）。
+ * 维护者：`/api/run`、`/api/run/stream`、`/api/aggregate/search` 三条**交互**路径。
+ * ★ 新加交互路由时必须成对 `enter()/leave()` —— 漏一条就会复现「流式详情被图片解密拖到 8~9s」
+ * （受控实验：40 张 300ms 同步解密图 + `/api/run/stream`，详情 0.9s → 6.8~8.4s）。
+ */
+const foregroundGate = createForegroundGate({ yieldMaxMs: 5_000 });
 function queuedDecodeImage(
   sid: string,
   opts: { url: string; bytes: Uint8Array; isCover?: boolean },
 ): Promise<Uint8Array | null> {
+  foregroundGate.noteDecodeQueued();
   const run = imageDecodeChain
-    .then(() => waitForegroundIdle(FOREGROUND_YIELD_MAX_MS))
+    .then(() =>
+      foregroundGate.waitIdle().then((waitedMs) => {
+        foregroundGate.noteDecodeDeferred(waitedMs);
+      }),
+    )
     .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
-    .then(() => hub.decodeImage(sid, opts));
+    .then(() => {
+      foregroundGate.noteDecodeRun();
+      return hub.decodeImage(sid, opts);
+    })
+    .finally(() => foregroundGate.noteDecodeDone());
   imageDecodeChain = run.catch(() => {});
   return run;
 }
@@ -7065,7 +7080,7 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
      * 用户实测「图片请求拖慢目录」的机制就是解密块把目录解析的推进挤掉（见
      * `queuedDecodeImage` 头注的 stall 与受控实验数字）。
      */
-    foregroundBusy += 1;
+    foregroundGate.enter();
     // `#495` 记客户端身份（供 antibot 留痕；Map 有界，防长跑泄漏）
     lastClientOf.set(String(sourceId), {
       ua: String(req.headers['user-agent'] ?? '').slice(0, 70),
@@ -7169,7 +7184,7 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
         },
       });
     } finally {
-      foregroundBusy -= 1;
+      foregroundGate.leave();
       endTrack();
     }
   },
@@ -7335,6 +7350,12 @@ app.post<{ Body: { sourceId: string; action?: string; id?: string } }>('/api/run
     res.uncork();
   };
   const endTrack = trackStart(`src:${sourceId} detail(stream)`);
+  /**
+   * `#756` C：流式详情也是**交互**路径 —— 必须登记前台在飞。
+   * 漏这条时 `#747` 的图片解密暂停不生效：受控实验里 40 张 300ms 同步解密图把
+   * 流式详情从 0.9s 拖到 6.8~8.4s（用户「detail(stream) 8~9s」的观感就是这么来的）。
+   */
+  foregroundGate.enter();
   try {
     const out = await hub.run(
       'detail',
@@ -7348,6 +7369,7 @@ app.post<{ Body: { sourceId: string; action?: string; id?: string } }>('/api/run
     const err = e as { code?: string; message?: string; detail?: unknown };
     send('error', { error: err.code ?? 'DETAIL_FAILED', message: err.message ?? String(e), detail: err.detail });
   } finally {
+    foregroundGate.leave();
     endTrack();
     if (!res.writableEnded) res.end();
   }
@@ -7390,6 +7412,8 @@ app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?:
     // `#462` 聚合搜索也登记在飞（它并发跑很多源，是「卡住时到底在忙什么」的关键现场）
     const endTrack = trackStart(`aggregate:${String(keyword).slice(0, 60)}`);
     res.on('close', endTrack);
+    // `#756` C：聚合搜索是交互路径，图片解密在它跑的时候让路（否则结果解析被同步块挤慢）
+    foregroundGate.enter();
 
     try {
       for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency, sourceIds, page, signal: ac.signal })) {
@@ -7399,6 +7423,7 @@ app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?:
     } catch (e) {
       send({ type: 'trace', sourceId: '-', entry: { stage: 'parse', rule: String(e), at: Date.now() } });
     } finally {
+      foregroundGate.leave();
       if (!closed) res.end();
     }
   },
