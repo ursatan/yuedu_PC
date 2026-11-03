@@ -72,3 +72,59 @@ test('#441 对偶：非图片的 `data:`（本地书文本/字体）即使带源
   assert.equal(imgSrc('data:text/plain;base64,aGVsbG8=', { sourceId: 'src9' }), 'data:text/plain;base64,aGVsbG8=');
   assert.equal(imgSrc('blob:http://x/1', { sourceId: 'src9' }), 'blob:http://x/1');
 });
+
+// ---------------------------------------------------------------------------
+// `#742` 哔咔封面「IP 进 URL + `Host` 头」：必须还原成「域名 URL + dnsIp」
+//   实测（真实封面样本）：IP 进 URL + Host ⇒ CF `error code: 1003`；
+//   域名 + dnsIp(https) ⇒ 200 / 207799B / 1058ms。http 版 ⇒ 20s 超时。
+// ---------------------------------------------------------------------------
+
+const PICA_IP_COVER =
+  'http://104.21.235.3/static/sub_storage_1/b4/b5/b4b5042d-4a5c-4cbb-8a2c-13060b05b990.jpg,' +
+  '{"headers":{"Host":"storage-b.picacomic.com"}}';
+
+test('#742 splitImageUrlTail：认出 `Host` 头（不区分大小写）与 `dnsIp`', () => {
+  const r = splitImageUrlTail(PICA_IP_COVER);
+  assert.equal(r.url, 'http://104.21.235.3/static/sub_storage_1/b4/b5/b4b5042d-4a5c-4cbb-8a2c-13060b05b990.jpg');
+  assert.equal(r.host, 'storage-b.picacomic.com');
+  assert.equal(splitImageUrlTail('https://a/b.jpg,{"headers":{"host":"h1"}}').host, 'h1');
+  assert.equal(splitImageUrlTail('https://a/b.jpg,{"dnsIp":"1.2.3.4"}').dnsIp, '1.2.3.4');
+});
+
+test('#742 imgSrc：IP 进 URL + Host ⇒ 还原域名（https）+ `dnsIp=<该 IP>`，不塞 `h=`', () => {
+  const out = imgSrc(PICA_IP_COVER, { sourceId: 'pica', cover: true });
+  const q = new URLSearchParams(out.slice(out.indexOf('?') + 1));
+  assert.equal(
+    q.get('u'),
+    'https://storage-b.picacomic.com/static/sub_storage_1/b4/b5/b4b5042d-4a5c-4cbb-8a2c-13060b05b990.jpg',
+  );
+  assert.equal(q.get('dnsIp'), '104.21.235.3');
+  assert.equal(q.get('h'), null, 'Host 由域名天然决定，不该再传 h');
+});
+
+test('#742 imgSrc：域名 URL + `{"dnsIp":…}` ⇒ 域名不动，只带 dnsIp', () => {
+  const u = 'https://picaapi.picacomic.com/comics?page=1';
+  const out = imgSrc(`${u},{"dnsIp":"104.19.53.76"}`, { sourceId: 'pica' });
+  const q = new URLSearchParams(out.slice(out.indexOf('?') + 1));
+  assert.equal(q.get('u'), u);
+  assert.equal(q.get('dnsIp'), '104.19.53.76');
+});
+
+test('#742 对偶：显式 dnsIp 优先于 IP 字面量；域名 URL + 仅 Host ⇒ 原样 u + `h=` 兜底', () => {
+  const explicit = imgSrc(`${PICA_IP_COVER.slice(0, -1)},"dnsIp":"172.67.194.19"}`, { sourceId: 'pica' });
+  const q1 = new URLSearchParams(explicit.slice(explicit.indexOf('?') + 1));
+  assert.equal(q1.get('dnsIp'), '172.67.194.19');
+  assert.equal(q1.get('u'), 'https://storage-b.picacomic.com/static/sub_storage_1/b4/b5/b4b5042d-4a5c-4cbb-8a2c-13060b05b990.jpg');
+
+  const hostOnly = imgSrc('https://a.com/x.jpg,{"headers":{"Host":"b.com"}}', { sourceId: 's' });
+  const q2 = new URLSearchParams(hostOnly.slice(hostOnly.indexOf('?') + 1));
+  assert.equal(q2.get('u'), 'https://a.com/x.jpg');
+  assert.equal(q2.get('h'), 'b.com');
+  assert.equal(q2.get('dnsIp'), null);
+});
+
+test('#742 对偶：普通图片（无尾巴 / 非 IP 主机）行为完全不变', () => {
+  assert.equal(imgSrc('https://cdn/x.jpg', { sourceId: 's' }).includes('dnsIp='), false);
+  const q = new URLSearchParams(imgSrc('https://cdn/x.jpg', { sourceId: 's' }).split('?')[1]!);
+  assert.equal(q.get('u'), 'https://cdn/x.jpg');
+});

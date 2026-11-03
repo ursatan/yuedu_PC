@@ -48,6 +48,8 @@ import { okHeaders } from './ok-headers';
 import { parseCookiePairs, webCookiePairs, applyWebCookie } from './web-cookie';
 import { syncRenderHtml } from '../net/render';
 import { prepareRequest } from '../net/url-prep';
+// `#742`：URL 选项 `dnsIp`（IP 直连）—— 唯一实现在 `net/dns-ip.ts`；两条同步出口共用
+import { dnsIpDispatcherFor, parseDnsIpList, urlHostnameOf } from '../net/dns-ip';
 import { getVarValue } from './rule-analyzer';
 import { withFormEncodedBody } from '../net/form-body';
 import { DEFAULT_UA as UA_DEFAULT } from '../net/user-agent';
@@ -622,6 +624,12 @@ export interface SyncHttpRequest {
    * `.followRedirects(true)`），**必须继续跟随**。
    */
   noRedirect?: boolean;
+  /**
+   * `#742` 源选项 `dnsIp`（IP 直连）：传输层只把「域名→地址」换成给定 IP（多值逗号分隔），
+   * **Host 头与 TLS SNI 仍按 URL 域名**（对齐上游 `AnalyzeUrlNetworkOptions.buildScopedDns`）。
+   * 缺省/非法值 ⇒ 正常解析。
+   */
+  dnsIp?: string;
 }
 
 /** 同步 HTTP 响应。`setCookie` 单独成数组：多条 Set-Cookie 合并成一条会被 Expires 里的逗号破坏。 */
@@ -644,6 +652,17 @@ export interface SyncHttpResponse {
    * 消费点：`syncHttp` 里登记进截断环，随引擎结果回传前端 ⇒ 「被截断」与「返回空」分得开。
    */
   truncated?: boolean;
+}
+
+/**
+ * `#742` 把 URL 选项的 `dnsIp` 变成 `fetch` 的 `dispatcher`（**只用于未注入 HttpClient 的回退路**）。
+ * 非法值 ⇒ `parseDnsIpList` 已留痕并返回空 ⇒ 这里回 `{}`，`fetch` 完全按旧行为走。
+ */
+function dnsIpFetchInit(url: string, dnsIp: string): { dispatcher?: unknown } {
+  const ips = parseDnsIpList(dnsIp).ips;
+  const first = ips[0];
+  if (!first) return {};
+  return { dispatcher: dnsIpDispatcherFor(urlHostnameOf(url), first) };
 }
 
 /**
@@ -693,6 +712,22 @@ export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   const secs = Math.max(1, Math.round(req.timeoutMs / 1000));
   // `#387c`：`noRedirect` 时不加 `-L`（curl 默认就不跟随）——与 worker 侧 `redirect:'manual'` 对齐
   const args = ['-s', ...(req.noRedirect ? [] : ['-L']), '--max-time', String(secs), '-X', req.method];
+  /**
+   * `#742` `dnsIp` → curl 的 `--resolve`（等价语义：只改「域名→地址」，Host/SNI 与证书仍按域名）。
+   * 多值只取**第一个合法地址**：curl 这条是 `YUEDU_SYNC_FETCH=curl` / 无 SAB 的兜底通路，
+   * 主通路（worker SAB 与注入 HttpClient）都已实现按序切换。
+   */
+  if (req.dnsIp) {
+    const firstIp = parseDnsIpList(req.dnsIp).ips[0];
+    if (firstIp) {
+      const m = /^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\/([^/?#]+)/.exec(req.url);
+      const hostPort = m ? (m[1] ?? '').replace(/^\[|\]$/g, '') : '';
+      const defaultPort = /^https:/i.test(req.url) ? '443' : '80';
+      const hasPort = /:(\d+)$/.test(hostPort);
+      const [h, p] = hasPort ? hostPort.split(':') : [hostPort, defaultPort];
+      if (h) args.push('--resolve', `${h}:${p}:${firstIp}`);
+    }
+  }
   const headerFile = join(tmpdir(), `yuedu-curl-h-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   /**
    * `#614` 二进制模式：curl 的 stdout 会被当文本解码（非法字节变 U+FFFD，不可逆），
@@ -838,6 +873,8 @@ function syncHttp(
     binary?: boolean;
     /** 二进制响应的出口（配合 `binary: true`） */
     onBytes?: (bytes: Uint8Array) => void;
+    /** `#742` 源选项 `dnsIp`（IP 直连）；见 `SyncHttpRequest.dnsIp` */
+    dnsIp?: string;
   },
 ): string {
   const merged: Record<string, unknown> = { ...(defaultHeaders?.(String(url)) ?? {}), ...(headers ?? {}) };
@@ -884,6 +921,8 @@ function syncHttp(
     ...(extra?.noRedirect ? { noRedirect: true } : {}),
     // `#614`：要原始字节（字体）—— 传输层不做 utf-8 解码
     ...(extra?.binary ? { binary: true } : {}),
+    // `#742`：IP 直连（只换域名→地址，Host/SNI 不变）
+    ...(extra?.dnsIp ? { dnsIp: extra.dnsIp } : {}),
   });
   syncBudgetUsed += Date.now() - t0;
   extra?.onResponse?.(res, String(url));
@@ -905,6 +944,7 @@ function syncHttp(
           url: u,
           headers: h,
           timeoutMs: extra?.timeoutMs ?? SYNC_HTTP_TIMEOUT_DEFAULT_MS,
+          ...(extra?.dnsIp ? { dnsIp: extra.dnsIp } : {}),
         });
       const gateRes = once(gate.target, reqHeaders);
       extra?.onResponse?.(gateRes, gate.target);
@@ -1223,7 +1263,10 @@ function syncHttpSpec(
   // `#464` 坏地址**必须抛**（与上游 `Jsoup.connect` 同语义）——见 assertHttpUrl 的说明
   assertHttpUrl(spec.url);
   // spec.headers 已含 URL 自带的 `,{headers}`（覆盖 fallback）；再叠源级默认头（最低优先级）
-  return syncHttp(spec.method, spec.url, spec.body, spec.headers, defaultHeaders, extra);
+  // `#742` URL 选项 `dnsIp`（IP 直连）—— L1 没有别的地方能拿到它，必须在这里并进 `extra`
+  const optObj = spec.option as Record<string, unknown> | undefined;
+  const dnsIp = typeof optObj?.['dnsIp'] === 'string' ? String(optObj['dnsIp']).trim() : '';
+  return syncHttp(spec.method, spec.url, spec.body, spec.headers, defaultHeaders, dnsIp ? { ...(extra ?? {}), dnsIp } : extra);
 }
 
 /**
@@ -4214,6 +4257,11 @@ export interface HybridEvalOptions extends JsEvalOptions {
      * 有了它，`Reload` 的 HEAD 固定 15s、脚本下载每次 20s，失败快、预算留给该做的事。
      */
     timeout?: number;
+    /**
+     * `#742` URL 选项里的 `dnsIp`（IP 直连）：由 worker 侧 `httpRpcSpec` 从 `option` 取出后带上来，
+     * 注入层必须把它落到 HttpClient（否则发现页/登录仍走被污染的系统 DNS）。
+     */
+    dnsIp?: string;
   }) => Promise<{
     status: number;
     headers: Record<string, string>;
@@ -4861,6 +4909,8 @@ export async function hostRpc(
        * —— worker 里的 `java.ajax/head` 等仍走默认，行为不变。
        */
       timeoutMs?: number;
+      /** `#742` worker 侧 `java.ajax` 的 URL 选项 `dnsIp`（IP 直连） */
+      dnsIp?: string;
     };
     const controller = new AbortController();
     /**
@@ -4931,6 +4981,13 @@ export async function hostRpc(
     const reqBody = formPrepared.body;
     const reqHeaders = formPrepared.headers;
     /**
+     * `#742` worker 侧 `java.ajax` 的 URL 选项 `dnsIp`（IP 直连）：
+     *  · 注入了 HttpClient ⇒ 把 `dnsIp` 透给注入层，由 `net/index` 的**唯一消费点**处理；
+     *  · 直走全局 fetch（探针/未注入）⇒ 这里自建 dispatcher，保证两条路不分叉。
+     */
+    const dnsIp = typeof a.dnsIp === 'string' ? String(a.dnsIp).trim() : '';
+    const dnsInit = dnsIp ? dnsIpFetchInit(String(a.url), dnsIp) : {};
+    /**
      * `#538` **原始字节模式**（okhttp3 桥 `body().bytes()` 显式开启）：绕开 utf8 文本解码，
      * 以 base64 回传**真实字节** —— 阅文集团正文密文是二进制帧（8B 头 + 16B 尾），
      * utf8 往返会把 ≥0x80 的字节熔成 U+FFFD ⇒ 解密必失败。
@@ -4941,6 +4998,10 @@ export async function hostRpc(
       const resp = await fetch(a.url, {
         method: httpMethod === 'HEAD' ? 'HEAD' : httpMethod,
         headers: reqHeaders,
+        /**
+         * `#742` `dnsIp` 直连（只换地址，Host/SNI 不变）；`dnsInit` 为空对象时与从前完全一致
+         */
+        ...dnsInit,
         // ⚠️ 空串 body 必须转 undefined：undici 对 GET/HEAD + body('') 直接抛
         // 「Request with GET/HEAD method cannot have body」（本分支直走全局 fetch，无注入客户端兜底）
         body: reqBody ? reqBody : undefined,
@@ -4987,6 +5048,7 @@ export async function hostRpc(
             url: a.url,
             ...(reqBody ? { body: reqBody } : {}),
             headers: reqHeaders,
+            ...(dnsIp ? { dnsIp } : {}),
             // `#387c`：worker 的 java.get/post 要求「js 自己拦截 3xx」⇒ 透传 manual
             ...(a.noRedirect ? { redirect: 'manual' as const } : {}),
             // `#636`：把本分支算好的超时透给注入层（否则它按「剩余行动预算」给，能到 52s）
@@ -4998,6 +5060,8 @@ export async function hostRpc(
         const resp = await fetch(a.url, {
           method: httpMethod === 'HEAD' ? 'HEAD' : httpMethod,
           headers: reqHeaders,
+          /** `#742`：同上，未注入 HttpClient 时的 fetch 回退也要走 IP 直连 */
+          ...dnsInit,
           /**
            * `#636` **空串 body 必须转 undefined**：undici 对 `GET/HEAD + body('')` 直接抛
            * 「Request with GET/HEAD method cannot have body」。
@@ -5028,11 +5092,11 @@ export async function hostRpc(
           const once = async (u: string, hdrs: Record<string, string>) => {
             if (http) {
               // `#636`：过闸重放同样是「本分支的请求」，超时延用 hostTimeoutMs
-              const r = await http({ method: 'GET', url: u, headers: hdrs, timeout: hostTimeoutMs });
+              const r = await http({ method: 'GET', url: u, headers: hdrs, timeout: hostTimeoutMs, ...(dnsIp ? { dnsIp } : {}) });
               logResp(r.status, r.body);
               return { body: String(r.body ?? ''), headers: r.headers, code: r.status };
             }
-            const resp = await fetch(u, { method: 'GET', headers: hdrs, redirect: a.noRedirect ? 'manual' : 'follow', signal: controller.signal });
+            const resp = await fetch(u, { method: 'GET', headers: hdrs, redirect: a.noRedirect ? 'manual' : 'follow', signal: controller.signal, ...(dnsIp ? dnsIpFetchInit(u, dnsIp) : {}) });
             const body = await resp.text();
             logResp(resp.status, body);
             const h: Record<string, string> = {};

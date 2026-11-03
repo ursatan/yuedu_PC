@@ -148,6 +148,12 @@ export interface HttpRequestOptions {
    */
   allowInsecureTls?: boolean;
   /**
+   * `#742` **IP 直连**（对齐上游 `UrlOption.dnsIp` / `AnalyzeUrlNetworkOptions.buildScopedDns`）：
+   * `IP,IP2` 多值按顺序尝试；**只换「域名→地址」这一步**，Host 头与 TLS SNI/证书校验仍按 URL 域名。
+   * 缺省/非法值 ⇒ 系统解析（零行为变化）。
+   */
+  dnsIp?: string;
+  /**
    * `#708` **本次请求是否计入域名熔断**（缺省 true）。
    *
    * 为什么要能关：`Reload()`（源作者写在外链 jsLib 里）每次取脚本前都先 `java.head(url)` 拿

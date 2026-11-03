@@ -31,7 +31,7 @@
  * 解析失败 ⇒ **原样返回**（不改未知形态）；解析成功 ⇒ 去掉尾巴、取出 Referer。
  * ⚠️ 只认 `,{`（Legado 选项形态）：图片 URL 里的 `,`（`x-oss-process=…,limit_0`）后面不是 `{`，不受影响。
  */
-export function splitImageUrlTail(url: string): { url: string; referer?: string } {
+export function splitImageUrlTail(url: string): { url: string; referer?: string; host?: string; dnsIp?: string } {
   const m = /\s*,\s*(?=\{)/.exec(url);
   if (!m) return { url };
   const head = url.slice(0, m.index).trim();
@@ -56,12 +56,21 @@ export function splitImageUrlTail(url: string): { url: string; referer?: string 
     headers = rawHeaders as Record<string, unknown>;
   }
   let referer: string | undefined;
+  let host: string | undefined;
   if (headers) {
     for (const [k, v] of Object.entries(headers)) {
       if (k.toLowerCase() === 'referer' && typeof v === 'string' && v) referer = v;
+      // `#742` 源侧「IP 进 URL + Host 头」形态（哔咔封面 `http://<CF IP>/…` + `Host: storage-b…`）
+      if (k.toLowerCase() === 'host' && typeof v === 'string' && v) host = v;
     }
   }
-  return { url: head, ...(referer ? { referer } : {}) };
+  /**
+   * `#742` 图片也可以要 IP 直连（`{"dnsIp":"104.21.235.3"}`）：代理侧据此建连接，
+   * 而 Host/SNI 仍按 `u` 的域名 —— 与 `curl --resolve` 等价。
+   */
+  const optDnsIp = (opt as { dnsIp?: unknown }).dnsIp;
+  const dnsIp = typeof optDnsIp === 'string' && optDnsIp.trim() ? optDnsIp.trim() : undefined;
+  return { url: head, ...(referer ? { referer } : {}), ...(host ? { host } : {}), ...(dnsIp ? { dnsIp } : {}) };
 }
 
 /**
@@ -104,11 +113,43 @@ export function imgSrc(
   // 内联/本地资源不需要代理
   if (!inlineImage && (/^(data:|blob:)/i.test(u) || u.startsWith('/'))) return u;
   if (!inlineImage && !/^https?:\/\//i.test(u)) return u;
+  let uHost = '';
+  try {
+    uHost = new URL(u).hostname.toLowerCase();
+  } catch { /* 非法 URL 交给下游原样处理 */ }
   const p = new URLSearchParams({ u });
   if (opts.sourceId) p.set('sid', opts.sourceId);
   // 显式 referer 优先；否则用选项尾巴里的 Referer（`#405①`：咚漫封面靠它过防盗链）
   const referer = opts.referer ?? split.referer;
   if (referer) p.set('r', referer);
+  /**
+   * `#742` 源侧「**IP 进 URL + `Host` 头**」形态（哔咔封面
+   * `http://<CF IP>/static/…,{"headers":{"Host":"storage-b.picacomic.com"}}`）：
+   * **不把 Host 头硬塞给代理**，而是还原成「域名 URL + `dnsIp=<该 IP>`」——
+   * 这样 Host 与 TLS SNI 都由域名天然决定（实测：IP 进 URL 时 CF 回 `error code: 1003`，
+   * 域名 + dnsIp 则正常命中，见 `tmp/probe742-host2.mts` 的 403 vs 404）。
+   * 判据：主 URL 的主机是**IP 字面量**且选项给了 `Host`。
+   *
+   * 协议**一律用 `https`**（即使源写的是 `http://<IP>/…`）：实测同一张真实封面
+   * `https://storage-b…` + dnsIp → **200 / 207799B / 1058ms**，
+   * 换成 `http://storage-b…` + dnsIp → **20s 超时**（CF 的 80 端口在本网络走不通）。
+   * 走 https 也更安全：只换地址、不改主机名。
+   */
+  const ipLiteral = /^(?:(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-fA-F:]+\])$/;
+  let finalUrl = u;
+  let finalDnsIp = split.dnsIp;
+  if (split.host && ipLiteral.test(uHost)) {
+    const mm = /^https?:\/\/[^/?#]+(\/.*)?$/i.exec(u);
+    if (mm) {
+      finalUrl = `https://${split.host}${mm[1] ?? '/'}`;
+      finalDnsIp = split.dnsIp ?? uHost.replace(/^\[|\]$/g, '');
+    }
+  }
+  p.set('u', finalUrl);
+  // `#742` IP 直连（只改域名→地址；Host/SNI 仍按上面还原来域名）
+  if (finalDnsIp) p.set('dnsIp', finalDnsIp);
+  // 兜底：非「IP 进 URL」形态时，源显式给的 Host 仍原样带给代理（不影响 CF 以外站点）
+  else if (split.host) p.set('h', split.host);
   if (opts.cover) p.set('cover', '1');
   // `#702`：`imageProxyOrigin` 非空时给出**绝对地址**（换 origin，独占另一组连接）
   return `${imageProxyOrigin}/api/proxy?${p.toString()}`;

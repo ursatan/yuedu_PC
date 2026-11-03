@@ -976,6 +976,12 @@ function makeEnv(
           headers: r.headers,
           ...(r.body !== undefined ? { body: r.body } : {}),
           timeout,
+          /**
+           * `#742` worker 侧 `java.ajax` 的 URL 选项 `dnsIp`（IP 直连）必须在这里**落到 HttpClient**：
+           * 这条注入的 `http` 是 worker 沙箱里唯一的 HTTP 出口，它此前只挑常用字段透传，
+           * `dnsIp` 落到这里就断了 ⇒ 发现页/登录照样走被污染的 DNS（实测 home 63s + 空响应）。
+           */
+          ...(typeof r.dnsIp === 'string' && r.dnsIp.trim() ? { dnsIp: r.dnsIp } : {}),
           // `#387c`：worker 侧 `java.get/post` 要求不跟随重定向（manual）——必须透到 HttpClient
           ...(r.redirect ? { redirect: r.redirect } : {}),
           // `#708`：`Reload()` 的 HEAD 只是 etag 探测，失败不该把同域名下能成功的 GET 一起熔断
@@ -3466,6 +3472,10 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       ...(optBody !== undefined ? { body: optBody } : {}),
       ...(reqCharset ? { charset: reqCharset } : {}),
       ...(bodyAsHex ? { responseType: 'arraybuffer' as const } : {}),
+      // `#742` 源选项 `dnsIp`（IP 直连）：**只换域名→地址**，Host/SNI 仍按 URL 域名
+      ...(typeof reqOpts?.['dnsIp'] === 'string' && (reqOpts['dnsIp'] as string).trim()
+        ? { dnsIp: reqOpts['dnsIp'] as string }
+        : {}),
       // `#470②`：探测模式 = 「不跟随重定向（拿真实 3xx + Location）+ 不缓冲响应体」
       ...(probe ? { redirect: 'manual' as const, responseType: 'stream' as const } : {}),
       // 60s 上限（Legado callTimeout，HttpHelper.kt:62）+ 源选项 timeout 派生值，

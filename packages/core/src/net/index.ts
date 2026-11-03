@@ -68,6 +68,7 @@ import { recordTruncatedFetch } from './truncated-log';
 import { withDefaultUserAgent } from './user-agent';
 // `#372`：TLS 证书链 AIA 自动补全（缺中间证书的站点，浏览器能开、Node 默认打不开）
 import { CHAIN_INCOMPLETE_TLS_CODES, aiaAgentFor, cachedAiaAgent } from './tls-aia';
+import { dnsIpDispatcherFor, parseDnsIpList, urlHostnameOf } from './dns-ip';
 import { parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPowAsync } from './gatekeeper';
 // `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 ./gate-pass（引擎出口 / java.* 出口共用）
 import { planAgeGatePass, planCookieGatePass } from './gate-pass';
@@ -480,6 +481,24 @@ async function readBodyLimited(res: Response, maxBodyBytes: number, url: string)
  */
 const MAX_REDIRECT_HOPS = 20;
 
+/**
+ * `#742` `dnsIp` 多值切换的错误码白名单：只有「没连上」才换下一个 IP。
+ * 拿到响应（含 401/403/5xx）一律视为「这条线路通了」，不再换 —— 与上游 OkHttp
+ * 只在 `IOException`（连接/握手）时换地址一致。
+ */
+const DNS_IP_SWITCHABLE = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
 /** 哪些 3xx 是要跟的（300/304/305/306 不是「换个地址再取一次」） */
 function isFollowableRedirect(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
@@ -570,10 +589,12 @@ async function fetchOnceInner(
   opts: HttpRequestOptions,
   signal: AbortSignal,
   aiaAgent?: unknown,
+  /** `#742`：`dnsIp` 直连 dispatcher（作用于整条重定向链；作用域只认原始域名） */
+  dnsIpDispatcher?: unknown,
 ): Promise<{ res: Response; redirects: HttpRedirect[]; setCookies: string[] }> {
   if ((opts.redirect ?? 'follow') === 'manual') {
     // `java.get/post` 的 `followRedirects(false)`（上游 `JsExtensions.kt:591`）：源脚本自己判 3xx
-    return { res: await rawFetchOnce(url, opts, signal, aiaAgent), redirects: [], setCookies: [] };
+    return { res: await rawFetchOnce(url, opts, signal, aiaAgent, dnsIpDispatcher), redirects: [], setCookies: [] };
   }
   const redirects: HttpRedirect[] = [];
   /** 中间跳下发的 cookie（name → value），只用于**同源**后续跳与最终合并 */
@@ -583,7 +604,7 @@ async function fetchOnceInner(
   let curUrl = url;
   let curOpts = opts;
   for (let hop = 0; ; hop++) {
-    const res = await rawFetchOnce(curUrl, curOpts, signal, aiaAgent);
+    const res = await rawFetchOnce(curUrl, curOpts, signal, aiaAgent, dnsIpDispatcher);
     const hopSetCookie =
       (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie?.() ?? [];
     const location = isFollowableRedirect(res.status) ? (res.headers.get('location') ?? '').trim() : '';
@@ -650,6 +671,8 @@ async function rawFetchOnce(
   opts: HttpRequestOptions,
   signal: AbortSignal,
   aiaAgent?: unknown,
+  /** `#742`：强制 dispatcher（`dnsIp` 直连），优先级高于 `allowInsecureTls` 与 AIA */
+  forcedDispatcher?: unknown,
 ): Promise<Response> {
   const method = opts.method ?? 'GET';
   /**
@@ -688,9 +711,13 @@ async function rawFetchOnce(
     redirect: 'manual',
     signal,
   };
-  // `#428`（`D12`=A）：**按源**忽略 TLS 校验（源侧显式开 `allowInsecureTls` 才会走到这里）。
-  // 优先级最高：过期证书既不受 AIA 补全影响，也不该被 AIA 的 ca 覆盖掉。
-  if (opts.allowInsecureTls) init.dispatcher = insecureTlsDispatcher();
+  /**
+   * `#742` `dnsIp` 直连的 dispatcher **最高优先**：它内部已把 `#428` 的
+   * `rejectUnauthorized:false` 合并进自己的 `connect`，被覆盖就等于 IP 直连失效。
+   * 其后保持原顺序（`#428` 优先于 AIA：过期证书既不受 AIA 补全影响，也不该被 AIA 的 ca 覆盖）。
+   */
+  if (forcedDispatcher) init.dispatcher = forcedDispatcher;
+  else if (opts.allowInsecureTls) init.dispatcher = insecureTlsDispatcher();
   else if (aiaAgent) init.dispatcher = aiaAgent;
   return fetch(url, init);
 }
@@ -724,23 +751,61 @@ async function fetchOnce(url: string, opts: HttpRequestOptions, signal: AbortSig
    * 三样都要往上带 —— `redirects` 进信息流（`≡检测到重定向(301)` 那对），
    * `setCookies` 并进响应头供 `harvestCookies` 回收（不并就等于丢掉站点在 302 上种的 cookie）。
    */
-  let fetched: Awaited<ReturnType<typeof fetchOnceInner>>;
-  const preAgent = cachedAiaAgent(url);
-  if (preAgent) {
-    netStats.aiaRetries++;
-    fetched = await fetchOnceInner(url, opts, signal, preAgent);
+  let fetched: Awaited<ReturnType<typeof fetchOnceInner>> | undefined;
+  /**
+   * `#742` **`dnsIp` 直连**（对齐上游 `buildScopedDns`，见 `net/dns-ip.ts` 头注）：
+   *  · 只在源显式给了合法 `dnsIp` 时生效 —— 缺省路径一行未动；
+   *  · 多值 `IP,IP2` **按顺序**尝试：只有「连不上」类错误才换下一个（TLS/HTTP 错误照旧抛，
+   *    否则会把站点的 401/403 误当成线路问题而重试）；
+   *  · 作用域只认**原始链接的域名**：重定向到别的域名照旧走系统解析（上游同语义）。
+   */
+  const dnsIpCandidates = opts.dnsIp ? parseDnsIpList(opts.dnsIp).ips : [];
+  if (dnsIpCandidates.length) {
+    const host = urlHostnameOf(url);
+    let lastErr: unknown = null;
+    for (let i = 0; i < dnsIpCandidates.length; i++) {
+      const ip = dnsIpCandidates[i];
+      if (!ip) continue;
+      try {
+        fetched = await fetchOnceInner(
+          url,
+          opts,
+          signal,
+          undefined,
+          dnsIpDispatcherFor(host, ip, opts.allowInsecureTls === true),
+        );
+        lastErr = null;
+        break;
+      } catch (e) {
+        lastErr = e;
+        const code = netErrCode(e);
+        if (i === dnsIpCandidates.length - 1) throw e;
+        // 只切「连接层」失败；拿到响应就算成功（哪怕 4xx/5xx）
+        if (!DNS_IP_SWITCHABLE.has(code)) throw e;
+        warnOnce(`dnsIp:${host}:${ip}`, `[dnsIp] ${host} → ${ip} 连接失败（${code}），按列表切换下一个 IP`);
+      }
+    }
+    if (lastErr) throw lastErr;
+    if (!fetched) throw new Error('dnsIp 直连失败（无可用地址）');
   } else {
-    try {
-      fetched = await fetchOnceInner(url, opts, signal);
-    } catch (e) {
-      const code = netErrCode(e);
-      if (!CHAIN_INCOMPLETE_TLS_CODES.has(code)) throw e;
-      const agent = await aiaAgentFor(url, (msg) => warnOnce(`aia:${new URL(url).host}`, msg));
-      if (!agent) throw e;
+    const preAgent = cachedAiaAgent(url);
+    if (preAgent) {
       netStats.aiaRetries++;
-      fetched = await fetchOnceInner(url, opts, signal, agent);
+      fetched = await fetchOnceInner(url, opts, signal, preAgent);
+    } else {
+      try {
+        fetched = await fetchOnceInner(url, opts, signal);
+      } catch (e) {
+        const code = netErrCode(e);
+        if (!CHAIN_INCOMPLETE_TLS_CODES.has(code)) throw e;
+        const agent = await aiaAgentFor(url, (msg) => warnOnce(`aia:${new URL(url).host}`, msg));
+        if (!agent) throw e;
+        netStats.aiaRetries++;
+        fetched = await fetchOnceInner(url, opts, signal, agent);
+      }
     }
   }
+  if (!fetched) throw new Error('请求未产生响应');
   const res = fetched.res;
   /** 重定向链（没跳过则是空数组）；`manual` 档恒空 —— 那是源脚本自己要拦的 */
   const redirects = fetched.redirects;

@@ -172,6 +172,8 @@ import {
   trafficSnapshot,
   blockCounters,
   formatBlocks,
+  // `#743` P0：三个盲区阻塞埋点之一 —— `/api/proxy` 文本通道（解码/补丁/重写）
+  recordBlock,
   lintSource, // #550 源医生·编辑器内联诊断（与 #542 同一判据）
   sourceKindOf, // #552 源形态判定的唯一实现（inspect 与离线巡检共用）
   type ValidationIssue,
@@ -5755,7 +5757,7 @@ function coverCachePut(key: string, buf: Buffer, type: string): void {
   }
 }
 
-app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; cs?: string; ty?: string } }>('/api/proxy', async (req, reply) => {
+app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; cs?: string; ty?: string; dnsIp?: string; h?: string } }>('/api/proxy', async (req, reply) => {
   // `#326` **本路由唯一的 CORS 例外：回显 `Origin: null`**（`/api/*` 白名单判据不动，见 `cors.ts`）。
   //
   // 为什么需要：RSS 正文里的 `<script>`（源作者写的播放器/加载器，如饭团动漫的
@@ -5921,6 +5923,14 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
   const isMediaUrl = /\.(mp4|m4v|mov|webm|mkv|flv|avi|f4v|ts|m4s|mp3|m4a|aac|flac|wav|ogg|opus|mpd)(\?|#|$)/i.test(raw);
   for (let attemptRef = 0; attemptRef < refChain.length; attemptRef++) {
     const h: Record<string, string> = { ...headers };
+    /**
+     * `#742` **`&h=` Host 头覆盖**（源侧「IP 进 URL + Host 头」形态的接力点，如哔咔封面
+     * `http://<CF IP>/static/…,{"headers":{"Host":"storage-b.picacomic.com"}}`）：
+     * Cloudflare 按 `Host` 选 vhost，缺了就 404/409 ⇒ 「能登录、图全裂」。
+     * 只放行合法主机名（含 `[v6]:port`），含空白/CRLF 的一律丢弃。
+     */
+    const hostOverride = typeof req.query.h === 'string' ? req.query.h.trim() : '';
+    if (hostOverride && /^[a-zA-Z0-9._\-\[\]:]{1,255}$/.test(hostOverride)) h['Host'] = hostOverride;
     const ref = refChain[attemptRef] ?? '';
     lastRef = ref;
     if (ref && /^https?:\/\//i.test(ref)) h['Referer'] = ref;
@@ -5942,6 +5952,13 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
        * 不给 `cs` 时走 core 的自动检测（① Content-Type charset → ② `<meta charset>` → ③ UTF-8）。
        */
       ...(req.query.cs ? { charset: req.query.cs } : {}),
+      /**
+       * `#742` **`&dnsIp=` 按 IP 直连**（源选项 `dnsIp` 的代理侧接力点）：
+       * 只改「域名→地址」，Host 头与 TLS SNI/证书校验仍按 `u` 的域名（= `curl --resolve`）。
+       * 目前**前端不主动传**：源侧图片一般直接写 IP（`picac_pool` 的封面模式），
+       * 传了才生效；不传 ⇒ 与从前完全一致（零行为变化）。
+       */
+      ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
       /**
        * **后台资源一律低优先**（2026-09-26，见 `HttpRequestOptions.priority`）。
        *
@@ -6019,6 +6036,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
       headers: h,
       // `#428`：与主请求同一判据（桌面 UA 补发也要放行，否则「补发一次反而失败」）
       ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
+      // `#742`：桌面 UA 补发同样要带上 `dnsIp`，否则「补发一次反而失败」
+      ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
       timeout: 20_000,
       responseType: 'stream',
       priority: 'low',
@@ -6132,6 +6151,13 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
      * 嗅探 → ④ UTF-8），再做字符串处理，最后统一以 UTF-8 回传（见本文件尾部 `#437` 改写）。
      */
     const textish = /^text\/|html|json|xml|javascript/i.test(type);
+    /**
+     * `#743` P0 埋点：文本通道的**同步 CPU**（字符集嗅探/解码 + HTML 补丁 + HLS 重写）
+     * 此前没有计时。独占一个 `k=proxy-text`，不并入 `dom-select`/`sync-http` 口径。
+     * 只对文本响应计时（图片/媒体走别的分支，记 0ms 会把 n 值撑大、误导均值）。
+     */
+    const tProxyText = Date.now();
+    const proxyTextTimed = textish || /html/i.test(type);
     let decoded: string | null = null;
     if (textish && !partial) {
       decoded = decodeBytes(buf, detectResponseCharset(buf, type, String(req.query.cs ?? '')));
@@ -6241,6 +6267,10 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     if (/^text\/|html|json|xml|javascript/i.test(type)) {
       type = type.replace(/;\s*charset\s*=\s*[^;]*/gi, '').trim() + '; charset=utf-8';
     }
+    // `#743`：文本通道耗时（解码 + 补丁 + 重写 + 重新编码），只在文本类响应上留痕
+    if (proxyTextTimed) {
+      recordBlock('proxy-text', Date.now() - tProxyText, `${type.split(';')[0]} ${buf.length}B ${raw.slice(0, 90)}`);
+    }
     /**
      * `#439` **把「已解对的字符串」重新编码成 UTF-8 字节**回传。
      * 走到这里 `decoded` 非空的仅两类：① 纯文本类（非 html，没走上面的修补分支）；
@@ -6323,7 +6353,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
 // 启动页垫片用 `text/plain`（默认解析器即有），正文 NET 桥的 fetch 会带**原始** content-type
 // ⇒ 这里补一个，两条路都拿到 `req.body` 字符串。
 app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => done(null, body));
-app.post<{ Querystring: { u?: string; sid?: string; r?: string } }>('/api/proxy', async (req, reply) => {
+app.post<{ Querystring: { u?: string; sid?: string; r?: string; dnsIp?: string } }>('/api/proxy', async (req, reply) => {
   if (req.headers.origin === 'null') {
     reply.header('access-control-allow-origin', 'null');
     reply.header('vary', 'origin');
@@ -6357,6 +6387,8 @@ app.post<{ Querystring: { u?: string; sid?: string; r?: string } }>('/api/proxy'
       body,
       // `#428`：与 GET 半边同一判据
       ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
+      // `#742`：POST 半边同样接受 `dnsIp`（只改域名→地址，Host/SNI 不变）
+      ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
       timeout: 20_000,
       responseType: 'arraybuffer',
       priority: 'low',

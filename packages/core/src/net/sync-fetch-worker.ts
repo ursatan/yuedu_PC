@@ -28,6 +28,7 @@
  * 这是「窄改 + 可回退」：新路径是默认，但旧路径一行不删。
  */
 import { Worker } from 'node:worker_threads';
+import { createRequire } from 'node:module';
 import type { SyncHttpRequest, SyncHttpResponse } from '../selector/js';
 import { curlSyncFetch } from '../selector/js';
 // `#476`：`Atomics.wait` 主线程同步阻塞的埋点（见本文件 wait 处注释）
@@ -55,11 +56,31 @@ function maxBodyBytes(): number {
 }
 
 /**
+ * `#742` worker 是 `{ eval: true }` ⇒ `require('undici')` 会按**进程 cwd** 解析：
+ * 实测在 `apps/server` 与仓库根都是 `Cannot find module 'undici'`（pnpm 严格布局，
+ * 依赖只在 `packages/core/node_modules`）。所以**宿主侧先解析出绝对路径**再嵌进 worker 源码。
+ *
+ * 拿不到（如桌面 bundle 里 undici 已被内联、磁盘上没有 node_modules）⇒ **不启用直连**，
+ * 该请求按原来的系统 DNS 走（行为零变化，只少一条加速路径），并留一条日志。
+ * 可用 `YUEDU_UNDICI_PATH` 显式指定。
+ */
+const UNDICI_PATH = ((): string => {
+  const explicit = process.env.YUEDU_UNDICI_PATH?.trim();
+  if (explicit) return explicit;
+  try {
+    return createRequire(import.meta.url).resolve('undici');
+  } catch {
+    return '';
+  }
+})();
+
+/**
  * worker 源码。⚠️ 用模板串承载 ⇒ **注释里不能出现反引号**（会被外层模板串截断，本仓踩过）。
  */
 const WORKER_SRC = `
 const { parentPort } = require('node:worker_threads');
 const { Buffer } = require('node:buffer');
+const UNDICI_PATH = ${JSON.stringify(UNDICI_PATH)};
 const META_BYTES = ${META_BYTES};
 const HEAD_OFF = ${HEAD_OFF};
 const HEAD_CAP = ${HEAD_CAP};
@@ -67,7 +88,7 @@ const BODY_OFF = ${BODY_OFF};
 const M_STATUS = ${M_STATUS}, M_BODY_LEN = ${M_BODY_LEN}, M_HEAD_LEN = ${M_HEAD_LEN}, M_FLAG = ${M_FLAG}, M_GEN = ${M_GEN};
 
 parentPort.on('message', async (m) => {
-  const { sab, gen, method, url, headers, body, timeoutMs, noRedirect, binary } = m;
+  const { sab, gen, method, url, headers, body, timeoutMs, noRedirect, binary, dnsIp } = m;
   const meta = new Int32Array(sab, 0, META_BYTES / 4);
   const head = new Uint8Array(sab, HEAD_OFF, HEAD_CAP);
   const bodyU8 = new Uint8Array(sab, BODY_OFF);
@@ -79,8 +100,65 @@ parentPort.on('message', async (m) => {
     // #387c：noRedirect（java.get/post/head）→ manual。Node/undici 下 manual 保留真实 3xx + Location
     const init = { method, redirect: noRedirect ? 'manual' : 'follow', signal: ac.signal, headers };
     if (body !== undefined && body !== null && body !== '') init.body = body;
-    const r = await fetch(url, init);
+    // #742 IP direct（源码选项 dnsIp）：只换「域名→地址」，Host 头与 TLS SNI 仍由 URL 决定。
+    // ⚠️ undici 用**宿主解析好的绝对路径** require（worker eval 按 cwd 解析会找不到模块，
+    // 那会让所有带 dnsIp 的同步请求静默失败 = 空响应）。没有路径时退回系统 DNS，行为不变。
+    var dnsList = [];
+    var makeDnsAgent = null;
+    var dnsErr = function (e) { return String((e && e.cause && e.cause.code) || (e && e.code) || ''); };
+    var dnsSwitchableCodes = ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'];
+    // 默认用全局 fetch；IP 直连时换成**同一份 undici 的 fetch**（Agent 必须与 fetch 同模块，
+    // 否则 dispatcher 可能被忽略）。拿不到 undici 就保持全局 fetch + 不做直连。
+    var fetchImpl = fetch;
+    if (dnsIp) {
+      if (!UNDICI_PATH) {
+        console.warn('[syncfetch:worker] 源选项 dnsIp=' + String(dnsIp) + ' 未生效：未解析到 undici 绝对路径（可用 YUEDU_UNDICI_PATH 指定）；本请求按系统 DNS 走');
+      } else {
+      var netMod = require('node:net');
+      var dnsMod = require('node:dns');
+      // 绝对路径，避免 worker(eval) 按 cwd 解析失败的坑（见宿主 UNDICI_PATH 注释）
+      var undiciMod = require(UNDICI_PATH);
+      if (typeof undiciMod.fetch === 'function') fetchImpl = undiciMod.fetch;
+      // ⚠️ 模板串里别写反斜杠转义：会被外层模板吃掉，worker 直接 "missing ) after argument list"
+      var stripBracket = function (x) {
+        var s = String(x);
+        if (s.charAt(0) === '[') s = s.slice(1);
+        if (s.charAt(s.length - 1) === ']') s = s.slice(0, -1);
+        return s;
+      };
+      var schemeIdx = String(url).indexOf('://');
+      var rest = schemeIdx >= 0 ? String(url).slice(schemeIdx + 3) : String(url);
+      var cut = rest.search(/[/?#]/);
+      var targetHost = stripBracket(cut >= 0 ? rest.slice(0, cut) : rest).toLowerCase();
+      dnsList = String(dnsIp).split(',').map(function (x) { return stripBracket(x.trim()); }).filter(function (x) { return x && netMod.isIP(x); });
+      makeDnsAgent = function (ip) {
+        var family = netMod.isIP(ip);
+        var lookup = function (h, o, cb) {
+          if (String(h).toLowerCase() === targetHost) {
+            if (o && o.all) return cb(null, [{ address: ip, family: family }]);
+            return cb(null, ip, family);
+          }
+          return dnsMod.lookup(h, o, cb);
+        };
+        return new undiciMod.Agent({ autoSelectFamily: false, connect: { lookup: lookup } });
+      };
+      }
+    }
+    var r = null;
+    var lastDnsErr = null;
+    var ipTries = dnsList.length ? dnsList : [null];
+    for (var ipTry = 0; ipTry < ipTries.length; ipTry++) {
+      try {
+        var initWithIp = Object.assign({}, init, ipTries[ipTry] && makeDnsAgent ? { dispatcher: makeDnsAgent(ipTries[ipTry]) } : {});
+        r = await fetchImpl(url, initWithIp);
+        break;
+      } catch (e) {
+        lastDnsErr = e;
+        if (ipTry === ipTries.length - 1 || dnsSwitchableCodes.indexOf(dnsErr(e)) < 0) throw e;
+      }
+    }
     clearTimeout(timer);
+    if (!r) throw lastDnsErr;
     status = r.status;
     if (binary) raw = new Uint8Array(await r.arrayBuffer());
     else out = await r.text();
@@ -192,6 +270,8 @@ export function workerSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
     ...(req.noRedirect ? { noRedirect: true } : {}),
     // `#614` 要原始字节（字体/图片）：SAB 里本来就是字节，只是**别解码**
     ...(req.binary ? { binary: true } : {}),
+    // `#742` IP 直连（源码选项 dnsIp）
+    ...(req.dnsIp ? { dnsIp: req.dnsIp } : {}),
   });
   // 等 worker 发布结果（+5s 余量：worker 内自己有 timeoutMs 的 abort，正常不会先到）
   // `#476` 埋点：这条 `Atomics.wait` 是**主线程同步阻塞**、时长 = 该 HTTP 请求的时长
