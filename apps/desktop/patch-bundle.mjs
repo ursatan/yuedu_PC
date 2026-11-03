@@ -1,8 +1,12 @@
 /**
- * bundle 后置补丁：让 server-bundle.mjs 彻底自包含（零外部文件依赖）。
+ * bundle 后置补丁：让 server-bundle.mjs / dom-worker.mjs 彻底自包含（零外部文件依赖）。
  *  1. jsdom 的 default-stylesheet.css fs.readFileSync → 内联 css 内容
  *  2. css-tree 的 createRequire("../data/patch.json") → 内联 JSON
  * 每个补丁必须命中，否则抛错（构建失败早暴露）。
+ *
+ * 用法：node patch-bundle.mjs [目标文件] [最少命中数]
+ *   · 默认 apps/desktop/server-bundle.mjs，最少 3/3；
+ *   · `#743` 的 dom-worker.mjs 只用到 jsdom 解析/选择，可能不含 css-tree 两处 ⇒ `--min=1`。
  *
  * ★ 匹配 esbuild 重命名后的 `fs2` / `path10` / `require4` 这类名字时用 `\d*`（**不能**用 `\d?`）：
  *   编号是 esbuild 按「bundle 里有几个同名 import」排的，新增任何一个 `import fs from 'node:fs'`
@@ -14,7 +18,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const bundlePath = path.join(here, 'server-bundle.mjs');
+const argTarget = process.argv[2];
+const minPatched = Number(process.argv[3] ?? 3) || 3;
+const bundlePath = argTarget ? path.resolve(here, argTarget) : path.join(here, 'server-bundle.mjs');
 let src = fs.readFileSync(bundlePath, 'utf-8');
 let patched = 0;
 
@@ -55,6 +61,6 @@ if (verRe.test(src)) {
   patched++;
 }
 
-if (patched < 3) throw new Error(`补丁未全部命中（命中 ${patched}/3）——esbuild 输出形态可能变化`);
+if (patched < minPatched) throw new Error(`补丁未全部命中（命中 ${patched}，要求 ≥${minPatched}）——esbuild 输出形态可能变化`);
 fs.writeFileSync(bundlePath, src);
-console.log(`bundle 补丁完成：${patched}/3 处，最终大小 ${(src.length / 1048576).toFixed(1)}MB`);
+console.log(`${path.basename(bundlePath)} 补丁完成：${patched}/3 处，最终大小 ${(src.length / 1048576).toFixed(1)}MB`);

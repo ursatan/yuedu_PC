@@ -54,3 +54,25 @@ if (worker && fs.existsSync(worker)) {
 }
 
 execFileSync(process.execPath, [path.join(here, 'patch-bundle.mjs')], { stdio: 'inherit' });
+
+// `#743` A 轮：DOM 后端常驻 worker —— 单独产出自包含的 dom-worker.mjs（jsdom 内联），
+// 与 server-bundle.mjs 同目录；`dom-backend.ts` 在桌面版按同目录 `dom-worker.mjs` 解析入口。
+// 必须用 ESM（和主 bundle 同形态）：css-tree 的 `createRequire(import.meta.url)` 只有 ESM +
+// 下面的 import_meta 补丁才成立；CJS 下 import.meta.url 是 undefined，worker 一启动就崩。
+const workerOut = path.join(here, 'dom-worker.mjs');
+execFileSync(process.execPath, [
+  'node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/bin/esbuild',
+  'packages/core/src/sandbox/dom-worker-entry.ts',
+  '--bundle', '--platform=node', '--format=esm',
+  "--banner:js=import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);",
+  `--outfile=${workerOut}`,
+  '--external:electron',
+], { stdio: 'inherit' });
+let wsrc = fs.readFileSync(workerOut, 'utf8');
+const wpatched = wsrc.replace(
+  /import_meta(\d*) = \{ ?\};/g,
+  (_, d) => `import_meta${d} = { url: require("node:url").pathToFileURL(__filename).href };`,
+);
+if (wpatched !== wsrc) fs.writeFileSync(workerOut, wpatched);
+console.log(`[build] dom-worker.mjs ${(fs.statSync(workerOut).size / 1048576).toFixed(1)}MB`);
+execFileSync(process.execPath, [path.join(here, 'patch-bundle.mjs'), 'dom-worker.mjs', '1'], { stdio: 'inherit' });

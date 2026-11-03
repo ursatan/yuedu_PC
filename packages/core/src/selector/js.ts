@@ -37,8 +37,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { VariableStore, WebRendererHook } from '../contract/engine';
 import { recordBlock } from '../diag/block-stats';
+import { handleDomCall } from './dom-rpc';
+import { createDomClient, type DomClient } from '../sandbox/dom-backend';
 import { RAW_REPLY_FIELD } from '../sandbox/worker-pool'; // `#537` ②：原始字节回包标记（SAB 协议归 worker-pool）
-import { parseHtml } from '../dom';
 // `#314`：源登录信息 map 的 Java-Map 方法补齐全场共用一份（非枚举 + 幂等），
 // 见 `source-login.ts` 头注 ②（上游 Rhino 对 java.util.Map 支持方括号与 .get 两种写法）。
 import { attachJsonMapMethods } from './json-map';
@@ -62,7 +63,6 @@ import { wireJavaNetTransport } from './java-net';
 // `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 net/gate-pass.ts（L1 与 worker 宿主同源）
 import { planAgeGatePass, applySessionCookie } from '../net/gate-pass';
 import { relaxLetParamShadow } from './js-compat'; // #639 Rhino↔V8 语法宽松度差异（形参同名 let/const）
-import { selectJsoup } from './jsoup-select';
 // `#333`：jsoup 仿真的唯一 DOM 实现（L1 直连、worker 经 RPC 用 nid 指回同一份）
 import { JsoupDom, type JsoupDesc } from './jsoup-dom';
 // `#411`：`java.importScript/cacheFile/readTxtFile/deleteFile` 的共享判据（L1 与 worker 宿主同源）
@@ -86,24 +86,10 @@ import { jsMirrorEtag, readJsMirror, writeJsMirror, noteJsMirrorFailure } from '
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY, JSON_CTX_KEY } from './types';
 
 /**
- * org.jsoup.Jsoup 仿真：parse(html).select(css) → 元素 POJO 数组（带 size/get/text/attr/html/
- * select 链式/first/last/toArray/isEmpty/toString）。Legado 源高频用法（exploreUrl JS 构造）。
- * L1 直接用 linkedom；worker 场景含 .select( 的脚本本就走 L1（DOM_API_RE）。
+ * `#743`：`jsoupSelect` 已随 `handleDomCall` 抽到 `dom-rpc.ts`（宿主 / DOM worker 共用一份）。
+ * 这里保留 re-export，外部 import 路径不变。
  */
-export function jsoupSelect(html: string, selector: string): Array<{ outerHTML: string; innerHTML: string; text: string; attrs: Record<string, string> }> {
-  const root = parseHtml(String(html ?? '')).root;
-  // jsoup 专有伪类（:eq/:contains/:matches…）由兼容层接管
-  const els = selector && selector !== '*'
-    ? selectJsoup(root, selector)
-    : [root, ...Array.from(root.querySelectorAll('*'))];
-  return els.map((e) => {
-    const attrs: Record<string, string> = {};
-    for (const a of Array.from((e as unknown as { attributes?: NamedNodeMap }).attributes ?? [])) {
-      attrs[a.name] = a.value;
-    }
-    return { outerHTML: (e as unknown as { outerHTML: string }).outerHTML ?? '', innerHTML: (e as unknown as { innerHTML: string }).innerHTML ?? '', text: (e.textContent ?? '').trim(), attrs };
-  });
-}
+export { jsoupSelect } from './dom-rpc';
 
 /**
  * `#333` 元素列表（L1 侧）—— **薄壳**：所有读改写都**实时**委托给 `JsoupDom`（活节点）。
@@ -366,15 +352,50 @@ function isJsoupDesc(v: unknown): v is JsoupDesc {
 }
 
 /** 见 `isJsoupDesc` 头注：把 worker 回来的描述符重建为**活元素**（列表 / 单元素 / 原样放行） */
-function rehydrateWorkerJsoup(v: unknown, dom: JsoupDom): unknown {
-  if (Array.isArray(v)) {
-    return v.length > 0 && v.every(isJsoupDesc) ? makeElementList(dom, v as JsoupDesc[]) : v;
-  }
-  if (isJsoupDesc(v)) {
-    const one = makeElementList(dom, [v as JsoupDesc]) as unknown[];
-    return one[0] ?? null;
-  }
-  return v;
+async function rehydrateWorkerJsoup(v: unknown, dom: JsoupDom, domClient?: DomClient | null): Promise<unknown> {
+  const list = Array.isArray(v) ? (v as unknown[]) : null;
+  const descs: JsoupDesc[] = list
+    ? (list.length > 0 && list.every(isJsoupDesc) ? (list as JsoupDesc[]) : [])
+    : isJsoupDesc(v) ? [v as JsoupDesc] : [];
+  if (!descs.length) return v;
+  /**
+   * `#743`：A 轮之后，**描述符里的 nid 属于 DOM worker 那张表**（`hostRpc('dom')` 已整段转发），
+   * 宿主这张 `jsoupDom` 没有这些 nid。若直接 `makeElementList(dom, descs)`，方法全都指不到
+   * 节点 ⇒ `#531` 的「阶段一 attr(k,v) 写、阶段二读」全部读空（实测：`data-no`/`data-rid` 丢失）。
+   *
+   * 收尾：按 nid 向 DOM worker 要一次**实时** `describe`（见 dom-rpc），把当前 `outerHTML`
+   * parse 回宿主自己的表 ⇒ 得到宿主 nid；属性用实时 attrs。
+   * 注意这仍是「快照 → 重解析」：它保证**跨阶段读值**正确，但不保证后续 remove 能影响原来的树
+   * （那属于第二批 mutation 语义，见 rounds `#743` §7）。
+   */
+  const hydrate = async (d: JsoupDesc): Promise<JsoupDesc> => {
+    let live: JsoupDesc | null = null;
+    if (domClient) {
+      try {
+        live = (await domClient.call({ op: 'describe', nid: d.nid })) as JsoupDesc | null;
+      } catch {
+        live = null;
+      }
+    }
+    const html = typeof live?.outerHTML === 'string' ? live.outerHTML : typeof d.outerHTML === 'string' ? d.outerHTML : '';
+    const rootNid = dom.parse(html);
+    /**
+     * `dom.parse` 返回的是 `<html>` 根，不是片段元素；`html(root,'outer')` 又因「脱壳」语义
+     * 会直接回原始输入 ⇒ 只看根会拿到一个**属性为空**的空壳（实测：`data-rid` 恒空，而
+     * `outerHTML` 看着是对的）。这里在解析出的文档里按 outerHTML 找回**那个元素本身**。
+     */
+    let host = dom.descById(rootNid);
+    if (host && host.outerHTML !== html) {
+      const all = dom.selectAll(rootNid);
+      host = all.find((x) => typeof x.outerHTML === 'string' && x.outerHTML === html) ?? host;
+    }
+    if (!host) return d;
+    return live && live.attrs && typeof live.attrs === 'object' ? { ...host, attrs: live.attrs } : host;
+  };
+  const hostDescs = domClient ? await Promise.all(descs.map(hydrate)) : descs;
+  if (list) return makeElementList(dom, hostDescs);
+  const one = makeElementList(dom, hostDescs) as unknown[];
+  return one[0] ?? null;
 }
 
 /** `selectFirst` 的公共收尾：有命中返回**元素**（不是列表），否则 null */
@@ -4433,43 +4454,6 @@ function bitmapGet(id: unknown): AndroidBitmap {
 const hostHttpFailWarned = new Set<string>();
 
 /**
- * `#646` **按 HTML 文本缓存的游离 DOM 树**（每份求值器一份，`WeakMap<dom, Map<html, nid>>`）。
- *
- * 为什么不直接用 `jsoupSelect(html, sel)`：那张纯函数每次调用都 `parse` 一棵**新树**，
- * 元素**没有身份**（描述符无 nid）⇒ 源规则里 `select(...).remove()` 删的是临时树，
- * 随后 `outerHtml()` 仍然带着被「删掉」的节点。
- * 实测（搬山人 正文）：135 段正文 + 135 个残留 `<span class="…count_N">0</span>` = 270 段。
- *
- * 同一份 html 复用同一棵树 ⇒ 身份稳定，`select → remove → htmlAll` 三步落在同一棵树上，
- * 与 jsoup「元素是文档里的活对象」的语义一致。
- * 上限 16 棵：一次规则求值里出现的 html 文本是常数级（正文页 + 可能的片段），超了整表清空。
- */
-const htmlTreeCache = new WeakMap<object, Map<string, number>>();
-
-/** `op:'select'` 的「无 nid」分支：取（或建）该 html 的缓存树，再按 jsoup 语义选。 */
-function selectOnHtmlTree(dom: JsoupDom, html: string, sel: string): JsoupDesc[] {
-  let m = htmlTreeCache.get(dom as unknown as object);
-  if (!m) {
-    m = new Map<string, number>();
-    htmlTreeCache.set(dom as unknown as object, m);
-  }
-  let nid = m.get(html);
-  if (nid == null) {
-    nid = dom.parse(html);
-    if (m.size >= 16) m.clear();
-    m.set(html, nid);
-  }
-  const hit = dom.select(nid, sel);
-  if (hit.length) return hit;
-  /**
-   * 兜底：`dom.select` 空而纯函数能命中（少数伪类/离奇选择器）时退回旧路径。
-   * 注意这条结果**没有 nid**（后续 remove 对它无效）——只在「新路径一个都没命中」时发生，
-   * 目的只是不让 `#108` 以来的可用性回退。
-   */
-  return jsoupSelect(html, sel) as unknown as JsoupDesc[];
-}
-
-/**
  * `#636` 第二层：**HEAD 失败负缓存**（URL → 失败时刻）。
  *
  * 用途见 `hostRpc` 的 `http` 分支：`Reload()` 的 etag 探测失败一次后会**每次求值重打**
@@ -4544,6 +4528,8 @@ export async function hostRpc(
   },
   /** `#333` worker 侧 jsoup 的宿主 DOM（活节点表）；L1 不需要（自有那份） */
   dom?: JsoupDom,
+  /** `#743` A 轮：DOM 后端（常驻 worker）。给了就**整段转发**，`dom` 仅作兜底/对照 */
+  domClient?: DomClient,
   /** `#676` `java.webView(html, url, js)` 的宿主实现（异步三段 CDP），见 HybridEvalOptions 同名注释 */
   renderHtmlJsAsync?: (html: string, baseUrl: string, js: string) => Promise<string>,
   /** `#727` `java.getVerificationCode(imageUrl)` 的宿主人工输入通道（异步；超时/取消 reject） */
@@ -4643,102 +4629,27 @@ export async function hostRpc(
    * （`jsoupSelect`），保持 `#108` 以来 worker 侧的行为不变。
    */
   if (method === 'dom') {
-    const a = (args ?? {}) as {
-      op?: string;
-      html?: string;
-      /** `#563` Jsoup.parse 的文档基址（abs:href 的绝对化用） */
-      baseUri?: string;
-      sel?: string;
-      idx?: number;
-      nid?: number;
-      nids?: number[];
-      kind?: string;
-      name?: string;
-      value?: string;
-      text?: string;
-      /** `#640` `org.jsoup.nodes.Element(tag)` 的标签名 */
-      tag?: string;
-      /** `#640` `appendChild` 的子节点 nid（`nid` 是父节点） */
-      child?: number;
-    };
-    const t0 = Date.now();
-    try {
-      if (!dom) return [];
-      const op = String(a.op ?? '');
-      // `#563` baseUri 一并传给 JsoupDom（abs:href 的绝对化基址）
-      if (op === 'parse') return dom.parse(String(a.html ?? ''), typeof a.baseUri === 'string' && a.baseUri.trim() ? a.baseUri.trim() : undefined);
-      /**
-       * `#522` worker 侧 `org.jsoup.parser.Parser.unescapeEntities` 回宿主解码
-       * （worker 模板里没有 commons-text 实体表，且不该再写第二份 ⇒ 走这条 RPC）。
-       */
-      if (op === 'unescapeEntities') return unescapeHtml4(String(a.text ?? ''));
-      if (op === 'select') {
-        /**
-         * `#646` **无 nid 的列表也要有稳定身份**。
-         *
-         * 病根（搬山人正文，逐层取证）：`java.getElements('@css:html')` 走**规则桥**，
-         * 返回的是 `describeRuleNode` 的**无 nid 描述符**（元素对象在桥里就被序列化掉了）。
-         * 于是 worker 侧 `mkList` 后续所有 `select` 都退回「`jsoupSelect(html, sel)` 重新解析」
-         * —— 每次解析都是一棵**新树** ⇒ 元素身份丢失 ⇒
-         * `clean.select('span[class*=count_]').remove()` 删的是临时树，
-         * `clean.outerHtml()` 里那段 `<span class="…">0</span>` 依然在
-         * （实测：正文 135 段，阅读区每段后多一行 0，共 270 段）。
-         *
-         * 修法：按 **HTML 文本**缓存一棵游离树（同一份 html 复用同一棵树 ⇒ 元素身份稳定），
-         * 之后 `select / remove / html / htmlAll` 都作用在这棵树上，语义与 jsoup 一致。
-         * 缓存上限 16 棵（一次规则求值里 html 文本个数是常数级），超了整表清空。
-         */
-        if (a.nid == null) return selectOnHtmlTree(dom, String(a.html ?? ''), String(a.sel ?? ''));
-        return dom.select(Number(a.nid), String(a.sel ?? ''));
+    /**
+     * `#743` A 轮：DOM 后端已搬常驻 worker（唯一实现在 `dom-rpc.ts`）。
+     *
+     * ⚠️ **同一个求值器的全部 op 必须打到同一个 `JsoupDom`**（`nid` 是活节点身份）。
+     * 所以这里不做「5 个 op 转发、其余回落」的拆分 —— 拆表会让 `remove/append/clone`
+     * 拿到陌生 nid，直接违反 `#333` 铁律。第一批 5 个 op（parse/select/html/text/attr）
+     * 是**验收与回归范围**，不是路由范围；其余 op 已在同一 worker 路径上，专项回归锁排第二批。
+     *
+     * 无 backend（`YUEDU_DOM_WORKER=0` / worker 起不来）时保持旧行为：宿主同步执行。
+     */
+    if (domClient) {
+      const a = (args ?? {}) as { op?: string; sel?: string };
+      const t0 = Date.now();
+      try {
+        return await domClient.call(args);
+      } finally {
+        // 只量**异步等待**；`dom-select` 只保留给宿主回落路径，避免污染「主线程阻塞」口径
+        recordBlock('dom-async', Date.now() - t0, `${String(a.op ?? '')} ${String(a.sel ?? '')}`);
       }
-      if (op === 'selectAll') return dom.selectAll(Number(a.nid));
-      /** `#528` `Element.clone()` → **新元素描述符**（worker 侧 `mkList([d])[0]` 直接包成元素） */
-      if (op === 'clone') return dom.descById(dom.clone(Number(a.nid))) ?? null;
-      /** `#528` `Element.text(String)` 设值形态 */
-      if (op === 'setText') { dom.setText(Number(a.nid), String(a.text ?? '')); return ''; }
-      /** `#528` `Element.child(index)` → 描述符（越界 null） */
-      if (op === 'child') return dom.child(Number(a.nid), Number(a.idx)) ?? null;
-      /**
-       * `#523` **按 nid 取单个描述符**（worker 侧 `document.documentElement` / `getElementsByTagName`
-       * 需要「解析根自身」的描述符 —— `select` 是 jsoup 语义**不含自身**，取不到根）。
-       */
-      if (op === 'desc') return dom.descById(Number(a.nid)) ?? null;
-      if (op === 'html') return dom.html(Number(a.nid), a.kind === 'inner' ? 'inner' : 'outer');
-      /**
-       * `#646` **批量实时 outerHTML**（一次往返取 N 个元素）。
-       *
-       * 为什么需要：worker 侧的 `Elements.outerHtml()` 必须**实时**序列化（源规则会
-       * `clone() → select(坏节点).remove() → outerHtml()`，读快照会把删掉的节点又吐回来），
-       * 而逐个走 `op:'html'` 就是 N 次 RPC（搬山人 135 段 = 135 次）。
-       * 语义与 `op:'html'` 的 outer 完全一致，只是打包成数组。未知/越界 nid 给空串。
-       */
-      if (op === 'htmlAll') {
-        const list = Array.isArray(a.nids) ? (a.nids as unknown[]) : [];
-        return list.map((id) => {
-          const n = Number(id);
-          return Number.isFinite(n) ? dom.html(n, 'outer') : '';
-        });
-      }
-      if (op === 'text') return dom.text(Number(a.nid));
-      if (op === 'ownText') return dom.ownText(Number(a.nid));
-      if (op === 'attr') return dom.attr(Number(a.nid), String(a.name ?? ''));
-      if (op === 'setAttr') {
-        dom.setAttr(Number(a.nid), String(a.name ?? ''), String(a.value ?? ''));
-        return '';
-      }
-      if (op === 'remove') {
-        dom.remove((Array.isArray(a.nids) ? a.nids : [a.nid]).map(Number));
-        return '';
-      }
-      /** `#640` `new org.jsoup.nodes.Element(tag)` → 新元素 nid（游离节点） */
-      if (op === 'create') return dom.createElement(String(a.tag ?? 'div'));
-      /** `#640` `Element.appendChild(child)`（child 走 `child` 字段，`nid` 是父节点） */
-      if (op === 'append') { dom.append(Number(a.nid), Number(a.child)); return ''; }
-      return [];
-    } finally {
-      // 埋点：jsoupSelect 内部走 jsdom，是**同步 CPU**（宿主直接阻塞）—— 量出来才好判断要不要再优化。
-      recordBlock('dom-select', Date.now() - t0, `${String(a.op ?? '')} ${String(a.sel ?? '')}`);
     }
+    return handleDomCall(dom, args);
   }
   if (method === 'bitmap') {
     const a = (args ?? {}) as {
@@ -5520,6 +5431,11 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
   // `#333`：worker 侧 jsoup 的活节点表（与 L1 每 eval 一份同理，随本求值器生命周期回收）
   const jsoupDom = new JsoupDom();
   /**
+   * `#743` A 轮：把这份活节点表搬进常驻 DOM worker（宿主只转发）。
+   * 起不来（开关关/入口缺失）时返回 null ⇒ 走 `jsoupDom` 宿主路径，行为不变。
+   */
+  const domClient = createDomClient();
+  /**
    * `#639`：worker 侧把 lib 与 code 拼进同一次 eval（宿主负责拼），所以这里必须用**同一份
    * 兼容处理后的文本** —— 否则 L1 通了、走 worker 的规则照旧 SyntaxError（同一个源两条路两种结果）。
    * memo 按文本命中，重复调用不重复编译检查。
@@ -5793,10 +5709,20 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
      */
     if (process.env['YUEDU_JS_FASTPATH'] !== '0') {
       const fast = (l1 as unknown as { __yueduFastExpr?: (c: string) => FastExprResult }).__yueduFastExpr;
-      const r = fast?.(code);
-      if (r?.ok) {
-        routeStats.fast += 1;
-        return r.value;
+      /**
+       * `#743` P0 埋点：目录快路**一直在主线程同步执行**（tokenize + 模板编译/求值），
+       * 但此前没有任何计时 —— 1322 章目录 = 1322 次，若单次 0.1ms 只是 130ms，
+       * 若某模板 miss 导致重新编译（1.15ms）就会累加成秒级。用**独立 k=`fast-expr`**
+       * 记录（不并入 `l1-eval`，否则会污染既有统计口径）。
+       */
+      if (typeof fast === 'function') {
+        const tFast = performance.now();
+        const r = fast(code);
+        recordBlock('fast-expr', performance.now() - tFast, `fast ${r.ok ? 'hit' : `skip:${r.why}`} ${code.replace(/\s+/g, ' ').slice(0, 80)}`);
+        if (r.ok) {
+          routeStats.fast += 1;
+          return r.value;
+        }
       }
     }
     const src = bindings ?? {};
@@ -6006,7 +5932,8 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
           // worker 的 cache.* 回到宿主同一份两层存储（与 L1 的 makeCacheStub 同源 ⇒ 零漂移）
           cache: makeCacheOps(opts.variables),
         },
-        jsoupDom, // `#333`：worker 的 org.jsoup 回到宿主这份活节点表
+        jsoupDom, // `#333`：worker 的 org.jsoup 回到宿主这份活节点表（backend 不可用时的兜底）
+        domClient ?? undefined, // `#743`：DOM 后端常驻 worker（给了就整段转发，见 hostRpc 的 dom 分支）
         opts.renderHtmlJsAsync, // `#676`：worker 的 java.webView(html,url,js) → 宿主三段 CDP
         opts.verificationCodeAsync, // `#727`：worker 的 java.getVerificationCode → 宿主人工输入通道
       );
@@ -6093,7 +6020,7 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
         rpc,
         ...(HTTP_API_RE.test(code) ? { timeoutMs: httpTimeoutMs + 5_000 } : {}),
       })
-      .then((v) => rehydrateWorkerJsoup(v, jsoupDom));
+      .then((v) => rehydrateWorkerJsoup(v, jsoupDom, domClient));
   };
   /** `#630`：把路由统计与「这是混合求值器」一并暴露给调用方（引擎据此决定目录并发）。 */
   (fn as unknown as Record<string, unknown>)['__yueduRouteStats'] = routeStats;

@@ -30,11 +30,13 @@
       "lib-webview-pool.js",
       "assets/**/*",
       "server-bundle.mjs",
+      "dom-worker.mjs",
       "xhr-sync-worker.js",
       "web-dist/**/*"
     ],
     "asarUnpack": [
       "server-bundle.mjs",
+      "dom-worker.mjs",
       "web-dist/**/*"
     ],
     "fileAssociations": [

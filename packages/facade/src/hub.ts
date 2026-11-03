@@ -46,6 +46,8 @@ import {
   type UiActionResult,
   type WebRendererHook,
   isChallengePage,
+  // `#743` P0：封面解密阻塞埋点（facade 只有 hub 这条路径会跑源 JS 解密）
+  recordBlock,
 } from '@yuedu/core';
 import {
   deriveId,
@@ -2256,7 +2258,17 @@ export class EngineHub {
         })
       | undefined;
     if (!engine?.decodeImage) return null;
-    return engine.decodeImage(s.rule, opts, this.makeContext(sourceId));
+    /**
+     * `#743` P0 埋点：封面二次解密此前是**完全盲区**（无计时）。它跑源 JS（可能含
+     * 位图/字体/加解密）在主线程同步求值，代理一屏几十张封面时是真实的阻塞源。
+     * 独立 `k=cover-decode`，与 `dom-select`/`l1-eval` 分开统计。
+     */
+    const t0 = Date.now();
+    try {
+      return await engine.decodeImage(s.rule, opts, this.makeContext(sourceId));
+    } finally {
+      recordBlock('cover-decode', Date.now() - t0, `${opts.isCover ? 'cover ' : ''}${opts.url.slice(0, 110)}`);
+    }
   }
 
   /**
