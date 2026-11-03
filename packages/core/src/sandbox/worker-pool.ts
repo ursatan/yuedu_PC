@@ -3958,16 +3958,26 @@ export interface WorkerSandboxOptions {
   size?: number;
   /** 默认硬超时毫秒，默认 10_000 */
   defaultTimeoutMs?: number;
+  /**
+   * `#753` B2：单 worker 的 V8 老生代上限（MB，0/未传 = 不设）。
+   * 到顶时 worker 会被 V8 强制终止，`refill()` 自动补位 —— 用于把**批处理子进程**的
+   * worker 池关进笼子，防止某个源 JS 泄漏把整机内存吃穿（主进程默认不设，行为不变）。
+   */
+  memoryLimitMb?: number;
 }
 
 export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSandboxPool {
   const size = Math.max(1, opts.size ?? 4);
   const defaultTimeoutMs = opts.defaultTimeoutMs ?? 10_000;
+  const memoryLimitMb = Math.max(0, opts.memoryLimitMb ?? 0);
   const pool: PooledWorker[] = [];
 
   function spawn(): PooledWorker {
     const t0 = Date.now();
-    const worker = new Worker(WORKER_SRC, { eval: true });
+    const worker = new Worker(WORKER_SRC, {
+      eval: true,
+      ...(memoryLimitMb ? { resourceLimits: { maxOldGenerationSizeMb: memoryLimitMb } } : {}),
+    });
     // 埋点：new Worker 会同步编译 WORKER_SRC（~35KB），属调用线程的同步开销
     recordBlock('worker-spawn', Date.now() - t0, `pool size=${pool.length + 1}`);
     worker.unref(); // 不阻止进程退出（测试/CLI 场景）

@@ -44,15 +44,31 @@ export interface DoctorPatrolDeps {
    * 抽成注入项是为了可测 —— 测试给 3 个源就能锁住调度与差分，不用起 hub。
    *
    * `#746` 允许返回 Promise：B1 把采集搬到批处理子进程后，这里是「等 IPC 回包」。
+   * `#751` B2：子进程可以只回**摘要**（`lint` + `struct` 已算好、不回 `raw`），
+   * 本模块按「有 lint 就用、没有才自己算」走 —— 回传体积从 ~1MB 降到几 KB。
    */
   collect: () =>
-    | Array<{ id: string; name?: string; kind: string; raw: Record<string, unknown>; issues: ValidationIssue[] }>
-    | Promise<Array<{ id: string; name?: string; kind: string; raw: Record<string, unknown>; issues: ValidationIssue[] }>>;
+    | Array<PatrolCollectRow>
+    | Promise<Array<PatrolCollectRow>>;
   dataDir: string;
   log?: (msg: string) => void;
   now?: () => number;
   /** 分片大小（每片之间让出事件循环一次） */
   chunk?: number;
+}
+
+export interface PatrolCollectRow {
+  id: string;
+  name?: string;
+  kind: string;
+  /** B1：原始源（主进程自己 lint）——与 `lint` 二选一 */
+  raw?: Record<string, unknown>;
+  /** B1：结构校验结果（与 `struct` 二选一） */
+  issues?: ValidationIssue[];
+  /** B2：子进程算好的 lint（有它就不再回传 raw） */
+  lint?: unknown[];
+  /** B2：子进程算好的结构校验 */
+  struct?: unknown[];
 }
 
 export interface PatrolView {
@@ -241,8 +257,9 @@ export function createDoctorPatrol(deps: DoctorPatrolDeps): DoctorPatrol {
             id: s.id,
             kind: s.kind,
             ...(s.name ? { name: s.name } : {}),
-            lint: lintSource(s.raw, sourceKindOf(s.raw)),
-            struct: s.issues,
+            // B2 摘要行直接复用子进程结果；B1 旧行（只有 raw/issues）仍由这里 lint
+            lint: (s.lint ?? lintSource(s.raw ?? {}, sourceKindOf(s.raw ?? {}))) as PatrolRow['lint'],
+            struct: (s.struct ?? s.issues ?? []) as PatrolRow['struct'],
           });
         }
         const c1 = performance.now();

@@ -15,9 +15,11 @@ import { getHeapStatistics } from 'node:v8';
 import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
 import { EngineHub, createVaultStore, sealJsonFile, openJsonFile, deriveId } from '@yuedu/facade';
-import { createDoctorPatrol } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
+import { createDoctorPatrol, type PatrolCollectRow } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
 // `#746` B1：源体检 / 批量校验搬到独立子进程（默认由 `YUEDU_BATCH_PROCESS` 控制，`=0` 回落同进程）
-import { createBatchRunner, batchProcessEnabled, type BatchRunner } from './batch-runner';
+// `#753` B2：登录求值 / Cookie 写 / 源变更失效钩子（`YUEDU_B2_PROCESS=1` 才启用，默认关）
+import { createBatchRunner, batchProcessEnabled, b2ProcessEnabled, type BatchRunner } from './batch-runner';
+import type { BatchLoginResult } from './batch-protocol';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -993,6 +995,7 @@ const batchRunner: BatchRunner = createBatchRunner({
     YUEDU_DATA_DIR: DATA_DIR,
     YUEDU_SOURCE_DB: SOURCE_DB_FILE,
     YUEDU_KV_FILE: KV_FILE,
+    YUEDU_COOKIES_FILE: COOKIES_FILE,
     // 子进程不跑定时巡检（巡检调度只在主进程）
     YUEDU_DOCTOR_PATROL: '0',
   },
@@ -1000,9 +1003,34 @@ const batchRunner: BatchRunner = createBatchRunner({
   onKvWrite: (k, v) => {
     void (v === null ? hubKvStore.delete(k) : hubKvStore.set(k, v));
   },
+  /**
+   * `#753` B2：子进程登录产出的 Cookie 回来 —— **主进程是唯一物理写者**。
+   *  · 子进程只回**该源**的 map（不回整份 cookies.json），这里合并进 CookieJar 再统一落盘；
+   *  · 登录路由在 B2 路径下**不再自己** `persistSourceCookies()`（同一键只有一条写入发起路径）。
+   */
+  onCookieWrite: (sourceId, cookies) => {
+    if (cookies) hub.mergeSourceCookies(sourceId, cookies);
+    else hub.setSourceCookies(sourceId, '');
+    persistSourceCookies();
+  },
 });
 if (batchProcessEnabled()) {
   console.log(`[batch] B1 批处理子进程已启用（YUEDU_BATCH_PROCESS=${process.env['YUEDU_BATCH_PROCESS'] ?? '默认开'}）`);
+}
+if (b2ProcessEnabled()) {
+  console.log('[batch] B2 重活下放已启用（YUEDU_B2_PROCESS=1）：登录求值→子进程，源变更→reload+版本闸');
+  /**
+   * **B2 预热**：子进程第一次任务要装载 763 源（实测 8~10s）。启动后在空闲时先付掉这笔钱，
+   * 免得用户第一次点「登录」等 10s（`[stall] slow（循环仍活）` 那条就是这么来的）。
+   * 失败只记日志 —— 下次真实任务会重启并装载。
+   */
+  setTimeout(() => {
+    const t0 = Date.now();
+    void batchRunner
+      .run('warmup')
+      .then((r) => console.log(`[batch] B2 预热完成：${JSON.stringify(r)} · ${Date.now() - t0}ms`))
+      .catch((e) => console.warn(`[batch] B2 预热失败（不影响功能）：${e instanceof Error ? e.message : String(e)}`));
+  }, 1500).unref?.();
 }
 
 /**
@@ -1013,6 +1041,24 @@ if (batchProcessEnabled()) {
 function persistSource(id: string): void {
   sourceLayer.remember(id);
   sourceLayer.persist();
+}
+
+/**
+ * `#753` B2：源库变更后的**子进程失效钩子**。
+ *
+ * 只在「用户改了源」的路径上调（导入 / 编辑保存 / 删除 / 恢复 / 开关）——
+ * 批量校验的回放打标（`persistSource`）**不算**：那会每跑完一个校验任务就 bump 版本、
+ * 让子进程丢一次快照（下次任务白付 6s 冷启动）。
+ *
+ * 版本号递增后：
+ *  · 已有子进程 ⇒ 推 `reload`，在飞任务结束后丢 hub 快照；
+ *  · 没有子进程 ⇒ 下次 fork 的第一次任务带新版本；
+ *  · 在飞任务的结果版本已旧 ⇒ 到主进程被 `stale` 闸**丢弃**（不会把旧快照结果写回新状态）。
+ *  `YUEDU_B2_PROCESS` 关时调用仍安全（只是多一次版本号自增，没人消费；不给子进程推送也无人订阅）。
+ */
+function markSourcesChanged(reason: string): void {
+  if (!b2ProcessEnabled()) return;
+  batchRunner.notifySourcesChanged(reason);
 }
 
 // ---------------------------------------------------------------------------
@@ -3024,6 +3070,7 @@ app.post<{
   sourceLayer.persist();
   // 等落盘完成再响应：否则「导入成功」的提示与磁盘状态不一致（用户重启即丢）
   await sourceLayer.whenIdle();
+  markSourcesChanged('导入源');
   return {
     format: parsed.format,
     parsedTotal: parsed.parsedTotal,
@@ -3039,6 +3086,7 @@ async function replaceSourceById(id: string, raw: unknown, reply: FastifyReply) 
   try {
     const r = hub.replaceSource(id, raw);
     persistSource(id); // 编辑落库
+    markSourcesChanged('编辑源');
     // `#507` 等落盘完成再响应：保存按钮返回即代表「已进库」，重启不丢
     await sourceLayer.whenIdle();
     return r;
@@ -3773,6 +3821,7 @@ async function removeSourceById(id: string, reply: FastifyReply) {
   // `#645`/`#651`：整行进回收站（raw 一起存）⇒ 任何源都可恢复，不再分「文件源/用户源」
   sourceLayer.forget(id, snap);
   sourceLayer.persist();
+  markSourcesChanged('删除源');
   /**
    * **清理该源的运行时数据**（登录信息 / 登录头 / Cookie / 源变量 / 源级 KV / 源缓存）。
    *
@@ -3828,6 +3877,7 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req, reply) =>
 app.post<{ Body: { ids?: string[] } }>('/api/sources/restore-removed', async (req) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((x) => typeof x === 'string') : undefined;
   const cleared = ids && ids.length ? sourceLayer.restoreSome(ids) : sourceLayer.clearRemoved();
+  markSourcesChanged('恢复已删除源');
   /**
    * `#651`：不再需要「重新扫目录把文件源拉回来」—— 回收站里存的是整行 raw，
    * 恢复 = 搬回 `sources` 表 + 重新 importSource。`total` 仍按 hub 现有条数回，
@@ -3908,14 +3958,16 @@ const doctorPatrol = createDoctorPatrol({
   collect: async () => {
     if (batchProcessEnabled()) {
       try {
-        const rows = (await batchRunner.run('patrol')) as Array<{
-          id: string;
-          name?: string;
-          kind: string;
-          raw: Record<string, unknown>;
-          issues: ValidationIssue[];
-        }>;
-        if (Array.isArray(rows)) return rows;
+        const t0 = Date.now();
+        const rows = (await batchRunner.run('patrol')) as PatrolCollectRow[];
+        if (Array.isArray(rows)) {
+          if (b2ProcessEnabled()) {
+            // B2 摘要模式的**唯一可观测证据**：回传体积与耗时（B1 是整份 raw ≈ 1MB）
+            const bytes = Buffer.byteLength(JSON.stringify(rows));
+            console.log(`[batch] 巡检摘要回传：${rows.length} 行 · ${Math.round(bytes / 1024)}KB · ${Date.now() - t0}ms`);
+          }
+          return rows;
+        }
       } catch (e) {
         console.warn(`[batch] 源体检测子进程失败，回落主进程：${e instanceof Error ? e.message : String(e)}`);
       }
@@ -6685,6 +6737,58 @@ function isSecretLoginField(name: string, type?: string): boolean {
   );
 }
 
+/**
+ * `#753` B2 **下放判据**：这个源的登录脚本能不能只靠 HTTP 跑完？
+ *
+ * 能（`false`）⇒ 求值搬子进程：`loginUrl` / `loginUi` 的 `@js:` / `<js>`、`java.*` 登录 API 全在
+ * 子进程里跑，结果（toast/表单回填/变量袋/Cookie）经 IPC 回来。
+ *
+ * 不能（`true`）⇒ **留在主进程**，因为它要真浏览器：
+ *  · 静态判据 `plan.needBrowser`（`loginUrl` 里 `"browser"` 段）；
+ *  · 动态判据：`jsLib` / `loginUrl` / `loginUi` 里出现 `startBrowserAwait`（Legado 的登录脚本
+ *    常把「打开浏览器让用户登录」封装在 jsLib 里，静态 `needBrowser` 看不出来）、`webView`、
+ *    `getVerificationCode`、`showBrowser` —— 这些 API 的实现在主进程（CDP 会话 / 验证码认领）。
+ *
+ * 为什么必须挡：子进程**不注入** `webRenderer` / `verificationCode` / Cookie 收割，
+ * 这类脚本下放只会得到「登录失败」而主进程完全不知道原因（静默劣化）。
+ */
+const BROWSER_LOGIN_API = /\b(startBrowserAwait|startBrowser|showBrowser|openBrowser|webView|getVerificationCode)\b/;
+function loginNeedsBrowser(raw: Record<string, unknown>): boolean {
+  try {
+    if (classifyLoginUrl(raw['loginUrl'], raw['loginUi']).needBrowser) return true;
+  } catch {
+    /* 分类失败按「需要主进程」更安全 */
+    return true;
+  }
+  const scripts = [raw['jsLib'], raw['loginUrl'], raw['loginUi']]
+    .map((v) => (typeof v === 'string' ? v : ''))
+    .join('\n');
+  return BROWSER_LOGIN_API.test(scripts);
+}
+
+/**
+ * `#753` B2：在子进程执行登录，并把「该源运行时状态」**只同步进主进程内存**。
+ *
+ * 单写者：落盘（`kv.json` 的 `login-info:*` / `source-var:*`、`cookies.json`）已由子进程以
+ * `kv-write` / `cookie-write` 发起、主进程执行 —— 这里**绝不**再 `storage.set` / `persistSourceCookies()`。
+ */
+async function loginInBatch(
+  sourceId: string,
+  opts: { info?: Record<string, unknown>; action?: string; loginState?: string; loginForm?: string },
+): Promise<Awaited<ReturnType<typeof hub.login>>> {
+  const out = (await batchRunner.login({ sourceId, opts })) as BatchLoginResult;
+  hub.setSourceLoginInfo(sourceId, out.loginInfo ?? {}, { persist: false });
+  hub.setSourceVariable(sourceId, String(out.variable ?? ''), { persist: false });
+  // Cookie 的**清空**走 `cookie-write`（null）；这里只做内存补值，避免登录失败时把已有 Cookie 冲掉
+  if (out.cookie) hub.setSourceCookies(sourceId, out.cookie);
+  return out.login as Awaited<ReturnType<typeof hub.login>>;
+}
+
+/** 是否满足「纯 HTTP 登录 + B2 开关 + B1 子进程可用」三条件 */
+function shouldOffloadLogin(raw: Record<string, unknown>): boolean {
+  return b2ProcessEnabled() && batchProcessEnabled() && !loginNeedsBrowser(raw);
+}
+
 app.get<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply) => {
   const s = hub.sources.get(req.params.id);
   if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
@@ -6714,8 +6818,22 @@ app.get<{ Params: { id: string } }>('/api/sources/:id/login', async (req, reply)
    */
   let uiFields = plan.fields;
   if (plan.uiIsScript) {
+    const rawLogin = s.raw as Record<string, unknown>;
     try {
-      const rendered = await hub.login(req.params.id, { action: LOGIN_UI_RENDER_ACTION });
+      /**
+       * `#753` B2：脚本型 `loginUi` 的渲染（可能要跑几十 KB 的 JS）也走子进程；
+       * 需要浏览器的源仍留主进程（判据见 `loginNeedsBrowser`）。
+       * 子进程失败 ⇒ 回落主进程再渲染一次（GET 是读接口，宁可慢也不给空表单）。
+       */
+      let rendered: Awaited<ReturnType<typeof hub.login>> | null = null;
+      if (shouldOffloadLogin(rawLogin)) {
+        try {
+          rendered = await loginInBatch(req.params.id, { action: LOGIN_UI_RENDER_ACTION });
+        } catch (e) {
+          console.warn(`[batch] 登录界面渲染子进程失败，回落主进程：${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      rendered ??= await hub.login(req.params.id, { action: LOGIN_UI_RENDER_ACTION });
       if (rendered.fields?.length) uiFields = rendered.fields;
     } catch {
       /* 渲染失败 → 保持空（前端原提示），不把 GET 打挂 */
@@ -6766,12 +6884,36 @@ app.post<{
   };
 }>('/api/sources/:id/login', async (req, reply) => {
   if (!hub.sources.has(req.params.id)) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
-  const result = await hub.login(req.params.id, {
+  const rawLogin = hub.sources.get(req.params.id)?.raw as Record<string, unknown>;
+  /**
+   * `#753` B2：纯 HTTP 登录脚本 → 子进程求值（主线程不再被几十 KB 的登录 JS / 同步 HTTP 拖住）。
+   * 子进程失败 ⇒ **回落主进程**（登录是用户点按钮的显式动作，宁可多跑一次也不能给假失败）。
+   *
+   * ★ 落盘分工：`handledByBatch=true` 时子进程已经用 `kv-write` / `cookie-write` 发起过写入，
+   * 本路由**不再**自己 `persistSourceCookies()` / `setSourceLoginInfo()` —— 同一键只有一条写入发起路径。
+   */
+  let handledByBatch = false;
+  let result: Awaited<ReturnType<typeof hub.login>> | null = null;
+  if (shouldOffloadLogin(rawLogin)) {
+    try {
+      result = await loginInBatch(req.params.id, {
+        info: req.body?.info,
+        action: req.body?.action,
+        loginState: req.body?.loginState,
+        loginForm: req.body?.loginForm,
+      });
+      handledByBatch = true;
+    } catch (e) {
+      console.warn(`[batch] 登录子进程失败，回落主进程：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  result ??= await hub.login(req.params.id, {
     info: req.body?.info,
     action: req.body?.action,
     loginState: req.body?.loginState,
     loginForm: req.body?.loginForm,
   });
+  if (!handledByBatch) {
     // 登录脚本写入的 Cookie 落盘（与 /cookies 端点同一份存储）
     if (result.cookie) {
       try {
@@ -6789,8 +6931,17 @@ app.post<{
         /* 同上 */
       }
     }
-    return { id: req.params.id, ...result };
-  },
+  } else if (req.body?.info) {
+    // 旧镜像文件（启动时会载回）仍由主进程刷新；KV 的权威写入已由子进程发起
+    try {
+      fs.mkdirSync(path.dirname(LOGIN_INFO_FILE), { recursive: true });
+      fs.writeFileSync(LOGIN_INFO_FILE, JSON.stringify(hub.exportSourceLoginInfo(), null, 1));
+    } catch {
+      /* 同上 */
+    }
+  }
+  return { id: req.params.id, ...result };
+},
 );
 
 // 源登录信息（账号/密码）读写——免浏览器登录脚本靠 source.getLoginInfoMap() 读取
@@ -6824,6 +6975,7 @@ app.post<{
     const s = hub.setSourceState(req.params.id, req.body);
     if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
     persistSource(req.params.id); // 开关也是源状态，重启要保留
+    markSourcesChanged('源开关');
     return { id: s.id, state: s.state };
   },
 );

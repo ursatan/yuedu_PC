@@ -1328,13 +1328,21 @@ export class EngineHub {
   /** 导出全部源 Cookie（持久化用）：sourceId → Cookie 头串 */
   // ---- 登录信息（账号/密码）与登录调度 ----
 
-  /** 保存源登录信息（空对象等同清除）；返回是否源存在 */
   /**
    * 保存登录信息（Legado `BaseSource.putLoginInfo`）。
    * **合并**语义：UI 每次只提交表单里那几个字段，不能把之前存的其它键冲掉
    * （Legado `getLoginData` = 已存 loginInfo ⊕ 本次表单值）。
+   *
+   * `#753` B2：子进程登录回来后的**内存态采纳**用 `persist:false` ——
+   * 登录信息已由子进程以 `kv-write` 发起、主进程执行落盘；这里再写一次就是第二个写入者
+   * （同一键两次写，虽然值相同，但违背「同一键只有一条写入发起路径」）。
+   * 默认仍为 `true`，所有既有调用点行为不变。
    */
-  setSourceLoginInfo(sourceId: string, info: Record<string, unknown>): boolean {
+  setSourceLoginInfo(
+    sourceId: string,
+    info: Record<string, unknown>,
+    opts?: { persist?: boolean },
+  ): boolean {
     if (!this.sources.has(sourceId)) return false;
     const map = new Map(this.sourceLoginInfo.get(sourceId) ?? []);
     for (const [k, v] of Object.entries(info ?? {})) {
@@ -1342,12 +1350,15 @@ export class EngineHub {
       // 空串也是合法值（Legado：没文本时存空字符串，而不是删除 loginInfo）
       map.set(k, String(v));
     }
+    const persist = opts?.persist !== false;
     if (map.size) {
       this.sourceLoginInfo.set(sourceId, map);
-      void this.storage.set(`${LOGIN_INFO_PREFIX}${sourceId}`, JSON.stringify(Object.fromEntries(map)));
+      if (persist) {
+        void this.storage.set(`${LOGIN_INFO_PREFIX}${sourceId}`, JSON.stringify(Object.fromEntries(map)));
+      }
     } else {
       this.sourceLoginInfo.delete(sourceId);
-      void this.storage.delete(`${LOGIN_INFO_PREFIX}${sourceId}`);
+      if (persist) void this.storage.delete(`${LOGIN_INFO_PREFIX}${sourceId}`);
     }
     return true;
   }
@@ -1486,11 +1497,16 @@ export class EngineHub {
     return out;
   }
 
-  /** 设置源变量（Legado「设置源变量」；source.getVariable() 读取） */
-  setSourceVariable(sourceId: string, value: string): boolean {
+  /**
+   * 设置源变量（Legado「设置源变量」；source.getVariable() 读取）。
+   * `#753` B2：`persist:false` = 只更新内存（登录由子进程求值时，落盘由子进程 `kv-write` 发起）。
+   */
+  setSourceVariable(sourceId: string, value: string, opts?: { persist?: boolean }): boolean {
     if (!this.sources.has(sourceId)) return false;
     this.sourceVariables.set(sourceId, value);
-    void this.storage.set(`source-var:${sourceId}`, value); // 落盘（与引擎 source.setVariable 共用同一键）
+    if (opts?.persist !== false) {
+      void this.storage.set(`source-var:${sourceId}`, value); // 落盘（与引擎 source.setVariable 共用同一键）
+    }
     return true;
   }
 

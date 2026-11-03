@@ -1,16 +1,22 @@
 /**
- * `#746` B1：**批处理子进程的宿主侧管理器**。
+ * `#746` B1 / `#753` B2：**批处理子进程的宿主侧管理器**。
  *
- * 目标：把「源体检 / 批量校验」这类后台批处理从主进程搬走 —— 它们会跑源 JS、同步 HTTP，
- * 一旦并发起来就会把主线程按死（`stall` + `dom-select` + `sync-http` 全从这条路径来）。
+ * 目标：把「源体检 / 批量校验 / 登录求值」这类后台重活从主进程搬走 —— 它们会跑源 JS、
+ * 同步 HTTP，一旦并发起来就会把主线程按死（`stall` + `dom-select` + `sync-http` 全从这条路径来）。
  *
- * 四条护栏（用户本轮明确要求）：
+ * 护栏（B1）：
  *  1. **故障隔离**：子进程崩了只是本任务失败 —— 主进程进程照跑，下一次任务**自动重启**子进程；
  *  2. **单次任务超时**：`YUEDU_BATCH_TIMEOUT_MS`（默认 300s）到点 `SIGKILL`，显式拒绝并留日志；
  *  3. **并发在子进程内自控**：主进程侧**串行排队**（批处理本来就是后台，再叠并发只会打凶出口）；
- *     子进程内的 `verifySources` 并发上限由 `YUEDU_BATCH_CONCURRENCY`（默认 2）约束；
- *  4. **单写者（B1）**：子进程只读 `data/yuedu.db` / `data/kv.json`；它要写的键值通过
- *     `kv-write` 消息交回本模块 → 由主进程的存储执行（子进程自己不落盘）。
+ *     子进程内的并发由 `YUEDU_BATCH_CONCURRENCY`（缺省自适应 CPU/内存）约束；
+ *  4. **单写者**：子进程只读 `data/yuedu.db` / `data/kv.json`；它要写的键值通过 `kv-write`、
+ *     Cookie 通过 `cookie-write` 交回本模块 → 由主进程的存储执行（子进程自己不落盘）。
+ *
+ * B2 新增（`YUEDU_B2_PROCESS=1`，默认关）：
+ *  · **版本号**：`notifySourcesChanged()` 递增 `version` 并推 `reload`；结果里带回的版本
+ *    与当前不一致 ⇒ **直接丢弃**（拒绝在飞任务，调用方回落主进程重算，不会把旧结果写回新状态）；
+ *  · **登录** job（`kind:'login'`）；
+ *  · **状态上报**：子进程每次任务后回 `status`（并发档位 / RSS / 堆 / worker 内存上限）。
  *
  * 入口解析（与 `dom-backend.ts` 同一套思路）：
  *  1. `YUEDU_BATCH_CHILD_FILE`（测试/探针显式指定）；
@@ -27,6 +33,7 @@ import type {
   BatchChildMessage,
   BatchJobKind,
   BatchJobMessage,
+  BatchLoginPayload,
   BatchVerifyPayload,
 } from './batch-protocol';
 
@@ -40,6 +47,8 @@ export interface BatchRunnerOptions {
   log?: (msg: string) => void;
   /** 子进程写回的键值（`value === null` = 删除） */
   onKvWrite?: (key: string, value: string | null) => void;
+  /** 子进程写回的整源 Cookie（`null` = 清空）——B2 登录路径 */
+  onCookieWrite?: (sourceId: string, cookies: Record<string, string> | null) => void;
 }
 
 export interface BatchRunnerStatus {
@@ -55,14 +64,25 @@ export interface BatchRunnerStatus {
   timeouts: number;
   /** 异常退出次数（崩溃/OOM/被杀） */
   exits: number;
+  /** 因版本不匹配被丢弃的结果数（B2） */
+  stale: number;
+  /** 当前源库版本号（B2） */
+  version: number;
+  /** 子进程最近一次上报的并发档位（0 = 还没上报） */
+  concurrency: number;
+  /** 子进程最近一次上报的 RSS（MB） */
+  rssMb: number;
   lastMs: number;
   lastError: string | null;
 }
 
 interface Pending {
   id: string;
+  kind: BatchJobKind;
   /** 发起该任务的子进程 —— 旧进程的 `exit` 不得拒绝新进程上的任务 */
   child: ChildProcess;
+  /** 派发时的源库版本（结果必须一致） */
+  version: number;
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
   timer: NodeJS.Timeout;
@@ -70,6 +90,14 @@ interface Pending {
 
 export function batchProcessEnabled(): boolean {
   return process.env['YUEDU_BATCH_PROCESS'] !== '0';
+}
+
+/**
+ * B2 总开关：**默认关**。关着时所有调用点行为与 `#746` 之后逐字一致
+ * （登录仍在主进程、巡检仍回传 raw、子进程并发仍按 `YUEDU_BATCH_CONCURRENCY`）。
+ */
+export function b2ProcessEnabled(): boolean {
+  return process.env['YUEDU_B2_PROCESS'] === '1';
 }
 
 function selfDir(): string {
@@ -97,13 +125,28 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
     (opts.timeoutMs ?? Number(process.env['YUEDU_BATCH_TIMEOUT_MS'] ?? '')) || 300_000,
   );
   const entry = resolveEntry(opts.entry);
-  const stats = { spawns: 0, jobs: 0, timeouts: 0, exits: 0, lastMs: 0, lastError: null as string | null };
+  const stats = {
+    spawns: 0,
+    jobs: 0,
+    timeouts: 0,
+    exits: 0,
+    stale: 0,
+    concurrency: 0,
+    rssMb: 0,
+    lastMs: 0,
+    lastError: null as string | null,
+  };
 
   let child: ChildProcess | null = null;
   /** 主动停止（`stop()`）期间不把退出算成崩溃 */
   let stopping = false;
   let pending: Pending | null = null;
   let seq = 1;
+  /**
+   * 源库版本号（B2）。从 1 开始，每次 `notifySourcesChanged()` 递增。
+   * 初始任务都带当前版本；子进程回带的版本不一致 ⇒ 结果丢弃。
+   */
+  let version = 1;
   /** 主进程侧串行队列（批处理是后台任务，不叠并发） */
   let chain: Promise<unknown> = Promise.resolve();
 
@@ -151,10 +194,28 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
       if (m.t === 'result') {
         const p = pending;
         if (!p || p.id !== m.id) return;
+        /**
+         * **B2 版本闸**：结果必须对应派发时的源库版本。
+         *  · `m.version` 是 number 且不匹配 ⇒ 丢弃（旧子进程用旧快照算出来的结果不能写回新状态）；
+         *  · `m.version` 缺失（旧子进程 / 探针）⇒ 按 B1 行为接受（向后兼容，不改变回落语义）。
+         */
+        if (typeof m.version === 'number' && m.version !== p.version) {
+          pending = null;
+          clearTimeout(p.timer);
+          stats.stale += 1;
+          stats.lastError = `结果版本不一致（任务 ${p.version} / 当前 ${version}）`;
+          log(`[batch] 丢弃陈旧结果 id=${m.id} · 任务版本 ${p.version} · 当前版本 ${version} · kind=${m.id}`);
+          p.reject(new Error(`批处理结果已过期（任务版本 ${p.version} ≠ 当前版本 ${version}）`));
+          return;
+        }
         pending = null;
         clearTimeout(p.timer);
         stats.lastMs = m.ms ?? 0;
         stats.jobs += 1;
+        log(
+          `[batch] 任务完成 kind=${p.kind} · ${m.ms ?? 0}ms · 版本 ${p.version}` +
+            (m.ok ? '' : ` · 失败：${m.error ?? ''}`),
+        );
         if (m.ok) p.resolve(m.result);
         else p.reject(new Error(m.error ?? 'batch job failed'));
         return;
@@ -166,6 +227,23 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
         } catch (e) {
           log(`[batch] 写回失败 ${m.key}：${e instanceof Error ? e.message : String(e)}`);
         }
+        return;
+      }
+      if (m.t === 'cookie-write') {
+        try {
+          opts.onCookieWrite?.(m.sourceId, m.cookies);
+        } catch (e) {
+          log(`[batch] Cookie 写回失败 ${m.sourceId}：${e instanceof Error ? e.message : String(e)}`);
+        }
+        return;
+      }
+      if (m.t === 'status') {
+        stats.concurrency = m.concurrency;
+        stats.rssMb = m.rssMb;
+        log(
+          `[batch] 子进程状态：并发 ${m.concurrency} · RSS ${m.rssMb}MB · 堆 ${m.heapMb}MB` +
+            ` · worker 上限 ${m.workerMemMb ? `${m.workerMemMb}MB` : '未设'}`,
+        );
         return;
       }
       if (m.t === 'log') log(`[batch] ${m.msg}`);
@@ -189,13 +267,14 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
     });
     child = c;
     stats.spawns += 1;
-    log(`[batch] 子进程已启动 pid=${c.pid ?? '-'} entry=${path.basename(entry)}`);
+    log(`[batch] 子进程已启动 pid=${c.pid ?? '-'} entry=${path.basename(entry)} version=${version}`);
     return c;
   }
 
   async function runOnce(kind: BatchJobKind, payload: unknown, jobTimeout = timeoutMs): Promise<unknown> {
     const c = ensureChild();
     const id = `b${seq++}`;
+    const jobVersion = version;
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         stats.timeouts += 1;
@@ -205,8 +284,8 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
         log(`[batch] 任务超时 ${jobTimeout}ms · kind=${kind} · 终止子进程并将在下次任务时重启`);
         killChild('任务超时');
       }, jobTimeout);
-      pending = { id, child: c, resolve, reject, timer };
-      const msg: BatchJobMessage = { t: 'job', id, kind, payload, timeoutMs: jobTimeout };
+      pending = { id, kind, child: c, version: jobVersion, resolve, reject, timer };
+      const msg: BatchJobMessage = { t: 'job', id, kind, payload, timeoutMs: jobTimeout, version: jobVersion };
       try {
         c.send(msg);
       } catch (e) {
@@ -214,6 +293,26 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
         killChild('派发失败');
       }
     });
+  }
+
+  /**
+   * B2：源库变更后的失效钩子。
+   *  · 有子进程 ⇒ 推 `reload`（子进程在飞任务结束后丢 hub 快照，下次任务重建）；
+   *  · 没有子进程 ⇒ 只需把版本号递增，下次 `fork` 的第一次任务自然带新版本。
+   * 在飞任务不会被中途打断；它的结果版本已旧 ⇒ 到主进程会被 `stale` 闸丢弃。
+   */
+  function notifySourcesChanged(reason = '源变更'): number {
+    version += 1;
+    const c = child;
+    if (c) {
+      try {
+        c.send({ t: 'reload', version, reason });
+        log(`[batch] 已通知子进程重载源库（version=${version} · ${reason}）`);
+      } catch {
+        killChild('重载通知失败');
+      }
+    }
+    return version;
   }
 
   return {
@@ -231,12 +330,24 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
     verify(payload: BatchVerifyPayload, jobTimeout?: number): Promise<unknown> {
       return this.run('verify', payload, jobTimeout);
     },
+    /** `login` 的薄封装（B2：只在纯 HTTP 登录脚本时调用） */
+    login(payload: BatchLoginPayload, jobTimeout?: number): Promise<unknown> {
+      return this.run('login', payload, jobTimeout);
+    },
+    /** 源库变更钩子（导入/删除/编辑/开关/恢复后调） */
+    notifySourcesChanged(reason?: string): number {
+      return notifySourcesChanged(reason);
+    },
+    currentVersion(): number {
+      return version;
+    },
     status(): BatchRunnerStatus {
       return {
         enabled: batchProcessEnabled(),
         entry,
         pid: child?.pid ?? null,
         running: pending !== null,
+        version,
         ...stats,
       };
     },
