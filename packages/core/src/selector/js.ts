@@ -5786,6 +5786,72 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     routeStats.l1 += 1;
     return l1(code, bindings);
   };
+  /**
+   * `#748` **D1：纯 `java.ajax` / `java.head` + 文本规则的 L1 子集下放到 worker**（默认关）。
+   *
+   * 为什么只做这一小步：worker 的 `java.ajax` 走的是「worker 线程 SAB 等宿主异步 HTTP」，
+   * 宿主事件循环**完全不参与**阻塞；而 L1 的同步 HTTP 是 `Atomics.wait` + 可能 `execFileSync`
+   * （curl 兜底）—— 两者在并发目录下差一个数量级。但 worker 撑不起 DOM/浏览器/Java 类桥，
+   * 所以只放行「脚本自身只用 HTTP + 字符串/正则/JSON」这一档，其余一律回落 L1（宁可慢不可错）。
+   *
+   * 判定是**保守的白名单**：
+   *   · `code` 里不能有 `document` / `window` / `globalThis` / `this[...]` / `eval` / `Function`
+   *     （动态取值可以绕过「未引用绑定可丢」的检查）；
+   *   · 不能出现 `cookie` / `cache` / `source` / `infoMap` / 浏览器 / 文件 / 规则桥（`java.getString` 等）；
+   *   · 所有 `java.<name>` 调用必须落在纯 HTTP + 纯函数白名单里（只认 `ajax` / `head` 两种网络）；
+   *   · 绑定里不可克隆的值，只有**脚本（含 lib）完全没提这个名字**时才允许丢掉后下发。
+   *
+   * 回退：`YUEDU_L1_WORKER` 未设或 `=0`（默认）⇒ 本段代码零行为变化。
+   */
+  const l1WorkerW = process.env['YUEDU_L1_WORKER'] === '1';
+  const L1W_JAVA_OK = new Set([
+    'ajax', 'head', 'base64', 'base64Decode', 'base64Encode', 'md5', 'sha1',
+    'timeFormat', 'log', 'toast', 'longToast', 'getCookie',
+    'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent',
+    'hex', 'strToBytes', 'bytesToStr', 'utf8ToGbk', 'gbkToUtf8',
+  ]);
+  const L1W_BANNED_IDENT = new Set([
+    'document', 'window', 'globalThis', 'process', 'require',
+    'cookie', 'cache', 'source', 'infomap', 'sourcefields',
+    'startbrowser', 'webview', 'getverificationcode', 'refreshbook',
+    'importscript', 'readtxtfile', 'writefile', 'deletefile',
+    'setcontent', 'getelements', 'getelement', 'getstringlist', 'getstring',
+  ]);
+  const L1W_DYNAMIC_RE =
+    /\b(eval|Function)\s*\(|\bthis\s*\[|\bglobalThis\b|\bwith\s*\(|\bObject\s*\.\s*keys\s*\(\s*this\s*\)|\bfor\s*\([^)]*\bin\s+this\b/;
+  const l1WorkerPureHttpText = (code: string): boolean => {
+    if (!l1WorkerW) return false;
+    if (/\bdocument\b/.test(code)) return false;
+    if (L1W_DYNAMIC_RE.test(code)) return false;
+    const ids = identsOf(code);
+    const lower = new Set<string>();
+    for (const id of ids) lower.add(id.toLowerCase());
+    for (const bad of L1W_BANNED_IDENT) if (lower.has(bad)) return false;
+    // 每次用新的字面量（避免共享 `g` 正则的 lastIndex 状态）
+    for (const m of code.matchAll(/\bjava\s*\.\s*([A-Za-z_$][\w$]*)/g)) {
+      if (!L1W_JAVA_OK.has(m[1]!)) return false;
+    }
+    return true;
+  };
+  /** 丢掉「不可克隆且脚本从未引用」的绑定；有任一被引用的不可克隆绑定 ⇒ 返回 null（留 L1） */
+  const dropUnreferencedForWorker = (
+    wb: Record<string, unknown>,
+    code: string,
+  ): string[] | null => {
+    // lib 也会在 worker 里执行（顶层语句 + 被调函数），所以引用判定必须把 lib 算进来
+    const ids = identsOf(`${lib ?? ''}\n${code}`);
+    const dropped: string[] = [];
+    for (const [k, v] of Object.entries(wb)) {
+      if (isCloneable(v)) continue;
+      if (/^[A-Za-z_$][\w$]*$/.test(k) && !ids.has(k)) {
+        delete wb[k];
+        dropped.push(k);
+        continue;
+      }
+      return null;
+    }
+    return dropped;
+  };
   const fn = (code: string, bindings: Record<string, unknown>): unknown | Promise<unknown> => {
     /**
      * `#633` **快路优先**：纯表达式（只碰字面量 / 本脚本 `var` / 白名单 `java.*` 纯函数）
@@ -5820,7 +5886,18 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     // 引用 `document` 且用到 worker facade 撑不起的成员（或内容不是可下发字符串）⇒ 留 L1。
     // 见 `documentNeedsL1` 注释：改为**成员白名单**后，`document` 只写在 webView 载荷字符串里的源
     // （以及只读白名单成员的源）可落 worker ⇒ 其 `java.ajax` 不再阻塞主线程。
-    if (documentNeedsL1(code, typeof src[RULE_CONTENT_KEY] === 'string', src[JSON_CTX_KEY] === true, libHasDocument, libDocLeft)) return l1Counted(code, bindings);
+    const l1WorkerOk = l1WorkerPureHttpText(code);
+    if (documentNeedsL1(code, typeof src[RULE_CONTENT_KEY] === 'string', src[JSON_CTX_KEY] === true, libHasDocument, libDocLeft)) {
+      /**
+       * `#748` D1：`documentNeedsL1` 在「内容不是可下发字符串」时**无条件**判 L1（`!hasContentString`
+       * 分支），但纯 HTTP 脚本根本不碰内容/document。这里用 `hasContentString=true` 再判一次：
+       * 只有「document 成员在 worker 白名单内 / lib 里的 document 不可达」时才放行，
+       * 否则仍按原判据留 L1。
+       */
+      const docSafeIfString = l1WorkerOk
+        && !documentNeedsL1(code, true, src[JSON_CTX_KEY] === true, libHasDocument, libDocLeft);
+      if (!docSafeIfString) return l1Counted(code, bindings);
+    }
     const hostDomBound = (['$', 'result', 'src'] as const).some((k) => {
       const v = src[k];
       return v != null && typeof v !== 'string';
@@ -5906,9 +5983,17 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
       }
     }
 
-    // 绑定仍不可克隆（真 DOM 上下文等）→ 只能回退 L1（此时 java.ajax 仍会阻塞，
-    // 但这类脚本是 CSS 上下文里的少数；主战场 exploreUrl/searchUrl 已可描述符化）
-    const cloneable = Object.values(workerBindings).every((v) => isCloneable(v));
+    // 绑定仍不可克隆（真 DOM 上下文等）→ 先按 `#748` D1 丢掉「脚本从未引用」的不可克隆绑定；
+    // 仍有被引用的不可克隆绑定 / 不是纯 HTTP+文本 ⇒ 回退 L1（此时 java.ajax 仍会阻塞）。
+    let cloneable = Object.values(workerBindings).every((v) => isCloneable(v));
+    let l1wDropped: string[] = [];
+    if (!cloneable && l1WorkerOk) {
+      const dropped = dropUnreferencedForWorker(workerBindings, code);
+      if (dropped) {
+        l1wDropped = dropped;
+        cloneable = Object.values(workerBindings).every((v) => isCloneable(v));
+      }
+    }
     if (process.env.YUEDU_DEBUG_HYBRID) {
       const bad = Object.entries(workerBindings)
         .filter(([, v]) => !isCloneable(v))
@@ -5917,6 +6002,7 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
         `[hybrid] ${cloneable ? 'worker' : 'L1'} dom=${DOM_API_RE.test(code)} ` +
           `http=${/java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse)\s*\(/.test(code)} ` +
           `keys=[${Object.keys(workerBindings).join(',')}]` +
+          (l1wDropped.length ? ` l1w-drop=[${l1wDropped.join(',')}]` : '') +
           (bad.length ? ` 不可克隆=[${bad.join(' ')}]` : ''),
       );
     }
