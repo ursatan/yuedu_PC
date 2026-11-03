@@ -35,6 +35,12 @@ import { harvestLoginCookies } from './browser-login';
 
 export type VerifyCodeState = 'waiting' | 'submitted' | 'cancelled' | 'timeout' | 'failed';
 
+/**
+ * `#740` 谁打开了输入界面（认领语义：先认领者独占，另一端不再弹窗）。
+ * `desktop` = 桌面端主进程开的独立 `BrowserWindow`；`web` = 纯 Web 端的浮层。
+ */
+export type VerifyCodeConsumer = 'web' | 'desktop';
+
 export interface VerifyCodeMeta {
   id: string;
   sourceId: string;
@@ -43,6 +49,10 @@ export interface VerifyCodeMeta {
   expiresAt: number;
   state: VerifyCodeState;
   error?: string;
+  /** `#740` 已认领的一方（缺省 = 尚未认领，两端都可尝试） */
+  claimedBy?: VerifyCodeConsumer;
+  /** `#740` 认领时间（诊断用） */
+  claimedAt?: number;
 }
 
 /** 桌面端内置窗口要显示的画面（截图 data URL） */
@@ -106,12 +116,60 @@ function serialize<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** 当前等待用户输入的请求（桌面端轮询这个列表来开窗） */
-export function pendingVerificationCodes(): VerifyCodeMeta[] {
+/** 当前等待用户输入的请求（桌面端/网页端轮询这个列表） */
+export function pendingVerificationCodes(consumer?: VerifyCodeConsumer): VerifyCodeMeta[] {
+  /**
+   * `#740` 认领过滤：被**另一端**认领的请求不再下发（避免桌面端与网页端双开窗口）。
+   * 不传 `consumer` 时按 `desktop` 处理 ⇒ **老桌面端（无 consumer 参数）行为不变**。
+   */
+  const who = normalizeVerifyCodeConsumer(consumer);
   return [...entries.values()]
-    .filter((e) => e.meta.state === 'waiting')
+    .filter((e) => e.meta.state === 'waiting' && (!e.meta.claimedBy || e.meta.claimedBy === who))
     .map((e) => ({ ...e.meta }))
     .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/** 把外部传入的 consumer 归一：只认 `web`，其余（含缺省/脏值）都按 `desktop`（向后兼容） */
+export function normalizeVerifyCodeConsumer(v: unknown): VerifyCodeConsumer {
+  return String(v ?? '').trim().toLowerCase() === 'web' ? 'web' : 'desktop';
+}
+
+export interface VerifyCodeClaimResult {
+  ok: boolean;
+  claimedBy?: VerifyCodeConsumer;
+  error?: 'NOT_PENDING' | 'CLAIMED';
+  message?: string;
+}
+
+/**
+ * `#740` 认领请求：**先认领者独占**。
+ *
+ * 语义：
+ *  · 未认领 ⇒ 认领成功（记 `claimedBy`/`claimedAt`）；
+ *  · 同一端重复认领 ⇒ 幂等成功（网页刷新后可以接着显示同一张验证码）；
+ *  · 已被另一端认领 ⇒ `CLAIMED`（调用方据此**不再弹窗**）；
+ *  · 请求已结束（提交/取消/超时，entry 已删除）⇒ `NOT_PENDING`。
+ *
+ * 释放不单开接口：entry 在提交/取消/超时/失败时删除，认领信息随之消失（60s 内有界）。
+ */
+export function claimVerificationCode(id: string, consumer?: VerifyCodeConsumer): VerifyCodeClaimResult {
+  const who = normalizeVerifyCodeConsumer(consumer);
+  const e = entries.get(String(id ?? '').trim());
+  if (!e || e.meta.state !== 'waiting') {
+    return { ok: false, error: 'NOT_PENDING', message: '验证码请求已结束' };
+  }
+  const cur = e.meta.claimedBy;
+  if (cur && cur !== who) {
+    return {
+      ok: false,
+      error: 'CLAIMED',
+      claimedBy: cur,
+      message: cur === 'desktop' ? '桌面端已打开该验证码窗口' : '网页端已打开该验证码浮层',
+    };
+  }
+  e.meta.claimedBy = who;
+  e.meta.claimedAt = Date.now();
+  return { ok: true, claimedBy: who };
 }
 
 export function getVerificationCodeMeta(id: string): VerifyCodeMeta | null {

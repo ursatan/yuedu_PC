@@ -1298,6 +1298,7 @@ ipcMain.handle('yuedu:login', async (_e, payload) => {
  * ========================================================================= */
 const verifyCodeWins = new Map();
 let verifyCodeWatch = null;
+let verifyCodePollBusy = false;
 
 function startVerifyCodeWatch() {
   if (verifyCodeWatch || quitting) return;
@@ -1306,10 +1307,20 @@ function startVerifyCodeWatch() {
 }
 
 async function pollVerifyCodes() {
-  if (quitting) return;
+  if (quitting || verifyCodePollBusy) return;
+  verifyCodePollBusy = true;
+  try {
+    await pollVerifyCodesInner();
+  } finally {
+    verifyCodePollBusy = false;
+  }
+}
+
+async function pollVerifyCodesInner() {
   let pending = [];
   try {
-    const r = await fetch(`${URL_BASE}/api/verify-code/pending`, { signal: AbortSignal.timeout(1200) });
+    // `#740` consumer=desktop：网页端已认领的请求不再下发（避免双开窗口）
+    const r = await fetch(`${URL_BASE}/api/verify-code/pending?consumer=desktop`, { signal: AbortSignal.timeout(1200) });
     const j = await r.json();
     if (j && Array.isArray(j.pending)) pending = j.pending;
   } catch {
@@ -1326,7 +1337,25 @@ async function pollVerifyCodes() {
   }
   for (const p of pending) {
     if (!p || !p.id || verifyCodeWins.has(p.id)) continue;
+    // `#740` 认领成功才开窗：同一 id 已被网页端认领 ⇒ 不开（先认领者独占）
+    const claimed = await claimVerifyCode(p.id);
+    if (!claimed) continue;
     openVerifyCodeWindow(p);
+  }
+}
+
+async function claimVerifyCode(id) {
+  try {
+    const r = await fetch(`${URL_BASE}/api/verify-code/${encodeURIComponent(id)}/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ consumer: 'desktop' }),
+      signal: AbortSignal.timeout(1200),
+    });
+    const j = await r.json();
+    return !!(j && j.ok === true);
+  } catch {
+    return false;
   }
 }
 

@@ -91,7 +91,9 @@ import {
 import {
   cancelVerificationCode,
   captureVerificationCodeFrame,
+  claimVerificationCode,
   getVerificationCodeMeta,
+  normalizeVerifyCodeConsumer,
   pendingVerificationCodes,
   refreshVerificationCode,
   renderVerificationCodePage,
@@ -3561,10 +3563,25 @@ app.delete<{ Params: { id: string } }>('/api/verify/:id', async (req) => {
 // 服务端负责「拉起/复用 Chromium + 抓画面 + 收 Cookie」；桌面端只负责「把页面开成窗口 + 轮询」。
 // 同一源串行、不同源互不串号（实现见 verification-code.ts）。
 
-/** 桌面端轮询：当前有哪些验证码请求在等用户输入 */
-app.get('/api/verify-code/pending', async () => {
-  return { ok: true, pending: pendingVerificationCodes() };
+/** 轮询：当前有哪些验证码请求在等用户输入（`consumer=web|desktop` 决定过滤口径） */
+app.get<{ Querystring: { consumer?: string } }>('/api/verify-code/pending', async (req) => {
+  return { ok: true, pending: pendingVerificationCodes(normalizeVerifyCodeConsumer(req.query?.consumer)) };
 });
+
+/**
+ * `#740` 认领：先认领者独占（Web 浮层 / 桌面端窗口都不会双开）。
+ * 幂等：同一端重复认领成功；已被另一端认领 ⇒ 409。
+ */
+app.post<{ Params: { id: string }; Body?: { consumer?: string } }>(
+  '/api/verify-code/:id/claim',
+  async (req, reply) => {
+    const r = claimVerificationCode(req.params.id, normalizeVerifyCodeConsumer(req.body?.consumer));
+    if (!r.ok) {
+      return reply.code(r.error === 'NOT_PENDING' ? 404 : 409).send(r);
+    }
+    return { ok: true, claimedBy: r.claimedBy };
+  },
+);
 
 /** 输入页（由桌面端 BrowserWindow 加载；自包含，不依赖前端构建产物） */
 app.get<{ Params: { id: string } }>('/api/verify-code/:id', async (req, reply) => {

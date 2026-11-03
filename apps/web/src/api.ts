@@ -5,6 +5,8 @@ import { androidToast } from './android-toast';
 import { requestVerification } from './utils/verification-gate';
 // `#208` ⑤ UI 集成：口令解码与直链规则类型来自契约层（深路径入口，见 `core/contract/index.ts` 的「两处放行」）
 import type { DirectLinkUploadRule, ImportResult as SnapshotImportResult } from '@yuedu/core/contract';
+// `#740` 纯 Web 端验证码浮层的类型（认领 consumer / pending 元数据）
+import type { VerifyCodeConsumer, VerifyCodeMeta } from './utils/verify-code';
 
 export interface EngineInfo {
   kind: string;
@@ -705,6 +707,103 @@ export async function verificationHarvest(
 export async function verificationClose(sessionId: string): Promise<void> {
   await verifyCall(`/verify/${encodeURIComponent(sessionId)}`, 'DELETE');
 }
+
+/* =========================================================================
+ * `#740` `java.getVerificationCode`：**纯 Web 端**的验证码浮层通道
+ *
+ * 服务端半边（`#727`）已齐：pending / frame / state / 提交 / 取消 / 换一张。
+ * 桌面端主进程走同一组端点开 `BrowserWindow`；这里给浏览器用户用，并用
+ * `consumer=web` 做**认领**（谁先认领谁独占，避免双开窗口）。
+ * ========================================================================= */
+export type {
+  VerifyCodeConsumer,
+  VerifyCodeMeta,
+  VerifyCodeState,
+} from './utils/verify-code';
+
+async function verifyCodeJson(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
+  const r = await fetch(`${BASE}${path}`, { cache: 'no-store', ...init });
+  const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!r.ok) throw new Error(String(j['message'] ?? j['error'] ?? `${path} 失败（${r.status}）`));
+  return j;
+}
+
+/** 当前等待输入的验证码请求（已被桌面端认领的不会下发） */
+export async function verifyCodePending(consumer: VerifyCodeConsumer = 'web'): Promise<VerifyCodeMeta[]> {
+  const j = await verifyCodeJson(`/verify-code/pending?consumer=${encodeURIComponent(consumer)}`);
+  const list = j['pending'];
+  return Array.isArray(list) ? (list as VerifyCodeMeta[]) : [];
+}
+
+/**
+ * 认领（独占）某个验证码请求。
+ * `ok:false` 是**业务结果**（已被另一端认领 / 已结束），不是异常 ⇒ 调用方据此不弹窗。
+ */
+export async function claimVerifyCode(
+  id: string,
+  consumer: VerifyCodeConsumer = 'web',
+): Promise<{ ok: boolean; claimedBy?: VerifyCodeConsumer; error?: string; message?: string }> {
+  const r = await fetch(`${BASE}/verify-code/${encodeURIComponent(id)}/claim`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ consumer }),
+  });
+  const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  return {
+    ok: r.ok && j['ok'] === true,
+    ...(typeof j['claimedBy'] === 'string' ? { claimedBy: j['claimedBy'] as VerifyCodeConsumer } : {}),
+    ...(typeof j['error'] === 'string' ? { error: j['error'] } : {}),
+    ...(typeof j['message'] === 'string' ? { message: j['message'] } : {}),
+  };
+}
+
+/** 验证码画面（服务端截图 data URL；`error:'STARTING'` = 浏览器还在起） */
+export async function verifyCodeFrame(
+  id: string,
+): Promise<{ ok: boolean; frame?: string; error?: string }> {
+  const r = await fetch(`${BASE}/verify-code/${encodeURIComponent(id)}/frame`, { cache: 'no-store' });
+  const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  return {
+    ok: r.ok && j['ok'] === true,
+    ...(typeof j['frame'] === 'string' ? { frame: j['frame'] } : {}),
+    ...(typeof j['error'] === 'string' ? { error: j['error'] } : {}),
+  };
+}
+
+/** 当前状态（等待中 / 已提交 / 取消 / 超时 / 失败 + 错误文案） */
+export async function verifyCodeState(id: string): Promise<VerifyCodeMeta> {
+  return (await verifyCodeJson(`/verify-code/${encodeURIComponent(id)}/state`)) as unknown as VerifyCodeMeta;
+}
+
+/** 提交验证码；`ok:false` 是业务结果（空验证码 / 已结束 / 正在提交） */
+export async function verifyCodeSubmit(
+  id: string,
+  code: string,
+): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const r = await fetch(`${BASE}/verify-code/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code }),
+  });
+  const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  return {
+    ok: r.ok && j['ok'] === true,
+    ...(typeof j['error'] === 'string' ? { error: String(j['error']) } : {}),
+    ...(typeof j['message'] === 'string' ? { message: String(j['message']) } : {}),
+  };
+}
+
+/** 取消（浮层关闭/ESC 必须调这个；否则 worker 会一直等到 60s 超时） */
+export async function verifyCodeCancel(id: string): Promise<void> {
+  await fetch(`${BASE}/verify-code/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
+}
+
+/** 「换一张」：重新加载验证码地址（一次性验证码图） */
+export async function verifyCodeRefresh(id: string): Promise<boolean> {
+  const j = await verifyCodeJson(`/verify-code/${encodeURIComponent(id)}/refresh`, { method: 'POST' });
+  return j['ok'] === true;
+}
+
 
 /**
  * **`#226`：把 `/api/run` 失败的「人话原因」拼进错误文本**（此前整条链路都丢掉了它）。

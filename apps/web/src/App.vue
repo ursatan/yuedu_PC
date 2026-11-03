@@ -9,7 +9,13 @@ import AndroidToastHost from './components/AndroidToastHost.vue';
 import HoverTip from './components/HoverTip.vue';
 // `#482` 内嵌验证浮层（撞 CF/验证码时不弹独立 Chrome，在页面里过）
 import VerificationOverlay from './components/VerificationOverlay.vue';
+// `#740` 纯 Web 端验证码浮层（`java.getVerificationCode` 的看图填码，独立通道）
+import VerifyCodeOverlay from './components/VerifyCodeOverlay.vue';
 import { registerVerificationOpener, type VerificationRequest } from './utils/verification-gate';
+// `#740` 验证码认领：Web 与桌面端各带 consumer，先认领者独占（不双开窗口）
+import { claimVerifyCode, verifyCodePending } from './api';
+import { pickClaimTarget, type VerifyCodeMeta } from './utils/verify-code';
+import { isDesktop } from './desktop';
 // `#552` 巡检播报的出口（带「详情」一跳的那条，见 toast.ts 的 ToastAction）
 import { toast } from './toast';
 
@@ -24,6 +30,42 @@ const reader = useReaderStore();
  */
 const vfReq = ref<VerificationRequest | null>(null);
 let vfDone: ((ok: boolean) => void) | null = null;
+
+/**
+ * `#740` **纯 Web 端验证码浮层**的宿主轮询。
+ *
+ * 为什么在 App 上轮询：验证码请求是「脚本在后台发出的」，前端没有任何动作能触发它
+ * （不像 CF 挑战有 `needVerification` 随响应回来），只能定时问服务端有没有 pending。
+ *
+ * 为什么桌面端不轮询：Electron 主进程（`apps/desktop/main.js`）已经在轮询并开
+ * 独立 `BrowserWindow`；Web 再轮询会**双开窗口**。两端通过 `consumer` 认领互斥，
+ * 这里再用 `isDesktop()` 直接跳过（少一轮无意义的请求）。
+ */
+const vcReq = ref<VerifyCodeMeta | null>(null);
+let vcPollTimer: ReturnType<typeof setInterval> | null = null;
+let vcPollBusy = false;
+
+async function pollVerifyCodes(): Promise<void> {
+  if (vcReq.value || vcPollBusy) return;
+  vcPollBusy = true;
+  try {
+    const pending = await verifyCodePending('web');
+    const target = pickClaimTarget(pending, '', 'web');
+    if (!target) return;
+    // 认领失败 = 桌面端已抢占（或请求已结束）⇒ 不弹窗，下一拍再看
+    const r = await claimVerifyCode(target.id, 'web');
+    if (r.ok) vcReq.value = target;
+  } catch {
+    /* 服务端没起 / 网络不通：下一拍再看 */
+  } finally {
+    vcPollBusy = false;
+  }
+}
+
+function stopVerifyCodePoll(): void {
+  if (vcPollTimer) clearInterval(vcPollTimer);
+  vcPollTimer = null;
+}
 
 /**
  * `#552` **源医生巡检播报**（服务端定时跑，前端来取）。
@@ -67,12 +109,18 @@ onMounted(() => {
     vfReq.value = req;
     vfDone = done;
   });
+  // `#740` 纯 Web 端才轮询验证码；桌面端由主进程开窗（避免双开）
+  if (!isDesktop()) {
+    void pollVerifyCodes();
+    vcPollTimer = setInterval(() => void pollVerifyCodes(), 1500);
+  }
   // 巡检播报：挂载后先取一次（可能已有待播报的），之后每 5 分钟一次
   void pollDoctorPatrol();
   patrolTimer = setInterval(() => void pollDoctorPatrol(), PATROL_POLL_MS);
 });
 onBeforeUnmount(() => {
   registerVerificationOpener(null);
+  stopVerifyCodePoll();
   if (patrolTimer) clearInterval(patrolTimer);
   patrolTimer = null;
 });
@@ -123,4 +171,6 @@ watchEffect(() => {
     @cleared="settleVerification(true)"
     @close="settleVerification(false)"
   />
+  <!-- `#740` 纯 Web 端验证码浮层：关闭即取消（组件内 DELETE），宿主持有认领状态 -->
+  <VerifyCodeOverlay v-if="vcReq" :meta="vcReq" @close="vcReq = null" />
 </template>

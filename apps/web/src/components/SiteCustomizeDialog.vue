@@ -272,7 +272,7 @@ async function onReset(): Promise<void> {
           <input v-model="readerMode" type="checkbox" data-sc-readermode />
           <span>阅读模式：自动抽正文（去导航/侧栏/广告后重排）</span>
         </label>
-        <span class="sc-hint">当前只作用于「网页即正文」会话；书籍正文暂不启用（已挂账）。</span>
+        <span class="sc-hint">作用于「网页即正文」会话与有 HTML 的书籍正文（漫画 / PDF / 无 HTML 的正文不适用）。</span>
         <span style="flex: 1"></span>
         <button class="btn mini" :disabled="busy" data-sc-reset @click="onReset()">恢复默认（删除该站配置）</button>
         <button class="btn mini primary" :disabled="!canSave" data-sc-save @click="onSave()">{{ busy ? '保存中…' : '保存' }}</button>
