@@ -31,9 +31,10 @@
  * · 新增 `readAllBytes()` / `available()` / `readBytes()` / `close()`（上游 `InputStream` 用得到的那几个）；
  * · 方法一律 **非枚举** —— 不引入新的可枚举属性（`Uint8Array` 自带的 `'0'..'n'` 索引改前就有）。
  *
- * ⚠️ 图片解密这条路径**本来就落在 L1**：`js.ts` 的 `isCloneable` 对任何原型不是
- * `Object.prototype` 的对象一律判 false（TypedArray 正是如此）⇒ 不存在「挂方法把脚本
- * 推回 L1」的风险。写测试时别把非枚举当成性能开关，它只是「别多出可枚举面」。
+ * ⚠️ **`#759` 之后这条路径可以进 worker**：宿主不再把「挂了方法的 Uint8Array」当绑定下发
+ * （结构化克隆会丢方法），而是下发 {@link IMAGE_BYTES_KEY} 描述符里的**裸字节**，
+ * worker 用同一份 {@link IMAGE_BYTES_SOURCE} 重建方法面。L1 侧仍由
+ * {@link materializeImageBindings} 就地还原成带方法的数组 ⇒ 两种路由语义一致。
  *
  * @param bytes 图片原始字节
  * @returns 同一个 `Uint8Array`，额外带 `InputStream` 方法（幂等：重复调用不会重复挂）
@@ -122,4 +123,200 @@ export function asImageStreamResult(bytes: Uint8Array): Uint8Array {
     return out;
   });
   return b;
+}
+
+/**
+ * `#759` 图片解密绑定描述符：宿主把**裸字节**放进这个键下发。
+ *
+ * 为什么不直接下发 `asImageStreamResult()` 的结果：结构化克隆对 TypedArray 只复制元素，
+ * 挂在数组上的 `readAllBytes()` 等方法会**静默丢失** ⇒ worker 里脚本立刻 TypeError。
+ * 描述符里的字节是普通 TypedArray（structuredClone 支持），worker 侧用
+ * {@link IMAGE_BYTES_SOURCE} 重建同一套方法。
+ */
+export const IMAGE_BYTES_KEY = '__yueduImageBytes';
+
+export interface ImageBytesResult {
+  readonly [IMAGE_BYTES_KEY]: Uint8Array;
+}
+
+/** 构造 `AnalyzeRule.runJs` 的 extra bindings（`result` + `src`，对齐 Legado `ImageUtils.decode`） */
+export function imageDecodeBindings(bytes: Uint8Array, url: string): Record<string, unknown> {
+  return { result: { [IMAGE_BYTES_KEY]: bytes } as ImageBytesResult, src: url };
+}
+
+/** 判定 `result` 是否是 {@link imageDecodeBindings} 下发的描述符 */
+export function isImageBytesResult(v: unknown): v is ImageBytesResult {
+  if (!v || typeof v !== 'object') return false;
+  return (v as Record<string, unknown>)[IMAGE_BYTES_KEY] instanceof Uint8Array;
+}
+
+/** L1 侧还原：把描述符换回「同一个数组 + InputStream 方法」（未命中则原样返回） */
+export function materializeImageBindings(bindings: Record<string, unknown>): Record<string, unknown> {
+  const r = bindings?.['result'];
+  if (!isImageBytesResult(r)) return bindings;
+  return { ...bindings, result: asImageStreamResult(r[IMAGE_BYTES_KEY]) };
+}
+
+/**
+ * `#759` worker 侧的字节→流重建函数源码（注入 `sandbox/worker-pool.ts` 的 `WORKER_SRC`）。
+ *
+ * ⚠️ **不能用 `String(asImageStreamResult)`**：构建链（tsx / esbuild keepNames）会往函数体里
+ * 注入 `__name(...)` 辅助调用，worker 加载期直接 `__name is not defined`（实测踩过）。
+ * 所以这里手写一份 ES5 等价的源码，并用 `image-decode-worker-759.test.ts` 逐方法对拍。
+ *
+ * 语义必须与上面的 `asImageStreamResult` **逐字一致**（改一边必须改另一边）：
+ * 同一个 `Uint8Array` + 非枚举的 `readAllBytes/available/readBytes/close/read/skip/readNBytes`，
+ * 独立游标，`read(buf[,off,len])` 支持 Uint8Array / Array / 下标对象三种目标。
+ */
+export const IMAGE_BYTES_SOURCE = String.raw`
+const __yueduImageStream = function (bytes) {
+  var b = bytes;
+  if (typeof b.readAllBytes === 'function') return b;
+  var def = function (name, fn) {
+    Object.defineProperty(b, name, { value: fn, enumerable: false, writable: false, configurable: true });
+  };
+  def('readAllBytes', function () { return b.slice(); });
+  def('available', function () { return b.length; });
+  def('readBytes', function (n) { return b.slice(0, Math.max(0, Number(n) || 0)); });
+  def('close', function () { return undefined; });
+  var cursor = 0;
+  def('read', function () {
+    var args = arguments;
+    if (!args.length) return cursor < b.length ? b[cursor++] : -1;
+    var buf = args[0];
+    if (!buf || typeof buf !== 'object' || typeof buf.length !== 'number') {
+      return cursor < b.length ? b[cursor++] : -1;
+    }
+    var off = Math.max(0, Number(args[1] === undefined || args[1] === null ? 0 : args[1]) || 0);
+    var want = args[2] === undefined || args[2] === null ? buf.length - off : args[2];
+    var len = Math.max(0, Math.min(Number(want) || 0, buf.length - off));
+    var avail = Math.max(0, Math.min(len, b.length - cursor));
+    if (avail === 0) return -1;
+    var chunk = b.subarray(cursor, cursor + avail);
+    if (buf instanceof Uint8Array) buf.set(chunk, off);
+    else if (Array.isArray(buf)) { for (var i = 0; i < avail; i++) buf[off + i] = chunk[i]; }
+    else { for (var j = 0; j < avail; j++) buf[off + j] = chunk[j]; }
+    cursor += avail;
+    return avail;
+  });
+  def('skip', function (n) {
+    var want = Math.max(0, Number(n) || 0);
+    var moved = Math.min(want, b.length - cursor);
+    cursor += moved;
+    return moved;
+  });
+  def('readNBytes', function (n) {
+    var want = Math.max(0, Number(n) || 0);
+    var out = b.slice(cursor, cursor + want);
+    cursor += out.length;
+    return out;
+  });
+  return b;
+};
+`;
+
+/**
+ * worker 里是否**不适合**跑图片解密脚本（`#759`）。
+ *
+ * worker 的 vm realm **不注入 `Buffer` / `process` / `require` / `module`**（`#624` 起刻意隔离）。
+ * 源脚本只要引用这些名字就留在 L1：宁可不省这一次主线程阻塞，也不能把「能解密」变成
+ * `Buffer is not defined` ⇒ 回传密文（症状与「站点没加密」不可分辨）。
+ *
+ * 其余能力（`Packages.javax.crypto`、`android.graphics`、`java.ajax`、`CryptoJS`）由
+ * `js.ts` 的既有路由判据决定：能在 worker 的进 worker，判不了的自动回落 L1。
+ */
+const IMAGE_WORKER_UNSAFE_RE = /\bBuffer\b|\bprocess\b|\brequire\s*\(|\bmodule\b|\bglobalThis\b/;
+
+/**
+ * 默认 **auto**：大图（≥512KB）或「该解密函数在 L1 实测慢过（≥80ms）」才下移 worker。
+ *
+ * 为什么不是无条件 on：实测 51 漫画 40 张真实封面（平均 144KB）L1 解密 P95=30ms，
+ * 无条件下移反而把单张墙钟从 13ms 抬到 42ms（结构化克隆 + 线程往返），解密总时长
+ * 0.53s→1.68s（洪峰仍由网络主导，但纯属白花）。而用户日志里的 `m=3268ms` 属于
+ * 「大图 / 重循环」——按「体积 + 实测慢」两条判据命中，普通源零开销。
+ *
+ * 开关：
+ * · 未设置 / `auto` ⇒ 自动；
+ * · `1` / `on` ⇒ 强制下移（除脚本碰 worker 隔离全局）；
+ * · `0` / `off` ⇒ 强制旧行为（全部 L1）。
+ */
+export function imageDecodeWorkerMode(): 'auto' | 'on' | 'off' {
+  const v = process.env['YUEDU_IMAGE_DECODE_WORKER'];
+  if (v === '0' || v === 'off') return 'off';
+  if (v === '1' || v === 'on') return 'on';
+  return 'auto';
+}
+
+/** 兼容旧判据：开关是否允许使用 worker（不看单图成本） */
+export function imageDecodeWorkerEnabled(): boolean {
+  return imageDecodeWorkerMode() !== 'off';
+}
+
+/** 大图阈值：51 漫画 40 张真实封面平均 144KB、P95 解密 30ms ⇒ 512KB 以上才值得跨线程 */
+const IMAGE_WORKER_SIZE_THRESHOLD = 512 * 1024;
+
+/** 「该解密函数在 L1 慢过」的阈值（与 `#747` 的 `cover-decode max≈3.3s` 同一量级以下） */
+const IMAGE_WORKER_SLOW_MS = 80;
+
+const IMAGE_COST_CACHE_LIMIT = 64;
+
+/** 解密函数标识（js + lib 的轻量 FNV-1a）—— 按规则缓存成本，不按源写死 */
+function imageRuleKey(js: string, lib: string): string {
+  const s = `${js.length}:${js}\u0000${lib.length}:${lib}`;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `${s.length}:${h.toString(16)}`;
+}
+
+const imageSlowRules = new Map<string, number>();
+
+/**
+ * 记录一次 **L1** 解密墙钟（宿主同步 ⇒ 墙钟≈CPU），供 `auto` 在下次判「这个函数慢」。
+ * worker 的往返耗时**不能**记进来：否则 auto 会自我强化成「永远 worker」。
+ */
+export function recordImageDecodeL1Cost(js: string, lib: string, ms: number): void {
+  if (!Number.isFinite(ms) || ms < IMAGE_WORKER_SLOW_MS) return;
+  const key = imageRuleKey(js, lib);
+  imageSlowRules.delete(key);
+  imageSlowRules.set(key, ms);
+  if (imageSlowRules.size > IMAGE_COST_CACHE_LIMIT) {
+    const oldest = imageSlowRules.keys().next().value;
+    if (oldest !== undefined) imageSlowRules.delete(oldest);
+  }
+}
+
+/** 仅测试用：清空成本缓存，避免用例之间互相污染 */
+export function resetImageDecodeCostCache(): void {
+  imageSlowRules.clear();
+}
+
+/**
+ * `#759` 图片解密能否交给 worker。
+ * @param bytesLen 原图字节数（`auto` 的核心判据之一）
+ */
+export function canDecodeImageInWorker(js: string, lib = '', bytesLen = 0): boolean {
+  const mode = imageDecodeWorkerMode();
+  if (mode === 'off') return false;
+  if (IMAGE_WORKER_UNSAFE_RE.test(js) || IMAGE_WORKER_UNSAFE_RE.test(lib)) return false;
+  if (mode === 'on') return true;
+  if (bytesLen >= IMAGE_WORKER_SIZE_THRESHOLD) return true;
+  return imageSlowRules.has(imageRuleKey(js, lib));
+}
+
+/**
+ * `#759` worker 失败/超时是否值得回落宿主（保证不出「密文当原图」的错图）。
+ *
+ * **只要 worker 侧抛了错就回落**：宿主 L1 是旧行为本体，最坏只是同一段脚本再跑一次
+ * （慢），但能兜住「worker 环境缺能力」这一类真实差异 —— 例如脚本用到 `Buffer` /
+ * 某个只有 L1 才有的 `Packages.*` 类 ⇒ worker 抛 ReferenceError ⇒ 不回落就会返回
+ * `null`（调用方回传密文，症状与「站点没加密」不可分辨）。
+ *
+ * 代价：本来就必然抛错的脚本会被跑两次（worker + L1）。`auto` 只在大图/实测慢时才下移，
+ * 这类源很少；`=1` 强制下移时由用户自担。
+ */
+export function shouldRetryImageDecodeInL1(e: unknown): boolean {
+  return e !== null && e !== undefined;
 }

@@ -24,6 +24,8 @@ import { EngineError } from '../contract/error';
 import type { JsSandboxPool } from '../contract/engine';
 import { URL_PREP_SOURCE } from '../net/url-prep';
 import { JSON_MAP_METHODS_SOURCE, JSON_MAP_BINDING_KEYS } from '../selector/json-map';
+// `#759` 图片解密：宿主只下发裸字节，worker 用同一份源码重建 InputStream 方法面
+import { IMAGE_BYTES_SOURCE } from '../selector/image-bytes';
 import { JS_ERROR_EXPLAIN_SOURCE } from '../selector/js-error';
 // `#409`：okhttp `Headers` 视图的唯一实现（与宿主 L1 共用同一份源码）
 import { OK_HEADERS_SOURCE } from '../selector/ok-headers';
@@ -64,6 +66,9 @@ const __YUEDU_JSON_MAP_KEYS = ${JSON.stringify([...JSON_MAP_BINDING_KEYS])};
 
 // —— okhttp Headers 视图（与宿主 L1 共用同一份源码，#409）——
 ${OK_HEADERS_SOURCE}
+
+// —— #759 图片解密字节 → InputStream（与宿主 asImageStreamResult 共用同一份源码）——
+${IMAGE_BYTES_SOURCE}
 
 // —— #612 上游 ClassShutter 黑名单（与宿主 selector/java-shutter.ts 同一来源，
 //    这里内联成字面量：worker 源码是字符串，import 不进来）。
@@ -1872,6 +1877,9 @@ function __yueduDocument(rootNid, rootDesc) {
  */
 function __yueduPrepareBindings(b) {
   const out = Object.assign({}, b || {});
+  // #759 图片解密：宿主下发的是裸字节（见 core/selector/image-bytes.ts 的 IMAGE_BYTES_KEY）。
+  // 结构化克隆会丢挂载方法 ⇒ 这里用与宿主同一份源码重建 result 的 InputStream 方法面。
+  if (out.__yueduImageBytes) { out.result = __yueduImageStream(out.__yueduImageBytes); delete out.__yueduImageBytes; }
   // book / chapter / rssArticle：宿主侧是 entityStub（函数型 Proxy + 未知字段下钻桩）。
   // 这里用「字段快照 + 下钻桩」等价重建，让含 java.ajax 的字段级规则也能进 worker。
   // （只读语义；脚本若**写**这些实体，宿主不会给快照、会留在 L1 —— 见 createHybridJsEvaluator）
@@ -4139,11 +4147,25 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       worker.off('error', onError);
       worker.off('exit', onExit);
     };
+    /**
+     * `#759` 标「基础设施故障」（worker 崩溃 / 绑定不可克隆）—— 让调用方（图片解密）
+     * 能区分「脚本自身抛错」与「这条通道坏了」：后者回落宿主同步实现，前者不重跑。
+     * 超时（`JS_TIMEOUT`）单独按 `code` 判，不在这里标（它可能是脚本死循环）。
+     */
+    const markInfra = (err: unknown): unknown => {
+      try {
+        (err as Record<string, unknown>)['__yueduWorkerInfra'] = true;
+      } catch {
+        /* 冻结错误对象时忽略：调用方仍可读 message */
+      }
+      return err;
+    };
     const failAll = (err: unknown) => {
       if (settled) return;
       settled = true;
       cleanup();
-      for (const j of jobs) j.reject(err);
+      const tagged = markInfra(err);
+      for (const j of jobs) j.reject(tagged);
     };
     const onBudgetExhausted = () => {
       if (settled) return;
@@ -4267,7 +4289,9 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       cleanup();
       for (const j of jobs) {
         j.reject(
-          new Error(`worker 绑定不可克隆（键：${bad.join(',') || '未知'}）：${e instanceof Error ? e.message : String(e)}`),
+          markInfra(
+            new Error(`worker 绑定不可克隆（键：${bad.join(',') || '未知'}）：${e instanceof Error ? e.message : String(e)}`),
+          ),
         );
       }
       terminate(pw);

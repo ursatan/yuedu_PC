@@ -78,6 +78,11 @@ import {
    * `readAllBytes is not a function`（与 legado 侧同一坑，见 `core/selector/image-bytes.ts`）。
    */
   asImageStreamResult,
+  // `#759` 单张封面解密下移 worker（默认开；`YUEDU_IMAGE_DECODE_WORKER=0` 回旧行为）
+  imageDecodeBindings,
+  canDecodeImageInWorker,
+  recordImageDecodeL1Cost,
+  shouldRetryImageDecodeInL1,
 } from '@yuedu/core';
 import type { HttpRedirect, HttpResponse } from '@yuedu/core/contract';
 import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
@@ -1265,13 +1270,38 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     // 上游 RSS 源只有封面一条解密通路（正文图解密是 BookSource 的 `contentRule.imageDecode`）
     const js = (rule.coverDecodeJs ?? '').trim();
     if (!js || js === 'null') return null;
-    const env = makeRssEnv(ctx, rule, req.url);
+    /**
+     * `#759` 判据与 engine-legado 逐条对齐（两条引擎不得各写一套）：
+     * worker 可用 ⇒ 下发裸字节描述符；否则旧 L1 行为。重跑一律新建 env。
+     */
+    const runDecode = async (useWorker: boolean): Promise<Uint8Array | null> => {
+      const env = makeRssEnv(ctx, rule, req.url);
+      const started = Date.now();
+      const out = await new AnalyzeRule(env).runJs(
+        js,
+        useWorker
+          ? imageDecodeBindings(req.bytes, req.url)
+          : { result: asImageStreamResult(req.bytes), src: req.url },
+      );
+      if (!useWorker) recordImageDecodeL1Cost(js, '', Date.now() - started);
+      return toBytesOrNull(out);
+    };
     try {
-      const out = await new AnalyzeRule(env).runJs(js, {
-        result: asImageStreamResult(req.bytes),
-        src: req.url,
-      });
-      const bytes = toBytesOrNull(out);
+      // RSS 编译后的规则不带 jsLib 原文（由 env 从源缓存解析）⇒ 这里只能按脚本本体判
+      const useWorker = canDecodeImageInWorker(js, '', req.bytes.length);
+      let bytes: Uint8Array | null;
+      try {
+        bytes = await runDecode(useWorker);
+      } catch (e) {
+        if (!useWorker || !shouldRetryImageDecodeInL1(e)) throw e;
+        warnOnce(
+          `image-decode-worker-retry:${rule.sourceUrl}`,
+          `封面解密 worker 失败/超时，回落宿主执行（最坏只慢）：src=${req.url.slice(0, 120)} | ${
+            e instanceof Error ? `${e.name}: ${e.message}` : String(e)
+          }`,
+        );
+        bytes = await runDecode(false);
+      }
       // 「跑通了但没吐出字节」也是缺陷（症状与「站点图片本来就这样」一样）——必须留痕（铁律 3）
       if (!bytes || !bytes.length) {
         warnOnce(

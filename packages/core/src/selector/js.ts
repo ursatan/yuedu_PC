@@ -45,6 +45,8 @@ import { RAW_REPLY_FIELD } from '../sandbox/worker-pool'; // `#537` ②：原始
 // `#314`：源登录信息 map 的 Java-Map 方法补齐全场共用一份（非枚举 + 幂等），
 // 见 `source-login.ts` 头注 ②（上游 Rhino 对 java.util.Map 支持方括号与 .get 两种写法）。
 import { attachJsonMapMethods } from './json-map';
+// `#759` 图片解密字节描述符（见 image-bytes.ts 头注）：worker 下发裸字节、L1 就地还原成流
+import { IMAGE_BYTES_KEY, isImageBytesResult, materializeImageBindings } from './image-bytes';
 // `#409`：okhttp `Headers` 视图的唯一实现（宿主与 worker 共用一份源码）
 import { okHeaders } from './ok-headers';
 // `#410`：`cookie.setWebCookie` 的判据唯一实现（宿主与 worker 共用）
@@ -3670,6 +3672,9 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
     }
   })();
   const l1Eval = (code: string, bindings: Record<string, unknown>, retried = false): unknown => {
+    // `#759`：图片解密若下发了字节描述符，这里就地还原成「裸字节 + InputStream 方法」。
+    // 命中时返回新对象（不污染调用方），未命中原样返回 ⇒ 其余路径零变化。
+    bindings = materializeImageBindings(bindings);
     ctxHolder.value = bindings?.['$'];
     /**
      * `#474`：本次求值的 `org.jsoup` 桥实例（**与下面 `org` / `Packages.org` 共用同一份**）。
@@ -5992,6 +5997,8 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
     const ids = identsOf(`${lib ?? ''}\n${code}`);
     const dropped: string[] = [];
     for (const [k, v] of Object.entries(wb)) {
+      // `#759` 图片字节键由 worker 侧重建方法面 ⇒ 它「不可克隆」是有意的，不参与丢/留判定
+      if (k === IMAGE_BYTES_KEY) continue;
       if (isCloneable(v)) continue;
       if (/^[A-Za-z_$][\w$]*$/.test(k) && !ids.has(k)) {
         delete wb[k];
@@ -6026,6 +6033,16 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
           return r.value;
         }
       }
+    }
+    /**
+     * `#759` **图片解密**：宿主下发的是 `{ __yueduImageBytes: Uint8Array }` 描述符。
+     * · L1 路由：还原成「裸字节 + InputStream 方法」（与旧行为逐字一致）；
+     * · worker 路由：下发裸字节（下方 `workerBindings[IMAGE_BYTES_KEY]`），worker 重新挂方法。
+     */
+    let imageBytes: Uint8Array | undefined;
+    if (isImageBytesResult((bindings ?? {})['result'])) {
+      imageBytes = ((bindings ?? {})['result'] as { [IMAGE_BYTES_KEY]: Uint8Array })[IMAGE_BYTES_KEY];
+      bindings = materializeImageBindings(bindings ?? {});
     }
     const src = bindings ?? {};
     // Java 类桥（JavaImporter / Packages.）：**lib + code 一起判** —— 四合一/聚合类源把
@@ -6097,6 +6114,15 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
       if (v instanceof String) workerBindings[k] = String(v);
     }
     /**
+     * `#759` 图片字节**只下发裸 TypedArray**，方法面由 worker 的 `__yueduImageStream`
+     * 重建（结构化克隆会丢挂载方法）。`result` 这个键在 worker 里由
+     * `__yueduPrepareBindings` 换成重建后的流对象。
+     */
+    if (imageBytes) {
+      delete workerBindings['result'];
+      workerBindings[IMAGE_BYTES_KEY] = imageBytes;
+    }
+    /**
      * `#629` **`src` 按需下发**（目录/列表热路径的关键优化）。
      *
      * 问题：`src` = bridgeDom(content)，而**目录求值里 content 是整份章节表**（七猫 1612 项
@@ -6136,18 +6162,32 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
 
     // 绑定仍不可克隆（真 DOM 上下文等）→ 先按 `#748` D1 丢掉「脚本从未引用」的不可克隆绑定；
     // 仍有被引用的不可克隆绑定 / 不是纯 HTTP+文本 ⇒ 回退 L1（此时 java.ajax 仍会阻塞）。
-    let cloneable = Object.values(workerBindings).every((v) => isCloneable(v));
+    /**
+     * `#759` 图片字节键（裸 TypedArray）**单独豁免**：worker 会用它重建 InputStream。
+     * 不能把 `isCloneable` 整体放宽到 TypedArray —— 那会让「宿主故意留 L1 的
+     * `result = 挂了方法的数组`」被误送 worker（方法面被结构化克隆丢掉 ⇒ TypeError）。
+     */
+    const cloneableBindings = (wb: Record<string, unknown>): boolean =>
+      Object.entries(wb).every(([k, v]) => k === IMAGE_BYTES_KEY || isCloneable(v));
+    let cloneable = cloneableBindings(workerBindings);
     let l1wDropped: string[] = [];
-    if (!cloneable && l1WorkerOk) {
+    /**
+     * `#759` 图片解密默认**不走** `YUEDU_L1_WORKER` 白名单（该开关默认关），但图片脚本
+     * 经常与 `source`/`book` 等 entityStub 无关 —— 只要脚本没动态取值，就可以按
+     * 「未引用的不可克隆绑定直接丢」裁剪，让封面解密进 worker。引用到 `source` 的呢
+     * （如荔枝短剧 `source.get(...)`）仍留 L1：worker 没有源字段快照时不能假装能用。
+     */
+    const imageTrimOk = !!imageBytes && !/\bdocument\b/.test(code) && !L1W_DYNAMIC_RE.test(code);
+    if (!cloneable && (l1WorkerOk || imageTrimOk)) {
       const dropped = dropUnreferencedForWorker(workerBindings, code);
       if (dropped) {
         l1wDropped = dropped;
-        cloneable = Object.values(workerBindings).every((v) => isCloneable(v));
+        cloneable = cloneableBindings(workerBindings);
       }
     }
     if (process.env.YUEDU_DEBUG_HYBRID) {
       const bad = Object.entries(workerBindings)
-        .filter(([, v]) => !isCloneable(v))
+        .filter(([k, v]) => k !== IMAGE_BYTES_KEY && !isCloneable(v))
         .map(([k, v]) => `${k}:${typeof v}`);
       console.log(
         `[hybrid] ${cloneable ? 'worker' : 'L1'} dom=${DOM_API_RE.test(code)} ` +

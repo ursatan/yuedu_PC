@@ -13,7 +13,12 @@ import { createCipheriv } from 'node:crypto';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import {
+  createTraceSink,
+  createVariableStore,
+  createMemoryKeyValueStore,
+  createWorkerSandboxPool,
+} from '@yuedu/core';
 
 const BASE = 'https://img.test';
 
@@ -244,4 +249,119 @@ test('图片解密⑧（防空转）: 去掉流方法后同一脚本必须失败
   const bare = new Uint8Array(bytes);
   assert.equal(typeof (bare as unknown as { readAllBytes?: unknown }).readAllBytes, 'undefined');
   assert.throws(() => (bare as unknown as { readAllBytes: () => void }).readAllBytes(), TypeError);
+});
+
+// ---------------------------------------------------------------------------
+// `#759` 单张图片解密下移 worker
+//   · 有 worker 池 ⇒ 下发裸字节描述符（不再把挂了方法的数组塞进结构化克隆）；
+//   · worker 基础设施故障 ⇒ 回落宿主 L1，仍返回正确字节（不出「密文当原图」）；
+//   · `YUEDU_IMAGE_DECODE_WORKER=0` / 脚本碰 Buffer ⇒ 留 L1，行为与旧版一致。
+// ---------------------------------------------------------------------------
+
+function withImageWorkerEnv<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const prev = process.env['YUEDU_IMAGE_DECODE_WORKER'];
+  if (value === undefined) delete process.env['YUEDU_IMAGE_DECODE_WORKER'];
+  else process.env['YUEDU_IMAGE_DECODE_WORKER'] = value;
+  return fn().finally(() => {
+    if (prev === undefined) delete process.env['YUEDU_IMAGE_DECODE_WORKER'];
+    else process.env['YUEDU_IMAGE_DECODE_WORKER'] = prev;
+  });
+}
+
+test('#759 ① worker：图片解密下发裸字节描述符，worker 解出正确字节', async () => {
+  // auto 默认为小图留 L1（实测无收益）⇒ 这条「必须走 worker」的用例显式强制 on
+  await withImageWorkerEnv('1', async () => {
+    const pool = createWorkerSandboxPool({ size: 1 });
+    const jobs: Array<{ bindings?: Record<string, unknown> }> = [];
+    const orig = pool.eval.bind(pool);
+    (pool as unknown as { eval: typeof pool.eval }).eval = (opts) => {
+      jobs.push(opts);
+      return orig(opts);
+    };
+    try {
+      const rule = makeRule('result.readAllBytes()');
+      const ctx = { ...makeCtx(), sandbox: pool as never };
+      const out = await new LegadoEngine().decodeImage(
+        rule as never,
+        { url: `${BASE}/w/1.jpg`, bytes: new Uint8Array(PLAIN) },
+        ctx,
+      );
+      assert.ok(out);
+      assert.deepEqual(Buffer.from(out), PLAIN);
+      assert.ok(
+        jobs.some((j) => j.bindings?.['__yueduImageBytes'] instanceof Uint8Array),
+        '解密任务必须走 worker，且下发的是裸字节（不是挂了方法的数组）',
+      );
+    } finally {
+      await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+    }
+  });
+});
+
+test('#759 ② worker 基础设施故障 ⇒ 回落宿主 L1（结果仍是正确字节，不返回密文）', async () => {
+  await withImageWorkerEnv('1', async () => {
+    const boom = Object.assign(new Error('sandbox worker 意外退出'), { __yueduWorkerInfra: true });
+    const pool = {
+      __yueduWorkerPool: true,
+      async eval() {
+        throw boom;
+      },
+    } as never;
+    const rule = makeRule('result.readAllBytes()');
+    const out = await new LegadoEngine().decodeImage(
+      rule as never,
+      { url: `${BASE}/w/2.jpg`, bytes: new Uint8Array(PLAIN) },
+      { ...makeCtx(), sandbox: pool },
+    );
+    assert.ok(out, '必须回落成功，而不是返回 null（null ⇒ 服务端回传密文）');
+    assert.deepEqual(Buffer.from(out), PLAIN);
+  });
+});
+
+test('#759 ③ 开关 `=0` / 脚本碰 Buffer ⇒ 不走 worker（旧行为完全一致）', async () => {
+  await withImageWorkerEnv('0', async () => {
+    const pool = createWorkerSandboxPool({ size: 1 });
+    const jobs: Array<{ bindings?: Record<string, unknown> }> = [];
+    const orig = pool.eval.bind(pool);
+    (pool as unknown as { eval: typeof pool.eval }).eval = (opts) => {
+      jobs.push(opts);
+      return orig(opts);
+    };
+    try {
+      const rule = makeRule('result.readAllBytes()');
+      const out = await new LegadoEngine().decodeImage(
+        rule as never,
+        { url: `${BASE}/w/3.jpg`, bytes: new Uint8Array(PLAIN) },
+        { ...makeCtx(), sandbox: pool as never },
+      );
+      assert.deepEqual(Buffer.from(out!), PLAIN);
+      assert.ok(
+        !jobs.some((j) => j.bindings?.['__yueduImageBytes'] !== undefined),
+        '开关关掉后不得下发图片字节描述符',
+      );
+    } finally {
+      await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+    }
+  });
+
+  // `Buffer` 在 worker 的 vm realm 不可见 ⇒ 必须留 L1（L1 有 Buffer，能跑通）
+  const pool = createWorkerSandboxPool({ size: 1 });
+  const jobs: Array<{ bindings?: Record<string, unknown> }> = [];
+  const orig = pool.eval.bind(pool);
+  (pool as unknown as { eval: typeof pool.eval }).eval = (opts) => {
+    jobs.push(opts);
+    return orig(opts);
+  };
+  try {
+    const rule = makeRule('Buffer.from(result.readAllBytes()).slice(0)');
+    const out = await new LegadoEngine().decodeImage(
+      rule as never,
+      { url: `${BASE}/w/4.jpg`, bytes: new Uint8Array(PLAIN) },
+      { ...makeCtx(), sandbox: pool as never },
+    );
+    assert.deepEqual(Buffer.from(out!), PLAIN);
+    assert.ok(!jobs.some((j) => j.bindings?.['__yueduImageBytes'] !== undefined), 'Buffer 脚本必须留 L1');
+  } finally {
+    await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+  }
 });

@@ -38,7 +38,21 @@ export { makeRuleBridge, describeRuleNode } from './rule-bridge';
  * 而不是各自手写一套 `wrapped.get = …`（那样方法会变成**可枚举**，`Object.keys(map)` 会多出键）。
  */
 export { attachJsonMapMethods } from './json-map';
-export { asImageStreamResult } from './image-bytes';
+export {
+  asImageStreamResult,
+  IMAGE_BYTES_KEY,
+  IMAGE_BYTES_SOURCE,
+  imageDecodeBindings,
+  isImageBytesResult,
+  materializeImageBindings,
+  imageDecodeWorkerMode,
+  imageDecodeWorkerEnabled,
+  canDecodeImageInWorker,
+  recordImageDecodeL1Cost,
+  resetImageDecodeCostCache,
+  shouldRetryImageDecodeInL1,
+} from './image-bytes';
+export type { ImageBytesResult } from './image-bytes';
 // #160：缺省同步 HTTP（worker 版，不依赖子进程）+ curl 兜底与开关，单独导出以便诊断/测试
 export { defaultSyncFetch, workerSyncFetch, canUseWorkerSyncFetch, disposeSyncFetchWorker } from '../net/sync-fetch-worker';
 export type { CacheOps } from './js';

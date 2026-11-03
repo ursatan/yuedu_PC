@@ -79,6 +79,11 @@ import {
   parseLoginUiV2Render,
   parseLoginUiV2Action,
   asImageStreamResult,
+  // `#759` 单张图片解密下移 worker（默认开；`YUEDU_IMAGE_DECODE_WORKER=0` 回旧行为）
+  imageDecodeBindings,
+  canDecodeImageInWorker,
+  recordImageDecodeL1Cost,
+  shouldRetryImageDecodeInL1,
   makeRuleBridge,
   /**
    * `#553`：`bindings["source"]` 源桩的**唯一实现**（`core/source-stub.ts`）——
@@ -5101,12 +5106,44 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const code = (req.isCover ? rule.coverDecodeJs : rule.ruleContent?.imageDecode) ?? '';
     const js = code.trim();
     if (!js || js === 'null') return null;
-    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
-    env.bookData = { bookUrl: rule.bookSourceUrl ?? '', name: '' };
+    /**
+     * `#759`：能用 worker 时只下发**裸字节描述符**（worker 重建 InputStream 方法）；
+     * 不能用时仍按旧行为在宿主 L1 跑（`result` = 挂了流方法的同一数组）。
+     * 每次重跑都新建 env：worker 失败/超时时不能复用已被上一轮 mutated 的求值器状态。
+     */
+    const libText = String(rule.jsLib ?? '');
+    const runDecode = async (useWorker: boolean): Promise<Uint8Array | null> => {
+      const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+      env.bookData = { bookUrl: rule.bookSourceUrl ?? '', name: '' };
+      const started = Date.now();
+      const out = await new AnalyzeRule(env).runJs(
+        js,
+        useWorker
+          ? imageDecodeBindings(req.bytes, req.url)
+          : { result: asImageStreamResult(req.bytes), src: req.url },
+      );
+      // `auto` 的成本样本只采「计划 L1」的那次（宿主同步 ⇒ 墙钟≈CPU）
+      if (!useWorker) recordImageDecodeL1Cost(js, libText, Date.now() - started);
+      return toBytesOrNull(out);
+    };
     try {
-      const resultBytes = asImageStreamResult(req.bytes);
-      const out = await new AnalyzeRule(env).runJs(js, { result: resultBytes, src: req.url });
-      const bytes = toBytesOrNull(out);
+      const useWorker = canDecodeImageInWorker(js, libText, req.bytes.length);
+      /**
+       * worker 任一侧抛错（崩溃 / 硬超时 / worker 环境缺能力）⇒ 回落宿主同步实现。
+       * 旧实现本来就是宿主同步，所以最坏情况只是「慢」，不会出现「密文当原图」的错图。
+       */
+      let bytes: Uint8Array | null;
+      try {
+        bytes = await runDecode(useWorker);
+      } catch (e) {
+        if (!useWorker || !shouldRetryImageDecodeInL1(e)) throw e;
+        warnOnce(
+          'image-decode-worker-retry',
+          rule.bookSourceUrl ?? '',
+          `图片解密 worker 失败/超时，回落宿主执行（最坏只慢）：src=${req.url.slice(0, 120)} | ${errText(e)}`,
+        );
+        bytes = await runDecode(false);
+      }
       // 规则「跑通了但没吐出字节」也是缺陷（例如脚本最后一个表达式是赋值/undefined）——
       // 症状与「站点图片本来就这样」完全一样，必须留痕。
       if (!bytes || !bytes.length) {

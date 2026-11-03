@@ -47,9 +47,10 @@ test('图片解密③: 挂的方法必须非枚举（不得新增可枚举面）
   }
   /**
    * ⚠️ `Object.keys` 里出现 `'0'..'7'` 是 **TypedArray 自带的索引**（不是我们挂的），
-   * 改动前就如此。图片解密这条路径本来就落在 L1（`isCloneable` 对 `Uint8Array`
-   * 一律判 false，因为它的原型不是 `Object.prototype`）⇒ 挂不挂方法都在 L1，
-   * 非枚举是「不引入新的可枚举属性」这一条底线，不是性能开关。
+   * 改动前就如此。`#759` 起 `isCloneable` 认 TypedArray（结构化克隆支持它）⇒ 图片解密
+   * 可以进 worker；但克隆**会丢非枚举方法**，所以 worker 侧必须用同一份
+   * `IMAGE_BYTES_SOURCE` 重建（见 `image-decode-worker-759.test.ts`）。
+   * 非枚举仍是「不引入新的可枚举属性 / 不让克隆体多出对象键」这一条底线。
    */
   assert.deepEqual(Object.keys(r), [...BYTES.keys()].map(String), '只多出 TypedArray 自己的索引');
 });

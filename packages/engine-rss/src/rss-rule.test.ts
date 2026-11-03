@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createTraceSink, createVariableStore, type EngineContext, type HttpClient, type HttpResponse } from '@yuedu/core';
+import { createTraceSink, createVariableStore, createWorkerSandboxPool, type EngineContext, type HttpClient, type HttpResponse } from '@yuedu/core';
 import { RssEngine } from './engine';
 import { makeRssEnv, buildFeedRequest, buildFeedUrl } from './env';
 import { parseRssByRule } from './parser/rss-rule';
@@ -836,6 +836,58 @@ test('#434 decodeImage：coverDecodeJs 恒等规则返回原字节（result 走 
   );
   assert.ok(out, '应返回解密结果');
   assert.deepEqual(Buffer.from(out), Buffer.from(bytes));
+});
+
+// `#759`：auto 默认为小图留 L1（实测跨线程往返无收益）⇒ 「必须走 worker」的用例显式强制 on
+function withImageWorkerOn<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = process.env['YUEDU_IMAGE_DECODE_WORKER'];
+  process.env['YUEDU_IMAGE_DECODE_WORKER'] = '1';
+  return fn().finally(() => {
+    if (prev === undefined) delete process.env['YUEDU_IMAGE_DECODE_WORKER'];
+    else process.env['YUEDU_IMAGE_DECODE_WORKER'] = prev;
+  });
+}
+
+test('#759 decodeImage：RSS 封面解密下移 worker（裸字节描述符），字节一致', async () => {
+  await withImageWorkerOn(async () => {
+    const pool = createWorkerSandboxPool({ size: 1 });
+    const jobs: Array<{ bindings?: Record<string, unknown> }> = [];
+    const orig = pool.eval.bind(pool);
+    (pool as unknown as { eval: typeof pool.eval }).eval = (opts) => {
+      jobs.push(opts);
+      return orig(opts);
+    };
+    try {
+      const engine = new RssEngine();
+      const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+      const rule = compile({ coverDecodeJs: 'result.readAllBytes()' });
+      const ctx = makeCtx(makeHttp({}, []));
+      (ctx as unknown as { sandbox: unknown }).sandbox = pool;
+      const out = await engine.decodeImage(rule, { url: 'https://img.test/w.jpg', bytes, isCover: true }, ctx);
+      assert.ok(out);
+      assert.deepEqual(Buffer.from(out), Buffer.from(bytes));
+      assert.ok(
+        jobs.some((j) => j.bindings?.['__yueduImageBytes'] instanceof Uint8Array),
+        '封面解密任务必须下发裸字节描述符（走 worker）',
+      );
+    } finally {
+      await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
+    }
+  });
+});
+
+test('#759 decodeImage：worker 基础设施故障 ⇒ RSS 回落宿主 L1，结果不出错', async () => {
+  await withImageWorkerOn(async () => {
+    const boom = Object.assign(new Error('sandbox worker 意外退出'), { __yueduWorkerInfra: true });
+    const engine = new RssEngine();
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const rule = compile({ coverDecodeJs: 'result.readAllBytes()' });
+    const ctx = makeCtx(makeHttp({}, []));
+    (ctx as unknown as { sandbox: unknown }).sandbox = { __yueduWorkerPool: true, async eval() { throw boom; } };
+    const out = await engine.decodeImage(rule, { url: 'https://img.test/w2.jpg', bytes, isCover: true }, ctx);
+    assert.ok(out, '必须回落成功，不能返回 null');
+    assert.deepEqual(Buffer.from(out), Buffer.from(bytes));
+  });
 });
 
 test('#434 decodeImage：未声明 coverDecodeJs / 脚本抛错 / 返回字符串 ⇒ null（回传原图）', async () => {

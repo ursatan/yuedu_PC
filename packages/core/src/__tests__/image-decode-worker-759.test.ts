@@ -1,0 +1,164 @@
+/**
+ * `#759` 单张图片解密下移 worker。
+ *
+ * 锁五件事：
+ *  1. 宿主只下发**裸字节描述符**时，worker 能重建 InputStream 方法面（readAllBytes / read / readNBytes）；
+ *  2. 2MB 大 Buffer 跨线程往返字节一致（structuredClone 不是引用共享）；
+ *  3. 没有 worker 池时同一份绑定在 L1 也能跑（回落路径语义一致）；
+ *  4. `YUEDU_IMAGE_DECODE_WORKER=0` / 脚本碰 `Buffer` 等 worker 隔离全局 ⇒ 判不走 worker；
+ *  5. worker 抛任何错都判为可回落宿主（含「worker 环境缺能力」的 ReferenceError）；
+ *     只有 null/undefined 不算失败（没有可回落的错误对象）。
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createHybridJsEvaluator } from '../selector/js';
+import { createWorkerSandboxPool } from '../sandbox/worker-pool';
+import { createVariableStore } from '../store';
+import {
+  imageDecodeBindings,
+  canDecodeImageInWorker,
+  shouldRetryImageDecodeInL1,
+  materializeImageBindings,
+  isImageBytesResult,
+  resetImageDecodeCostCache,
+  recordImageDecodeL1Cost,
+  IMAGE_BYTES_KEY,
+} from '../selector/image-bytes';
+
+type Ev = ((code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>) & {
+  __yueduRouteStats?: { l1: number; worker: number; fast: number };
+};
+
+function stats(ev: Ev) {
+  return ev.__yueduRouteStats ?? { l1: 0, worker: 0, fast: 0 };
+}
+
+function withEnv<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const prev = process.env['YUEDU_IMAGE_DECODE_WORKER'];
+  if (value === undefined) delete process.env['YUEDU_IMAGE_DECODE_WORKER'];
+  else process.env['YUEDU_IMAGE_DECODE_WORKER'] = value;
+  return fn().finally(() => {
+    if (prev === undefined) delete process.env['YUEDU_IMAGE_DECODE_WORKER'];
+    else process.env['YUEDU_IMAGE_DECODE_WORKER'] = prev;
+  });
+}
+
+async function destroy(pool: unknown): Promise<void> {
+  await (pool as { destroy?: () => Promise<void> }).destroy?.();
+}
+
+test('#759 ① worker：裸字节描述符 → readAllBytes() 可用且字节一致（真 worker 池）', async () => {
+  const pool = createWorkerSandboxPool({ size: 1 });
+  try {
+    const ev = createHybridJsEvaluator({ variables: createVariableStore(), pool }) as Ev;
+    const bytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7]);
+    const out = await Promise.resolve(ev('result.readAllBytes()', imageDecodeBindings(bytes, 'https://img.test/a.jpg')));
+    assert.ok(out instanceof Uint8Array, '返回应为字节数组');
+    assert.deepEqual([...out], [...bytes]);
+    assert.equal(stats(ev).worker, 1, '必须走 worker（不是 L1）');
+    assert.equal(stats(ev).l1, 0);
+  } finally {
+    await destroy(pool);
+  }
+});
+
+test('#759 ② worker：下标 / read(buf) / readNBytes 语义与 L1 一致', async () => {
+  const pool = createWorkerSandboxPool({ size: 1 });
+  try {
+    const ev = createHybridJsEvaluator({ variables: createVariableStore(), pool }) as Ev;
+    const bytes = Uint8Array.from([1, 2, 3, 4, 5]);
+    const out = await Promise.resolve(
+      ev(
+        'var r=result; r[0]=r[0]+1; var b=new Uint8Array(2); r.read(b); b[0]=b[0]+10; [r[0], b[0], r.readNBytes(2).length]',
+        imageDecodeBindings(bytes, 'https://img.test/b.jpg'),
+      ),
+    );
+    assert.deepEqual(out, [2, 12, 2], '下标写入 / read(buf) / readNBytes 都要按 InputStream 游标前进');
+    assert.equal(stats(ev).worker, 1);
+  } finally {
+    await destroy(pool);
+  }
+});
+
+test('#759 ③ worker：2MB 大 Buffer 往返字节一致（结构化克隆不是引用共享）', async () => {
+  const pool = createWorkerSandboxPool({ size: 1 });
+  try {
+    const ev = createHybridJsEvaluator({ variables: createVariableStore(), pool }) as Ev;
+    const n = 2 * 1024 * 1024;
+    const bytes = new Uint8Array(n);
+    for (let i = 0; i < n; i += 1) bytes[i] = (i * 31) & 0xff;
+    const out = await Promise.resolve(ev('result.readAllBytes()', imageDecodeBindings(bytes, 'https://img.test/big.jpg')));
+    assert.ok(out instanceof Uint8Array);
+    assert.equal((out as Uint8Array).length, n);
+    assert.equal((out as Uint8Array)[0], 0);
+    assert.equal((out as Uint8Array)[n - 1], ((n - 1) * 31) & 0xff);
+    assert.equal(stats(ev).worker, 1);
+  } finally {
+    await destroy(pool);
+  }
+});
+
+test('#759 ④ 无 worker 池：同一份描述符在 L1 还原成带方法的流（回落语义一致）', async () => {
+  const ev = createHybridJsEvaluator({ variables: createVariableStore() }) as Ev;
+  const bytes = Uint8Array.from([0xab, 0xcd, 0xef]);
+  const out = await Promise.resolve(ev('result.readAllBytes()', imageDecodeBindings(bytes, 'https://img.test/c.jpg')));
+  assert.deepEqual([...((out as Uint8Array))], [...bytes]);
+  // 没有池时 `createHybridJsEvaluator` 直接返回 L1 本体（不挂路由计数）⇒ 只验语义
+  assert.equal(stats(ev).worker, 0, '没有池就不能走 worker');
+});
+
+test('#759 ⑤ 绑定还原是幂等的，且不会把描述符当普通对象交给脚本', () => {
+  const bytes = Uint8Array.from([4, 5, 6]);
+  assert.ok(isImageBytesResult(imageDecodeBindings(bytes, 'x')[ 'result' ]));
+  const b1 = materializeImageBindings(imageDecodeBindings(bytes, 'x'));
+  assert.ok(b1['result'] instanceof Uint8Array);
+  assert.ok(!Object.keys(b1).includes(IMAGE_BYTES_KEY));
+  const b2 = materializeImageBindings(b1);
+  assert.equal(b2['result'], b1['result'], '已还原的绑定不得再次包装');
+});
+
+test('#759 ⑥ 开关 / 隔离全局判据：`=1` 强制；`=0` 关；碰 Buffer 等名字留 L1', async () => {
+  const js = 'result.readAllBytes()';
+  await withEnv('1', async () => {
+    assert.equal(canDecodeImageInWorker(js, '', 7), true, '=1 强制下移');
+  });
+  await withEnv('0', async () => {
+    assert.equal(canDecodeImageInWorker(js, '', 7), false, '=0 强制回旧行为');
+  });
+  await withEnv('1', async () => {
+    assert.equal(canDecodeImageInWorker('Buffer.concat([result])'), false, 'Buffer 在 worker vm 不可见');
+    assert.equal(canDecodeImageInWorker('require("fs")'), false);
+    assert.equal(canDecodeImageInWorker(js, 'var Buffer = null'), false, 'lib 里的 Buffer 也要判');
+  });
+});
+
+/**
+ * `#759` 默认 **auto** 的三条判据（实测依据见 `image-bytes.ts` 的 `imageDecodeWorkerMode` 注释）：
+ *  · 小图 + 冷缓存 ⇒ 留 L1（51 漫画实测 P95=30ms，跨线程往返反而更慢）；
+ *  · 同一解密函数在 L1 实测慢过（≥80ms）⇒ 后续下移；
+ *  · 大图（≥512KB）⇒ 直接下移（用户日志 `m=3268ms` 的来源）。
+ */
+test('#759 ⑧ auto 路由：小图冷缓存 → L1；记到慢成本后 → worker；大图 → worker', async () => {
+  const js = `/* 759-auto-${Date.now()} */ result.readAllBytes()`;
+  await withEnv(undefined, async () => {
+    resetImageDecodeCostCache();
+    assert.equal(canDecodeImageInWorker(js, '', 64), false, '小图冷缓存必须留 L1（零开销）');
+    recordImageDecodeL1Cost(js, '', 120);
+    assert.equal(canDecodeImageInWorker(js, '', 64), true, '同一函数实测 ≥80ms 后下移');
+    assert.equal(canDecodeImageInWorker(js, '', 512 * 1024), true, '大图无论如何都下移');
+    // 小于阈值的样本不得污染成本缓存
+    recordImageDecodeL1Cost(js, '', 30);
+    resetImageDecodeCostCache();
+    assert.equal(canDecodeImageInWorker(js, '', 64), false, 'reset 后回到冷缓存');
+  });
+});
+
+test('#759 ⑦ 回落判据：worker 抛任何错都回落宿主（保正确性）；null/undefined 不回落', () => {
+  assert.equal(shouldRetryImageDecodeInL1(Object.assign(new Error('sandbox worker 意外退出'), { __yueduWorkerInfra: true })), true);
+  assert.equal(shouldRetryImageDecodeInL1(Object.assign(new Error('超时'), { code: 'JS_TIMEOUT' })), true);
+  // worker 环境缺能力（Buffer/Packages 类）也是 ReferenceError ⇒ 必须回落，否则回传密文
+  assert.equal(shouldRetryImageDecodeInL1(new Error('ReferenceError: foo is not defined')), true);
+  assert.equal(shouldRetryImageDecodeInL1(Object.assign(new Error('l1 超时'), { code: 'L1_TIMEOUT' })), true);
+  assert.equal(shouldRetryImageDecodeInL1(null), false);
+  assert.equal(shouldRetryImageDecodeInL1(undefined), false);
+});
