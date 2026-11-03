@@ -93,6 +93,25 @@ export function imageProxyOriginValue(): string {
   return imageProxyOrigin;
 }
 
+/**
+ * `#750` 封面地址变更时的策略：**换书**必须清空旧图（`#176`「切分类残留上一本封面」），
+ * **同一本书自己的封面升级**（七猫：列表 `_288x384` → 详情 `_600x800`，上游
+ * `BookInfo.kt:142-148` 的「非空才替换」）则保留旧图占位，新图到了再替换。
+ *
+ * 抽成纯函数是为了回归锁：判断错只会「闪一下」，不会报错，肉眼很容易漏。
+ *
+ * @param prevOwner 上一帧的「书身份」（见 CoverImage 的 `ownerKey`：`sourceId\u0000原始标题`）
+ * @param nextOwner 本帧的「书身份」
+ * @param prevShown 上一帧**已经显示成功**的图片地址（空 = 还没有可用旧图）
+ */
+export type CoverSwap = 'reset' | 'keep-old';
+export function coverSwapMode(prevOwner: string, nextOwner: string, prevShown: string): CoverSwap {
+  if (!prevShown) return 'reset';          // 旧图还没成功 ⇒ 没得占位
+  if (!prevOwner || !nextOwner) return 'reset'; // 身份未知 ⇒ 保守清空（宁闪不可错书）
+  if (prevOwner !== nextOwner) return 'reset';  // 换书
+  return 'keep-old';
+}
+
 export function imgSrc(
   url: unknown,
   opts: { sourceId?: string; referer?: string; cover?: boolean } = {},

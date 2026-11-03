@@ -36,6 +36,8 @@ import {
 import {
   contractToBookmark, contractToShelfBook, bookmarkToContract, encodeItemKey, shelfBookToContract,
 } from '../utils/user-map';
+// `#750` 详情合并语义抽成纯函数（含回归锁），语义说明见 utils/detail-merge.ts 文件头
+import { mergeDetail } from '../utils/detail-merge';
 import {
   getPrefs as getPrefsRemote,
   patchPrefs as patchPrefsRemote,
@@ -2105,38 +2107,6 @@ export const useReaderStore = defineStore('reader', () => {
   const videoShelf = computed(() => shelfSorted.value.filter((b) => b.kind === 'video' && !b.notShelf));
 
   type ReaderDetail = NonNullable<typeof detail.value>;
-
-  /** 引擎详情响应 → UI 形态：把契约字段（`subtitle`/`summary`）补成历史别名（`author`/`intro`），
-   *  模板里两套名字都能用，避免「字段名不匹配 → 静默不显示」。 */
-  function normalizeDetail(d: ReaderDetail): ReaderDetail {
-    return {
-      ...d,
-      author: d.author ?? d.subtitle,
-      intro: d.intro ?? d.summary,
-    };
-  }
-
-  /**
-   * 同一本书的详情**再加载**：只补缺失，不清空已有。
-   *
-   * 为什么需要：详情区（封面/标签/简介/meta）与目录来自同一次 detail 响应，某些源/某些时刻
-   * 响应字段偏少（只剩书名），直接 `detail.value = r` 会让上方详情区「只剩书名」——
-   * 用户实测的「目录加载成功后详情信息消失」正是这个形态。这里按 `id` 判断同一本书：
-   *   · 换书（id 不同）→ 直接用新对象（绝不串书）；
-   *   · 同书 → 新值优先，缺失项回落到旧值。
-   */
-  function mergeDetail(prev: ReaderDetail | null, next: ReaderDetail): ReaderDetail {
-    const n = normalizeDetail(next);
-    if (!prev?.id || !n.id || prev.id !== n.id) return n;
-    const out: ReaderDetail = { ...n };
-    for (const k of ['subtitle', 'author', 'summary', 'intro', 'cover'] as const) {
-      if (!out[k] && prev[k]) out[k] = prev[k];
-    }
-    if (!out.tags?.length && prev.tags?.length) out.tags = prev.tags;
-    if (!(out.meta && Object.keys(out.meta).length) && prev.meta) out.meta = prev.meta;
-    if (!out.chapters?.length && prev.chapters?.length) out.chapters = prev.chapters;
-    return out;
-  }
 
   /** 本次详情是否来自**本地缓存**（UI 用它提示「本地数据 · 点刷新重新拉取」，用户 5-4） */
   const detailFromCache = ref(false);

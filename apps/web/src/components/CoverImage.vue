@@ -10,15 +10,19 @@
  * ## 本组件的完整规则（对齐上游，就这几条）
  * | 情况 | 封面图片 | 封面上是否画字 |
  * |---|---|---|
- * | 源站给了封面，**加载中** | 占位底色（微光），**不显示旧图** | 不画 |
+ * | 源站给了封面，**换书加载中** | 占位底色（微光），**不显示旧图** | 不画 |
+ * | 源站给了封面，**同一本书封面升级** | 先显示旧图，新图到了再替换 | 不画 |
  * | 源站给了封面 **且加载成功** | 真图 | **不画** |
- * | 源站给了封面但**加载失败** | 默认封面（占位） | **画书名 + 作者** |
+ * | 源站给了封面但**加载失败** | 默认封面（占位）；同书升级时保留旧图 | **画书名 + 作者** |
  * | 源站没给封面地址 | 默认封面（占位） | **画书名 + 作者** |
  * | 用户开启「强制使用默认封面」 | 默认封面（占位） | **画书名 + 作者** |
  *
- * ⚠️ 「加载中」那一行是 `#176` 补的（用户实测「切分类会看到之前图片残留」）：
- * **loading 帧不是默认封面**，所以既不能显示旧图、也不能画字 —— 两者都会造成
- * 「这本书叫 A、封面却是 B」的错觉。状态机见下面 `state` 的注释。
+ * ⚠️ 「换书加载中」那一行是 `#176` 补的（用户实测「切分类会看到之前图片残留」）：
+ * **loading 帧不能显示旧图、也不能画字** —— 会变成「这本书叫 A、封面却是 B」。
+ * 但「同一本书自己换封面地址」不同（`#750`）：上游详情规则会把列表封面
+ * `_288x384` 换成详情封面 `_600x800`（Legado `BookInfo.kt:142-148`），
+ * 此时**保留旧图当占位**（新图失败也保留），才不会出现「卡片 → 详情封面空白一闪」。
+ * 判据见下面 {@link ownerKey}。状态机见 `state` 的注释。
  *
  * 上游出处（逐条核对过，不是照印象写的）：
  * · 「强制 ⇒ 无视真实地址」→ `BookCover.load()`（`BookCover.kt:601-604`）；
@@ -48,7 +52,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useReaderStore } from '../stores/reader';
-import { imgSrc } from '../utils/img';
+import { coverSwapMode, imgSrc } from '../utils/img';
 import {
   coverAuthorLayout,
   coverHorizontalLayout,
@@ -104,6 +108,22 @@ const shown = ref('');
 /** 本次请求的 token：防止「后发先至」——旧请求晚回来时不得覆盖新图 */
 let token = 0;
 
+/**
+ * `#750` **这张封面属于哪本书**（同一本书的封面地址允许升级，换书不允许残留）。
+ *
+ * 为什么不用书名+作者（规范化后的）：详情规则可能补全/改写书名（上游 `canReName` 才覆盖，
+ * 但本仓引擎直接取规则值）⇒ 用**渲染层拿到的原始标题**比规范化后的稳。
+ * 为什么必须带 `sourceId`：不同源可能有同名书；换源时旧图必须卸载。
+ * 空标题 ⇒ 返回空串（调用方按「身份未知 = 换书」处理，保守地清空）。
+ */
+function ownerKey(): string {
+  const t = String(props.title ?? '').trim();
+  if (!t) return '';
+  return `${props.sourceId ?? ''}\u0000${t}`;
+}
+/** 上一帧的 owner（用来判「是不是同一本书」） */
+let lastOwner = '';
+
 const params = computed(() => coverParamsFor(reader.prefs.cover, reader.uiIsNight));
 const keepPunct = computed(() => reader.prefs.cover.coverKeepPunctuation);
 const name = computed(() => (params.value.showName ? normalizeCoverText(props.title, keepPunct.value) : ''));
@@ -122,25 +142,40 @@ const wantReal = computed(() => {
 const real = computed(() => (state.value === 'success' ? shown.value : ''));
 
 /**
- * 源地址/强制开关任一变化 ⇒ 立刻重置为 `loading` 并**清空旧 src**。
- * ⚠️ 放`watch` 而不是 `computed`：需求是「**变更那一刻**」清空，
- *   等渲染再清就晚了一帧，旧图已经闪出来了。
+ * 源地址/强制开关/所属书 任一变化 ⇒ 决定「清空旧图」还是「保留旧图占位」：
+ * · **换书**（owner 变了或未知）⇒ `loading` + 清空 `src`（`#176`：不残留上一本的图）；
+ * · **同一本书**（七猫详情把 `_288x384` 换成 `_600x800`）⇒ 保留已显示的旧图，
+ *   新图预加载成功再替换；加载失败也保留旧图（`#750`，对齐上游「详情只在非空时替换封面」）。
+ * ⚠️ 放 `watch` 而不是 `computed`：需求是「变更那一刻」就做决定，等渲染再清就晚了一帧。
  */
-watch(wantReal, (u) => {
+watch(() => [wantReal.value, ownerKey()] as const, ([u, owner]) => {
   token += 1;
+  const mode = coverSwapMode(lastOwner, owner, state.value === 'success' ? shown.value : '');
+  lastOwner = owner;
+  // 地址没变（只是书名等身份字段变了）⇒ 同一张图，不重载、不闪
+  if (u && state.value === 'success' && shown.value === u) return;
   if (!u) {
     // 无封面 / 强制默认 ⇒ 生成封面（带书名作者）
     state.value = 'idle';
     shown.value = '';
     return;
   }
+  if (mode === 'keep-old') {
+    // 同书封面升级：旧图先占位，新图到了再换（失败保留旧图）
+    void preload(u, token, true);
+    return;
+  }
   state.value = 'loading';
-  shown.value = '';           // ★ 关键：卸载旧图，这一帧只留占位底色
-  void preload(u, token);
+  shown.value = '';           // ★ 换书：卸载旧图，这一帧只留占位底色
+  void preload(u, token, false);
 }, { immediate: true });
 
-/** 预加载一张图，成功后**只有 token 仍是最新**才提交（防旧请求覆盖新图） */
-function preload(url: string, tk: number): Promise<void> {
+/**
+ * 预加载一张图，成功后**只有 token 仍是最新**才提交（防旧请求覆盖新图）。
+ * `keepOnError`（同书升级）：失败时**什么都不改** —— 继续显示旧图，
+ * 不要回落默认封面（那会闪一下再回来，正是 `#750` 用户报的形态）。
+ */
+function preload(url: string, tk: number, keepOnError: boolean): Promise<void> {
   return new Promise<void>((resolve) => {
     const im = new Image();
     im.onload = () => {
@@ -151,8 +186,10 @@ function preload(url: string, tk: number): Promise<void> {
     };
     im.onerror = () => {
       if (tk !== token) { resolve(); return; }
-      state.value = 'error';                       // ⇒ 回落默认封面 + 画字
-      shown.value = '';
+      if (!keepOnError) {
+        state.value = 'error';                   // ⇒ 回落默认封面 + 画字
+        shown.value = '';
+      }
       resolve();
     };
     im.src = url;
