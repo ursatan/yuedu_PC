@@ -118,7 +118,7 @@ interface SqlDatabase {
 }
 
 interface SqliteModule {
-  DatabaseSync: new (path: string, options?: { enableForeignKeyConstraints?: boolean }) => SqlDatabase;
+  DatabaseSync: new (path: string, options?: { enableForeignKeyConstraints?: boolean; readOnly?: boolean }) => SqlDatabase;
 }
 
 /**
@@ -313,6 +313,21 @@ export class SourceDb {
       conn.prepare(SQL.setMeta).run('schema_version', String(SOURCE_STORE_SCHEMA_VERSION));
     }
     return { db, warnings };
+  }
+
+  /**
+   * `#746` **只读打开**（B1 批处理子进程专用）。
+   *
+   * 与 {@link open} 的差别只有一条：**不写库**。
+   * `open()` 会建表、写 `schema_version`、设 `journal_mode=WAL` —— 这些都是写操作，
+   * 而 B1 的约定是「子进程只读、结果经 IPC 交回主进程写」（单写者）。
+   * `busy_timeout` 是连接级 PRAGMA（不落盘），保留以保证与主进程同时读时不立即报锁。
+   */
+  static openReadOnly(file: string): SourceDbOpenResult {
+    const { DatabaseSync } = loadSqlite();
+    const conn = new DatabaseSync(file, { readOnly: true });
+    conn.exec('PRAGMA busy_timeout = 5000');
+    return { db: new SourceDb(conn, file), warnings: [] };
   }
 
   /* ---------------- 读 ---------------- */

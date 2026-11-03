@@ -76,3 +76,23 @@ const wpatched = wsrc.replace(
 if (wpatched !== wsrc) fs.writeFileSync(workerOut, wpatched);
 console.log(`[build] dom-worker.mjs ${(fs.statSync(workerOut).size / 1048576).toFixed(1)}MB`);
 execFileSync(process.execPath, [path.join(here, 'patch-bundle.mjs'), 'dom-worker.mjs', '1'], { stdio: 'inherit' });
+
+// `#746` B1：批处理子进程 —— 同样单独产出（`fork()` 直接跑，不经过主 bundle）。
+// 入口解析见 `apps/server/src/batch-runner.ts`：桌面版按同目录 `batch-child.mjs` 命中。
+const batchOut = path.join(here, 'batch-child.mjs');
+execFileSync(process.execPath, [
+  'node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/bin/esbuild',
+  'apps/server/src/batch-child.ts',
+  '--bundle', '--platform=node', '--format=esm',
+  "--banner:js=import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);",
+  `--outfile=${batchOut}`,
+  '--external:electron',
+], { stdio: 'inherit' });
+let bsrc = fs.readFileSync(batchOut, 'utf8');
+const bpatched = bsrc.replace(
+  /import_meta(\d*) = \{ ?\};/g,
+  (_, d) => `import_meta${d} = { url: require("node:url").pathToFileURL(__filename).href };`,
+);
+if (bpatched !== bsrc) fs.writeFileSync(batchOut, bpatched);
+console.log(`[build] batch-child.mjs ${(fs.statSync(batchOut).size / 1048576).toFixed(1)}MB`);
+execFileSync(process.execPath, [path.join(here, 'patch-bundle.mjs'), 'batch-child.mjs', '1'], { stdio: 'inherit' });

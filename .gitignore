@@ -29,6 +29,7 @@ apps/desktop/cms/
 # esbuild 产物（~17MB）
 apps/desktop/server-bundle.mjs
 apps/desktop/dom-worker.mjs
+apps/desktop/batch-child.mjs
 apps/desktop/*.backup.mjs
 
 # build-server.sh 生成、patch-bundle.mjs 消费

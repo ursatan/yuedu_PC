@@ -40,10 +40,14 @@ export const PATROL_FILE = 'doctor-patrol.json';
 
 export interface DoctorPatrolDeps {
   /**
-   * 全量离线采集（**同步**：结构校验是纯内存计算，实测 501 源 < 50ms）。
+   * 全量离线采集（结构校验是纯内存计算，实测 501 源 < 50ms）。
    * 抽成注入项是为了可测 —— 测试给 3 个源就能锁住调度与差分，不用起 hub。
+   *
+   * `#746` 允许返回 Promise：B1 把采集搬到批处理子进程后，这里是「等 IPC 回包」。
    */
-  collect: () => Array<{ id: string; name?: string; kind: string; raw: Record<string, unknown>; issues: ValidationIssue[] }>;
+  collect: () =>
+    | Array<{ id: string; name?: string; kind: string; raw: Record<string, unknown>; issues: ValidationIssue[] }>
+    | Promise<Array<{ id: string; name?: string; kind: string; raw: Record<string, unknown>; issues: ValidationIssue[] }>>;
   dataDir: string;
   log?: (msg: string) => void;
   now?: () => number;
@@ -218,7 +222,7 @@ export function createDoctorPatrol(deps: DoctorPatrolDeps): DoctorPatrol {
     /** 墙钟起点（**真实时钟**：注入的 `now()` 在测试里是假时钟，不能拿它计时） */
     const wall0 = performance.now();
     try {
-      const src = deps.collect();
+      const src = await deps.collect();
       const rows: PatrolRow[] = [];
       /**
        * 两种耗时必须分开记（**都用 `performance.now()`，不能用注入的 `now()`** ——

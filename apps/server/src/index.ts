@@ -16,6 +16,8 @@ import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
 import { EngineHub, createVaultStore, sealJsonFile, openJsonFile, deriveId } from '@yuedu/facade';
 import { createDoctorPatrol } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
+// `#746` B1：源体检 / 批量校验搬到独立子进程（默认由 `YUEDU_BATCH_PROCESS` 控制，`=0` 回落同进程）
+import { createBatchRunner, batchProcessEnabled, type BatchRunner } from './batch-runner';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -646,6 +648,10 @@ function setSessionUa(sourceId: string, ua: string): void {
 loadSessionUa();
 const sessionUaOf = (id: string): string | undefined => sessionUaBySource.get(id);
 
+/** `#746` 键值存储文件（子进程只读同一份；写回统一由主进程执行） */
+const KV_FILE = process.env.YUEDU_KV_FILE ?? path.join(DATA_DIR, 'kv.json');
+const hubKvStore = createVaultStore(createFileKeyValueStore(KV_FILE));
+
 /** `#668` 先声明后赋值：`antibotPreflight` 要回调 `hub` 自己（清关状态唯一真源），
  *  直接 `const hub = new EngineHub({ antibotPreflight: () => hub.… })` 会形成类型自引用（TS7022）。 */
 let hub!: EngineHub;
@@ -725,9 +731,8 @@ hub = new EngineHub({
   // findRepoRoot 按 pnpm-workspace.yaml 定位，不再靠 __dirname 上跳层数（曾落到盘根）。
   // `#616`：登录信息/登录头**落盘加密**（上游 `BaseSource.kt:255-325` 的 AES `userInfo`）；
   // 包在存储层 ⇒ 引擎侧 6 处读写点无需改动，也不会漏。
-  storage: createVaultStore(
-    createFileKeyValueStore(process.env.YUEDU_KV_FILE ?? path.join(DATA_DIR, 'kv.json')),
-  ),
+  // `#746` B1：`hubKvStore` 同时是「子进程写回」的唯一执行点（单写者：子进程只发起，主进程落盘）。
+  storage: hubKvStore,
 });
 hub.registerEngine(new LegadoEngine());
 hub.registerEngine(new MacCmsEngine());
@@ -968,6 +973,34 @@ console.log(
     (ov.failed ? ` / 失败 ${ov.failed}` : '') +
     `；引擎：${hub.registry.list().map((e) => e.kind).join(', ')}`,
 );
+
+/**
+ * `#746` B1：**批处理子进程**（源体检 / 静态校验 / 批量在线校验）。
+ *
+ * 为什么搬：这三条路径会跑源 JS + 同步 HTTP（`l1-eval`/`sync-http`），批量时把主线程按死
+ * ⇒ 用户侧表现为「看目录时服务卡住」。搬到独立进程后主线程只剩 IPC 收发。
+ *
+ * 单写者（B1）：子进程只读 `yuedu.db` / `kv.json`；它的 set/delete 经 `onKvWrite` 回到
+ * `hubKvStore` 执行，**落盘只发生在主进程**。体检结果/源标记同理（子进程只回结果）。
+ *
+ * 关停：`YUEDU_BATCH_PROCESS=0` ⇒ 所有调用点回落旧的同进程实现（行为与 `#746` 之前一致）。
+ */
+const batchRunner: BatchRunner = createBatchRunner({
+  env: {
+    YUEDU_DATA_DIR: DATA_DIR,
+    YUEDU_SOURCE_DB: SOURCE_DB_FILE,
+    YUEDU_KV_FILE: KV_FILE,
+    // 子进程不跑定时巡检（巡检调度只在主进程）
+    YUEDU_DOCTOR_PATROL: '0',
+  },
+  log: (m) => console.log(m),
+  onKvWrite: (k, v) => {
+    void (v === null ? hubKvStore.delete(k) : hubKvStore.set(k, v));
+  },
+});
+if (batchProcessEnabled()) {
+  console.log(`[batch] B1 批处理子进程已启用（YUEDU_BATCH_PROCESS=${process.env['YUEDU_BATCH_PROCESS'] ?? '默认开'}）`);
+}
 
 /**
  * 源改动统一落盘入口（**只有一条路**）：
@@ -2645,6 +2678,12 @@ app.post('/api/system/shutdown', async (_req, reply) => {
     //   留下一个指向已死进程的 PID 文件（下次 `start-server.bat` 会拿它当「占用者」判断依据）。
     clearPidFile();
     void (async () => {
+      // `#746` 批处理子进程随服务一起停（子进程侧也有 `disconnect` 兜底，这里是显式路径）
+      try {
+        await batchRunner.stop();
+      } catch {
+        /* 关停失败不影响退出 */
+      }
       try {
         await app.close();
       } catch (e) {
@@ -3800,7 +3839,20 @@ app.post<{ Body: { ids?: string[] } }>('/api/sources/purge-removed', async (req)
 });
 
 // 批量静态校验（M5）
-app.post('/api/sources/validate-all', async () => hub.validateAll());
+/**
+ * `#746` B1：静态校验（`hub.validateAll`）默认进子进程；失败/关开关时回落同进程。
+ * 它是**纯离线**编译校验，不写任何数据，所以子进程崩了直接回落是安全的。
+ */
+app.post('/api/sources/validate-all', async () => {
+  if (batchProcessEnabled()) {
+    try {
+      return await batchRunner.run('validate-all');
+    } catch (e) {
+      console.warn(`[batch] 静态校验子进程失败，回落主进程：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return hub.validateAll();
+});
 
 /**
  * `#550` **源医生 · 编辑器内联诊断**（无 LLM、纯离线）。
@@ -3833,7 +3885,26 @@ app.post<{ Body: { raw?: Record<string, unknown> } }>('/api/doctor/inspect', asy
  * 跑编译后的对象等于「看不到用户实际写了什么」（与 `pnpm check:lint` 同一口径）。
  */
 const doctorPatrol = createDoctorPatrol({
-  collect: () => {
+  /**
+   * `#746` B1：采集（`validateAll` + 全量源清单）默认在**批处理子进程**里做。
+   * 结果回主进程后，差分/落盘/播报仍由本进程完成（单写者：子进程不写 `data/**`）。
+   * 子进程失败 ⇒ 显式日志 + 回落同进程（巡检是后台任务，宁可慢一轮也不留空窗）。
+   */
+  collect: async () => {
+    if (batchProcessEnabled()) {
+      try {
+        const rows = (await batchRunner.run('patrol')) as Array<{
+          id: string;
+          name?: string;
+          kind: string;
+          raw: Record<string, unknown>;
+          issues: ValidationIssue[];
+        }>;
+        if (Array.isArray(rows)) return rows;
+      } catch (e) {
+        console.warn(`[batch] 源体检测子进程失败，回落主进程：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     const v = hub.validateAll();
     const structById = new Map(v.results.map((r) => [r.id, r.issues as ValidationIssue[]]));
     return hub.sources.list().map((s) => ({
@@ -4097,11 +4168,39 @@ function enqueueVerifyJob(
   verifyQueueTail = verifyQueueTail.then(async () => {
     job.state = 'running';
     try {
-      const results = await hub.verifySources(ids, {
-        keyword: opts.keyword,
-        concurrency: opts.concurrency,
-        markOnError: opts.markOnError,
-      });
+      /**
+       * `#746` B1：批量在线校验默认进子进程（它会跑源 JS + 同步 HTTP，正是主线程被按死的主因）。
+       * · 子进程**只读**源库；`markOnError` 的打标在子进程内存里算，回来通过 `changed`
+       *   （只含 `bookSourceComment` / `bookSourceGroup` 两字段）由**主进程**回放到自己的源表并落盘；
+       * · 子进程崩溃/超时 ⇒ 本任务置 `error`（**不**自动回落主进程 —— 回落等于把同样的重活再打一遍，
+       *   用户会看到双倍等待且仍无结果；下一次任务会自动重启子进程）。
+       */
+      let results: Array<{ id: string; outcome: unknown }>;
+      if (batchProcessEnabled()) {
+        const out = (await batchRunner.verify({
+          ids,
+          opts: { keyword: opts.keyword, concurrency: opts.concurrency, markOnError: opts.markOnError },
+        })) as { results: Array<{ id: string; outcome: unknown }>; changed: Array<{ id: string; comment?: string; group?: string }> };
+        for (const m of out.changed ?? []) {
+          const s = hub.sources.list().find((x) => x.id === m.id);
+          if (!s) continue;
+          const raw = { ...((s.raw ?? {}) as Record<string, unknown>) };
+          if (m.comment !== undefined) raw['bookSourceComment'] = m.comment;
+          if (m.group !== undefined) raw['bookSourceGroup'] = m.group;
+          try {
+            hub.replaceSource(m.id, raw);
+          } catch {
+            /* 回放失败保留主进程原 raw（与同进程打标失败同一口径） */
+          }
+        }
+        results = out.results;
+      } else {
+        results = await hub.verifySources(ids, {
+          keyword: opts.keyword,
+          concurrency: opts.concurrency,
+          markOnError: opts.markOnError,
+        });
+      }
       job.results = results;
       job.done = results.length;
       job.state = 'done';
