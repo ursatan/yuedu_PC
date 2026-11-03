@@ -50,7 +50,13 @@ if (parentPort) {
     const t0 = Date.now();
     let reply: WorkerReply;
     try {
-      reply = { id: msg.id, ok: true, result: handleDomCall(clientDom(msg.client), msg.args, false), ms: Date.now() - t0 };
+      /**
+       * `#754` 启动预热：`ping` 只验证「线程已起、模块（jsdom）已装载」，**不建 `JsoupDom`** ——
+       * 预热的槽位随后会由真实求值器复用，不能提前给 `client=-1` 留一份空文档。
+       */
+      const op = (msg.args as { op?: string } | null | undefined)?.op;
+      const result = op === 'ping' ? true : handleDomCall(clientDom(msg.client), msg.args, false);
+      reply = { id: msg.id, ok: true, result, ms: Date.now() - t0 };
     } catch (e) {
       reply = { id: msg.id, ok: false, error: String((e as Error)?.message ?? e).slice(0, 400), ms: Date.now() - t0 };
     }

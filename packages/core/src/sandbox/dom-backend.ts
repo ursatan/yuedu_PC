@@ -40,9 +40,11 @@ interface Slot {
   w: Worker | null;
   broken: boolean;
   clients: number;
+  /** 最近一次派发/热身的时间（空闲 TTL 回收的判据）。 */
+  lastUsed: number;
 }
 
-const stats = { workers: 0, calls: 0, errors: 0, lastMs: 0 };
+const stats = { workers: 0, calls: 0, errors: 0, lastMs: 0, warmed: 0, reclaimed: 0 };
 
 /** 池大小（惰性增长，不是预分配）：单源 1 个，多源按需加到上限。 */
 const POOL_SIZE = Math.max(1, Number(process.env['YUEDU_DOM_POOL'] ?? 2) || 2);
@@ -128,6 +130,7 @@ function ensureWorker(slot: Slot): Worker | null {
       }
     });
     slot.w = w;
+    slot.lastUsed = Date.now();
     stats.workers += 1;
     return w;
   } catch {
@@ -142,11 +145,11 @@ function ensureWorker(slot: Slot): Worker | null {
  */
 function assignSlot(): number {
   if (!slots.length) {
-    slots.push({ w: null, broken: false, clients: 0 });
+    slots.push({ w: null, broken: false, clients: 0, lastUsed: Date.now() });
     return 0;
   }
   if (slots.length < POOL_SIZE && slots.every((s) => s.clients >= 1)) {
-    slots.push({ w: null, broken: false, clients: 0 });
+    slots.push({ w: null, broken: false, clients: 0, lastUsed: Date.now() });
     return slots.length - 1;
   }
   let best = 0;
@@ -156,16 +159,13 @@ function assignSlot(): number {
   return best;
 }
 
-function post(client: number, args: unknown): Promise<unknown> {
-  const idx = clientSlot.get(client);
-  const slot = idx === undefined ? undefined : slots[idx];
-  if (!slot) {
-    return Promise.reject(new Error('DOM worker 不可用'));
-  }
+/** 原始派发（`post` 与预热共用）；调用方负责给出已解析的槽位。 */
+function callSlot(slot: Slot, client: number, args: unknown): Promise<unknown> {
   const w = ensureWorker(slot);
   if (!w) {
     return Promise.reject(new Error(slot.broken ? 'DOM worker 已崩溃，活节点表不可恢复' : 'DOM worker 不可用'));
   }
+  slot.lastUsed = Date.now();
   const id = seq++;
   const timeoutMs = Math.max(1000, Number(process.env['YUEDU_DOM_TIMEOUT_MS'] ?? 30_000) || 30_000);
   stats.calls += 1;
@@ -178,6 +178,15 @@ function post(client: number, args: unknown): Promise<unknown> {
     pending.set(id, { slot, resolve, reject, timer });
     w.postMessage({ id, client, args });
   });
+}
+
+function post(client: number, args: unknown): Promise<unknown> {
+  const idx = clientSlot.get(client);
+  const slot = idx === undefined ? undefined : slots[idx];
+  if (!slot) {
+    return Promise.reject(new Error('DOM worker 不可用'));
+  }
+  return callSlot(slot, client, args);
 }
 
 /** 新建一个 client（= 一个求值器的 DOM 会话）；worker 不可用时返回 null。 */
@@ -197,20 +206,136 @@ export function createDomClient(): DomClient | null {
   return { id, call: (args: unknown) => post(id, args) };
 }
 
+/** 预热个数：默认 0（保持 `#745` 的「不预热」现状）；上限 = 池大小。 */
+function warmupCount(): number {
+  if (process.env['YUEDU_DOM_WORKER'] !== '1') return 0;
+  const raw = Number(process.env['YUEDU_DOM_WARMUP'] ?? 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(POOL_SIZE, Math.max(0, Math.round(raw)));
+}
+
+/** 空闲 TTL（默认 120s；0 = 不回收）。 */
+function idleTtlMs(): number {
+  const raw = Number(process.env['YUEDU_DOM_TTL_MS'] ?? 120_000);
+  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+}
+
+/** 预热专用的 client id：worker 侧 `ping` **不建** `JsoupDom`（见 dom-worker-entry）。 */
+const WARMUP_CLIENT = -1;
+
+export interface DomWarmupResult {
+  /** 配置想预热几个 */
+  wanted: number;
+  /** 本次实际起/复用的槽位 */
+  spawned: number;
+  /** `ping` 成功的个数（jsdom 模块装载与线程启动已付掉） */
+  warmed: number;
+  ms: number;
+}
+
+let warmupRunning: Promise<DomWarmupResult | null> | null = null;
+
+/**
+ * `#754` A 第二批：**启动预热**。
+ *
+ * 只付「worker 线程启动 + jsdom 模块装载」这笔钱（`ping` 不建文档），不跑任何源规则；
+ * 后台进行（先让出一拍），不占启动关键路径。默认 `YUEDU_DOM_WARMUP=0` ⇒ 完全不预热，
+ * 行为与 `#745` 一致。重复调用共享同一个在飞 Promise。
+ */
+export function prewarmDomBackend(): Promise<DomWarmupResult | null> {
+  if (warmupRunning) return warmupRunning;
+  const wanted = warmupCount();
+  if (wanted <= 0) return Promise.resolve(null);
+  const run = (async (): Promise<DomWarmupResult> => {
+    const t0 = Date.now();
+    // 给启动路径（listen/子进程 ready 日志）让路：Worker 构造与首条消息都排到下一拍。
+    await new Promise<void>((r) => setTimeout(r, 0));
+    const targets: Slot[] = [];
+    for (let i = 0; i < wanted; i += 1) {
+      if (!slots[i]) slots.push({ w: null, broken: false, clients: 0, lastUsed: Date.now() });
+      const slot = slots[i] as Slot;
+      if (!ensureWorker(slot)) break;
+      targets.push(slot);
+    }
+    const settled = await Promise.allSettled(targets.map((s) => callSlot(s, WARMUP_CLIENT, { op: 'ping' })));
+    const warmed = settled.filter((r) => r.status === 'fulfilled').length;
+    stats.warmed += warmed;
+    const ms = Date.now() - t0;
+    console.log(`[dom] 预热完成 ${warmed}/${wanted} 个 worker · ${ms}ms`);
+    armTtl();
+    return { wanted, spawned: targets.length, warmed, ms };
+  })();
+  warmupRunning = run
+    .catch((e): DomWarmupResult | null => {
+      console.warn(`[dom] 预热失败（不影响功能）：${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    })
+    .finally(() => { warmupRunning = null; });
+  return warmupRunning;
+}
+
+let ttlTimer: NodeJS.Timeout | null = null;
+
+/** 空闲回收：**只拆没有 client 的槽位**（有求值器会话 ⇒ 拆线程会带走 nid，`#745` 结论）。 */
+function armTtl(): void {
+  if (ttlTimer) return;
+  const ttl = idleTtlMs();
+  if (!ttl) return;
+  const tick = Math.max(50, Math.min(30_000, Math.floor(ttl / 2)));
+  ttlTimer = setInterval(() => { void reclaimIdle(ttl); }, tick);
+  ttlTimer.unref?.();
+}
+
+async function reclaimIdle(ttl: number): Promise<void> {
+  const now = Date.now();
+  for (const slot of slots) {
+    if (!slot.w || slot.broken || slot.clients > 0) continue;
+    if (now - slot.lastUsed < ttl) continue;
+    let busy = false;
+    for (const [, p] of pending) if (p.slot === slot) { busy = true; break; }
+    if (busy) continue;
+    const w = slot.w;
+    slot.w = null;
+    stopping.add(w);
+    stats.reclaimed += 1;
+    await w.terminate().catch(() => undefined);
+    console.log(`[dom] 空闲回收 worker（ttl=${ttl}ms，累计 ${stats.reclaimed}）`);
+  }
+}
+
 /** 诊断/测试用：worker 是否被启用、调用计数。 */
-export function domBackendStatus(): { enabled: boolean; broken: boolean; entry: string | null } & typeof stats {
+export function domBackendStatus(): {
+  enabled: boolean;
+  broken: boolean;
+  entry: string | null;
+  active: number;
+  slots: number;
+  warmup: { wanted: number; ttlMs: number };
+} & typeof stats {
   return {
     enabled: slots.some((s) => !!s.w),
     broken: slots.some((s) => s.broken),
     entry: resolveEntry(),
+    active: slots.filter((s) => !!s.w).length,
+    slots: slots.length,
+    warmup: { wanted: warmupCount(), ttlMs: idleTtlMs() },
     ...stats,
   };
 }
 
 /** 释放常驻 worker（测试收尾 / 进程退出）。生产是常驻的，不会主动调用。 */
 export async function disposeDomBackend(): Promise<void> {
+  if (ttlTimer) {
+    clearInterval(ttlTimer);
+    ttlTimer = null;
+  }
   const all = slots.map((s) => s.w).filter((w): w is Worker => !!w);
-  for (const s of slots) s.w = null;
+  // 释放后所有 client 的活节点表都已不存在 ⇒ 计数一并清零（否则新会话会被旧计数挡住 TTL/选槽）
+  for (const s of slots) {
+    s.w = null;
+    s.clients = 0;
+    s.lastUsed = Date.now();
+  }
   clientSlot.clear();
   for (const [, p] of pending) clearTimeout(p.timer);
   pending.clear();

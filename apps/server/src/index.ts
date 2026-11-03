@@ -230,6 +230,9 @@ import {
    */
   resolveSourceByUrls,
   type UrlSourceCandidate,
+  // `#754` DOM 后端启动预热（默认关：YUEDU_DOM_WARMUP=0）+ `/api/diag` 的 worker 状态
+  prewarmDomBackend,
+  domBackendStatus,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
@@ -2588,6 +2591,8 @@ app.get('/api/diag', async (req) => {
      * 用法：跑批前 `?reset=1`，跑完对比 `l1.reasons` 与 `blocks.l1-timeout`。
      */
     l1: l1StatsSnapshot(),
+    // `#754` DOM 后端（常驻 worker）状态：预热个数 / 已预热 / 已回收 / 活跃槽位
+    dom: domBackendStatus(),
     // `#321` 源级限频：键 = 源 id，值 = {窗口内已放行 frequency, 窗口起点距今 ageMs, 规格 spec}。
     // 空对象 = 还没有任何设了 concurrentRate 的源发过请求（限频器不主动产生记录）。
     concurrentRate: concurrentRateSnapshot(),
@@ -7493,6 +7498,16 @@ app.listen({ port: PORT, host: '127.0.0.1' })
      * 之后每 6h 一轮，只播「相对上一轮新增 / 恢复」的。`YUEDU_DOCTOR_PATROL=0` 关。
      */
     doctorPatrol.start();
+    /**
+     * `#754` **DOM worker 启动预热**（默认关）。
+     *
+     * 冷启动的 5.34s 主要花在「worker 线程启动 + jsdom 模块装载」；`YUEDU_DOM_WARMUP=N`
+     * 在 listen 之后**后台**预热 N 个（上限池大小），用户第一次打开目录不再付这笔钱。
+     * 失败只记日志（真实求值仍会懒起 worker，功能不受影响）。
+     */
+    void prewarmDomBackend()?.then((r) => {
+      if (r) console.log(`[dom] 预热结果：${JSON.stringify(r)}`);
+    });
   })
   .catch((e: unknown) => {
     endBootListen();

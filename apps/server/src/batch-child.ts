@@ -31,6 +31,8 @@ import {
   lintSource,
   sourceKindOf,
   SourceDb,
+  // `#754` DOM 后端启动预热（默认关；批量任务同样吃冷启动）
+  prewarmDomBackend,
   type KeyValueStore,
   type ValidationIssue,
 } from '@yuedu/core';
@@ -377,3 +379,7 @@ log(
   `batch-child ready pid=${process.pid} dataDir=${DATA_DIR} ` +
     `concurrency=${adaptiveConcurrency()} b2=${B2 ? 'on' : 'off'} workerMem=${WORKER_MEM_MB || '-'}MB`,
 );
+// `#754` 子进程启动预热（默认关）：与主进程同一份实现，后台跑，不挡 ready 日志/首任务。
+void prewarmDomBackend()?.then((r) => {
+  if (r) log(`DOM 预热结果：${JSON.stringify(r)}`);
+});

@@ -65,6 +65,9 @@ export * from './local-book';
 export * from './site-customize';
 export { createWorkerSandboxPool } from './sandbox/worker-pool';
 export type { WorkerSandboxOptions } from './sandbox/worker-pool';
+// `#754` DOM 后端启动预热 / 状态（服务与批处理子进程启动后调用；默认不预热）
+export { prewarmDomBackend, domBackendStatus } from './sandbox/dom-backend';
+export type { DomWarmupResult } from './sandbox/dom-backend';
 
 // 运行时实现层（M0 骨架补齐）
 export * from './dom';
