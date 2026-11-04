@@ -27,7 +27,7 @@ import { recordTruncatedFetch } from '../net/truncated-log';
 import { explainJsError } from './js-error';
 import { createFastExprRunner, type FastExprResult } from './fast-expr'; // #633 纯表达式快速求值
 // `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）：标记快路同步段，定位停摆是否落在这里
-import { probeEnter, probeLeave } from '../diag/freeze-probe';
+import { isFreezeProbeEnabled, probeEnter, probeLeave } from '../diag/freeze-probe';
 // `#522` `org.jsoup.parser.Parser.unescapeEntities` 的权威实体解码（commons-text 表，与 Legado 同源）
 import { unescapeHtml4, formatText } from './html-format';
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
@@ -971,9 +971,20 @@ export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
   const t0 = Date.now();
   try {
     // 二进制走「落文件」，见 outFile 处注释（stdout 直接当 utf-8 会毁字节）
-    body = req.binary
-      ? (execFileSync('curl', args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, maxBuffer: 1024 * 1024 }) as unknown as string) ?? ''
-      : execFileSync('curl', args, { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+    // `#773`：这条 `execFileSync(curl)` 是主线程同步阻塞，但此前只有 `recordBlock('curl')`
+    // （返回后才记）⇒ 冻结窗口里看不出「在等 curl」。补 marker + 慢调用日志（仅探针开启时）。
+    probeEnter('curl:sync');
+    try {
+      body = req.binary
+        ? (execFileSync('curl', args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, maxBuffer: 1024 * 1024 }) as unknown as string) ?? ''
+        : execFileSync('curl', args, { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+    } finally {
+      probeLeave();
+      const ms = Date.now() - t0;
+      if (ms >= 500 && isFreezeProbeEnabled()) {
+        console.log(`[curl-sync] ${ms}ms max=${secs}s ${req.method} ${req.url.slice(0, 120)}`);
+      }
+    }
   } catch (e) {
     const kind = classifySyncFetchFailure(e);
     if (kind === 'spawn' && !curlSpawnWarned) {

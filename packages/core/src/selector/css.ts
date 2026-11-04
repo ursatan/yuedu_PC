@@ -451,8 +451,16 @@ export function cssGetElements(rule: string, roots: Element[], _env: AnalyzeEnv)
  */
 export function cssGetStringList(rule0: string, roots: Element[], _env: AnalyzeEnv): string[] {
   probeEnter('css:get');
+  // `#773` 临时取证（默认关）：把「哪条规则、几个根、几毫秒、出几个值」打出来。
+  // 目录页上本函数按 章数×字段数 调用（sudu guu 999 章实测 9193 次），不定位到规则就压不下来。
+  const trace = process.env.YUEDU_CSS_TRACE === '1';
+  const t0 = trace ? performance.now() : 0;
   try {
-    return cssGetStringListInner(rule0, roots, _env);
+    const out = cssGetStringListInner(rule0, roots, _env);
+    if (trace) {
+      console.log(`[css-op] rule=${JSON.stringify(rule0.slice(0, 60))} roots=${roots.length} out=${out.length} ${(performance.now() - t0).toFixed(1)}ms`);
+    }
+    return out;
   } finally {
     probeLeave();
   }

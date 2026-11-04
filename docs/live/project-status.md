@@ -33,14 +33,14 @@
    ★ **口径已统一（`#761`）**：代码默认与 `start-server.bat` 都是 **4**；`YUEDU_TOC_CONC=auto` 仅保留为实验开关
    （七猫 790/1917 章实测 fast 路由下 `auto` 与 4 等价，0 stall）。
    ★ 排查入口：cmd 窗口 `[toc] N 章目录 X s · conc=… · fixed|worker` 一行 + `/api/diag`（`priority/l1/dom/kv/paths`）。
-   ★ **`#770` 定位（11-04）**：七猫 940 章 58.64s 的构成 = **主线程停摆 50.1s（85.5%）** + `fast-expr` 4.4s（7.5%）
-   + 其他埋点 1.0s（1.6%）；同一副本干净实例同书 1059 章 `[toc]` **1.31–1.80s**、2048 章 CSS 路由 **0.38–0.58s**
-   ⇒ **非目录算法、非 O(n²)（`/api/run` 2.39s vs `/stream` 3.21s，`info` 帧 0 章）、非页 2 预算**。停摆仍未归因，交 `#771` 探针。
-   ★ **`#771` 探针就位（11-04）**：`YUEDU_FREEZE_PROBE=1`（**默认关**）开启 11 处同步边界 marker（`sse:json|end|write`、
+   ★ **`#770` 定位**：七猫 940 章 58.64s = 主线程停摆 **50.1s（85.5%）** + `fast-expr` 4.4s + 其他 1.0s；
+   干净实例同书 1059 章 `[toc]` **1.31–1.80s** ⇒ 非算法/非 O(n²)/非页 2 预算。
+   ★ **`#771`/`#773` 冻结取证（11-04）**：`YUEDU_FREEZE_PROBE=1`（**默认关**）11 处同步 marker（`sse:json|end|write`、
    `toc:eval|assemble`、`expr:fast`、`css:get`、`dom:parse`、`sandbox:post`、`kv:snap`、`sqlite:query`、`img:decode`），
-   `[stall]`/`recover` 行追加 `freeze=/main=/proc=/gc=`（本线程 CPU vs 整进程 CPU vs GC，可区分「跑 JS / 在内核 / 未被调度」）。
-   自检（人为 6s 同步阻塞）`main ΔcpuU=3.44s ≈ proc=3.45s`、`d=1 open=busy` 已验证；本机同书 1059 章 **1.97–3.48s、0 条 stall** ⇒
-   **58s 冻结仍不可复现**（环境/时段相关）。现场开该变量复现一次即定案（判据见 `docs/rounds/2026-11-04-17-freeze-probe-771.md` §8）。
+   `[stall]`/`recover` 行追加 `freeze=/main=/proc=/gc=`。现场（3000）抓到 22.5s = `dom-select` 的 `op=parse`（正文 JS 的
+   `Jsoup.parse`；目录规则纯 CSS、三页 55/56/6.7KB），但 `main ΔcpuU=0.95s/20s`（4.7%）
+   ⇒ **不是解析慢/选择器/重复解析（3 次 parse、css 2 次/章），是主线程只拿到 ~5% 调度**；本机同书 999 章/页
+   **1.2s**、2033 章 **5–10.6s**、0 stall。70s `d=0` 空档仍无 marker（已补 `sync:wait`/`curl:sync` + `/api/diag.parse` 的 `maxLen`）。
 5. ⚠️ 用户库事实（`#259` 量到，非代码缺陷）：净化规则 51 组同名同长度；`#266` 已修源头。
 
 ---

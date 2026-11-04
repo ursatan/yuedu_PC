@@ -40,6 +40,9 @@ import type { SyncHttpRequest, SyncHttpResponse } from '../selector/js';
 import { curlSyncFetch } from '../selector/js';
 // `#476`：`Atomics.wait` 主线程同步阻塞的埋点（见本文件 wait 处注释）
 import { recordBlock } from '../diag/block-stats';
+// `#773`：这条 `Atomics.wait` 此前**没有 marker**（`recordBlock` 在 wait 返回后才记）⇒
+// `[stall]` 只能给出 `d=0 open=`（看不出主线程在等什么）。补 enter/leave + 慢等待日志。
+import { isFreezeProbeEnabled, probeEnter, probeLeave } from '../diag/freeze-probe';
 // `#749` D2：`curl` 兜底默认关闭的取舍计数（`/api/diag` 的 `l1.curl`）
 import { noteCurlFallback } from '../diag/l1-stats';
 import { withDefaultUserAgent } from './user-agent';
@@ -300,8 +303,21 @@ export function workerSyncFetch(req: SyncHttpRequest): WorkerSyncFetchResult {
   // （最长 `timeoutMs + 5s`，即十几秒）——此前**没有埋点**，是「有 stall、没 blocks」的盲区。
   // 记 kind `sync-http`（与 curl 路径的 `curl` 区分：那条是子进程、这条是主线程 wait）。
   const waitT0 = Date.now();
-  const wait = Atomics.wait(s.meta, M_FLAG, 0, Math.max(1000, req.timeoutMs) + 5000);
-  recordBlock('sync-http', Date.now() - waitT0, `${req.method} ${req.url.slice(0, 90)}`);
+  const waitLimit = Math.max(1000, req.timeoutMs) + 5000;
+  // `#773`：包住整段等待（含重建 worker 的边界），冻结时就能看到 `open=sync:wait`。
+  probeEnter('sync:wait');
+  let wait: string;
+  try {
+    wait = Atomics.wait(s.meta, M_FLAG, 0, waitLimit) as string;
+  } finally {
+    probeLeave();
+  }
+  const waitedMs = Date.now() - waitT0;
+  recordBlock('sync-http', waitedMs, `${req.method} ${req.url.slice(0, 90)}`);
+  // `#773` 取证（仅探针开启时说话）：把「等多久 / 上限多少 / 等谁的 URL」落到日志。
+  if (waitedMs >= 500 && isFreezeProbeEnabled()) {
+    console.log(`[sync-wait] waited=${waitedMs}ms limit=${waitLimit}ms timeout=${req.timeoutMs ?? '-'} ${req.method} ${req.url.slice(0, 120)}`);
+  }
   if (wait === 'timed-out' || Atomics.load(s.meta, M_FLAG) !== 1) {
     cleanup(); // 作废，避免读到上一次的数据
     if (process.env.YUEDU_DEBUG_SYNCFETCH) {

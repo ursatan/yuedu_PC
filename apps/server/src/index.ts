@@ -240,6 +240,8 @@ import {
   // `#754` DOM 后端启动预热（默认关：YUEDU_DOM_WARMUP=0）+ `/api/diag` 的 worker 状态
   prewarmDomBackend,
   domBackendStatus,
+  // `#773` DOM 解析统计（count/累计/maxMs+maxLen）——定位「哪份 HTML 最慢」不再靠 trace 日志
+  parseHtmlStats,
 } from '@yuedu/core';
 import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
@@ -2626,6 +2628,9 @@ app.get('/api/diag', async (req) => {
     l1: l1StatsSnapshot(),
     // `#754` DOM 后端（常驻 worker）状态：预热个数 / 已预热 / 已回收 / 活跃槽位
     dom: domBackendStatus(),
+    // `#773` jsdom 解析累计量：`maxMs / maxLen` 直接给「最慢那次解析的是多大的 HTML」，
+    // 配合 `[stall]` 的 `freeze open=dom:parse` 就能判断「解析本身慢」还是「主线程没被调度」。
+    parse: { ...parseHtmlStats },
     // `#321` 源级限频：键 = 源 id，值 = {窗口内已放行 frequency, 窗口起点距今 ageMs, 规格 spec}。
     // 空对象 = 还没有任何设了 concurrentRate 的源发过请求（限频器不主动产生记录）。
     concurrentRate: concurrentRateSnapshot(),

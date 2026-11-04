@@ -91,6 +91,9 @@ function describeLive(dom: JsoupDom, nid: number): JsoupDesc | null {
 export function handleDomCall(dom: JsoupDom | null | undefined, args: unknown, track = true): unknown {
   const a = (args ?? {}) as DomRpcArgs;
   const t0 = Date.now();
+  // `#773` 临时取证（默认关）：`op=parse` 的长耗时一直没有输入尺寸可查，
+  // 只能看到「dom-select 22494ms / parse」——补上 htmlLen / 节点数 / 输出数才能对上页面。
+  const trace = process.env.YUEDU_DOM_TRACE === '1';
   try {
     if (!dom) return [];
     const op = String(a.op ?? '');
@@ -204,6 +207,13 @@ export function handleDomCall(dom: JsoupDom | null | undefined, args: unknown, t
     return [];
   } finally {
     // 埋点：jsdom 是**同步 CPU**（宿主直接阻塞）—— 量出来才好判断要不要再优化。
-    if (track) recordBlock('dom-select', Date.now() - t0, `${String(a.op ?? '')} ${String(a.sel ?? '')}`);
+    const ms = Date.now() - t0;
+    if (track) recordBlock('dom-select', ms, `${String(a.op ?? '')} ${String(a.sel ?? '')}`);
+    if (trace) {
+      console.log(
+        `[dom-op] op=${JSON.stringify(String(a.op ?? ''))} sel=${JSON.stringify(String(a.sel ?? '').slice(0, 60))} `
+        + `htmlLen=${String(a.html ?? '').length} nid=${a.nid ?? '-'} ${ms}ms`,
+      );
+    }
   }
 }
