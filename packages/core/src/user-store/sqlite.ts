@@ -25,6 +25,8 @@
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+// `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）
+import { probeEnter, probeLeave } from '../diag/freeze-probe';
 
 import {
   emptyBookReadConfig,
@@ -647,15 +649,26 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
   }
 
   const all = (sql: string, ...params: SqlValue[]): Record<string, unknown>[] => {
-    const safe = nulSafeRead(sql);
-    if (!safe) return stmt(sql).all(...params) as Record<string, unknown>[];
-    return (stmt(safe.sql).all(...params) as Record<string, unknown>[]).map((r) => unblobText(r, safe.blobCols));
+    // `#771`：`node:sqlite` 是**同步**驱动；一次大表扫描会直接占住主线程
+    probeEnter('sqlite:query');
+    try {
+      const safe = nulSafeRead(sql);
+      if (!safe) return stmt(sql).all(...params) as Record<string, unknown>[];
+      return (stmt(safe.sql).all(...params) as Record<string, unknown>[]).map((r) => unblobText(r, safe.blobCols));
+    } finally {
+      probeLeave();
+    }
   };
   const one = (sql: string, ...params: SqlValue[]): Record<string, unknown> | undefined => {
-    const safe = nulSafeRead(sql);
-    if (!safe) return stmt(sql).get(...params) as Record<string, unknown> | undefined;
-    const r = stmt(safe.sql).get(...params) as Record<string, unknown> | undefined;
-    return r === undefined ? undefined : unblobText(r, safe.blobCols);
+    probeEnter('sqlite:query');
+    try {
+      const safe = nulSafeRead(sql);
+      if (!safe) return stmt(sql).get(...params) as Record<string, unknown> | undefined;
+      const r = stmt(safe.sql).get(...params) as Record<string, unknown> | undefined;
+      return r === undefined ? undefined : unblobText(r, safe.blobCols);
+    } finally {
+      probeLeave();
+    }
   };
 
   /** 嵌套安全的事务（SQLite 的 BEGIN 不可嵌套，SAVEPOINT 可以） */

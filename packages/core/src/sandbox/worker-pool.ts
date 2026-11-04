@@ -32,6 +32,8 @@ import { OK_HEADERS_SOURCE } from '../selector/ok-headers';
 // `#612` 上游 ClassShutter 黑名单（宿主与 worker 同一来源）
 import { shutterLiterals } from '../selector/java-shutter';
 import { recordBlock } from '../diag/block-stats';
+// `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）
+import { probeEnter, probeLeave } from '../diag/freeze-probe';
 
 /**
  * worker 脚本（纯 JS，注意：本字符串内的正则已按「最终 JS」书写，
@@ -4258,22 +4260,28 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     worker.on('exit', onExit);
     armTimer();
     try {
-      worker.postMessage({
-        id,
-        jobs: jobs.map((j) => ({
-          code: j.code,
-          bindings: j.bindings,
-          hoistFns: j.hoistFns,
-          hoistVars: j.hoistVars,
-          ...(j.lib !== undefined ? { lib: j.lib } : {}),
-          ...(j.libFns ? { libFns: j.libFns } : {}),
-          ...(j.libVars ? { libVars: j.libVars } : {}),
-          ...(j.chain ? { chain: true } : {}),
-          // `#636`：同上白名单 —— 这条不发，worker 永远收不到（本轮实测踩过）
-          ...(j.libGlobalNames ? { libGlobalNames: true } : {}),
-          ...(j.vm ? { vm: true } : {}),
-        })),
-      });
+      // `#771`：`postMessage` 的**结构化克隆在宿主线程同步执行**（大 result/bindings 可达几十 ms）
+      probeEnter('sandbox:post');
+      try {
+        worker.postMessage({
+          id,
+          jobs: jobs.map((j) => ({
+            code: j.code,
+            bindings: j.bindings,
+            hoistFns: j.hoistFns,
+            hoistVars: j.hoistVars,
+            ...(j.lib !== undefined ? { lib: j.lib } : {}),
+            ...(j.libFns ? { libFns: j.libFns } : {}),
+            ...(j.libVars ? { libVars: j.libVars } : {}),
+            ...(j.chain ? { chain: true } : {}),
+            // `#636`：同上白名单 —— 这条不发，worker 永远收不到（本轮实测踩过）
+            ...(j.libGlobalNames ? { libGlobalNames: true } : {}),
+            ...(j.vm ? { vm: true } : {}),
+          })),
+        });
+      } finally {
+        probeLeave();
+      }
     } catch (e) {
       // 绑定里混进了不可克隆的值（函数/Proxy/DOM）——报出**键名**，便于定位是谁
       const bad: string[] = [];

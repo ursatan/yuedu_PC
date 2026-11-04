@@ -8,6 +8,8 @@ import { copyFile, mkdir, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { VariableStore, KeyValueStore } from './contract/engine';
+// `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）
+import { probeEnter, probeLeave } from './diag/freeze-probe';
 
 export function createVariableStore(init: Record<string, unknown> = {}): VariableStore {
   const map = new Map<string, unknown>(Object.entries(init));
@@ -327,7 +329,15 @@ export function createFileKeyValueStore(
     if (!dirty) return Promise.resolve();
     dirty = false;
     stats.pending = 0;
-    const snap = Object.fromEntries(map);
+    // `#771`：整文件快照 `Object.fromEntries` + `postMessage` 的**结构化克隆**都在主线程同步做
+    // （kv.json 实测 6MB/2197 键）⇒ 单独打点，避免把它的停顿记到目录头上
+    probeEnter('kv:snap');
+    let snap: Record<string, string>;
+    try {
+      snap = Object.fromEntries(map);
+    } finally {
+      probeLeave();
+    }
     stats.queued += 1;
     stats.inFlight = 1;
     inFlight = (async () => {

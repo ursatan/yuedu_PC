@@ -26,6 +26,8 @@ import { defaultSyncFetch } from '../net/sync-fetch-worker';
 import { recordTruncatedFetch } from '../net/truncated-log';
 import { explainJsError } from './js-error';
 import { createFastExprRunner, type FastExprResult } from './fast-expr'; // #633 纯表达式快速求值
+// `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）：标记快路同步段，定位停摆是否落在这里
+import { probeEnter, probeLeave } from '../diag/freeze-probe';
 // `#522` `org.jsoup.parser.Parser.unescapeEntities` 的权威实体解码（commons-text 表，与 Legado 同源）
 import { unescapeHtml4, formatText } from './html-format';
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
@@ -6026,7 +6028,14 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
        */
       if (typeof fast === 'function') {
         const tFast = performance.now();
-        const r = fast(code);
+        // `#771`：`fast` 是**同步**的（tokenize/模板命中/求值），包一层标记
+        probeEnter('expr:fast');
+        let r: FastExprResult;
+        try {
+          r = fast(code);
+        } finally {
+          probeLeave();
+        }
         recordBlock('fast-expr', performance.now() - tFast, `fast ${r.ok ? 'hit' : `skip:${r.why}`} ${code.replace(/\s+/g, ' ').slice(0, 80)}`);
         if (r.ok) {
           routeStats.fast += 1;

@@ -16,6 +16,8 @@ import { splitCombinator } from './rule-analyzer';
 // quoteAttrValues 原在本文件，2026-09-28 迁到 jsoup-select.ts 作为**单一实现**（类BP）——
 // 因为 Elements 桥的 `doc.select('[property=og:x]')` 不经过本文件，两处实现会漂移。
 import { matchesJsoup, quoteAttrValues, selectJsoup } from './jsoup-select';
+// `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）
+import { probeEnter, probeLeave } from '../diag/freeze-probe';
 
 // ---- 文本归一（对齐 Jsoup Element.text() 的 whitespace 归并） ----
 function normalizeWs(s: string): string {
@@ -443,7 +445,20 @@ export function cssGetElements(rule: string, roots: Element[], _env: AnalyzeEnv)
  *   - @任意字符串 → 取该属性（href / src / ...）
  * 非 @CSS: 模式下，@ 之前的段为逐级下降选择器（.a@.b@href → a 内找 b 取 href）。
  */
+/**
+ * `#771` 冻结探针（默认关）：CSS/jsoup 选择是**同步**的，一个目录页上会被调用
+ * 章数×字段数次（七猫 940×6），包一层标记即可把「停摆落在选择器里」与「落在 await 里」分开。
+ */
 export function cssGetStringList(rule0: string, roots: Element[], _env: AnalyzeEnv): string[] {
+  probeEnter('css:get');
+  try {
+    return cssGetStringListInner(rule0, roots, _env);
+  } finally {
+    probeLeave();
+  }
+}
+
+function cssGetStringListInner(rule0: string, roots: Element[], _env: AnalyzeEnv): string[] {
   // Legado RuleAnalyzer.trim()：规则开头的 `@`/空白先剥掉（`@href` → `href`、`@text` → `text`）。
   // 不剥的话 `rs = '@href'.split('@')` 会产生空下降段 → 落到「取子元素」的兜底，取到子节点属性（错值）。
   const isCssRule = rule0.startsWith('@CSS:') || rule0.startsWith('@css:');

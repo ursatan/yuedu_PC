@@ -48,6 +48,8 @@ import {
   isChallengePage,
   // `#743` P0：封面解密阻塞埋点（facade 只有 hub 这条路径会跑源 JS 解密）
   recordBlock,
+  // `#771` 冻结定向探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）
+  probePoint,
 } from '@yuedu/core';
 import {
   deriveId,
@@ -2298,10 +2300,15 @@ export class EngineHub {
      * 独立 `k=cover-decode`，与 `dom-select`/`l1-eval` 分开统计。
      */
     const t0 = Date.now();
+    // `#771`：`decodeImage` 是 async（内部可能跨 await），这里只能用 `probePoint`。
+    // 若冻结时 `last=img:decode` 且 `d=0` ⇒ 停在引擎侧的同步求值里（看 `open` 是否为空），
+    // 或停在 await（网络/worker）上 —— 需结合 `main ΔcpuU` 判断。
+    probePoint('img:decode');
     try {
       return await engine.decodeImage(s.rule, opts, this.makeContext(sourceId));
     } finally {
       recordBlock('cover-decode', Date.now() - t0, `${opts.isCover ? 'cover ' : ''}${opts.url.slice(0, 110)}`);
+      probePoint('img:decode');
     }
   }
 

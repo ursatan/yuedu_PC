@@ -7,6 +7,8 @@
 
 import { createHash } from 'node:crypto';
 import { JSDOM } from 'jsdom';
+// `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）
+import { probeEnter, probeLeave } from '../diag/freeze-probe';
 
 export interface DomHandle {
   /** 文档对象（XPath 求值用） */
@@ -213,11 +215,18 @@ export function parseHtml(html: string, baseUrl?: string): DomHandle {
   }
   parseHtmlStats.count++;
   const t0 = performance.now();
-  const dom = new JSDOM(normalized, {
-    url: baseUrl ?? 'about:blank',
-    // 不执行任何脚本，避免副作用 / 注入
-    pretendToBeVisual: false,
-  });
+  // `#771`：jsdom 构造是**纯同步 CPU**（每 MB 级 HTML 十几 ms 起），单次冻结的常见落点之一
+  probeEnter('dom:parse');
+  let dom: JSDOM;
+  try {
+    dom = new JSDOM(normalized, {
+      url: baseUrl ?? 'about:blank',
+      // 不执行任何脚本，避免副作用 / 注入
+      pretendToBeVisual: false,
+    });
+  } finally {
+    probeLeave();
+  }
   parseHtmlStats.totalMs += performance.now() - t0;
   const bucket = bucketOf(String(html).length);
   parseHtmlStats.buckets[bucket]++;

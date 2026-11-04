@@ -133,6 +133,10 @@ import {
   encodeUrlForCurl,
   /** `#607`：jsLib 里需要下载的 URL（映射表取全部 value / 单 URL 取自身） */
   jsLibUrls,
+  /** `#771` 冻结探针（默认关）：给目录循环/组装段打点，定位 5s 停摆落在哪一段 */
+  probeEnter,
+  probeLeave,
+  probePoint,
 } from '@yuedu/core';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -4354,6 +4358,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
               }));
             }
             const ea = new AnalyzeRule(env).setContent(els[i] as object, pageBase);
+            // `#771`：章循环打点（跨 await，只能用 probePoint；若冻结时 `last=toc:eval` 且 d=0，
+            // 说明停摆发生在 6 个 getString 的 await/事件循环里，而不是任何同步段内部）
+            probePoint('toc:eval');
             const [ct, volRaw, urlRaw, tagRaw, vipRaw, payRaw] = await Promise.all([
               ea.getString(toc.chapterName ?? ''),
               ea.getString(toc.isVolume ?? ''),
@@ -4452,6 +4459,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
               );
             }
           }
+          // `#771`：结果组装是**纯同步**的（940 章逐条建对象），独立成一段便于区分「求值慢」与「组装慢」
+          probeEnter('toc:assemble');
+          try {
           for (const r of perChapter) {
             const ct = r.ct;
             if (!ct) {
@@ -4495,6 +4505,9 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
               ...(legadoIsTrue(r.payRaw) ? { isPay: true } : {}),
               ...(tag ? { tag } : {}),
             });
+          }
+          } finally {
+            probeLeave();
           }
         };
         await collect(tocContent, tocBaseUrl);

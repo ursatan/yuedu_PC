@@ -178,6 +178,11 @@ import {
   trafficSnapshot,
   blockCounters,
   formatBlocks,
+  // `#771` 冻结定向探针：默认关（`YUEDU_FREEZE_PROBE=1` 开），`/api/diag.freeze` + `[stall]` 行输出
+  freezeProbeReport,
+  installGcProbe,
+  probeEnter,
+  probeLeave,
   // `#749` D2：`YUEDU_L1_WORKER` 的默认开依据 —— 路由/丢绑定/超时/curl 回退计数（/api/diag 的 `l1`）
   l1StatsSnapshot,
   resetL1Stats,
@@ -352,6 +357,12 @@ const PORT = Number(process.env.PORT ?? 3000);
  */
 installOffloadedLogSink({ file: path.join(DATA_DIR, 'server.log') });
 startStallWatch({ reportFile: path.join(DATA_DIR, 'stall-report.log') });
+/**
+ * `#771` 冻结定向探针（**默认关**）：`YUEDU_FREEZE_PROBE=1` 时在可疑同步边界打标记，
+ * 由上面这块 SAB 交给看门狗在 `[stall]`/`recover` 行输出 `freeze=`；同时装 GC 观测。
+ * 关着时这里只有一次 `PerformanceObserver` 的短路判断，开销可忽略。
+ */
+installGcProbe();
 
 // ---------------------------------------------------------------------------
 // 用户数据存储（Phase 1.2）：结构化 → SQLite（DATA_DIR/yuedu.db）；二进制 → 文件 blob
@@ -2625,6 +2636,12 @@ app.get('/api/diag', async (req) => {
      * 判据：`writer:on` + `inFlight:0 + pending:0` ⇒ 空闲；`errors` 持续增长说明写线程在回落。
      */
     kv: kvStore.stats(),
+    /**
+     * `#771` **冻结探针现场**（默认关，`YUEDU_FREEZE_PROBE=1` 才开）。
+     * `enabled=false` 时 `marks` 为空 —— 排查停摆时先确认它开着，再对照 `[stall]` 行的
+     * `freeze=` 段（哪个同步段开着没退出）与 `main/proc` 的 CPU 差值（到底有没有在跑）。
+     */
+    freeze: freezeProbeReport(),
   };
 });
 
@@ -7374,14 +7391,26 @@ app.post<{ Body: { sourceId: string; action?: string; id?: string } }>('/api/run
   const send = (event: string, data: unknown): void => {
     if (res.writableEnded) return;
     if (process.env['YUEDU_SSE_DEBUG']) console.log(`[sse] +${Date.now() - t0}ms ${event}`);
-    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    // `#771`：`done` 帧一次带全量 1000+ 章 ⇒ `JSON.stringify` 是可疑边界
+    probeEnter('sse:json');
+    let frame = '';
+    try {
+      frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    } finally {
+      probeLeave();
+    }
     /**
      * ★ 末帧必须用 `end(frame)`：实测「write(done) 之后紧接 end()」在 Windows/Node 下
      * **会把最后一帧丢掉**（客户端只收到 info，服务端日志却打了 done）。`end(chunk)`
      * 把「写数据」与「关闭」合成一次调用，数据不会随连接关闭丢失。
      */
     if (event === 'done' || event === 'error') {
-      res.end(frame);
+      probeEnter('sse:end');
+      try {
+        res.end(frame);
+      } finally {
+        probeLeave();
+      }
       return;
     }
     /**
@@ -7392,7 +7421,12 @@ app.post<{ Body: { sourceId: string; action?: string; id?: string } }>('/api/run
      *  · 配对 `cork→write→uncork` ⇒ 只冲这一个帧，不产生空块。
      */
     res.cork();
-    res.write(frame);
+    probeEnter('sse:write');
+    try {
+      res.write(frame);
+    } finally {
+      probeLeave();
+    }
     res.uncork();
   };
   const endTrack = trackStart(`src:${sourceId} detail(stream)`);
