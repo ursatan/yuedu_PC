@@ -83,6 +83,10 @@ test('B2 单写者：cookie-write 只回调主进程', async () => {
     const out = await runner.run('login', { mode: 'cookie' });
     assert.deepEqual(out, { ok: 1 });
     assert.deepEqual(writes, [['s1', { a: '1' }]]);
+    // `#765` 实测补的观测字段：子进程每发一次 cookie-write 计数 +1（第二个任务不发就不涨）
+    assert.equal(runner.status().cookieWrites, 1, '一次 cookie-write ⇒ cookieWrites=1');
+    await runner.run('login', { mode: 'echo' });
+    assert.equal(runner.status().cookieWrites, 1, '无 cookie-write ⇒ 计数不变');
   } finally {
     await runner.stop();
     fs.rmSync(dir, { recursive: true, force: true });

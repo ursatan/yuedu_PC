@@ -66,6 +66,12 @@ export interface BatchRunnerStatus {
   exits: number;
   /** 因版本不匹配被丢弃的结果数（B2） */
   stale: number;
+  /**
+   * 子进程发起的 Cookie 写回次数（B2，`#765` 实测补的观测字段）。
+   * 计数点在 `cookie-write` 消息到达时 —— 只有子进程**判定 Cookie 有变化**才发，
+   * 所以两次登录之间该值不变 = 「无变化不发」。
+   */
+  cookieWrites: number;
   /** 当前源库版本号（B2） */
   version: number;
   /** 子进程最近一次上报的并发档位（0 = 还没上报） */
@@ -131,6 +137,7 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
     timeouts: 0,
     exits: 0,
     stale: 0,
+    cookieWrites: 0,
     concurrency: 0,
     rssMb: 0,
     lastMs: 0,
@@ -230,6 +237,10 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
         return;
       }
       if (m.t === 'cookie-write') {
+        stats.cookieWrites += 1;
+        // 只打键数与源 id（**不打值**）：Cookie 等同密码，日志会被复制到 issue/群聊
+        const keys = m.cookies ? Object.keys(m.cookies).length : 0;
+        log(`[batch] Cookie 写回 sourceId=${m.sourceId} · keys=${keys}${m.cookies ? '' : ' · 清空'}`);
         try {
           opts.onCookieWrite?.(m.sourceId, m.cookies);
         } catch (e) {
