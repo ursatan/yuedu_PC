@@ -35,12 +35,10 @@
    ★ 排查入口：cmd 窗口 `[toc] N 章目录 X s · conc=… · fixed|worker` 一行 + `/api/diag`（`priority/l1/dom/kv/paths`）。
    ★ **`#770` 定位**：七猫 940 章 58.64s = 主线程停摆 **50.1s（85.5%）** + `fast-expr` 4.4s + 其他 1.0s；
    干净实例同书 1059 章 `[toc]` **1.31–1.80s** ⇒ 非算法/非 O(n²)/非页 2 预算。
-   ★ **`#771`/`#773` 冻结取证（11-04）**：`YUEDU_FREEZE_PROBE=1`（**默认关**）11 处同步 marker（`sse:json|end|write`、
-   `toc:eval|assemble`、`expr:fast`、`css:get`、`dom:parse`、`sandbox:post`、`kv:snap`、`sqlite:query`、`img:decode`），
-   `[stall]`/`recover` 行追加 `freeze=/main=/proc=/gc=`。现场（3000）抓到 22.5s = `dom-select` 的 `op=parse`（正文 JS 的
-   `Jsoup.parse`；目录规则纯 CSS、三页 55/56/6.7KB），但 `main ΔcpuU=0.95s/20s`（4.7%）
-   ⇒ **不是解析慢/选择器/重复解析（3 次 parse、css 2 次/章），是主线程只拿到 ~5% 调度**；本机同书 999 章/页
-   **1.2s**、2033 章 **5–10.6s**、0 stall。70s `d=0` 空档仍无 marker（已补 `sync:wait`/`curl:sync` + `/api/diag.parse` 的 `maxLen`）。
+   ★ **`#771`/`#773` 冻结取证（11-04）**：`YUEDU_FREEZE_PROBE=1`（默认关）11 处同步 marker + `[stall]` 的
+   `freeze=/main=/proc=/gc=`。现场 22.5s = `dom-select` 的 `op=parse`，但 `main ΔcpuU=0.95s/20s`（4.7%）
+   ⇒ 不是解析/选择器/重复解析，而是主线程只拿到 ~5% 调度；本机同书 999 章/页 1.2s、2033 章 5–10.6s、0 stall。
+   70s `d=0` 仍无 marker（已补 `sync:wait`/`curl:sync` + `/api/diag.parse`）。`#774` F:↔C: 稳态无差、盘占用 <7% ⇒ 磁盘排除。
 5. ⚠️ 用户库事实（`#259` 量到，非代码缺陷）：净化规则 51 组同名同长度；`#266` 已修源头。
 
 ---
@@ -107,6 +105,7 @@
 | **图片解密仍占主线程** | 单张最坏 `m=3268ms`（`#747` 串行+让路是止损） | 根治需下移 worker/按源预算（`#759`） |
 | **便携 exe 落后** | `release-b729` 未含 `#756`/`#757` 的新 `server-bundle.mjs` | 需重打（`#764`） |
 | **TOC_CONC 口径分裂** | 代码默认 4，`start-server.bat` 注入 `auto` | 同机日志不可直接横向比（`#761`） |
+| **磁盘/内存环境** | `data/` 在 HDD F:、页文件在 HDD D:（同盘）；Committed 13.2GB / 物理 8GB、可用 1.7GB；Trae CN 常驻 ~1.3 核（`#774`） | F:↔C: 稳态无差、盘占用 <7% ⇒ 磁盘排除；待进程级硬缺页 + ETW wait reason |
 
 > 已关闭的历史阻塞（`D1`/`D2`＝先不动 · `#66` 契约来源 · `#154` CORS · 阶段 1.4 数据层）
 > —— 证据与「日后重启的前提」见 [`backlog.md`](backlog.md) §6/§7 与 [`notes-collab.md`](notes-collab.md)。
