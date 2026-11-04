@@ -128,3 +128,82 @@ test('P0④: nextContentUrl 返回数组 → 正文多页合并', async () => {
   const c = await engine.content(rule as never, { action: 'content', id: JSON.stringify(d.chapters![0]!.payload) }, ctx);
   assert.deepEqual(c.paragraphs, ['第一页正文', '第二页正文'], '两页正文合并');
 });
+
+// ── `#768` 页 2+ 失败不许静默：页 1 照常返回 + `tocError` 带原因 ─────────────────
+
+/** 和 makeCtx 同形，但指定 URL 的请求抛错（模拟页 2 超时/被拦） */
+function makeCtxWithFail(pages: Record<string, string>, failUrls: string[]): EngineContext {
+  return {
+    ...makeCtx(pages),
+    http: {
+      async request(url: string): Promise<HttpResponse> {
+        if (failUrls.includes(url)) throw new Error('TIMEOUT');
+        const body = pages[url] ?? pages['*'] ?? '<html><body></body></html>';
+        return { status: 200, headers: { 'content-type': 'text/html' }, body, url };
+      },
+    },
+  };
+}
+
+test('#768①: 页 2 抓取失败 → 页 1 章照常返回，tocError 写明原因', async () => {
+  const rule = makeSrc({
+    ruleBookInfo: { name: 'h1@text', tocUrl: '/book/4/' },
+    ruleToc: {
+      chapterList: '#list li',
+      chapterName: 'a@text',
+      chapterUrl: 'a@href',
+      nextTocUrl: 'a.next@href',
+    },
+  });
+  const ctx = makeCtxWithFail(
+    {
+      '*': '<html><body><h1>书</h1></body></html>',
+      [`${BASE}/book/4/`]: `<html><body><ul id="list">${ch(1)}</ul><a class="next" href="p2.html">下一页</a></body></html>`,
+    },
+    [`${BASE}/book/4/p2.html`],
+  );
+  const d = await new LegadoEngine().detail(rule as never, { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/book/4/` }) }, ctx);
+  assert.equal(d.chapters?.length, 1, '页 1 的章必须保留');
+  assert.ok(d.tocError?.includes('下一页抓取失败'), `tocError 应写明抓取失败，实际=${JSON.stringify(d.tocError)}`);
+  assert.ok(d.tocError?.includes('TIMEOUT'), '原因里应带底层错误');
+});
+
+test('#768②: nextTocUrl 求值失败 → 页 1 章照常返回，tocError 写明原因', async () => {
+  const rule = makeSrc({
+    ruleBookInfo: { name: 'h1@text', tocUrl: '/book/5/' },
+    ruleToc: {
+      chapterList: '#list li',
+      chapterName: 'a@text',
+      chapterUrl: 'a@href',
+      nextTocUrl: `<js>throw new Error('next boom')</js>`,
+    },
+  });
+  const ctx = makeCtx({
+    '*': '<html><body><h1>书</h1></body></html>',
+    [`${BASE}/book/5/`]: page([1, 2]),
+  });
+  const d = await new LegadoEngine().detail(rule as never, { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/book/5/` }) }, ctx);
+  assert.equal(d.chapters?.length, 2, '页 1 的章必须保留');
+  assert.ok(d.tocError?.includes('nextTocUrl 求值失败'), `tocError 应写明求值失败，实际=${JSON.stringify(d.tocError)}`);
+});
+
+test('#768③: 正常两页 → 无 tocError，章数 = 两页之和', async () => {
+  const rule = makeSrc({
+    ruleBookInfo: { name: 'h1@text', tocUrl: '/book/6/' },
+    ruleToc: {
+      chapterList: '#list li',
+      chapterName: 'a@text',
+      chapterUrl: 'a@href',
+      nextTocUrl: 'a.next@href',
+    },
+  });
+  const ctx = makeCtx({
+    '*': '<html><body><h1>书</h1></body></html>',
+    [`${BASE}/book/6/`]: `<html><body><ul id="list">${ch(1)}${ch(2)}</ul><a class="next" href="p2.html">下一页</a></body></html>`,
+    [`${BASE}/book/6/p2.html`]: `<html><body><ul id="list">${ch(3)}${ch(4)}</ul></body></html>`,
+  });
+  const d = await new LegadoEngine().detail(rule as never, { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/book/6/` }) }, ctx);
+  assert.equal(d.chapters?.length, 4, '两页共 4 章');
+  assert.equal(d.tocError, undefined, '正常两页不应有 tocError');
+});
+

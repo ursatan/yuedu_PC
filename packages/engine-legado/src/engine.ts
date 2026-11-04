@@ -4200,6 +4200,15 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
        * ⚠️ 段落本身**不保留半截结果**（对齐上游：`analyzeChapterList` 一抛就是整体失败）——
        * 半截目录看起来像完整目录，比「空 + 明确原因」更危险。
        */
+      /**
+       * `#768` **页 2+ 失败不许静默**：页 1 的章照常返回，但「后面还有页没采到」必须留痕。
+       *
+       * 实测（2026-11-04 速读谷 `https___www.suduguu.com_`）：用户先拉哔咔 40 张封面、再点
+       * 《灵境行者》详情 ⇒ 页 1 求值墙钟 30.54s、界面只有 999 章（真实目录 999+51=1050）。
+       * 原实现两处 `catch → break / return null` **一个字都不打**，于是「页 2 有没有发、为什么没发」
+       * 完全无从判断（`#767` 报告 §6 就是这么卡住的）。
+       */
+      let tocWarn = '';
       const parseChapters = async (): Promise<UnifiedChapter[] | undefined> => {
         // Legado BookChapterList.kt:53-60：chapterList 前导 `-` = 目录倒序（源站新章在前，需反转）；
         // `+` = 强制正序（虚拟前缀，直接剥掉）
@@ -4476,7 +4485,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             try {
               const built = await this.fetchRuleUrl(ctx, env, rule, nextUrl, { content: fromContent });
               return { content: parseResponse(built.resp).content, base: built.scriptUrl ?? built.resp.url };
-            } catch {
+            } catch (e) {
+              tocWarn = `下一页抓取失败：${nextUrl}（${errText(e)}）`;
               return null;
             }
           };
@@ -4486,7 +4496,8 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             let list: string[] = [];
             try {
               list = await new AnalyzeRule(env).setContent(pageContent, pageBase).getStringList(nextTocRule);
-            } catch {
+            } catch (e) {
+              tocWarn = `nextTocUrl 求值失败（${String(pageBase).slice(0, 90)}）：${errText(e)}`;
               break;
             }
             const urls = list
@@ -4652,12 +4663,20 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         );
       }
 
+      // `#768`：页 2+ 失败 ⇒ 已有章照常返回，但把原因带进 `tocError`（UI 只在目录为空时展示空态，
+      // 非空目录不受影响；工作坊诊断 / shelf-updater 能看到「目录可能不全」）。
+      if (tocWarn && !tocError) {
+        tocError = tocWarn;
+        warnOnce('toc:next', ctx.sourceId, `后续目录页失败，已返回已解析章节（目录可能不全）：${tocWarn}`);
+      }
+
       // `#512` 完整结果 = 已推送的 info + 目录（结构不变，普通 JSON 请求与旧实现一致）
       const result: UnifiedDetail = {
         ...baseDetail,
         chapters,
         // 目录阶段失败原因（`#161`）：**仅失败时出现**。目录为空时 UI 必须展示它，
         // 否则用户仍分不清「源没配目录规则（静默空）」和「目录解析炸了（有原因）」。
+        // `#768`：页 2+ 失败也走这里（目录可能不全，不是整体失败）。
         ...(tocError ? { tocError } : {}),
       };
       /**
