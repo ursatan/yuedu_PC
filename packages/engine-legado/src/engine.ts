@@ -175,14 +175,31 @@ function toValidTimeoutMs(v: unknown): number | null {
  *    我们只有单一整请求超时 → 取派生后的 callTimeout。语料 484 源用 0 处，属潜在字段（#84）。
  * ③ 剩余预算：`ctx.deadlineAt`（宿主行动预算的绝对截止）。没有它，行动会远跑过预算 ——
  *    客户端先超时退出、服务端还在跑（post2 基线 68 处 TIMEOUT 落在客户端预算边界即此形态）。
- * ④ 下限 1s：避免「预算刚好用尽」时算出 0/负数，让请求变成必然失败。
+ * ④ 下限：默认 1s（避免「预算刚好用尽」时算出 0/负数，让请求变成必然失败）。
+ *    目录**后续页**例外：给 `TOC_PAGE_MIN_TIMEOUT_MS`（`#769`）—— 页 1 求值被冻结时
+ *    行动剩余预算可能只剩 1s，而站点页 2 本身只要 ~0.3s；把下限压在 1s 等于必然丢页。
  */
-function requestTimeout(ctx: { deadlineAt?: number }, explicit?: unknown): number {
+function requestTimeout(ctx: { deadlineAt?: number }, explicit?: unknown, floorMs = 1_000): number {
   const fromSource = toValidTimeoutMs(explicit);
   const cap = fromSource == null ? 60_000 : Math.max(60_000, fromSource * 2);
   if (!ctx.deadlineAt) return cap;
-  return Math.max(1_000, Math.min(cap, ctx.deadlineAt - Date.now()));
+  return Math.max(floorMs, Math.min(cap, ctx.deadlineAt - Date.now()));
 }
+
+/**
+ * `#769` **目录后续页的最小独立预算 = 15s**。
+ *
+ * 实测（速读谷 `suduguu.com` 2026-11-04）：页 1（999 章）求值期间进程多次 5s 级冻结
+ * （`[stall] stall ms=5054` / `recover ms=7736` / 累计 36.85s），把 detail 动作的 60s 预算吃光
+ * ⇒ `requestTimeout` 按 `deadlineAt` 把页 2 裁到 **1000ms**（下界）⇒ 站点回包要 ~300ms
+ * 但排队/抖动后超时 ⇒ `tocError=下一页抓取失败（Error: 请求超时（>1000ms)）`、目录停在 999 章。
+ * 站点本身是秒开（直连页 2 TTFB 196ms / 总 211ms）⇒ 这是**我们侧的预算**问题，不是站慢。
+ *
+ * 为什么 15s 不是 60s：真正卡住的是页 1 之前的主线程冻结（`#477`）；给页 2 一个能扛过
+ * 「一次 5s 冻结 + 一次网络抖动」的窗口即可，同时不让坏站把整次详情拖到失控。
+ * 与之配套：`EngineHub` 对 detail 动作的预算放宽到 75s（仍由 `ctx.signal` 兜住取消）。
+ */
+const TOC_PAGE_MIN_TIMEOUT_MS = 15_000;
 
 function emptyList(page = 1): UnifiedListResult {
   return { items: [], page: { page, pageCount: 0, total: 0, hasMore: false } };
@@ -3130,7 +3147,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     env: AnalyzeEnv,
     rule: CompiledBookSource,
     rawUrl: string,
-    interp: { keyword?: string; page?: number; content?: unknown; probe?: boolean } = {},
+    interp: { keyword?: string; page?: number; content?: unknown; probe?: boolean; timeoutFloorMs?: number } = {},
   ) {
     const keyword = interp.keyword ?? '';
     const page = interp.page ?? 1;
@@ -3515,7 +3532,13 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       ...(probe ? { redirect: 'manual' as const, responseType: 'stream' as const } : {}),
       // 60s 上限（Legado callTimeout，HttpHelper.kt:62）+ 源选项 timeout 派生值，
       // 且**不得超过本次行动的剩余预算** —— 否则客户端先超时、服务端还在跑（见 EngineContext.deadlineAt）
-      timeout: requestTimeout(ctx, reqOpts?.['timeout']),
+      timeout: requestTimeout(ctx, reqOpts?.['timeout'], interp.timeoutFloorMs),
+      /**
+       * `#769` **把行动的中断信号真正交给 HTTP 层**：此前 `ctx.signal` 在引擎里没有任何消费者，
+       * 于是「目录后续页给了 15s 下限」会绕过行动预算（detail 75s）继续跑。
+       * core 的 `opts.signal`（`#691`）会并进内部 controller ⇒ 到点立刻 abort 在途请求。
+       */
+      signal: ctx.signal,
     };
     let resp: HttpResponse;
     // WebView 分支（对齐 AnalyzeUrl.kt:255-500）：
@@ -4483,7 +4506,11 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           const seen = new Set<string>([tocBaseUrl]);
           const fetchPage = async (nextUrl: string, fromContent: unknown): Promise<{ content: unknown; base: string } | null> => {
             try {
-              const built = await this.fetchRuleUrl(ctx, env, rule, nextUrl, { content: fromContent });
+              const built = await this.fetchRuleUrl(ctx, env, rule, nextUrl, {
+                content: fromContent,
+                // `#769` 后续页不被「页 1 已吃光的剩余预算」裁到 1s（见 TOC_PAGE_MIN_TIMEOUT_MS）
+                timeoutFloorMs: TOC_PAGE_MIN_TIMEOUT_MS,
+              });
               return { content: parseResponse(built.resp).content, base: built.scriptUrl ?? built.resp.url };
             } catch (e) {
               tocWarn = `下一页抓取失败：${nextUrl}（${errText(e)}）`;

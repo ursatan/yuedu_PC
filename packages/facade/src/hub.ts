@@ -242,6 +242,17 @@ export interface VerifyOutcome {
 const DICT_PSEUDO_SOURCE = '__dict__';
 
 /**
+ * `#769` **detail（详情 + 目录）动作预算 = 75s**（其余动作仍用 `HubOptions.timeoutMs`）。
+ *
+ * 起因：速读谷 `suduguu.com` 页 1 的 999 章求值期间进程多次 5s 级冻结（`#477` 家族），
+ * 60s 预算被吃光后页 2 只剩 1000ms ⇒ 必然超时 ⇒ 目录停在 999 章（旧代码静默返回）。
+ * 给后续页最小 15s（引擎 `TOC_PAGE_MIN_TIMEOUT_MS`）还不够 —— 行动本身的硬预算也得留出这段，
+ * 否则 `ctx.signal`（= 行动超时）会先于页 2 结束就中断。
+ * 只放宽 detail：搜索/发现/正文的预算口径不动（它们的慢是另一类问题，不能被顺带放宽）。
+ */
+const DETAIL_ACTION_BUDGET_MS = 75_000;
+
+/**
  * **`#199` 从 `home` 的返回里挑出「第一个可请求的分类」。**
  *
  * ## 为什么需要它
@@ -926,7 +937,11 @@ export class EngineHub {
      * 只有「全链试跑」会传 —— 引擎侧 `dlog()` 写的每一条都从这里流出去。
      */
     onTrace?: (e: { at: number; msg?: string; level?: 'info' | 'warn' | 'error' }) => void,
+    /** `#769` 本动作的行动预算（毫秒）；缺省 = `HubOptions.timeoutMs`（detail 用 75s，见常量注释） */
+    budgetMs?: number,
   ): EngineContext {
+    // `#769` 行动预算：detail = 75s（目录多页 + 首屏冻结），其余 = timeoutMs
+    const budget = Math.max(1, budgetMs ?? this.timeoutMs);
     const variables = createVariableStore();
     // 注入源变量（Legado source.getVariable() 读取）
     const sv = this.sourceVariables.get(sourceId);
@@ -1140,9 +1155,12 @@ export class EngineHub {
       sourceId,
       // ★ `#480`：ctx.signal = 「行动预算超时 ∪ 外部中断」—— 客户端断连（用户切走）时引擎在途
       //   抓取立即停止（HttpClient 全部接 signal，见 net/index.ts）。AbortSignal.any 是 Node ≥20。
-      signal: externalSignal ? AbortSignal.any([AbortSignal.timeout(this.timeoutMs), externalSignal]) : AbortSignal.timeout(this.timeoutMs),
+      //   `#769`：预算是按动作给的（detail 75s / 其余 timeoutMs），单次请求的下限不能反过来突破它。
+      signal: externalSignal
+        ? AbortSignal.any([AbortSignal.timeout(budget), externalSignal])
+        : AbortSignal.timeout(budget),
       // 行动预算的**绝对截止时刻**：引擎据此把每个请求的超时压进剩余预算（见 EngineContext.deadlineAt）
-      deadlineAt: Date.now() + this.timeoutMs,
+      deadlineAt: Date.now() + budget,
       http,
       sandbox: this.sandbox,
       // `#453`（D13 = A+B）：把**源身份**随渲染请求下发 —— 渲染层据此选中该源的常驻浏览器会话。
@@ -2288,6 +2306,24 @@ export class EngineHub {
   }
 
   /**
+   * `#769` 该源**是否声明了**对应的图片解密规则（`/api/proxy` 的闸门判据）。
+   *
+   * 为什么需要：没有规则的图（语料里是绝大多数）`decodeImage` 只会返回 null，但服务端
+   * `queuedDecodeImage` 仍会把它排进串行链并等 `foregroundGate.waitIdle()`（上限 5s）——
+   * 交互请求在飞时封面响应被**白白推迟最多 5s**（再叠加 `#477` 主线程冻结）。
+   * 实测速读谷（`coverDecodeJs` 为空）：同一批封面直连 184~644ms，用户日志里 `/api/proxy` 9~18s。
+   * 判据与 `decodeImage` 的取值完全一致（封面 `coverDecodeJs` / 正文图 `ruleContent.imageDecode`）。
+   */
+  hasImageDecodeRule(sourceId: string, isCover = true): boolean {
+    const s = this.sources.get(sourceId);
+    if (!s) return false;
+    const rule = s.rule as { coverDecodeJs?: unknown; ruleContent?: { imageDecode?: unknown } } | undefined;
+    const code = (isCover ? rule?.coverDecodeJs : rule?.ruleContent?.imageDecode) ?? '';
+    const js = typeof code === 'string' ? code.trim() : '';
+    return js !== '' && js !== 'null';
+  }
+
+  /**
    * `#583` **源脚本 UI 动作求值**（Legado 图片选项 `click` / `callBackJs`）。
    *
    * 与 `run` 的区别：这里**不抓页面、不解析规则**，只把一段源脚本放进**该源的真实环境**
@@ -2435,6 +2471,8 @@ export class EngineHub {
      */
     const challenges: ChallengeHit[] = [];
     // `#200`：正文走正文池、其余走详情池 —— 两池独立计数，正文洪峰不挤掉交互请求
+    // `#769`：**只有 detail（详情 + 目录）**放宽行动预算；搜索/发现/正文不动。
+    const actionBudgetMs = action === 'detail' ? Math.max(this.timeoutMs, DETAIL_ACTION_BUDGET_MS) : this.timeoutMs;
     const ctx = this.makeContext(
       sourceId,
       {
@@ -2455,6 +2493,7 @@ export class EngineHub {
             }
           }
         : undefined,
+      actionBudgetMs,
     );
     /**
      * `java.toast` / `java.longToast` 的**原话收集槽**。

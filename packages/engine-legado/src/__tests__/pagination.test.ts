@@ -207,3 +207,87 @@ test('#768③: 正常两页 → 无 tocError，章数 = 两页之和', async () 
   assert.equal(d.tocError, undefined, '正常两页不应有 tocError');
 });
 
+// ── `#769` 目录后续页的最小独立预算（不被行动剩余预算裁到 1s）────────────────────
+
+/** 记录每个 URL 实际下发的 `opts.timeout` 与是否带 `ctx.signal`（模拟行动预算只剩几百毫秒） */
+function makeCtxTimed(
+  pages: Record<string, string>,
+  deadlineAt?: number,
+): { ctx: EngineContext; timeouts: Record<string, number>; signals: Record<string, boolean> } {
+  const timeouts: Record<string, number> = {};
+  const signals: Record<string, boolean> = {};
+  const signal = new AbortController().signal;
+  const ctx: EngineContext = {
+    reqId: 'pg-timed',
+    sourceId: 'test',
+    signal,
+    ...(deadlineAt ? { deadlineAt } : {}),
+    http: {
+      async request(url: string, opts?: { timeout?: number; signal?: AbortSignal }): Promise<HttpResponse> {
+        timeouts[url] = Number(opts?.timeout ?? 0);
+        signals[url] = opts?.signal === signal;
+        const body = pages[url] ?? pages['*'] ?? '<html><body></body></html>';
+        return { status: 200, headers: { 'content-type': 'text/html' }, body, url };
+      },
+    },
+    sandbox: { async eval() { return ''; } } as never,
+    trace: createTraceSink(),
+    variables: createVariableStore(),
+    storage: createMemoryKeyValueStore(),
+  };
+  return { ctx, timeouts, signals };
+}
+
+test('#769①: 行动剩余预算只剩 ~0.8s → 目录页 2 仍拿到 ≥15s 独立预算', async () => {
+  const rule = makeSrc({
+    ruleBookInfo: { name: 'h1@text', tocUrl: '/book/7/' },
+    ruleToc: {
+      chapterList: '#list li',
+      chapterName: 'a@text',
+      chapterUrl: 'a@href',
+      nextTocUrl: 'a.next@href',
+    },
+  });
+  const p1 = `${BASE}/book/7/`;
+  const p2 = `${BASE}/book/7/p2.html`;
+  const { ctx, timeouts, signals } = makeCtxTimed(
+    {
+      '*': '<html><body><h1>书</h1></body></html>',
+      [p1]: `<html><body><ul id="list">${ch(1)}</ul><a class="next" href="p2.html">下一页</a></body></html>`,
+      [p2]: `<html><body><ul id="list">${ch(2)}</ul></body></html>`,
+    },
+    Date.now() + 800,
+  );
+  const d = await new LegadoEngine().detail(rule as never, { action: 'detail', id: JSON.stringify({ bookUrl: p1 }) }, ctx);
+  assert.equal(d.chapters?.length, 2, '两页章都要回来（页 2 不能因预算被裁而丢）');
+  assert.equal(d.tocError, undefined, '页 2 成功时不应有 tocError');
+  assert.ok((timeouts[p1] ?? 0) <= 1_001, `页 1 仍按剩余预算（≤1s），实际=${timeouts[p1]}`);
+  assert.ok(
+    (timeouts[p2] ?? 0) >= 15_000,
+    `页 2 必须拿到 ≥15s 独立预算（不被 deadlineAt 裁到 1s），实际=${timeouts[p2]}`,
+  );
+  assert.equal(signals[p2], true, '请求必须带 ctx.signal（行动预算到点要能真正中断在途抓取）');
+});
+
+test('#769②: 无 deadline → 页 2 仍走默认 60s 上限（下限不把正常请求拉长）', async () => {
+  const rule = makeSrc({
+    ruleBookInfo: { name: 'h1@text', tocUrl: '/book/8/' },
+    ruleToc: {
+      chapterList: '#list li',
+      chapterName: 'a@text',
+      chapterUrl: 'a@href',
+      nextTocUrl: 'a.next@href',
+    },
+  });
+  const p1 = `${BASE}/book/8/`;
+  const p2 = `${BASE}/book/8/p2.html`;
+  const { ctx, timeouts } = makeCtxTimed({
+    '*': '<html><body><h1>书</h1></body></html>',
+    [p1]: `<html><body><ul id="list">${ch(1)}</ul><a class="next" href="p2.html">下一页</a></body></html>`,
+    [p2]: `<html><body><ul id="list">${ch(2)}</ul></body></html>`,
+  });
+  const d = await new LegadoEngine().detail(rule as never, { action: 'detail', id: JSON.stringify({ bookUrl: p1 }) }, ctx);
+  assert.equal(d.chapters?.length, 2);
+  assert.equal(timeouts[p2], 60_000, '无 deadline 时页 2 仍是 60s 上限（与旧行为一致）');
+});
+

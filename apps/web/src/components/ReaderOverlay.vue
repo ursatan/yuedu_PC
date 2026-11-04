@@ -1043,6 +1043,20 @@ const tocEmptyHint = computed(() => {
   return '未取到目录（源没有产出章节）';
 });
 
+/**
+ * `#769` 目录**部分成功**的轻提示：`tocError` 非空但已经解析到章节 ⇒ 后续页请求失败。
+ *
+ * 与 `tocEmptyHint` 的区别：空目录要说明「为什么空」，而这里目录是**可读的**，只是可能少了
+ * 后面若干页（速读谷实测停在 999 章）。只给一行提示、不占位、不挡阅读；悬停看引擎原话。
+ * 有筛选词时不显示（避免和「没有匹配」的提示叠在一起）。
+ */
+const tocPartialHint = computed(() => {
+  if (!r.detail?.tocError) return '';
+  if (!(r.detail?.chapters?.length ?? 0)) return '';
+  if (tocFilter.value.trim()) return '';
+  return '目录可能不全：后续页请求失败';
+});
+
 /** 「刷新中」闸门（两个刷新动作共用 —— 同一时刻只允许一个在飞） */
 const refreshing = ref(false);
 
@@ -4402,6 +4416,8 @@ watch(
             <div v-if="!tocList.length" class="empty" :class="{ 'err-text': !!r.detail?.tocError && !tocFilter.trim() }">
               {{ tocEmptyHint }}
             </div>
+            <!-- `#769` 部分成功（有章节但后续页失败）⇒ 一行轻提示，不挡阅读 -->
+            <div v-if="tocPartialHint" class="toc-warn" :title="r.detail?.tocError">{{ tocPartialHint }}</div>
           </div>
           </div><!-- /det-wrap -->
         </template>
@@ -4473,6 +4489,8 @@ watch(
               <div v-if="!tocList.length" class="empty" :class="{ 'err-text': !!r.detail?.tocError && !tocFilter.trim() }">
                 {{ tocEmptyHint }}
               </div>
+              <!-- `#769` 部分成功（与详情视图同一份轻提示） -->
+              <div v-if="tocPartialHint" class="toc-warn" :title="r.detail?.tocError">{{ tocPartialHint }}</div>
             </div>
           </template>
 
@@ -5640,6 +5658,16 @@ watch(
 .rd-toc { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); grid-auto-rows: max-content; gap: 6px; max-height: 46vh; overflow: auto; }
 /* 「没有匹配的章节」要占满整行（否则被当成一个网格单元挤在角落） */
 .rd-toc .empty { grid-column: 1 / -1; }
+/* `#769` 「目录可能不全」轻提示：一行、占满整行、不挡章节点击 */
+.rd-toc .toc-warn {
+  grid-column: 1 / -1;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  background: transparent;
+}
 /**
  * 目录项：**标题优先，tag 让位**（用户实测 ①，2026-09-27）。
  *

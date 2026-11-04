@@ -6451,9 +6451,18 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
      * `mpegurl`：嗅探到的 m3u8 清单同样带 `sid` 走本路由，也不是密文图片。
      */
     const notImageish = /^audio|^video|^text\/|json|xml|javascript|xhtml|mpegurl/i.test(type);
-    if (sid && !partial && !notImageish) {
+    /**
+     * `#769` **无解密规则就别排队**：`queuedDecodeImage` 会先进串行链、再等
+     * `foregroundGate.waitIdle()`（上限 5s），而 `hub.decodeImage` 对「规则为空」的源只返回 null。
+     * ⇒ 交互请求在飞时，没有 `coverDecodeJs` 的源（语料里绝大多数）封面被白白推迟最多 5s。
+     * 实测速读谷：直连同一批封面 184~644ms，用户日志里 `/api/proxy` 9~18s（叠加 `#477` 冻结）。
+     * 判据与 `decodeImage` 完全一致 ⇒ 有规则的源行为不变。
+     */
+    const isCoverImg = req.query.cover === '1';
+    const needDecode = !!sid && !partial && !notImageish && hub.hasImageDecodeRule(sid, isCoverImg);
+    if (needDecode) {
       try {
-        const decoded = await queuedDecodeImage(sid, { url: raw, bytes: new Uint8Array(buf), isCover: req.query.cover === '1' });
+        const decoded = await queuedDecodeImage(sid, { url: raw, bytes: new Uint8Array(buf), isCover: isCoverImg });
         if (decoded?.length) {
           buf = Buffer.from(decoded);
           // 解密后按魔数纠正 content-type（上游常给 octet-stream，浏览器需要正确类型才渲染）
