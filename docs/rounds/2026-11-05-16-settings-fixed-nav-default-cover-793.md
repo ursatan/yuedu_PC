@@ -1,4 +1,4 @@
-> 2026-11-05 · 轮次 **793**（`node scripts/rounds-index.mjs --next` 返回 793；当日第 16 篇）。
+# 2026-11-05 · 轮次 #793（设置页左栏固定 + 默认封面自选）
 > 两件事：(一) 设置页布局改成「左栏固定 + 右栏独立滚动」；(二) 设置 → 外观 → 默认封面支持自定义图片（上游 `defaultCover` / `defaultCoverDark`）。
 > **只改 `apps/web`（+ 单测）**，未动 `apps/server` / `apps/desktop` ⇒ **不需要重打 `server-bundle.mjs`**。**未 push、未 amend**。
 
