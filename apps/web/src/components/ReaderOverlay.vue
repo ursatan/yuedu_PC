@@ -1154,7 +1154,9 @@ function imgSrcOf(p: string, i: number): string {
   // ⚠️ `imgSrc` 给的是**相对地址**（`/api/proxy?…`）—— 第一版只放行 `^https?:` ⇒ 重试参数永远加不上
   //    （探针抓到：点重试后 src 仍是原样）。这里同时接受绝对与根相对两种形态。
   if (!/^(https?:|\/)/i.test(base) || !base.includes('/api/proxy')) return base;
-  return `${base}&_r=${n}`;
+  // `#780`：重试请求带 `retry=1` ⇒ 服务端把**响应头预算**从 20s 放到 10s（只影响这一发重试）；
+  // `_r` 仍保留（同一地址重复请求要打掉浏览器缓存）。`cover=1` 优先，不会因 retry 被抬回 10s。
+  return `${base}&_r=${n}&retry=1`;
 }
 function onComicImgLoad(i: number): void {
   imgState.value = { ...imgState.value, [i]: 'ok' };

@@ -133,6 +133,8 @@ import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
 import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction } from './proxy-status';
 // `#780` ③：封面失败**采样**日志（只补 status/超时证据，不改行为）
 import { coverFailureSampler, hostOf, isTimeoutLikeError, shouldNoteCoverFailure } from './proxy-failure-log';
+// `#780` ①：上游**响应头**预算分档（cover 6s / retry 10s / 普通 20s / range 60s）—— 唯一实现
+import { proxyHeaderTimeoutMs } from './proxy-timeout';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
 import { recordCrash, recentCrashes, listCrashLogs } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
@@ -5945,6 +5947,7 @@ app.post<{
 
 // 媒体/图片代理：带 Referer/UA 拉取防盗链资源（漫画图、音频直链、封面）并流式回传
 // 用法：/api/proxy?u=<encodeURIComponent(url)>&r=<referer(可选)>&sid=<源 id>&cover=1
+// `retry=1`：正文图失败后由前端点击重试时附加 —— 响应头预算 10s（cover=1 优先，仍 6s）
 // sid 存在且源声明了 imageDecode / coverDecodeJs 时，服务端在回传前对字节做二次解密
 // （对齐 Legado ImageUtils.decode；浏览器无法执行源 JS）
 //
@@ -6048,7 +6051,7 @@ function queuedDecodeImage(
   return run;
 }
 
-app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; cs?: string; ty?: string; dnsIp?: string; h?: string } }>('/api/proxy', async (req, reply) => {
+app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; retry?: string; cs?: string; ty?: string; dnsIp?: string; h?: string } }>('/api/proxy', async (req, reply) => {
   // `#326` **本路由唯一的 CORS 例外：回显 `Origin: null`**（`/api/*` 白名单判据不动，见 `cors.ts`）。
   //
   // 为什么需要：RSS 正文里的 `<script>`（源作者写的播放器/加载器，如饭团动漫的
@@ -6170,6 +6173,12 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
    */
   const rangeRaw = typeof req.headers['range'] === 'string' ? req.headers['range'].trim() : '';
   const range = /^bytes=\d*-\d*$/.test(rangeRaw) && rangeRaw !== 'bytes=-' ? rangeRaw : '';
+  /**
+   * `#780` **响应头预算**（只到「收到响应头」，响应体预算仍是下面的 `imageDeadline`）：
+   * `range` 60s / `cover=1` 6s / `retry=1` 10s / 普通 20s，判据唯一实现见 `proxy-timeout.ts`。
+   * 主请求与下面的桌面 UA 补发**共用这一档**（补发不得把预算抬回 20s）。
+   */
+  const headerTimeoutMs = proxyHeaderTimeoutMs(req.query, !!range);
   // 源自己的头（含源 header 规则里的 Referer / UA / 登录头 / Cookie）作为基底
   const srcHeaders = await sourceProxyHeaders(sid);
   const headers: Record<string, string> = {
@@ -6252,7 +6261,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
         // `#428`：源侧显式开了「忽略 TLS 校验」⇒ 本代理同源同样放行（否则封面/媒体全裂）
         ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
         // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
-        timeout: range ? 60_000 : 20_000,
+        timeout: headerTimeoutMs,
         // `#470`：一律流式拿响应（头到了 core 就返回、并发槽即释放），MIME 分岔在下方
         responseType: 'stream',
         /**
@@ -6355,7 +6364,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
         ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
         // `#742`：桌面 UA 补发同样要带上 `dnsIp`，否则「补发一次反而失败」
         ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
-        timeout: 20_000,
+        // `#780`：补发与主请求同一档响应头预算（封面补发也必须是 6s）
+        timeout: headerTimeoutMs,
         responseType: 'stream',
         priority: 'low',
       });
