@@ -1317,7 +1317,7 @@ var __YUEDU_DOM_MUT_OPS = { setText: 1, setAttr: 1, setAttrAll: 1, remove: 1, ap
 function rpc(method, args) {
   const callId = ++rpcSeq;
   try {
-    parentPort.postMessage({ kind: 'rpc', callId, method, args, job: CUR_JOB });
+    parentPort.postMessage({ kind: 'rpc', callId, method, args, job: CUR_JOB, at: Date.now() });
   } catch (e) {
     // 参数不可结构化克隆（源脚本把带方法的对象塞进 RPC 参数）——报出方法名便于定位
     throw new Error('rpc ' + String(method) + ' 参数不可克隆: ' + (e && e.message ? e.message : String(e)));
@@ -1342,7 +1342,7 @@ function rpc(method, args) {
 function rpcBinary(method, args) {
   const callId = ++rpcSeq;
   try {
-    parentPort.postMessage({ kind: 'rpc', callId, method, args, job: CUR_JOB });
+    parentPort.postMessage({ kind: 'rpc', callId, method, args, job: CUR_JOB, at: Date.now() });
   } catch (e) {
     throw new Error('rpc ' + String(method) + ' 参数不可克隆: ' + (e && e.message ? e.message : String(e)));
   }
@@ -4142,6 +4142,42 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     /** 批预算 = 各作业截止时刻的**最大值**（同批 timeoutMs 相同，差值只有入队先后） */
     let deadline = Date.now() + timeoutMs;
     let pausedAt = 0;
+    /**
+     * `#779` D：一次求值的耗时画像（只用于诊断，不参与任何判定）。
+     *   · `hostMs`：宿主 RPC 处理时长（`beginHostWork`→`endHostWork`，已从预算扣除）
+     *   · `rpcLagMs`：worker 发出 RPC → 宿主收到消息的间隔（宿主事件循环排队）
+     *   · `rpcCalls`：批内 RPC 次数
+     * 三者 + `computeMs = wall - hostMs` 足以区分「纯计算到顶」与「宿主 RPC 排队」：
+     * 超时日志里 `rpcLag` 占比大 ⇒ 宿主挤占；`compute≈budget` 且 `rpcLag` 小 ⇒ 真计算。
+     */
+    const dispatchedAt = Date.now();
+    let hostMs = 0;
+    let rpcLagMs = 0;
+    let rpcCalls = 0;
+    const noteEval = (
+      outcome: 'ok' | 'timeout' | 'fail',
+    ): { evalMs: number; hostMs: number; rpcLagMs: number; rpc: number } => {
+      const wallMs = Date.now() - dispatchedAt;
+      const computeMs = Math.max(0, wallMs - hostMs);
+      const snippet = (jobs[0]?.code ?? '').replace(/\s+/g, ' ').slice(0, 90);
+      const detail = `jobs=${jobs.length} ${outcome} rpc=${rpcCalls} rpcLag=${Math.round(rpcLagMs)} code=${snippet}`;
+      // 只记「慢求值/失败」：普通求值不写采样环，避免把 400 条容量挤掉（日志行为不变）
+      if (outcome !== 'ok' || computeMs >= 100) recordBlock('sandbox-eval', computeMs, detail);
+      if (hostMs >= 100) recordBlock('sandbox-host', hostMs, detail);
+      if (rpcLagMs >= 100) recordBlock('sandbox-rpc-lag', rpcLagMs, detail);
+      if (outcome === 'timeout') {
+        console.warn(
+          `[sandbox-js] JS_TIMEOUT compute=${Math.round(computeMs)}ms host=${Math.round(hostMs)}ms` +
+            ` rpcLag=${Math.round(rpcLagMs)}ms rpc=${rpcCalls} budget=${timeoutMs}ms jobs=${jobs.length} code=${snippet}`,
+        );
+      }
+      return {
+        evalMs: Math.round(computeMs),
+        hostMs: Math.round(hostMs),
+        rpcLagMs: Math.round(rpcLagMs),
+        rpc: rpcCalls,
+      };
+    };
 
     const cleanup = () => {
       if (timer) clearTimeout(timer);
@@ -4166,6 +4202,7 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       if (settled) return;
       settled = true;
       cleanup();
+      noteEval('fail');
       const tagged = markInfra(err);
       for (const j of jobs) j.reject(tagged);
     };
@@ -4173,6 +4210,7 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       if (settled) return;
       settled = true;
       cleanup();
+      const evalStats = noteEval('timeout');
       terminate(pw);
       for (const j of jobs) {
         j.reject(
@@ -4180,7 +4218,12 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
             engine: 'sandbox',
             sourceId: '-',
             rule: j.code.slice(0, 60),
-            input: { timeoutMs, note: '纯计算超时（宿主 RPC 等待时间已扣除）' },
+            input: {
+              timeoutMs,
+              note: '纯计算超时（宿主 RPC 等待时间已扣除）',
+              // `#779` D：把画像一并带出（`[sandbox-js]` 行与 /api/diag 之外的结构化副本）
+              ...evalStats,
+            },
             trace: [],
             retryable: false,
           }),
@@ -4199,11 +4242,13 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     };
     const endHostWork = () => {
       if (settled || !pausedAt) return;
-      deadline += Date.now() - pausedAt; // 把宿主耗时「还」给预算
+      const d = Date.now() - pausedAt; // 宿主耗时「还」给预算
+      deadline += d;
+      hostMs += d;
       pausedAt = 0;
       armTimer();
     };
-    const onMessage = (m: { id?: string; kind?: string; callId?: number; job?: number; method?: string; args?: unknown; noReply?: boolean; ok?: boolean; value?: unknown; batch?: boolean; values?: unknown; error?: string }) => {
+    const onMessage = (m: { id?: string; kind?: string; callId?: number; job?: number; method?: string; args?: unknown; noReply?: boolean; at?: number; ok?: boolean; value?: unknown; batch?: boolean; values?: unknown; error?: string }) => {
       // worker 的 RPC 请求：按 `job` 路由回发起它的那个作业（批内顺序执行 ⇒ 一一对应）
       if (m.kind === 'rpc') {
         const callId = Number(m.callId);
@@ -4212,6 +4257,12 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
         if (!handler) {
           if (!m.noReply) void sabReply(pw, callId, { ok: false, error: 'no rpc handler on host' });
           return;
+        }
+        rpcCalls += 1;
+        // `#779` D：worker 的 `at` 是发出 postMessage 的时刻；差值 = 宿主事件循环排队（budget 仍在跑）
+        if (!m.noReply) {
+          const sentAt = Number(m.at);
+          if (Number.isFinite(sentAt) && sentAt > 0) rpcLagMs += Math.max(0, Date.now() - sentAt);
         }
         beginHostWork();
         void Promise.resolve()
@@ -4234,6 +4285,7 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       if (m.id !== id || settled) return;
       settled = true;
       cleanup();
+      noteEval('ok');
       if (m.ok && m.batch && Array.isArray(m.values)) {
         // 批量回包：逐作业兑现（每项形如 {ok:true,value} / {ok:false,error}）
         const vals = m.values as Array<{ ok?: boolean; value?: unknown; error?: string }>;
@@ -4295,6 +4347,7 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
         }
       }
       cleanup();
+      noteEval('fail');
       for (const j of jobs) {
         j.reject(
           markInfra(

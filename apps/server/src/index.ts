@@ -131,6 +131,8 @@ import { resolveMediaPage } from './media-resolve';
 import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
 // `#378` 代理状态码判据（上游 4xx 透传 / 5xx→502；限流与换 UA 判定）—— 唯一实现
 import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction } from './proxy-status';
+// `#780` ③：封面失败**采样**日志（只补 status/超时证据，不改行为）
+import { coverFailureSampler, hostOf, isTimeoutLikeError } from './proxy-failure-log';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
 import { recordCrash, recentCrashes, listCrashLogs } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
@@ -6076,6 +6078,26 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
   }
   const raw = req.query.u ?? '';
   /**
+   * `#780` ③：封面失败**采样**日志（只观测）。
+   * 目的：补上「14/40 到底是 404、429、5xx 还是超时」这个缺失维度 ——
+   * 401/403/404 本来就有 `[proxy] 上游 …换 Referer` 痕迹，而 5xx/429/超时此前完全静默。
+   * 口径：`cover=1` 才记，每 host 每 60s 最多 5 条（见 `proxy-failure-log.ts`）。
+   * 不改重试策略 / 熔断计数 / 超时值 / 响应码，只在 `console.warn` 多一行。
+   */
+  const proxyFailStartedAt = Date.now();
+  const isCoverRequest = req.query.cover === '1';
+  const noteProxyFailure = (status?: number, err?: unknown): void => {
+    if (!isCoverRequest) return;
+    const line = coverFailureSampler.note({
+      host: hostOf(raw),
+      ...(typeof status === 'number' ? { status } : {}),
+      timedOut: err !== undefined ? isTimeoutLikeError(err) : false,
+      ms: Date.now() - proxyFailStartedAt,
+      url: raw,
+    });
+    if (line) console.warn(line);
+  };
+  /**
    * `#462` **把代理请求也登记进「在飞动作」**：用户实测的 stall 报告里第一条 `[stall] stall ms=5235`
    * **没有 inflight**（因为此前只有 `/api/run` 登记）⇒ 现场缺了一半。这里用 `res.on('close')`
    * 收尾（不改流程结构）：响应结束或客户端断开都会触发，天然幂等。
@@ -6223,42 +6245,48 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     const ref = refChain[attemptRef] ?? '';
     lastRef = ref;
     if (ref && /^https?:\/\//i.test(ref)) h['Referer'] = ref;
-    res = await proxyHttp.request(raw, {
-      headers: h,
-      // `#691`：把「客户端断开」透到 fetch（core 侧 `opts.signal` 已并进内部 controller）
-      signal: clientAbort.signal,
-      // `#428`：源侧显式开了「忽略 TLS 校验」⇒ 本代理同源同样放行（否则封面/媒体全裂）
-      ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
-      // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
-      timeout: range ? 60_000 : 20_000,
-      // `#470`：一律流式拿响应（头到了 core 就返回、并发槽即释放），MIME 分岔在下方
-      responseType: 'stream',
-      /**
-       * `#437` **`&cs=` 显式字符集**（沙箱页 `java.ajax(u,',{"charset":"gbk"}')` 走这条）。
-       *
-       * 为什么必须由**服务端**解：同步 XHR 规范上**不允许设 `responseType`**（只能 text），
-       * 所以壳内拿不到原始字节、无法自己按 GBK 解 —— 只有服务端能按指定字符集解对。
-       * 不给 `cs` 时走 core 的自动检测（① Content-Type charset → ② `<meta charset>` → ③ UTF-8）。
-       */
-      ...(req.query.cs ? { charset: req.query.cs } : {}),
-      /**
-       * `#742` **`&dnsIp=` 按 IP 直连**（源选项 `dnsIp` 的代理侧接力点）：
-       * 只改「域名→地址」，Host 头与 TLS SNI/证书校验仍按 `u` 的域名（= `curl --resolve`）。
-       * 目前**前端不主动传**：源侧图片一般直接写 IP（`picac_pool` 的封面模式），
-       * 传了才生效；不传 ⇒ 与从前完全一致（零行为变化）。
-       */
-      ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
-      /**
-       * **后台资源一律低优先**（2026-09-26，见 `HttpRequestOptions.priority`）。
-       *
-       * 护栏的并发槽位是**模块级单例**，图片代理与引擎 `/api/run` 共用：
-       * 发现页一屏几十张封面 / 漫画一话上百张图会把 6 个槽位占满，用户这时点卡片，
-       * detail/toc 只能排在队尾（实测服务端 +820ms、叠加浏览器同源连接限制 +1784ms）。
-       * 标成 low 后：**有空槽照样立刻放行**（吞吐不变），只在排队时让位给交互请求。
-       * 这里所有 `/api/proxy` 都是「取资源字节」，没有一条是用户正盯着转圈的解析请求。
-       */
-      priority: 'low',
-    });
+    try {
+      res = await proxyHttp.request(raw, {
+        headers: h,
+        // `#691`：把「客户端断开」透到 fetch（core 侧 `opts.signal` 已并进内部 controller）
+        signal: clientAbort.signal,
+        // `#428`：源侧显式开了「忽略 TLS 校验」⇒ 本代理同源同样放行（否则封面/媒体全裂）
+        ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
+        // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
+        timeout: range ? 60_000 : 20_000,
+        // `#470`：一律流式拿响应（头到了 core 就返回、并发槽即释放），MIME 分岔在下方
+        responseType: 'stream',
+        /**
+         * `#437` **`&cs=` 显式字符集**（沙箱页 `java.ajax(u,',{"charset":"gbk"}')` 走这条）。
+         *
+         * 为什么必须由**服务端**解：同步 XHR 规范上**不允许设 `responseType`**（只能 text），
+         * 所以壳内拿不到原始字节、无法自己按 GBK 解 —— 只有服务端能按指定字符集解对。
+         * 不给 `cs` 时走 core 的自动检测（① Content-Type charset → ② `<meta charset>` → ③ UTF-8）。
+         */
+        ...(req.query.cs ? { charset: req.query.cs } : {}),
+        /**
+         * `#742` **`&dnsIp=` 按 IP 直连**（源选项 `dnsIp` 的代理侧接力点）：
+         * 只改「域名→地址」，Host 头与 TLS SNI/证书校验仍按 `u` 的域名（= `curl --resolve`）。
+         * 目前**前端不主动传**：源侧图片一般直接写 IP（`picac_pool` 的封面模式），
+         * 传了才生效；不传 ⇒ 与从前完全一致（零行为变化）。
+         */
+        ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
+        /**
+         * **后台资源一律低优先**（2026-09-26，见 `HttpRequestOptions.priority`）。
+         *
+         * 护栏的并发槽位是**模块级单例**，图片代理与引擎 `/api/run` 共用：
+         * 发现页一屏几十张封面 / 漫画一话上百张图会把 6 个槽位占满，用户这时点卡片，
+         * detail/toc 只能排在队尾（实测服务端 +820ms、叠加浏览器同源连接限制 +1784ms）。
+         * 标成 low 后：**有空槽照样立刻放行**（吞吐不变），只在排队时让位给交互请求。
+         * 这里所有 `/api/proxy` 都是「取资源字节」，没有一条是用户正盯着转圈的解析请求。
+         */
+        priority: 'low',
+      });
+    } catch (e) {
+      // `#780` ③：连接/响应头超时此前只留 PROXY_FAIL、没有状态码 —— 这里只补采样，错误照原样抛
+      noteProxyFailure(undefined, e);
+      throw e;
+    }
     if (res.status < 400 || attemptRef >= refChain.length - 1) break;
     if (!REFERER_RETRY_STATUS.has(res.status)) break;
     /**
@@ -6321,16 +6349,21 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     }
     const h: Record<string, string> = { ...headers, 'User-Agent': PROXY_UA_DESKTOP };
     if (lastRef && /^https?:\/\//i.test(lastRef)) h['Referer'] = lastRef;
-    res = await proxyHttp.request(raw, {
-      headers: h,
-      // `#428`：与主请求同一判据（桌面 UA 补发也要放行，否则「补发一次反而失败」）
-      ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
-      // `#742`：桌面 UA 补发同样要带上 `dnsIp`，否则「补发一次反而失败」
-      ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
-      timeout: 20_000,
-      responseType: 'stream',
-      priority: 'low',
-    });
+    try {
+      res = await proxyHttp.request(raw, {
+        headers: h,
+        // `#428`：与主请求同一判据（桌面 UA 补发也要放行，否则「补发一次反而失败」）
+        ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
+        // `#742`：桌面 UA 补发同样要带上 `dnsIp`，否则「补发一次反而失败」
+        ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
+        timeout: 20_000,
+        responseType: 'stream',
+        priority: 'low',
+      });
+    } catch (e) {
+      noteProxyFailure(undefined, e);
+      throw e;
+    }
   }
   try {
     /**
@@ -6343,6 +6376,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
      */
     const action = proxyStatusAction(res.status);
     if (action === 'gateway-502') {
+      noteProxyFailure(res.status);
       // `#470`：流式响应的错误分支要**丢弃流**（否则上游连接挂住）
       if (res.stream) {
         try {
@@ -6354,6 +6388,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
       return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
     }
     if (action === 'passthrough-4xx') {
+      noteProxyFailure(res.status);
       // 透传上游的诊断头（限流/重试语义），缺失则不回
       const ra = res.headers['retry-after'];
       if (ra) reply.header('retry-after', String(ra));
@@ -6630,6 +6665,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
     }
     return reply.send(buf);
   } catch (e) {
+    noteProxyFailure(undefined, e);
     return reply.code(502).send({ error: `PROXY_FAIL: ${String(e instanceof Error ? e.message : e).slice(0, 80)}` });
   }
 });

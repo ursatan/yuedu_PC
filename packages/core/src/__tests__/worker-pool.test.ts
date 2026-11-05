@@ -7,6 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { blockSamples, resetBlocks } from '../diag/block-stats';
 import { createWorkerSandboxPool } from '../sandbox/worker-pool';
 
 const pool = createWorkerSandboxPool({ size: 2, defaultTimeoutMs: 3000 });
@@ -145,6 +146,43 @@ test('worker: 多并发求值互不串扰', async () => {
     Array.from({ length: 5 }, (_, i) => pool.eval<string>({ code: '"n" + page', bindings: { page: i } })),
   );
   assert.deepEqual(rs.sort(), ['n0', 'n1', 'n2', 'n3', 'n4']);
+});
+
+/**
+ * `#779` D 回归：求值画像要能区分「纯计算到顶」与「宿主 RPC 排队」。
+ *  · `sandbox-host`：宿主 RPC 处理时长（已从预算扣除）
+ *  · `sandbox-rpc-lag`：worker 发出 RPC → 宿主收到，宿主事件循环排队
+ *  · `sandbox-eval`：`wall - host`，超时恒记（含 timeout 标记）
+ */
+test('worker: #779 诊断画像（host/rpcLag/evalMs）', async () => {
+  resetBlocks();
+  // 1) 宿主 RPC 慢 300ms：应记 sandbox-host（≥250ms），且 eval 不计这 300ms
+  const r = await pool.eval<string>({
+    code: 'String(java.ajax("https://mock.local/slow"))',
+    bindings: {},
+    rpc: async () => {
+      await new Promise((res) => setTimeout(res, 300));
+      return { body: 'ok', headers: {}, code: 200 };
+    },
+  });
+  assert.equal(r, 'ok');
+  const host = blockSamples().filter((s) => s.kind === 'sandbox-host');
+  assert.equal(host.length, 1);
+  assert.ok(host[0]!.ms >= 250, `hostMs 应 ≥250，实际 ${host[0]!.ms}`);
+  assert.match(host[0]!.detail, /rpc=1/);
+
+  // 2) 纯计算超时：应记 sandbox-eval 且带 timeout 标记
+  resetBlocks();
+  const tiny = createWorkerSandboxPool({ size: 1, defaultTimeoutMs: 500 });
+  await assert.rejects(
+    () => tiny.eval({ code: 'while(true){}' }),
+    (e: unknown) => String((e as Error).message).includes('JS_TIMEOUT'),
+  );
+  const evals = blockSamples().filter((s) => s.kind === 'sandbox-eval');
+  assert.ok(evals.length >= 1);
+  const last = evals[evals.length - 1]!;
+  assert.match(last.detail, /timeout/);
+  assert.ok(last.ms >= 400, `evalMs 应接近 500，实际 ${last.ms}`);
 });
 
 test('worker: java.webView 走宿主 render 通道（WebViewProvider 桥）', async () => {
