@@ -98,6 +98,38 @@ exit /b 1
 
 set PORT=3000
 set YUEDU_SERVER_DIR=F:\yuedu_PC\apps\desktop
+
+rem ---- #787: CPU priority / affinity for the server-side node ----------
+rem #786 proved the node main thread spent ~92% of wall time as READY
+rem (runnable, never scheduled) on a 4-core box that was ~100% busy with
+rem msedge + Trae CN: node got only ~2% of the CPU. These two switches
+rem give the server a slightly larger share WITHOUT touching engine code.
+rem
+rem How to revert: delete the "if not defined" line below (or set the
+rem value to off / empty) => start-server.bat runs node directly again,
+rem exactly like before #787.
+rem
+rem   YUEDU_CPU_PRIORITY  off | normal | above | high
+rem      default: above (ABOVE_NORMAL_PRIORITY_CLASS). AboveNormal wins
+rem      against normal-class foreground apps (msedge/IDE) but stays
+rem      below High, so UI + system threads are not starved back.
+rem   YUEDU_CPU_AFFINITY  0x1..0xf mask, empty = do not pin (default).
+rem      Pin only when a single runnable hog (e.g. the IDE indexer)
+rem      monopolises every core; on a 4-core box 0x7 leaves 3 cores
+rem      for V8/GC + DOM workers. Pinning can slow JS-heavy bursts.
+rem
+rem Both limits go through a Windows Job object (scripts\run-node-cpu.ps1)
+rem => the batch-child / DOM worker node processes that the server forks
+rem inherit them too (Windows inherits priority from the parent, but NOT
+rem affinity -- the job object is what makes affinity cover children).
+rem Optional first argument overrides the priority switch (handy for A/B):
+rem   start-server.bat off      /  start-server.bat above
+if not "%~1"=="" set "YUEDU_CPU_PRIORITY=%~1"
+if not defined YUEDU_CPU_PRIORITY set "YUEDU_CPU_PRIORITY=above"
+rem  Pin example (see note above):  set "YUEDU_CPU_AFFINITY=0x7"
+set "YUEDU_CPU_LAUNCH=0"
+if defined YUEDU_CPU_PRIORITY if /i not "%YUEDU_CPU_PRIORITY%"=="off" set "YUEDU_CPU_LAUNCH=1"
+if not "%YUEDU_CPU_AFFINITY%"=="" set "YUEDU_CPU_LAUNCH=1"
 rem ---- source store (#651) ------------------------------------------
 rem Sources live in ONE place now: data\yuedu.db (table sources).
 rem There is NO source directory any more: YUEDU_BOOK_DIR / YUEDU_CMS_DIR
@@ -112,6 +144,8 @@ rem is no longer needed here. Only set it if the dist lives elsewhere.
 
 echo.
 echo [YueDu] node    = %NODE%
+if not "%YUEDU_CPU_LAUNCH%"=="1" echo [YueDu] cpu     = untouched (no priority/affinity override)
+if "%YUEDU_CPU_LAUNCH%"=="1" echo [YueDu] cpu     = priority=%YUEDU_CPU_PRIORITY% affinity=%YUEDU_CPU_AFFINITY% (job object; child processes inherit)
 echo [YueDu] serving = http://127.0.0.1:%PORT%
 echo [YueDu] (closing this window stops the server)
 echo.
@@ -127,7 +161,14 @@ rem here => console + logs stay visible, no orphan process, and closing this
 rem window really does stop the server.
 set "YUEDU_RESTART_BY_SHELL=1"
 :run
+if not "%YUEDU_CPU_LAUNCH%"=="1" goto :runplain
+rem #787: launched through the job-object helper so priority/affinity also
+rem cover the node children the server forks. Exit code still propagates.
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "F:\yuedu_PC\scripts\run-node-cpu.ps1" -Node "%NODE%" -NodeArgs "--max-old-space-size=4096 apps\desktop\server-bundle.mjs" -Priority "%YUEDU_CPU_PRIORITY%" -Affinity "%YUEDU_CPU_AFFINITY%"
+goto :randone
+:runplain
 "%NODE%" --max-old-space-size=4096 apps\desktop\server-bundle.mjs
+:randone
 set "RC=%ERRORLEVEL%"
 if "%RC%"=="42" (
   echo.
