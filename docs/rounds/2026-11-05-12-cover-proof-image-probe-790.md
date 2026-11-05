@@ -153,3 +153,41 @@ else if (plan.probe) recordImageDecodeProbeCost(js, libText, Date.now() - starte
 - 代码：`packages/core/src/selector/image-bytes.ts`、`packages/core/src/selector/index.ts`、`packages/engine-legado/src/engine.ts`、`packages/engine-rss/src/engine.ts`、`packages/core/src/__tests__/image-decode-worker-759.test.ts`；
 - 证据：`data/server.log`（5 行 `[proxy-fail]`）、`tmp/bench-782.ts`（三方案实测，不提交）、`tmp/probe787-ab.mjs`（真实封面轮，不提交）；
 - 文档：本文 + `docs/live/backlog.md` 的 `#779` / `#780` / `#782` 三行。
+
+## 10. 便携 exe 重打（`release-790`）
+
+> 只承载 **bundle 侧**改动（`#784` 的 `[proxy-fail]` 采样 + 本轮 `#782`）；`YUEDU_CPU_PRIORITY` 属 `start-server.bat` / `run-node-cpu.ps1`，桌面端走 `apps/desktop/main.js`，**没有进 exe**。
+
+```powershell
+pnpm --filter @yuedu/desktop exec electron-builder --win portable --config.directories.output=release-790
+```
+
+| 项 | `release-764`（基线） | `release-790`（本轮） |
+|-|-|-|
+| exe 路径 | `apps/desktop/release-764/YueDu-portable.exe` | `apps/desktop/release-790/YueDu-portable.exe` |
+| 体积 | 81,255,876 B | **81,263,022 B**（+7,146 B） |
+| sha256 | `F22D2FAC655E3F3CB4B8FDD144FF8BAC6B23E7D47127F3B0B9BBE49D13463456` | `19C5E4645D5A465A0C5181611685B700B6022D67870DD4776E1094D763B0BD24` |
+| 包内 `server-bundle.mjs` | 20,687,291 B（无 `[proxy-fail]`、无 `#782` 符号） | **20,710,592 B**（+23,301 B） |
+
+体积变化原因：bundle 新增 `#782` 路由（`planImageDecode` / `recordImageDecodeProbeCost` / `abortImageDecodeProbe` 等）约 +23KB；便携包对 asar 内容做压缩，故 exe 只涨 7,146 B。
+
+### 10.1 三验
+
+1. **体积 + sha256**：见上表；与 `release-764` 明确对比，且包内 bundle 的字节数与工作区 `apps/desktop/server-bundle.mjs` 完全一致（20,710,592）。
+2. **包内实际搜到新代码**（不只信构建日志）：
+   - `release-790/win-unpacked/resources/app.asar.unpacked/server-bundle.mjs`：`formatCoverFailure`=2、`[proxy-fail]`=1、`recordImageDecodeProbeCost`=5；
+   - 运行时解包目录（`%TEMP%\<hash>\resources\app.asar.unpacked\server-bundle.mjs`）同字节数、同命中数 ⇒ 新 bundle 确实进了 exe。
+3. **启动一次**（临时数据目录 + 端口 3706，不碰 3000 / 真实 `data/`）：
+   ```
+   [yuedu] server listening on http://127.0.0.1:3706
+   [batch] B1 批处理子进程已启用（YUEDU_BATCH_PROCESS=默认开）
+   [yuedu] 用户数据存储：sqlite（…\yuedu790-exe\data）
+   [render-bridge] 已注册到 http://127.0.0.1:3706（renderBridgePort=59327）
+   ```
+   `GET /api/user/_health` ⇒ `kind=sqlite`、`degraded=false`；日志中 `Cannot find module` 命中 **0**（`patch-bundle.mjs` 的 mdn-data 内联仍生效）。冒烟结束后进程随命令回收、3706 无残留监听。
+
+### 10.2 进 exe / 没进 exe
+
+- **进了**：`#784` `[proxy-fail]` 采样（`shouldNoteCoverFailure` + 调用点）、本轮 `#782` 冷规则首图 worker 探测、以及此前已合入 bundle 的引擎改动；
+- **没进**：`YUEDU_CPU_PRIORITY` / Job 对象（`start-server.bat` + `run-node-cpu.ps1`）、`apps/web`（本轮未重建、未改动）、`docs/**`、`tmp/**`。
+- 未 push、未 amend；`release-790` 为新目录，未覆盖 `release-764`。
