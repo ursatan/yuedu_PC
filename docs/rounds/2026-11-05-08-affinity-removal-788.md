@@ -45,8 +45,8 @@ export function shouldNoteCoverFailure(input: { cover: unknown; status?: number;
 真实日志原文（`tmp/console-above.err.log`，`console.warn` 走 stderr）：
 
 ```
-[proxy-fail] host=httpbin.org status=500 timeout=0 cover=1 ms=1067 u=https://httpbin.org/status/500
-[proxy-fail] host=127.0.0.1:3999 status=- timeout=1 cover=1 ms=20227 u=http://127.0.0.1:3999/hang
+[proxy-fail] host=httpbin.org status=500 timeout=0 cover=1 ms=1080 u=https://httpbin.org/status/500
+[proxy-fail] host=127.0.0.1:3999 status=- timeout=1 cover=1 ms=20225 u=http://127.0.0.1:3999/hang
 ```
 
 逐条对照用户要求的五种口径：
