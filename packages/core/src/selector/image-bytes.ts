@@ -235,6 +235,10 @@ const IMAGE_WORKER_UNSAFE_RE = /\bBuffer\b|\bprocess\b|\brequire\s*\(|\bmodule\b
  * 0.53s→1.68s（洪峰仍由网络主导，但纯属白花）。而用户日志里的 `m=3268ms` 属于
  * 「大图 / 重循环」——按「体积 + 实测慢」两条判据命中，普通源零开销。
  *
+ * `#782`：冷规则的**第一张**改成「先在 worker 探测一次」——旧行为必须让主线程跑完
+ * 才能量出 ≥80ms，慢函数（3s 级）因此每进程首图都冻一次事件循环。现在探测样本改为
+ * worker 往返墙钟，主线程零阻塞；探测到便宜（<80ms）就记 `fast`，后续小图回 L1。
+ *
  * 开关：
  * · 未设置 / `auto` ⇒ 自动；
  * · `1` / `on` ⇒ 强制下移（除脚本碰 worker 隔离全局）；
@@ -272,14 +276,26 @@ function imageRuleKey(js: string, lib: string): string {
 }
 
 const imageSlowRules = new Map<string, number>();
+/**
+ * `#782` 冷规则「首图探测」的结果：`fast` = 实测一次后确认便宜，后续小图继续留 L1；
+ * 不记的话每个小图都会重新探测（永远 worker），比 L1 还慢。
+ */
+const imageFastRules = new Set<string>();
+/** 正在探测中的规则（并发同函数只认第一张的样本，其余只借 worker 跑、不重复计时） */
+const imageProbingRules = new Set<string>();
 
 /**
  * 记录一次 **L1** 解密墙钟（宿主同步 ⇒ 墙钟≈CPU），供 `auto` 在下次判「这个函数慢」。
- * worker 的往返耗时**不能**记进来：否则 auto 会自我强化成「永远 worker」。
+ *
+ * ⚠️ 这是**同步**口径，worker 的往返耗时不能记进来（否则 auto 会自我强化成「永远
+ * worker」）。worker 探测样本走 {@link recordImageDecodeProbeCost}，另行取阈值。
  */
 export function recordImageDecodeL1Cost(js: string, lib: string, ms: number): void {
-  if (!Number.isFinite(ms) || ms < IMAGE_WORKER_SLOW_MS) return;
   const key = imageRuleKey(js, lib);
+  // 探测一旦落到 L1（通常就是 worker 失败后的回落）⇒ 这次就是该规则的样本，清掉探测标记
+  imageProbingRules.delete(key);
+  if (!Number.isFinite(ms) || ms < IMAGE_WORKER_SLOW_MS) return;
+  imageFastRules.delete(key);
   imageSlowRules.delete(key);
   imageSlowRules.set(key, ms);
   if (imageSlowRules.size > IMAGE_COST_CACHE_LIMIT) {
@@ -288,13 +304,62 @@ export function recordImageDecodeL1Cost(js: string, lib: string, ms: number): vo
   }
 }
 
+/**
+ * `#782` 记录一次 **worker 探测** 的往返墙钟（冷规则首图）。
+ *
+ * 为什么用往返而不是纯计算：宿主侧拿不到 worker 内部的 `computeMs`（协议只回值），
+ * 而往返 = 排队 + 计算 + 传输；对「3s 级慢函数」远大于开销，对 13ms 级快函数
+ * 实测约 42ms（仍低于 80ms 阈值），足以区分两档。
+ *
+ * 只认第一份样本：已判定（慢/快）的规则、或并发探测的后续样本一律丢弃
+ * ⇒ 「同函数只测一次」。
+ */
+export function recordImageDecodeProbeCost(js: string, lib: string, ms: number): void {
+  const key = imageRuleKey(js, lib);
+  if (imageSlowRules.has(key) || imageFastRules.has(key)) {
+    imageProbingRules.delete(key);
+    return;
+  }
+  imageProbingRules.delete(key);
+  if (!Number.isFinite(ms)) return;
+  if (ms >= IMAGE_WORKER_SLOW_MS) {
+    imageSlowRules.set(key, ms);
+    if (imageSlowRules.size > IMAGE_COST_CACHE_LIMIT) {
+      const oldest = imageSlowRules.keys().next().value;
+      if (oldest !== undefined) imageSlowRules.delete(oldest);
+    }
+    return;
+  }
+  imageFastRules.add(key);
+  if (imageFastRules.size > IMAGE_COST_CACHE_LIMIT) {
+    const oldest = imageFastRules.values().next().value;
+    if (oldest !== undefined) imageFastRules.delete(oldest);
+  }
+}
+
+/**
+ * `#782` worker 探测失败（抛错 → 调用方回落 L1）时清掉探测标记，
+ * 让下次仍可重新探测；成功的 L1 样本由 {@link recordImageDecodeL1Cost} 顺手清。
+ */
+export function abortImageDecodeProbe(js: string, lib: string): void {
+  imageProbingRules.delete(imageRuleKey(js, lib));
+}
+
 /** 仅测试用：清空成本缓存，避免用例之间互相污染 */
 export function resetImageDecodeCostCache(): void {
   imageSlowRules.clear();
+  imageFastRules.clear();
+  imageProbingRules.clear();
 }
 
 /**
  * `#759` 图片解密能否交给 worker。
+ *
+ * `#782` 起 `auto` 的冷规则（小图、从未测过）也返回 `true`：首图先在 worker 跑一次
+ * 拿样本，**主线程不再为「测出它慢」付出一次秒级阻塞**；样本见
+ * {@link recordImageDecodeProbeCost}。实测下来便宜的函数会被记成 `fast`，
+ * 后续小图回到 L1（见 {@link planImageDecode}）。
+ *
  * @param bytesLen 原图字节数（`auto` 的核心判据之一）
  */
 export function canDecodeImageInWorker(js: string, lib = '', bytesLen = 0): boolean {
@@ -303,7 +368,28 @@ export function canDecodeImageInWorker(js: string, lib = '', bytesLen = 0): bool
   if (IMAGE_WORKER_UNSAFE_RE.test(js) || IMAGE_WORKER_UNSAFE_RE.test(lib)) return false;
   if (mode === 'on') return true;
   if (bytesLen >= IMAGE_WORKER_SIZE_THRESHOLD) return true;
-  return imageSlowRules.has(imageRuleKey(js, lib));
+  const key = imageRuleKey(js, lib);
+  if (imageFastRules.has(key)) return false;
+  // slow / 冷规则（探测）都先下移
+  return true;
+}
+
+/**
+ * `#782` 路由计划（比 {@link canDecodeImageInWorker} 多一个 `probe` 标记）。
+ *
+ * `probe=true` 只发给**冷规则的第一张**：调用方要把这次 worker 往返记进
+ * {@link recordImageDecodeProbeCost}。并发进来的同函数后续请求仍然走 worker
+ * （不阻塞主线程），但 `probe=false`，不重复取样。
+ */
+export function planImageDecode(js: string, lib = '', bytesLen = 0): { useWorker: boolean; probe: boolean } {
+  if (!canDecodeImageInWorker(js, lib, bytesLen)) return { useWorker: false, probe: false };
+  if (imageDecodeWorkerMode() === 'on') return { useWorker: true, probe: false };
+  if (bytesLen >= IMAGE_WORKER_SIZE_THRESHOLD) return { useWorker: true, probe: false };
+  const key = imageRuleKey(js, lib);
+  if (imageSlowRules.has(key)) return { useWorker: true, probe: false };
+  if (imageProbingRules.has(key)) return { useWorker: true, probe: false };
+  imageProbingRules.add(key);
+  return { useWorker: true, probe: true };
 }
 
 /**

@@ -81,7 +81,10 @@ import {
   asImageStreamResult,
   // `#759` 单张图片解密下移 worker（默认开；`YUEDU_IMAGE_DECODE_WORKER=0` 回旧行为）
   imageDecodeBindings,
-  canDecodeImageInWorker,
+  // `#782` 冷规则首图改在 worker 探测（主线程零阻塞），探测样本单独记账
+  planImageDecode,
+  recordImageDecodeProbeCost,
+  abortImageDecodeProbe,
   recordImageDecodeL1Cost,
   shouldRetryImageDecodeInL1,
   makeRuleBridge,
@@ -5171,7 +5174,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
      * 每次重跑都新建 env：worker 失败/超时时不能复用已被上一轮 mutated 的求值器状态。
      */
     const libText = String(rule.jsLib ?? '');
-    const runDecode = async (useWorker: boolean): Promise<Uint8Array | null> => {
+    const runDecode = async (useWorker: boolean, probe = false): Promise<Uint8Array | null> => {
       const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
       env.bookData = { bookUrl: rule.bookSourceUrl ?? '', name: '' };
       const started = Date.now();
@@ -5181,21 +5184,23 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           ? imageDecodeBindings(req.bytes, req.url)
           : { result: asImageStreamResult(req.bytes), src: req.url },
       );
-      // `auto` 的成本样本只采「计划 L1」的那次（宿主同步 ⇒ 墙钟≈CPU）
+      // `auto` 的成本样本：L1（同步 ⇒ 墙钟≈CPU）或 #782 的 worker 探测（往返墙钟）
       if (!useWorker) recordImageDecodeL1Cost(js, libText, Date.now() - started);
+      else if (probe) recordImageDecodeProbeCost(js, libText, Date.now() - started);
       return toBytesOrNull(out);
     };
     try {
-      const useWorker = canDecodeImageInWorker(js, libText, req.bytes.length);
+      const plan = planImageDecode(js, libText, req.bytes.length);
       /**
        * worker 任一侧抛错（崩溃 / 硬超时 / worker 环境缺能力）⇒ 回落宿主同步实现。
        * 旧实现本来就是宿主同步，所以最坏情况只是「慢」，不会出现「密文当原图」的错图。
        */
       let bytes: Uint8Array | null;
       try {
-        bytes = await runDecode(useWorker);
+        bytes = await runDecode(plan.useWorker, plan.probe);
       } catch (e) {
-        if (!useWorker || !shouldRetryImageDecodeInL1(e)) throw e;
+        if (plan.probe) abortImageDecodeProbe(js, libText);
+        if (!plan.useWorker || !shouldRetryImageDecodeInL1(e)) throw e;
         warnOnce(
           'image-decode-worker-retry',
           rule.bookSourceUrl ?? '',

@@ -48,6 +48,10 @@ export {
   imageDecodeWorkerMode,
   imageDecodeWorkerEnabled,
   canDecodeImageInWorker,
+  // `#782` 冷规则首图探测：路由计划 + 探测样本 + 失败清标记
+  planImageDecode,
+  recordImageDecodeProbeCost,
+  abortImageDecodeProbe,
   recordImageDecodeL1Cost,
   resetImageDecodeCostCache,
   shouldRetryImageDecodeInL1,

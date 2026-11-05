@@ -17,6 +17,10 @@ import { createVariableStore } from '../store';
 import {
   imageDecodeBindings,
   canDecodeImageInWorker,
+  // `#782` 冷规则首图探测
+  planImageDecode,
+  recordImageDecodeProbeCost,
+  abortImageDecodeProbe,
   shouldRetryImageDecodeInL1,
   materializeImageBindings,
   isImageBytesResult,
@@ -134,22 +138,76 @@ test('#759 ⑥ 开关 / 隔离全局判据：`=1` 强制；`=0` 关；碰 Buffer
 
 /**
  * `#759` 默认 **auto** 的三条判据（实测依据见 `image-bytes.ts` 的 `imageDecodeWorkerMode` 注释）：
- *  · 小图 + 冷缓存 ⇒ 留 L1（51 漫画实测 P95=30ms，跨线程往返反而更慢）；
- *  · 同一解密函数在 L1 实测慢过（≥80ms）⇒ 后续下移；
+ *  · 小图 + 冷规则 ⇒ `#782` 起改为 **worker 探测一次**（不再让主线程跑首图，见下一条用例）；
+ *  · 同一解密函数实测慢过（≥80ms）⇒ 后续下移；
  *  · 大图（≥512KB）⇒ 直接下移（用户日志 `m=3268ms` 的来源）。
  */
-test('#759 ⑧ auto 路由：小图冷缓存 → L1；记到慢成本后 → worker；大图 → worker', async () => {
+test('#759 ⑧ auto 路由：小图冷规则 → worker 探测；记到慢成本后 → worker；大图 → worker', async () => {
   const js = `/* 759-auto-${Date.now()} */ result.readAllBytes()`;
   await withEnv(undefined, async () => {
     resetImageDecodeCostCache();
-    assert.equal(canDecodeImageInWorker(js, '', 64), false, '小图冷缓存必须留 L1（零开销）');
+    assert.equal(canDecodeImageInWorker(js, '', 64), true, '#782：冷规则首图也先下移（探测，主线程零阻塞）');
     recordImageDecodeL1Cost(js, '', 120);
     assert.equal(canDecodeImageInWorker(js, '', 64), true, '同一函数实测 ≥80ms 后下移');
     assert.equal(canDecodeImageInWorker(js, '', 512 * 1024), true, '大图无论如何都下移');
     // 小于阈值的样本不得污染成本缓存
     recordImageDecodeL1Cost(js, '', 30);
     resetImageDecodeCostCache();
-    assert.equal(canDecodeImageInWorker(js, '', 64), false, 'reset 后回到冷缓存');
+    assert.equal(canDecodeImageInWorker(js, '', 64), true, 'reset 后回到冷规则（探测）');
+  });
+});
+
+/**
+ * `#782`：慢解密函数的第一张图不再在主线程跑（旧行为要靠 L1 实测才知道慢 ⇒ 3s 级
+ * 阻塞每进程一次）。新口径：
+ *  · 冷规则首图 `probe=true`（worker 往返记样本）；
+ *  · 样本 ≥80ms ⇒ `slow`，后续小图继续 worker（`probe=false`）；
+ *  · 样本 <80ms ⇒ `fast`，后续小图回 L1（不白花跨线程开销）；
+ *  · 大图/强制 `on` 不需要探测。
+ */
+test('#782 ① 首次判定：冷规则 probe=true；慢样本 ⇒ 后续 worker；快样本 ⇒ 后续回 L1；大图不探测', async () => {
+  await withEnv(undefined, async () => {
+    resetImageDecodeCostCache();
+    const slowJs = `/* 782-slow-${Date.now()} */ result.readAllBytes()`;
+    assert.deepEqual(planImageDecode(slowJs, '', 64), { useWorker: true, probe: true }, '冷规则首图先探测');
+    recordImageDecodeProbeCost(slowJs, '', 3000);
+    assert.deepEqual(planImageDecode(slowJs, '', 64), { useWorker: true, probe: false }, '慢函数后续小图继续 worker');
+
+    const fastJs = `/* 782-fast-${Date.now()} */ result.readAllBytes()`;
+    assert.deepEqual(planImageDecode(fastJs, '', 64), { useWorker: true, probe: true }, '另一个冷规则也要探测');
+    recordImageDecodeProbeCost(fastJs, '', 30);
+    assert.deepEqual(planImageDecode(fastJs, '', 64), { useWorker: false, probe: false }, '便宜函数后续小图回 L1');
+
+    assert.deepEqual(planImageDecode(slowJs, '', 512 * 1024), { useWorker: true, probe: false }, '大图直接下移，不探测');
+    assert.deepEqual(planImageDecode(slowJs, '', 512 * 1024), { useWorker: true, probe: false }, '重复调用不得再开探测');
+  });
+});
+
+test('#782 ② 并发同函数只测一次：只有第一张 probe=true，后续样本被丢弃', async () => {
+  await withEnv(undefined, async () => {
+    resetImageDecodeCostCache();
+    const js = `/* 782-concurrent-${Date.now()} */ result.readAllBytes()`;
+    const plans = [planImageDecode(js, '', 64), planImageDecode(js, '', 64), planImageDecode(js, '', 64)];
+    assert.deepEqual(plans.map((p) => p.probe), [true, false, false], '并发首图只认第一张样本');
+    assert.deepEqual(plans.map((p) => p.useWorker), [true, true, true], '并发后续仍走 worker（不阻塞主线程）');
+    recordImageDecodeProbeCost(js, '', 2000);
+    recordImageDecodeProbeCost(js, '', 30); // 已判定 ⇒ 丢弃，不得把 slow 覆盖成 fast
+    assert.deepEqual(planImageDecode(js, '', 64), { useWorker: true, probe: false });
+  });
+});
+
+test('#782 ③ 失败回落主线程：探测中断后可重测；L1 样本也会清掉探测标记', async () => {
+  await withEnv(undefined, async () => {
+    resetImageDecodeCostCache();
+    const js = `/* 782-abort-${Date.now()} */ result.readAllBytes()`;
+    assert.equal(planImageDecode(js, '', 64).probe, true);
+    abortImageDecodeProbe(js, '');
+    assert.deepEqual(planImageDecode(js, '', 64), { useWorker: true, probe: true }, 'worker 失败回落 L1 后仍可重新探测');
+
+    const js2 = `/* 782-fallback-${Date.now()} */ result.readAllBytes()`;
+    assert.equal(planImageDecode(js2, '', 64).probe, true);
+    recordImageDecodeL1Cost(js2, '', 4000); // 回落 L1 并实测到慢
+    assert.deepEqual(planImageDecode(js2, '', 64), { useWorker: true, probe: false }, '回落样本直接定性为慢');
   });
 });
 

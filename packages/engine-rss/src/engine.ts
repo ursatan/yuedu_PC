@@ -80,7 +80,10 @@ import {
   asImageStreamResult,
   // `#759` 单张封面解密下移 worker（默认开；`YUEDU_IMAGE_DECODE_WORKER=0` 回旧行为）
   imageDecodeBindings,
-  canDecodeImageInWorker,
+  // `#782` 冷规则首图改在 worker 探测（主线程零阻塞），探测样本单独记账
+  planImageDecode,
+  recordImageDecodeProbeCost,
+  abortImageDecodeProbe,
   recordImageDecodeL1Cost,
   shouldRetryImageDecodeInL1,
 } from '@yuedu/core';
@@ -1274,7 +1277,7 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
      * `#759` 判据与 engine-legado 逐条对齐（两条引擎不得各写一套）：
      * worker 可用 ⇒ 下发裸字节描述符；否则旧 L1 行为。重跑一律新建 env。
      */
-    const runDecode = async (useWorker: boolean): Promise<Uint8Array | null> => {
+    const runDecode = async (useWorker: boolean, probe = false): Promise<Uint8Array | null> => {
       const env = makeRssEnv(ctx, rule, req.url);
       const started = Date.now();
       const out = await new AnalyzeRule(env).runJs(
@@ -1284,16 +1287,18 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
           : { result: asImageStreamResult(req.bytes), src: req.url },
       );
       if (!useWorker) recordImageDecodeL1Cost(js, '', Date.now() - started);
+      else if (probe) recordImageDecodeProbeCost(js, '', Date.now() - started);
       return toBytesOrNull(out);
     };
     try {
       // RSS 编译后的规则不带 jsLib 原文（由 env 从源缓存解析）⇒ 这里只能按脚本本体判
-      const useWorker = canDecodeImageInWorker(js, '', req.bytes.length);
+      const plan = planImageDecode(js, '', req.bytes.length);
       let bytes: Uint8Array | null;
       try {
-        bytes = await runDecode(useWorker);
+        bytes = await runDecode(plan.useWorker, plan.probe);
       } catch (e) {
-        if (!useWorker || !shouldRetryImageDecodeInL1(e)) throw e;
+        if (plan.probe) abortImageDecodeProbe(js, '');
+        if (!plan.useWorker || !shouldRetryImageDecodeInL1(e)) throw e;
         warnOnce(
           `image-decode-worker-retry:${rule.sourceUrl}`,
           `封面解密 worker 失败/超时，回落宿主执行（最坏只慢）：src=${req.url.slice(0, 120)} | ${
