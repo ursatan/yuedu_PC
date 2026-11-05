@@ -54,6 +54,15 @@ import {
 } from '../api';
 import { clearAllCache } from '../utils/chapter-cache';
 import { toast } from '../toast';
+// `#793` 默认封面自定义图（IndexedDB 存字节，偏好只留标记）；预览复用统一封面组件
+import CoverImage from '../components/CoverImage.vue';
+import { removeDefaultCoverImage, saveDefaultCoverImage } from '../utils/default-cover';
+import {
+  BUILT_IN_DEFAULT_COVER_PATH,
+  DEFAULT_COVER_MARKER,
+  isCustomDefaultCoverPath,
+  validateDefaultCoverFile,
+} from '../utils/default-cover-core';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
@@ -232,6 +241,67 @@ function onWallpaperFile(e: Event) {
   const fr = new FileReader();
   fr.onload = () => reader.patchUiTheme({ backgroundImgPath: String(fr.result) });
   fr.readAsDataURL(f);
+}
+
+/* ------------------------------------------------------------------ *
+ * `#793` 设置 → 外观 → 默认封面（自定义图片）
+ * ------------------------------------------------------------------ */
+/** 文件选择框（隐藏，按钮触发） */
+const coverFileEl = ref<HTMLInputElement | null>(null);
+const coverBusy = ref(false);
+/** 是否已经写入自定义标记（**不清空旧图再替换**：这里只决定按钮文案/可用性） */
+const hasCustomCover = computed(() =>
+  isCustomDefaultCoverPath(reader.prefs.cover.defaultCoverPath)
+  || isCustomDefaultCoverPath(reader.prefs.cover.defaultCoverDarkPath),
+);
+function pickDefaultCover(): void {
+  if (coverBusy.value) return;
+  coverFileEl.value?.click();
+}
+async function onDefaultCoverFile(e: Event): Promise<void> {
+  const el = e.target as HTMLInputElement;
+  const f = el.files?.[0];
+  el.value = ''; // 允许重复选同一个文件
+  if (!f || coverBusy.value) return;
+  const reject = validateDefaultCoverFile({ name: f.name, type: f.type, size: f.size });
+  if (reject === 'size') { toast('图片超过 2MB —— 请压缩后再选', 'warn', 8000); return; }
+  if (reject === 'type') { toast('只支持 PNG / JPG / WebP 图片', 'warn', 8000); return; }
+  if (reject === 'empty') { toast('这个文件是空的，换一张图片试试', 'warn', 8000); return; }
+  coverBusy.value = true;
+  try {
+    // 先落盘 + 预加载成功，再写偏好 ⇒ 切换那一刻不会出现白块/闪动
+    await saveDefaultCoverImage(f);
+    reader.patchCover({ defaultCoverPath: DEFAULT_COVER_MARKER, defaultCoverDarkPath: DEFAULT_COVER_MARKER });
+    toast('已应用自定义默认封面', 'info', 5000);
+  } catch (err) {
+    toast(err instanceof Error ? err.message : String(err), 'warn', 9000);
+  } finally {
+    coverBusy.value = false;
+  }
+}
+/** 恢复默认 = 写回契约默认值（内置默认封面），并删掉自定义图 */
+async function resetDefaultCover(): Promise<void> {
+  if (coverBusy.value) return;
+  coverBusy.value = true;
+  try {
+    await removeDefaultCoverImage();
+    reader.patchCover({ defaultCoverPath: BUILT_IN_DEFAULT_COVER_PATH, defaultCoverDarkPath: BUILT_IN_DEFAULT_COVER_PATH });
+    toast('已恢复内置默认封面', 'info', 5000);
+  } finally {
+    coverBusy.value = false;
+  }
+}
+/** 清除 = 删掉自定义图 + 偏好留空；解析时仍回落内置图，观感与「恢复默认」一致 */
+async function clearDefaultCover(): Promise<void> {
+  if (coverBusy.value) return;
+  coverBusy.value = true;
+  try {
+    await removeDefaultCoverImage();
+    reader.patchCover({ defaultCoverPath: null, defaultCoverDarkPath: null });
+    toast('已清除自定义默认封面，回落到内置封面', 'info', 5000);
+  } finally {
+    coverBusy.value = false;
+  }
 }
 
 const SECTIONS = [
@@ -1412,6 +1482,32 @@ watch(section, (s) => {
 
         <h3 style="margin-top: 26px">封面</h3>
         <div class="sh-sub">`#163` 封面配置 —— 对齐上游 `pref_config_cover.xml`；「仅 WiFi 加载」在 Web 上无对应能力，不移植。</div>
+        <!-- `#793` 默认封面图片（上游 `defaultCover` / `defaultCoverDark`）：一张图同时用于日/夜槽 -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>默认封面图片</b>
+            <span>
+              没有真实封面的书用这张图（日/夜槽共用）。PNG / JPG / WebP，≤2MB；
+              图片存本机（IndexedDB / Electron 用户数据目录），偏好只记标记。
+              有真实封面的书不受影响。
+            </span>
+            <span :class="{ 'cover-state-on': hasCustomCover }">
+              当前：{{ hasCustomCover ? '自定义图片' : '内置默认封面（assets/default-cover.jpg）' }}
+            </span>
+          </div>
+          <div class="cover-mgr">
+            <CoverImage class="cover-preview" :cover="null" title="示例书名" author="作者" :index="0" />
+            <div class="cover-acts">
+              <button class="btn sm" :disabled="coverBusy" @click="pickDefaultCover">选择图片…</button>
+              <button class="btn sm" :disabled="coverBusy || !hasCustomCover" @click="resetDefaultCover">恢复默认</button>
+              <button class="btn sm" :disabled="coverBusy || !hasCustomCover" @click="clearDefaultCover">清除</button>
+            </div>
+            <input
+              ref="coverFileEl" type="file" accept="image/png,image/jpeg,image/webp" style="display: none"
+              data-cover-file @change="onDefaultCoverFile"
+            />
+          </div>
+        </div>
         <div class="setting-row">
           <div class="setting-info">
             <b>强制使用默认封面</b>
@@ -2262,15 +2358,36 @@ watch(section, (s) => {
 </template>
 
 <style scoped>
-.settings-layout { display: grid; grid-template-columns: 200px 1fr; gap: 20px; align-items: start; max-width: 980px; }
-.settings-nav { padding: 8px; }
+/**
+ * `#793` 设置页布局：**左栏固定、右栏独立滚动**。
+ *
+ * 主区 `.omni-content` 自己会滚（`height: calc(100vh - 52px)` + `padding: 20px 24px`）
+ * ⇒ 旧布局里左栏跟着整页滚走。这里把这页锁成「正好一屏高」的网格：
+ * 高度 = `100vh - 52px(顶栏) - 40px(主区上下 padding)`；
+ * 左栏 `align-self: start`（不拉伸、超出时自己滚），右栏 `min-height: 0 + overflow-y: auto`
+ * ⇒ 滚右栏到底也不会带动左栏，整页本身不再产生第二条滚动条。
+ */
+.settings-layout {
+  display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px;
+  align-items: stretch; max-width: 980px;
+  height: calc(100vh - 92px);
+}
+.settings-nav {
+  padding: 8px; align-self: start; max-height: 100%;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+}
 .settings-nav-item {
   padding: 10px 14px; border-radius: 8px; cursor: pointer;
   font-size: 13px; color: var(--text-1); transition: all 0.15s;
 }
 .settings-nav-item:hover { background: var(--bg-3); }
 .settings-nav-item.on { background: rgba(108, 124, 255, 0.15); color: #fff; }
-.settings-content { padding: 20px 22px; min-height: 480px; scrollbar-gutter: stable; }
+/* `scrollbar-gutter: stable`：滚动条不遮内容（滚动条占位始终预留）。
+   `min-height: 0` 是 grid 子项能真正收缩的前提，否则内容会把行撑高、右栏滚不动。 */
+.settings-content {
+  padding: 20px 22px; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+}
 .settings-content h3 { font-size: 15px; margin: 0 0 6px; }
 .sh-sub { font-size: 11.5px; color: var(--faint); margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .setting-row {
@@ -2304,9 +2421,29 @@ watch(section, (s) => {
   display: flex; align-items: center; justify-content: center;
   font-size: 27px; font-weight: 800; color: #fff;
 }
+/* 窄窗口：左栏改成横排的分区条（仍然固定），右栏继续独立滚。
+   `grid-template-rows: auto minmax(0, 1fr)` 保证右栏拿到剩余高度且能滚。 */
 @media (max-width: 900px) {
-  .settings-layout { grid-template-columns: 1fr; }
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    height: calc(100vh - 92px);
+  }
+  .settings-nav {
+    display: flex; align-items: center; gap: 6px; max-height: none;
+    overflow-x: auto; overflow-y: hidden;
+  }
+  .settings-nav-item { flex: 0 0 auto; white-space: nowrap; }
 }
+
+/* `#793` 默认封面自定义：预览 + 三个动作 */
+.cover-mgr { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
+.cover-preview {
+  width: 96px; height: 144px; border-radius: 8px; overflow: hidden; flex-shrink: 0;
+  border: 1px solid var(--border); background: var(--bg-3);
+}
+.cover-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 220px; }
+.cover-state-on { color: var(--green, #22c55e); }
 
 /* ── #272 主题导入对话框 ─────────────────────────────── */
 /* ★ chip 的「选中态」此前没有样式 ⇒ 点「重复→跳过/覆盖」看起来没反应（用户原话「点击无变化」）。

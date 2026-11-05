@@ -53,6 +53,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useReaderStore } from '../stores/reader';
 import { coverSwapMode, imgSrc } from '../utils/img';
+import { BUILT_IN_DEFAULT_COVER_PATH } from '../utils/default-cover-core';
+import { defaultCoverBg } from '../utils/default-cover';
 import {
   coverAuthorLayout,
   coverHorizontalLayout,
@@ -129,8 +131,15 @@ const keepPunct = computed(() => reader.prefs.cover.coverKeepPunctuation);
 const name = computed(() => (params.value.showName ? normalizeCoverText(props.title, keepPunct.value) : ''));
 /** 上游 `CoverConfigFragment.kt:52-55`：书名不画时作者选项是禁用的 ⇒ 作者也不画 */
 const author = computed(() => (params.value.showAuthor && name.value ? normalizeCoverText(props.author, keepPunct.value) : ''));
-/** 用户给默认封面配的底图（没有 = 内置渐变 p1~p8） */
-const bgStyle = computed(() => (params.value.bgImage ? { backgroundImage: `url("${params.value.bgImage}")` } : undefined));
+/**
+ * 默认封面层的底图（没有 = 内置默认封面 `assets/default-cover.jpg`）。
+ * ★ 自定义图偏好里存的是标记串，真正的 `blob:` 地址由 `default-cover.ts` 在启动时
+ *   从 IndexedDB 还原；读不出来/图坏了 ⇒ 这里回落内置图（不会出现白块）。
+ */
+const bgStyle = computed(() => {
+  const bg = defaultCoverBg(params.value.bgImage, BUILT_IN_DEFAULT_COVER_PATH);
+  return bg ? { backgroundImage: `url("${bg}")` } : undefined;
+});
 const grad = computed(() => `p${((props.index ?? 0) % 8) + 1}`);
 
 /** 该显示真图吗（生成封面的两种情况都不显示） */

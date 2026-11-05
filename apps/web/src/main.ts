@@ -11,6 +11,8 @@ import { useDictStore } from './stores/dict';
 import { useReaderStore } from './stores/reader';
 import { useSyncStore } from './stores/sync';
 import { resolveImageProxyOrigin } from './utils/image-origin';
+// 自定义默认封面（`#793`）：IndexedDB → 对象地址，必须在首帧之前就绪（否则会先闪内置图再换图）
+import { hydrateDefaultCoverImage } from './utils/default-cover';
 // `#209` 桌面端（Electron 外壳）能力接线：托盘 / 全局快捷键 / 双击 txt·epub 打开
 import { initDesktopBridge } from './desktop';
 
@@ -76,6 +78,13 @@ void (async () => {
    * 放在 mount 之前：首屏封面渲染时 `imgSrc()` 就已经拿到正确的 origin。
    */
   await resolveImageProxyOrigin();
+  /**
+   * 自定义默认封面：图在 IndexedDB 里，启动时还原成 `blob:` 地址。
+   * 放在 mount 之前 —— 首屏封面渲染时 `customDefaultCoverUrl` 已经有值，
+   * 不会出现「先画内置宣纸、下一帧换成自定义图」的闪动。
+   * 内部吞错：读不到/图坏了 ⇒ 保持空串 ⇒ 全局回落内置默认封面。
+   */
+  await hydrateDefaultCoverImage();
   createApp(App).use(pinia).use(router).use(ElementPlus).mount('#app');
   /**
    * `#209` 桌面端能力接线（托盘/快捷键/双击打开）。**必须在挂载之后**：

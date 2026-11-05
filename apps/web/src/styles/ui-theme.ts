@@ -26,6 +26,7 @@
  */
 import type { UiCoverConfig, UiThemeConfig } from '@yuedu/core/contract';
 import { EINK_UI_THEME } from '@yuedu/core/contract';
+import { coverLayerOf } from '../utils/default-cover-core';
 
 /* ------------------------------------------------------------------ *
  * 颜色工具（全部纯函数，`#` 开头的 hex 输入）
@@ -708,8 +709,10 @@ export function coverTextColors(accent: string, bgTheme: string): CoverTextStyle
  * 这里再补一条 Web 必需的：真实封面**本来就为空**（源站没给）⇒ 也走默认封面。
  */
 export function useDefaultCover(cover: string | null | undefined, cfg: UiCoverConfig): boolean {
-  if (cfg.useDefaultCover) return true;
-  return !String(cover ?? '').trim();
+  // 落点收口到 `default-cover-core.ts` 的纯函数（「真实封面 > 自定义默认 > 内置占位」的唯一判据，
+  // 有单测锁）；`loadFailed=false` 是因为本函数只回答「该不该去加载真图」，
+  // 加载失败后的回落由 `CoverImage` 的 `state==='error'` 另行叠加。
+  return coverLayerOf(cover, cfg.useDefaultCover, false) === 'default';
 }
 
 /* ⚠️ 这里曾经有两个函数（`coverGenShowsText` / `cardShowsText`），语义是
