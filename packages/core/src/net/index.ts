@@ -1262,7 +1262,12 @@ export function createHttpClient(  _defaultHeaders: Record<string, string> = {},
       let lease: TrafficLease | null = null;
       let hostGate: Semaphore | null = null;
       if (guardV2Enabled()) {
-        lease = await acquireTraffic(scope, host, pool, { priority: prio, timeoutMs });
+        lease = await acquireTraffic(scope, host, pool, {
+          priority: prio,
+          timeoutMs,
+          // `#780`：封面请求在熔断期间照常发出（不等待冷却、走独立闸门）
+          ...(opts.bypassBreaker === true ? { bypassBreaker: true } : {}),
+        });
       } else {
         hostGate = hostSem(host);
         // 两级闸门：先全局（socket 上限），再单主机（不打单站）——顺序固定避免死锁

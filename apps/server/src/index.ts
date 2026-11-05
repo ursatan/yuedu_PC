@@ -133,8 +133,8 @@ import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
 import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction } from './proxy-status';
 // `#780` ③：封面失败**采样**日志（只补 status/超时证据，不改行为）
 import { coverFailureSampler, hostOf, isTimeoutLikeError, shouldNoteCoverFailure } from './proxy-failure-log';
-// `#780` ①：上游**响应头**预算分档（cover 6s / retry 10s / 普通 20s / range 60s）—— 唯一实现
-import { proxyHeaderTimeoutMs } from './proxy-timeout';
+// `#780` ①：上游**响应头**预算分档（图片类 10s / 普通 20s / range 60s）—— 唯一实现
+import { isImageProxyRequest, proxyHeaderTimeoutMs } from './proxy-timeout';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
 import { recordCrash, recentCrashes, listCrashLogs } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
@@ -6175,10 +6175,14 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
   const range = /^bytes=\d*-\d*$/.test(rangeRaw) && rangeRaw !== 'bytes=-' ? rangeRaw : '';
   /**
    * `#780` **响应头预算**（只到「收到响应头」，响应体预算仍是下面的 `imageDeadline`）：
-   * `range` 60s / `cover=1` 6s / `retry=1` 10s / 普通 20s，判据唯一实现见 `proxy-timeout.ts`。
+   * `range` 60s / **图片类（cover=1、正文图、retry=1）10s** / 普通非图片 20s，
+   * 判据唯一实现见 `proxy-timeout.ts`（图片类靠 `Accept: image/*` 识别，见该文件头注）。
    * 主请求与下面的桌面 UA 补发**共用这一档**（补发不得把预算抬回 20s）。
    */
-  const headerTimeoutMs = proxyHeaderTimeoutMs(req.query, !!range);
+  const acceptHeader = typeof req.headers.accept === 'string' ? req.headers.accept : '';
+  const coverRequest = req.query.cover === '1';
+  const imageRequest = isImageProxyRequest(req.query, acceptHeader);
+  const headerTimeoutMs = proxyHeaderTimeoutMs({ ...req.query, image: imageRequest }, !!range);
   // 源自己的头（含源 header 规则里的 Referer / UA / 登录头 / Cookie）作为基底
   const srcHeaders = await sourceProxyHeaders(sid);
   const headers: Record<string, string> = {
@@ -6262,6 +6266,9 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
         ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
         // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
         timeout: headerTimeoutMs,
+        // `#780` 融合方案：封面失败只是缺图，**不计入域名熔断**（正文图/重试照常计数）；
+        // 熔断已开时封面仍**照常发出**（bypassBreaker，理由见 docs rounds 792）。
+        ...(coverRequest ? { countBreaker: false, bypassBreaker: true } : {}),
         // `#470`：一律流式拿响应（头到了 core 就返回、并发槽即释放），MIME 分岔在下方
         responseType: 'stream',
         /**
@@ -6364,8 +6371,10 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
         ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
         // `#742`：桌面 UA 补发同样要带上 `dnsIp`，否则「补发一次反而失败」
         ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
-        // `#780`：补发与主请求同一档响应头预算（封面补发也必须是 6s）
+        // `#780`：补发与主请求同一档响应头预算（图片类 10s）
         timeout: headerTimeoutMs,
+        // `#780`：封面补发同样不计熔断、熔断中照常发出（与主请求语义一致）
+        ...(coverRequest ? { countBreaker: false, bypassBreaker: true } : {}),
         responseType: 'stream',
         priority: 'low',
       });

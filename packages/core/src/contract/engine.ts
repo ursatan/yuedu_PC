@@ -163,6 +163,17 @@ export interface HttpRequestOptions {
    * 关掉只对「非必需的探测请求」生效（目前只有 worker `java.head`），GET/POST 仍照常计数。
    */
   countBreaker?: boolean;
+  /**
+   * `#780` **域名熔断已开启时，本次请求是否仍照常发出**（缺省 false = 照旧等冷却/直接失败）。
+   *
+   * 只给 `/api/proxy?cover=1` 用：封面失败只是缺图，预算已有界（10s），
+   * 不值得让整屏封面在熔断冷却期内全部秒失败。开启后：
+   *   · 不等冷却（`acquireTraffic` 跳过熔断等待）；
+   *   · 走**独立的域名/池闸门**（不受熔断期 `limit=0` 影响），仍受全局并发与 RPS 约束；
+   *   · 通常与 `countBreaker:false` 成对使用（失败不喂熔断，也不清零连续失败）。
+   * 正文图 / 重试不传此开关 ⇒ 行为与从前完全一致。
+   */
+  bypassBreaker?: boolean;
 }
 
 export interface HttpClient {

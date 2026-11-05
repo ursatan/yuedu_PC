@@ -221,19 +221,26 @@ const globalRps = new RateGate(() => trafficConfig().globalRps);
 const domainTotalSem = new Map<string, Semaphore>();
 const domainPoolSem = new Map<string, Semaphore>();
 
-function domainTotalGate(domain: string): Semaphore {
-  let s = domainTotalSem.get(domain);
+/**
+ * 域名总闸门。`bypass=true` 时用**独立的一组键**与固定上限（不看熔断期的 `limit=0`），
+ * 供 `#780` 的封面请求在熔断期间照常发出（见 `acquireTraffic` 的 `bypassBreaker`）。
+ */
+function domainTotalGate(domain: string, bypass = false): Semaphore {
+  const k = bypass ? `${domain}|bypass` : domain;
+  let s = domainTotalSem.get(k);
   if (!s) {
-    s = new Semaphore(() => domainLimitOf(domain));
-    domainTotalSem.set(domain, s);
+    s = new Semaphore(() => (bypass ? trafficConfig().domainTotal : domainLimitOf(domain)));
+    domainTotalSem.set(k, s);
   }
   return s;
 }
-function domainPoolGate(domain: string, pool: PoolKind): Semaphore {
-  const k = `${domain}|${pool}`;
+function domainPoolGate(domain: string, pool: PoolKind, bypass = false): Semaphore {
+  const k = bypass ? `${domain}|${pool}|bypass` : `${domain}|${pool}`;
   let s = domainPoolSem.get(k);
   if (!s) {
-    s = new Semaphore(() => Math.min(trafficConfig().domainPool, domainLimitOf(domain)));
+    s = new Semaphore(() =>
+      bypass ? trafficConfig().domainPool : Math.min(trafficConfig().domainPool, domainLimitOf(domain)),
+    );
     domainPoolSem.set(k, s);
   }
   return s;
@@ -285,6 +292,8 @@ export interface TrafficLease {
   pool: PoolKind;
   scope: TaskScope;
   released: boolean;
+  /** `#780` 熔断期间照常发出：本租约用的是独立闸门，释放时要回到同一组闸门 */
+  bypass?: boolean;
 }
 
 /**
@@ -295,11 +304,16 @@ export async function acquireTraffic(
   scope: TaskScope | null,
   domain: string,
   pool: PoolKind,
-  opts: { priority?: 'high' | 'low'; timeoutMs?: number } = {},
+  opts: { priority?: 'high' | 'low'; timeoutMs?: number; bypassBreaker?: boolean } = {},
 ): Promise<TrafficLease> {
   const prio = opts.priority ?? 'high';
   const st = domainBreakerState(domain);
-  if (st.open) {
+  /**
+   * `#780` 封面豁免：`bypassBreaker` 只对 `cover=1` 传入。熔断**已开启**时不等冷却、
+   * 直接走独立闸门照常发出（失败只是缺图，且响应头预算 10s 有界）；未熔断时仍共用正常闸门。
+   */
+  const bypass = opts.bypassBreaker === true && st.open;
+  if (st.open && !bypass) {
     const budget = opts.timeoutMs ?? trafficConfig()[scope?.cls ?? 'instant'].timeoutMs;
     if (st.waitMs > budget) {
       throw new Error(`域名熔断中（${domain}，还需 ${Math.ceil(st.waitMs / 1000)}s）——已直接失败，不空转等待`);
@@ -307,7 +321,7 @@ export async function acquireTraffic(
     await sleep(st.waitMs + 20);
   }
 
-  const lease: TrafficLease = { domain, pool, scope: scope as TaskScope, released: false };
+  const lease: TrafficLease = { domain, pool, scope: scope as TaskScope, released: false, bypass };
   const held: Array<Semaphore> = [];
 
   const take = async (s: Semaphore) => {
@@ -321,8 +335,8 @@ export async function acquireTraffic(
       await scope.rps.acquire();
     }
     if (scope) await take(taskDomainGate(scope, domain, pool));
-    await take(domainTotalGate(domain));
-    await take(domainPoolGate(domain, pool));
+    await take(domainTotalGate(domain, bypass));
+    await take(domainPoolGate(domain, pool, bypass));
     await take(globalSem);
     await globalRps.acquire();
   } catch (e) {
@@ -343,8 +357,8 @@ export function releaseTraffic(lease: TrafficLease | null): void {
   if (!lease || lease.released) return;
   lease.released = true;
   globalSem.release();
-  domainPoolGate(lease.domain, lease.pool).release();
-  domainTotalGate(lease.domain).release();
+  domainPoolGate(lease.domain, lease.pool, lease.bypass === true).release();
+  domainTotalGate(lease.domain, lease.bypass === true).release();
   if (lease.scope) {
     const e = lease.scope.perDomain.get(`${lease.domain}|${lease.pool}`);
     if (e) e.sem.release();
@@ -378,6 +392,8 @@ export function trafficSnapshot(topN = 10): TrafficSnapshot {
     trips += b.trips;
   }
   for (const [domain, sem] of domainTotalSem) {
+    // `#780` 封面豁免用的独立闸门（`host|bypass`）不是真实域名，诊断里不单列
+    if (domain.includes('|bypass')) continue;
     const b = breakerOf(domain);
     const pd = domainPoolSem.get(`${domain}|detail`);
     const pc = domainPoolSem.get(`${domain}|content`);

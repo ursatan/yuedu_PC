@@ -55,13 +55,13 @@ test('formatCoverFailure：超时记 status=- timeout=1，显式 500 记 status=
     ms: 20003,
     url: 'https://s3.go2778.com/static/tobeimg/aaa/rs:fill:300:400:0/g:sm/bbb',
   });
-  assert.match(timeout, /^\[proxy-fail\] host=s3\.go2778\.com status=- timeout=1 cover=1 ms=20003 u=/);
+  assert.match(timeout, /^\[proxy-fail\] host=s3\.go2778\.com status=- timeout=1 cover=1 breaker=exempt ms=20003 u=/);
 
   const explicit = formatCoverFailure({ host: 'x.test', status: 500, timedOut: false, ms: 8, url: 'https://x.test/a' });
-  assert.match(explicit, /status=500 timeout=0 cover=1 ms=8 u=/);
+  assert.match(explicit, /status=500 timeout=0 cover=1 breaker=exempt ms=8 u=/);
 
   const rateLimited = formatCoverFailure({ host: 'x.test', status: 429, timedOut: false, ms: 8, url: 'https://x.test/a' });
-  assert.match(rateLimited, /status=429 timeout=0 cover=1 ms=8 u=/);
+  assert.match(rateLimited, /status=429 timeout=0 cover=1 breaker=exempt ms=8 u=/);
 });
 
 test('sampler：每 host 60s 内第 6 条起被限流；窗口滑出后恢复；不同 host 独立', () => {
