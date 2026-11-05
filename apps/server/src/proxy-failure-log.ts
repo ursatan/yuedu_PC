@@ -65,6 +65,30 @@ export function isTimeoutLikeError(e: unknown): boolean {
   return /TIMEOUT|超时|DEADLINE/i.test(msg);
 }
 
+export interface CoverFailureGateInput {
+  /** 原始 `cover` 查询值（`req.query.cover`，只有字符串 `'1'` 才算封面请求） */
+  cover: unknown;
+  /** 上游 HTTP 状态码；连接/超时时拿不到 → undefined */
+  status?: number;
+  /** 是否走了抛错路径（连接失败 / 连接、响应头、响应体超时等） */
+  hasError: boolean;
+}
+
+/**
+ * 唯一判据：这次失败该不该进采样日志。
+ *
+ * - `cover≠1` → 一律不记（封面池之外的普通代理请求不进这个桶）；
+ * - 拿得到状态码时只记 **≥400**（2xx/3xx 不是失败，不能因为「调用点恰好路过」就记）；
+ * - 拿不到状态码时只在**抛错路径**才记（超时/连接失败）。
+ *
+ * 抽成纯函数是为了单测能锁住「2xx 不打印」与「cover≠1 不打印」两条。
+ */
+export function shouldNoteCoverFailure(input: CoverFailureGateInput): boolean {
+  if (input.cover !== '1') return false;
+  if (typeof input.status === 'number') return input.status >= 400;
+  return input.hasError;
+}
+
 /** 一行（不含前缀）的稳定格式；字段顺序固定，便于 grep 与后续解析。 */
 export function formatCoverFailure(input: CoverFailureInput): string {
   const status = typeof input.status === 'number' ? String(input.status) : '-';

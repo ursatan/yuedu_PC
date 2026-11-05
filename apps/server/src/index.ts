@@ -132,7 +132,7 @@ import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
 // `#378` 代理状态码判据（上游 4xx 透传 / 5xx→502；限流与换 UA 判定）—— 唯一实现
 import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction } from './proxy-status';
 // `#780` ③：封面失败**采样**日志（只补 status/超时证据，不改行为）
-import { coverFailureSampler, hostOf, isTimeoutLikeError } from './proxy-failure-log';
+import { coverFailureSampler, hostOf, isTimeoutLikeError, shouldNoteCoverFailure } from './proxy-failure-log';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
 import { recordCrash, recentCrashes, listCrashLogs } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
@@ -6085,9 +6085,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; c
    * 不改重试策略 / 熔断计数 / 超时值 / 响应码，只在 `console.warn` 多一行。
    */
   const proxyFailStartedAt = Date.now();
-  const isCoverRequest = req.query.cover === '1';
   const noteProxyFailure = (status?: number, err?: unknown): void => {
-    if (!isCoverRequest) return;
+    if (!shouldNoteCoverFailure({ cover: req.query.cover, status, hasError: err !== undefined })) return;
     const line = coverFailureSampler.note({
       host: hostOf(raw),
       ...(typeof status === 'number' ? { status } : {}),

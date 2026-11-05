@@ -135,7 +135,7 @@
 
 1. **A/B 复测（最快验证）**：同一本书同一操作，先关掉 **msedge + Trae CN**（两者在 W6 占 62% CPU）再跑 5 轮；验收：detail ≤3s、0 条 `[stall]`。若成立 ⇒ 结论从「trace 推断」升级为「现场可复现」。
 2. **CrossDeviceService.exe**（手机连接）全程 7–10%、W6 7%，且切换次数很高；不用于本机时可停用/退出，作为第二个 A/B 因子。
-3. **给 node 提份额**（若不想关应用）：把 3000 服务进程设为 `Above Normal` 或绑核（4 核中留 1 核独占），观察 `[stall]` 是否消失；**不要**先加内存——本轮证据说明瓶颈是 CPU 份额，不是页文件。
+3. **给 node 提份额**（若不想关应用）：`#787` 已把 3000 服务进程设为 `AboveNormal`（默认），观察 `[stall]` 是否消失；**不要**先加内存——本轮证据说明瓶颈是 CPU 份额，不是页文件。（绑核在 `#788` 实测无收益，已移除。）
 4. **要逐进程 CPU 的正式口径**：PerfView 已装好，直接 `D:\PerfView\PerfView.exe` → `File → Open` 打开同一 etl → `CPU Usage (Precise)` / `Thread Time`，Process 过滤 `node`；无需重录。
 5. 若还要重录：`wpr -start GeneralProfile -filemode` + `-minbuffers 1024`、**≤60s**、stall 后立即 `wpr -stop`（避免 `#785` 那种尾巴 30s 掉事件）。
 
