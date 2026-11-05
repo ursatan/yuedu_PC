@@ -85,7 +85,7 @@
 | **`#537`** | `#526` bitmap 桥三条优化（用户 10-20 定「后续迭代」）：① 句柄空闲 30s 自动回收 ② 大图 SAB 二进制通道替 base64 ③ 批量合并 RPC | ⬜ 有实测开销再排；验收：三项各有一条性能前后对比 |
 | **`#779`** | 哔咔 `content` 报 `JS_TIMEOUT@parse`（11-04 记录；登录/正文图已结案） | ✅ 引擎 worker 10s 预算；evalMs/host/rpcLag 画像已落 ⇒ 见轮次 2026-11-05-04 |
 | **`#780`** | `s3.go2778.com` 14 张封面 404/超时，触发 40s 熔断（26/40） | ✅ 404 排除；429/5xx 采样已落 ⇒ 见轮次 2026-11-05-04 |
-| **`#781`** | B2 真实 Cookie 站点（爱丽丝）实测：`m.ailisw.com` 是同名异站（`/user/*` 全 404）；`www.alicesw.tw` 有账号密码+验证码登录；5 条源 4 条 `kind=url`（浏览器窗，不进 B2）、脚本源含 `getVerificationCode`（需主进程） | 🔄 阻塞（验证码）：临时纯 HTTP 源已跑通 `kind=login` 1643ms + `cookie-write keys=2` + 重启恢复；真站 POST 空码回「驗證碼錯誤」、无 `lf_user_auth`。下一步：用户点头换源到 `www.alicesw.tw`，或给无码账号（`docs/rounds/2026-11-05-09-alice-cookie-781.md`） |
+| **`#781`** | B2 真实 Cookie 站点（爱丽丝）：`m.ailisw.com` **能登**（`/user/` → `POST /api/user_login?FORM_HASH=…`，无验证码；旧「同名异站/全 404」系只探三个猜测路径的误判）；与 `www.alicesw.tw` 不同后端（`5yhwuauth` vs `lf_user_auth`、端点/验证码/标题均不同），两站不合并 | 🔄 可登（无码）：B2 已跑通 `cookie-write keys=1` + 重启恢复；自带链路 search 50 / detail 61 章 / content 1172 段（约 61s/章·字体反爬）。**未改源**；逐源按各自域名维护，待用户点头逐源动作（`docs/rounds/2026-11-05-10-alice-mlogin-781.md`） |
 | **`#782`** | `#759` 残留：慢函数第一张图仍回主线程跑一次（有界）；512KB 为经验阈值 | ⬜ 观察是否按源预热/调阈值；验收：40 张慢解密洪峰下 detail ≤3s、无 >1s 主线程块 |
 > 其余 `#463`~`#630` ⇒ done-index（§AY~§BX，逐条原文在那里）；本表只留未完成。
 
