@@ -1,0 +1,328 @@
+<template>
+  <div class="cache-governance">
+    <h3>缓存治理</h3>
+    <div class="sh-sub">六类缓存按类记账、按类清理；条数 / 字节上限都可在下面改（0 = 关闭该类）</div>
+
+    <p v-if="error" class="cache-banner err">
+      缓存治理接口不可用：{{ error }}。若服务端仍是旧版本，请更新服务端后重试（本页不会自动重启服务）。
+    </p>
+
+    <p class="cache-hint">
+      服务端四类（封面 / 漫画 / 图片 / 本地书）达到上限后会按「最久未使用」自动淘汰；
+      浏览器两类（目录 / 正文）只统计与手动清理，<b>不会自动删除</b> —— 正文缓存里可能包含你手动点的
+      「⬇ 离线缓存」，自动淘汰等于删掉你的离线内容。
+    </p>
+
+    <div class="setting-row cache-total">
+      <div class="setting-info">
+        <b>服务端缓存总量</b>
+        <span>封面 / 漫画 / 图片 / 本地书四类合计；超出总上限时跨类按最久未用淘汰。0 = 不限制总量</span>
+        <span class="cache-usage">占用：{{ fmtBytes(serverBytes) }} · {{ totalItems }} 项</span>
+      </div>
+      <div class="cache-actions">
+        <label>总上限 <input v-model.number="totalMb" type="number" min="0" step="10" /> MB</label>
+        <button class="btn sm" :disabled="busy" @click="saveLimits">{{ saving ? '保存中…' : '保存上限' }}</button>
+      </div>
+    </div>
+
+    <div v-for="row in rows" :key="row.key" class="setting-row cache-row">
+      <div class="setting-info">
+        <b>
+          {{ row.label }}
+          <span class="tag" :class="row.storage === 'server' ? 'green' : ''">{{ row.storage === 'server' ? '服务端' : '浏览器' }}</span>
+          <span v-if="isOff(row)" class="tag red">已关闭</span>
+        </b>
+        <span>{{ row.describe }}</span>
+        <span class="cache-usage">
+          占用：{{ usageText(row) }}
+          <template v-if="row.ttlMs > 0"> · 有效期 {{ fmtTtl(row.ttlMs) }}</template>
+          <template v-else> · 不按时间过期</template>
+        </span>
+      </div>
+      <div class="cache-actions">
+        <label>条数 <input v-model.number="row.editItems" type="number" min="0" step="10" /></label>
+        <label>上限 <input v-model.number="row.editMb" type="number" min="0" step="10" /> MB</label>
+        <button class="btn sm danger" :disabled="busy || clearing === row.key" @click="clearOne(row)">
+          {{ clearing === row.key ? '清理中…' : '清理该类' }}
+        </button>
+      </div>
+    </div>
+
+    <div class="setting-row cache-total">
+      <div class="setting-info">
+        <b>全部清理</b>
+        <span>
+          清空上面六类缓存（封面 / 目录 / 正文 / 漫画 / 图片 / 本地书）。
+          <b>不会</b>清 Cookie、书架与收藏、阅读进度、书签，也不会删除已导入的本地书文件。
+          正文清空后离线内容需要重新联网缓存。
+        </span>
+      </div>
+      <div class="cache-actions">
+        <button class="btn sm" :disabled="busy" @click="refresh">刷新占用</button>
+        <button class="btn sm danger" :disabled="busy" @click="clearAll">
+          {{ allClearing ? '清理中…' : '清理全部缓存' }}
+        </button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue';
+import {
+  browserCacheUsage,
+  clearBookMetaCache,
+  clearChapterCache,
+} from '../utils/chapter-cache';
+import { toast } from '../toast';
+
+type CacheKey = 'cover' | 'toc' | 'content' | 'manga' | 'image' | 'localbook';
+type Storage = 'server' | 'browser';
+
+interface CacheRow {
+  key: CacheKey;
+  label: string;
+  storage: Storage;
+  describe: string;
+  ttlMs: number;
+  maxItems: number;
+  maxBytes: number;
+  items: number | null;
+  bytes: number | null;
+  /** 设置页的编辑态（条数 / MB），保存前不落盘 */
+  editItems: number;
+  editMb: number;
+}
+
+const MB = 1024 * 1024;
+
+const rows = ref<CacheRow[]>([]);
+const totalMb = ref(200);
+const busy = ref(false);
+const saving = ref(false);
+const allClearing = ref(false);
+const clearing = ref<CacheKey | ''>('');
+const error = ref('');
+const loadingBrowser = ref(false);
+
+const browserUsage = ref<Record<'toc' | 'content', { items: number; bytes: number }>>({
+  toc: { items: 0, bytes: 0 },
+  content: { items: 0, bytes: 0 },
+});
+
+const serverRows = computed(() => rows.value.filter((r) => r.storage === 'server'));
+const serverBytes = computed(() => serverRows.value.reduce((n, r) => n + used(r).bytes, 0));
+const totalItems = computed(() => serverRows.value.reduce((n, r) => n + used(r).items, 0));
+
+function used(row: CacheRow): { items: number; bytes: number } {
+  if (row.storage === 'browser') {
+    return browserUsage.value[row.key === 'toc' ? 'toc' : 'content'];
+  }
+  return { items: row.items ?? 0, bytes: row.bytes ?? 0 };
+}
+
+function usageText(row: CacheRow): string {
+  if (row.storage === 'browser' && loadingBrowser.value) return '统计中…';
+  const u = used(row);
+  return `${fmtBytes(u.bytes)} · ${u.items} 项`;
+}
+
+function isOff(row: CacheRow): boolean {
+  return Number(row.editItems) <= 0 || Number(row.editMb) <= 0;
+}
+
+function fmtBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < MB) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * MB) return `${(n / MB).toFixed(1)} MB`;
+  return `${(n / (1024 * MB)).toFixed(2)} GB`;
+}
+
+function fmtTtl(ms: number): string {
+  if (ms <= 0) return '不过期';
+  if (ms < 60 * 60_000) return `${Math.round(ms / 60_000)} 分钟`;
+  if (ms < 24 * 60 * 60_000) return `${Math.round(ms / (60 * 60_000))} 小时`;
+  return `${Math.round(ms / (24 * 60 * 60_000))} 天`;
+}
+
+/** 拉服务端四类 + 浏览器两类（浏览器统计要遍历 IndexedDB，单独标记「统计中」） */
+async function refresh(): Promise<void> {
+  error.value = '';
+  try {
+    const r = await fetch('/api/cache/stats');
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = (await r.json()) as {
+      categories: Array<Omit<CacheRow, 'editItems' | 'editMb'> & { maxItems: number; maxBytes: number }>;
+      total: { bytes: number; maxBytes: number };
+    };
+    rows.value = data.categories.map((c) => ({
+      ...c,
+      editItems: c.maxItems,
+      editMb: Math.round((c.maxBytes / MB) * 10) / 10,
+    }));
+    totalMb.value = Math.round((data.total.maxBytes / MB) * 10) / 10;
+  } catch (e) {
+    error.value = String(e instanceof Error ? e.message : e);
+    return;
+  }
+  loadingBrowser.value = true;
+  try {
+    browserUsage.value = await browserCacheUsage();
+  } catch (e) {
+    console.warn('[cache-governance] 浏览器缓存统计失败', e);
+  } finally {
+    loadingBrowser.value = false;
+  }
+}
+
+/** 保存六类 + 总上限（补丁式 PUT；服务端会按新上限立刻淘汰一次） */
+async function saveLimits(): Promise<void> {
+  saving.value = true;
+  busy.value = true;
+  try {
+    const categories: Record<string, { maxItems: number; maxBytes: number }> = {};
+    for (const row of rows.value) {
+      const items = Math.max(0, Math.round(Number(row.editItems) || 0));
+      const mb = Math.max(0, Number(row.editMb) || 0);
+      categories[row.key] = { maxItems: items, maxBytes: Math.round(mb * MB) };
+      row.maxItems = items;
+      row.maxBytes = Math.max(0, Math.round(mb * MB));
+    }
+    const totalMaxBytes = Math.max(0, Math.round((Number(totalMb.value) || 0) * MB));
+    const r = await fetch('/api/cache/config', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ totalMaxBytes, categories }),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    toast('缓存上限已保存（超出新上限的部分已按最久未用淘汰）', 'info');
+    await refresh();
+  } catch (e) {
+    toast('保存失败：' + String(e instanceof Error ? e.message : e), 'error');
+  } finally {
+    saving.value = false;
+    busy.value = false;
+  }
+}
+
+async function clearOne(row: CacheRow): Promise<void> {
+  const msg =
+    `清空「${row.label}」？\n\n${row.describe}\n\n` +
+    '不会清 Cookie、书架/收藏、阅读进度与书签。';
+  if (!confirm(msg)) return;
+  clearing.value = row.key;
+  busy.value = true;
+  try {
+    let detail = '';
+    if (row.storage === 'browser') {
+      const n = row.key === 'toc' ? await clearBookMetaCache() : await clearChapterCache();
+      detail = `${n} 项`;
+    } else {
+      const r = await fetch('/api/cache/clear', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ category: row.key }),
+      });
+      const data = (await r.json()) as { cleared?: { items: number; bytes: number }; detail?: string };
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+      detail = `${data.cleared?.items ?? 0} 项 · ${fmtBytes(data.cleared?.bytes ?? 0)}`;
+    }
+    toast(`已清空${row.label}：${detail}`, 'info');
+    await refresh();
+  } catch (e) {
+    toast('清理失败：' + String(e instanceof Error ? e.message : e), 'error');
+  } finally {
+    clearing.value = '';
+    busy.value = false;
+  }
+}
+
+async function clearAll(): Promise<void> {
+  const msg =
+    '清空全部六类缓存？\n\n' +
+    '· 封面 / 漫画 / 图片：下次重新取图\n' +
+    '· 目录：下次打开书重新拉目录\n' +
+    '· 正文：离线缓存与预缓存清空，需要重新联网缓存\n' +
+    '· 本地书：只清解析结果，已导入的书文件保留\n\n' +
+    '不会清 Cookie、书架/收藏、阅读进度与书签。';
+  if (!confirm(msg)) return;
+  allClearing.value = true;
+  busy.value = true;
+  try {
+    const r = await fetch('/api/cache/clear', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ category: 'all' }),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const toc = await clearBookMetaCache();
+    const content = await clearChapterCache();
+    toast(`已清理全部缓存：服务端四类 + 目录 ${toc} 项 · 正文 ${content} 项`, 'info');
+    await refresh();
+  } catch (e) {
+    toast('清理失败：' + String(e instanceof Error ? e.message : e), 'error');
+  } finally {
+    allClearing.value = false;
+    busy.value = false;
+  }
+}
+
+onMounted(() => {
+  void refresh();
+});
+</script>
+
+<style scoped>
+.cache-governance {
+  padding-bottom: 24px;
+}
+.cache-banner {
+  margin: 10px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bad, #c44) 12%, transparent);
+  color: var(--bad, #c44);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.cache-hint {
+  margin: 10px 0 14px;
+  color: var(--fg-dim, #999);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.cache-row {
+  align-items: flex-start;
+}
+.cache-usage {
+  color: var(--fg-dim, #999);
+  font-size: 12px;
+}
+.cache-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.cache-actions label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--fg-dim, #999);
+  white-space: nowrap;
+}
+.cache-actions input {
+  width: 76px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line, #333);
+  background: var(--bg-input, transparent);
+  color: var(--fg, #eee);
+}
+.cache-total {
+  margin-top: 8px;
+}
+</style>

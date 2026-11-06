@@ -12,6 +12,8 @@ import { UI_THEME_PRESETS } from '@yuedu/core/contract';
 import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
 // `#574` 站点定制批量管理：与阅读器/内置浏览器用**同一个编辑器**、**同一份本地配置**
 import SiteCustomizeDialog from '../components/SiteCustomizeDialog.vue';
+// `#816` B5 六类缓存治理（分类占用 / 单类清理 / 配额可调）
+import CacheGovernancePanel from '../components/CacheGovernancePanel.vue';
 import { listSiteCustomize, removeSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 // `#635` 启停（本机偏好）+ 列表展示用纯逻辑（源归属 / 更新时间 / 内容摘要）
 import { isSiteCustomizeEnabled, setSiteCustomizeEnabled } from '../site-customize';
@@ -338,6 +340,8 @@ const SECTIONS = [
   // `#574` 站点定制（per-site CSS/JS + 阅读模式）的批量管理：列表/编辑/删除
   { id: 'site', name: '站点定制' },
   { id: 'network', name: '服务与网络' },
+  // `#816` B5：六类缓存治理（分类占用 / 单类清理 / 条数与总上限可调）
+  { id: 'cache', name: '缓存治理' },
   { id: 'backup', name: '数据备份' },
   // `#208` ⑤：源分享（直链上传规则 —— 决定「分享口令」把源文件传到哪个网盘）
   { id: 'share', name: '源分享' },
@@ -1808,6 +1812,11 @@ watch(section, (s) => {
             <span v-if="proxySay" :style="{ color: proxySay.kind === 'ok' ? 'var(--ok, #2a8)' : 'var(--bad, #c44)', fontSize: '12px' }">{{ proxySay.text }}</span>
           </div>
         </div>
+      </template>
+
+      <!-- `#816` B5 缓存治理 -->
+      <template v-else-if="section === 'cache'">
+        <CacheGovernancePanel />
       </template>
 
       <!-- 数据备份 -->
