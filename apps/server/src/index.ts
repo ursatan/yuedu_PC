@@ -24,6 +24,8 @@ import { createBatchRunner, batchProcessEnabled, b2ProcessEnabled, type BatchRun
 import type { BatchLoginResult } from './batch-protocol';
 // `D5` 导入分片执行 + 失败聚合（纯逻辑在 import-job.ts，便于单测）
 import { runImportInChunks, type ImportRowsBatch } from './import-job';
+// `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
+import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -331,6 +333,17 @@ function legacySourceDirs(): string[] {
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 // 登录窗口的浏览器 profile 根目录（每个源一个持久子目录：关窗/重启服务都不丢登录态）
 setBrowserProfileRoot(path.join(DATA_DIR, 'browser-profiles'));
+/**
+ * `#816` B5 **六类缓存的分区记账**：服务端四类（封面/漫画/图片/本地书）落盘在
+ * `DATA_DIR/cache/<类>/`，配额在 `DATA_DIR/cache-config.json`（设置页有入口）。
+ * 浏览器两类（目录/正文）的权威数据在 IndexedDB，本模块只提供配额配置。
+ * 启动放后台初始化（第一个请求会 await，不阻塞端口监听）。
+ */
+const cacheStore = createCacheStore({
+  dir: path.join(DATA_DIR, 'cache'),
+  configFile: path.join(DATA_DIR, 'cache-config.json'),
+});
+void cacheStore.init().catch(() => {});
 
 /**
  * `#515` **服务端设置**（目前只有一项）：渲染是否共享宿主浏览器。
@@ -2162,6 +2175,25 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
   if (!file.ok) return reply.code(file.status).send(file);
   const { fileName, filePath } = file;
   try {
+    /**
+     * `#816` B5 本地书解析缓存：epub 解压 / txt 切章是重复劳动，按「文件 mtime + 大小 + 章号」
+     * 缓存**解析结果**。缓存里没有书文件本身，清掉只会重建一次，不影响已导入的书与阅读进度。
+     */
+    let lbCacheKey = '';
+    try {
+      const st = fs.statSync(filePath);
+      lbCacheKey = `${bookUrl}|${index}|${st.mtimeMs}-${st.size}`;
+      const cached = await cacheStore.get('localbook', lbCacheKey);
+      if (cached) {
+        try {
+          return JSON.parse(cached.buf.toString('utf8')) as Record<string, unknown>;
+        } catch {
+          /* 缓存坏了 ⇒ 忽略，下面重建 */
+        }
+      }
+    } catch {
+      /* stat 失败 ⇒ 这次不缓存（真正的读取错误在下面统一报） */
+    }
     const buf = new Uint8Array(fs.readFileSync(filePath));
     /**
      * `#212` Step2：给 epub 章一个「zip 内路径 → 可取地址」的映射，正文里的插图才会带出来。
@@ -2187,13 +2219,19 @@ app.get<{ Querystring: { bookUrl?: string; index?: string } }>('/api/local-books
        */
       pdfPageUrl: (page) => localBookPdfPageUrl(bookUrl, page),
     });
-    return {
+    const payload = {
       title: chapter.title,
       paragraphs: r.paragraphs,
       // 只有含图章才有（其余章保持纯段落，见 `readLocalBookContent` 的注释）
       ...(r.html ? { html: r.html } : {}),
       source: { id: book.origin, name: book.name, url: bookUrl },
     };
+    if (lbCacheKey) {
+      void cacheStore
+        .put('localbook', lbCacheKey, Buffer.from(JSON.stringify(payload), 'utf8'), 'application/json')
+        .catch(() => {});
+    }
+    return payload;
   } catch (e) {
     const msg = String(e instanceof Error ? e.message : e);
     console.error(`[local-book] 取正文失败 ${fileName} #${index}：${msg}`);
@@ -6267,50 +6305,26 @@ app.post<{
 //    不做任何转码/重编码；解密后的类型用**魔数**判定（`sniffImageType` 已覆盖 gif/webp/avif）
 //    —— 这样封面是动图时浏览器拿到的是原始动图，动画照常播。
 /**
- * `#691` **封面字节缓存**（只在 `cover=1` 时用）。
+ * `#691` **封面字节缓存** → `#816` B5 起并入 `cache-store`（`cover` 类）。
  *
- * 为什么需要：花花短剧/荔枝那类短剧站把图放在 `media.lizdj009.com`，**单张要 8~9 秒**
+ * 原因不变：花花短剧/荔枝那类短剧站把图放在 `media.lizdj009.com`，**单张要 8~9 秒**
  * （实测 curl 直连两轮都是 8.9s，不是我们的问题）。发现页一屏 30 张 ⇒ 在 6 个并发槽下
  * 要 40s+，用户切来切去永远在看占位图；而同一批封面在几分钟内会被反复请求（切源回来、
  * 详情页复用、浏览器重排）。
  *
  * 判据与边界（不要放大成「代理全缓存」）：
- *  · 只缓存 `cover=1` 的**完整 200 响应**（图片）；区段/媒体/HTML/JSON 一律不缓存 ——
+ *  · 只缓存**完整 200 响应**（图片）；区段/媒体/HTML/JSON 一律不缓存 ——
  *    那些带时效签名或体积巨大，缓存会引发更奇怪的故障；
  *  · 键含 `sid`：同一个图床 URL 在不同源下可能要不同的解密规则；
- *  · TTL 30 分钟 + 总字节上限 128MB + 条目上限 400（超了按插入顺序淘汰，够用且简单）；
- *  · **解密后的字节**入库（存的已经是能渲染的图，命中零成本）。
+ *  · 存的是**解密后**的字节（命中零成本）；
+ *  · 上限/TTL 不再写死在这里 —— 由 `cache-store` 的配额（设置页可调）统一裁决。
  */
-interface CoverCacheEntry { buf: Buffer; type: string; at: number }
-const COVER_CACHE = new Map<string, CoverCacheEntry>();
-const COVER_CACHE_TTL_MS = 30 * 60_000;
-const COVER_CACHE_MAX_BYTES = 128 * 1024 * 1024;
-const COVER_CACHE_MAX_ITEMS = 400;
-let coverCacheBytes = 0;
-function coverCacheGet(key: string): CoverCacheEntry | null {
-  const hit = COVER_CACHE.get(key);
-  if (!hit) return null;
-  if (Date.now() - hit.at > COVER_CACHE_TTL_MS) {
-    COVER_CACHE.delete(key);
-    coverCacheBytes -= hit.buf.length;
-    return null;
-  }
-  return hit;
-}
-function coverCachePut(key: string, buf: Buffer, type: string): void {
-  if (buf.length > 8 * 1024 * 1024) return; // 单张 8MB 以上的不进缓存
-  const old = COVER_CACHE.get(key);
-  if (old) coverCacheBytes -= old.buf.length;
-  COVER_CACHE.delete(key);
-  COVER_CACHE.set(key, { buf, type, at: Date.now() });
-  coverCacheBytes += buf.length;
-  while ((COVER_CACHE.size > COVER_CACHE_MAX_ITEMS || coverCacheBytes > COVER_CACHE_MAX_BYTES) && COVER_CACHE.size > 1) {
-    const firstKey = COVER_CACHE.keys().next().value as string | undefined;
-    if (!firstKey) break;
-    const gone = COVER_CACHE.get(firstKey);
-    COVER_CACHE.delete(firstKey);
-    if (gone) coverCacheBytes -= gone.buf.length;
-  }
+/** 漫画/图集源（Legado `bookSourceType=2`）的页面图单独记到 `manga` 类 */
+function isMangaSource(sid: string): boolean {
+  const s = hub.sources.get(sid);
+  if (!s || String(s.kind) !== 'legado') return false;
+  const raw = (s.raw ?? {}) as Record<string, unknown>;
+  return Number(raw['bookSourceType']) === 2;
 }
 
 /**
@@ -6524,15 +6538,24 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
     assetOrigin: originOf(raw),
   });
   /**
-   * `#691` 封面缓存命中：直接回字节（见 `COVER_CACHE` 头注）。
-   * 位置要求：必须在 `range` 判完之后 —— 有 Range 的是媒体，永远不吃封面缓存。
+   * `#691`/`#816` 图片缓存命中：直接回字节（见 `cache-store` 头注）。
+   * 位置要求：必须在 `range` 判完之后 —— 有 Range 的是媒体，永远不吃图片缓存。
+   * 分类：`cover=1` → 封面；漫画/图集源 → 漫画；其余 → 图片。
    */
-  const coverCacheKey = req.query.cover === '1' && sid && !range ? `${sid}|${raw}` : '';
-  if (coverCacheKey) {
-    const hit = coverCacheGet(coverCacheKey);
+  const imageCacheKey = sid && !range ? `${sid}|${raw}` : '';
+  const imageCacheCategory: ServerCacheCategory | '' = imageCacheKey
+    ? req.query.cover === '1'
+      ? 'cover'
+      : isMangaSource(sid!)
+        ? 'manga'
+        : 'image'
+    : '';
+  if (imageCacheCategory) {
+    const hit = await cacheStore.get(imageCacheCategory, imageCacheKey);
     if (hit) {
       reply.header('content-type', hit.type);
-      reply.header('x-yuedu-cover-cache', 'hit');
+      reply.header('x-yuedu-cache', 'hit');
+      if (imageCacheCategory === 'cover') reply.header('x-yuedu-cover-cache', 'hit');
       return reply.send(hit.buf);
     }
   }
@@ -6866,11 +6889,11 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
       if (sniffed) type = sniffed;
     }
     /**
-     * `#691` **存封面缓存**：只收「完整 200 + 已是图片类型 + 没走 Range」的响应，
-     * 且存的是**解密后**的字节（见 `COVER_CACHE` 头注的判据与边界）。
+     * `#691`/`#816` 存图片缓存：只收「完整 200 + 已是图片类型 + 没走 Range」的响应，
+     * 且存的是**解密后**的字节。写盘不挡回包（失败只丢本次缓存，不影响这次请求）。
      */
-    if (coverCacheKey && !partial && res.status === 200 && /^image\//i.test(type) && Buffer.isBuffer(buf)) {
-      coverCachePut(coverCacheKey, buf, type);
+    if (imageCacheCategory && !partial && res.status === 200 && /^image\//i.test(type) && Buffer.isBuffer(buf)) {
+      void cacheStore.put(imageCacheCategory, imageCacheKey, buf, type).catch(() => {});
     }
     /**
      * **HLS 播放列表重写**（见 `rewriteHlsPlaylist` 注释）。
@@ -7692,6 +7715,42 @@ app.put<{ Body: { enabled?: boolean } }>('/api/browser/context', async (req, rep
   // 只对新会话生效（已在跑的会话不受影响，下次 TTL 回收后自然切换）
   console.log(`[yuedu] 渲染共享宿主：${v ? '开' : '关'}（设置已落盘，对新渲染会话生效）`);
   return { enabled: v };
+});
+
+/**
+ * `#816` B5 **六类缓存治理 API**（设置页「缓存治理」入口）。
+ *
+ * - `GET /api/cache/stats`：六类分类账。服务端四类（封面/漫画/图片/本地书）带真实
+ *   `items/bytes`；浏览器两类（目录/正文）返回 `items/bytes = null`，由设置页用
+ *   IndexedDB 本地补齐（服务端读不到浏览器存储）。
+ * - `PUT /api/cache/config`：改配额（补丁式，字段级 clamp），立即按新上限淘汰一次。
+ * - `POST /api/cache/clear`：清一类或全部。
+ *
+ * 清理口径（用户要求「不要让用户误删阅读进度之类的数据」）：只删 `cache-store` 记账的
+ * 缓存字节；**不碰** cookies、书架/收藏、阅读进度、本地书文件。浏览器两类由前端清
+ * IndexedDB —— 本接口明确拒绝服务端清理，避免「以为清了其实没清」。
+ */
+app.get('/api/cache/stats', async () => cacheStore.stats());
+
+app.put<{ Body: unknown }>('/api/cache/config', async (req) => {
+  await cacheStore.updateConfig(req.body ?? {});
+  return { ok: true, stats: await cacheStore.stats() };
+});
+
+app.post<{ Body: { category?: string } }>('/api/cache/clear', async (req, reply) => {
+  const category = String(req.body?.category ?? '').trim();
+  if (category === 'all') {
+    const cleared = await cacheStore.clear('all');
+    return { ok: true, category, cleared, stats: await cacheStore.stats() };
+  }
+  if (!(SERVER_CACHE_CATEGORIES as readonly string[]).includes(category)) {
+    return reply.code(400).send({
+      error: 'CACHE_CATEGORY_INVALID',
+      detail: '服务端只能清 cover/manga/image/localbook；toc/content 存在浏览器 IndexedDB，请由设置页本地清理',
+    });
+  }
+  const cleared = await cacheStore.clear(category as ServerCacheCategory);
+  return { ok: true, category, cleared, stats: await cacheStore.stats() };
 });
 
 /**
