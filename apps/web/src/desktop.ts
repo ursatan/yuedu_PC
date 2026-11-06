@@ -17,7 +17,6 @@
  * 而**入库主键必须由前端算**（`#202` 不变量 ①）⇒ 前端收到的必须是「文件名 + 字节」，
  * 用完 `utils/local-book-key.ts` 与书架导入**同一条式子**算 key，再走同一个上传函数。
  */
-import { watch } from 'vue';
 import { useReaderStore } from './stores/reader';
 import { useReadAloudStore } from './stores/read-aloud';
 import { importLocalBookFile } from './user-data';
@@ -25,6 +24,8 @@ import { localBookUrlOf } from './utils/local-book-key';
 import { encodeItemKey } from './utils/user-map';
 // `#347` 深链统一派发器（处理逻辑在 ReaderOverlay.onLegadoUrl，本文件只投递）
 import { dispatchSchemeImport } from './utils/scheme-import';
+// `D7` 桌面歌词状态上报（独立纯逻辑模块：换章后句数相同也要重绘，见文件头注）
+import { startLyricsPublisher, type DesktopLyricsPayload } from './utils/desktop-lyrics';
 import { toast } from './toast';
 import router from './router';
 
@@ -84,17 +85,7 @@ export interface ShellOpenFile {
 }
 
 /** 桌面歌词窗需要的朗读状态（字段与 `apps/desktop/desktop-lib.normalizeLyricsState` 对齐） */
-export interface DesktopLyricsState {
-  active: boolean;
-  playing: boolean;
-  paused: boolean;
-  index: number;
-  /** 句内已读字符数（来自 Web Speech `onBoundary`，精度到词） */
-  innerPos: number;
-  prev: string;
-  current: string;
-  next: string;
-}
+export type DesktopLyricsState = DesktopLyricsPayload;
 
 export interface DesktopOpResult {
   ok: boolean;
@@ -281,38 +272,10 @@ export async function pickAndOpenLocalBook(): Promise<void> {
  */
 function initLyricsPublisher(b: YueduBridge): void {
   const al = useReadAloudStore();
-  let timer: ReturnType<typeof setTimeout> | null = null;
-
-  const publish = () => {
-    const list = al.sentences;
-    const index = list.length ? Math.max(0, Math.min(list.length - 1, al.index)) : 0;
-    const current = list[index]?.text ?? '';
-    const prev = index > 0 ? (list[index - 1]?.text ?? '') : '';
-    const next = index + 1 < list.length ? (list[index + 1]?.text ?? '') : '';
-    b.lyricsState({
-      active: al.state !== 'idle',
-      playing: al.state === 'playing',
-      paused: al.state === 'paused',
-      index,
-      innerPos: al.innerPos,
-      prev,
-      current,
-      next,
-    });
-  };
-
-  const schedule = () => {
-    if (timer) return;
-    timer = setTimeout(() => {
-      timer = null;
-      publish();
-    }, 40);
-  };
-
-  watch(
-    () => [al.state, al.index, al.innerPos, al.sentences.length] as const,
-    schedule,
-    { immediate: true },
+  // 依赖含「当前句前后文本」⇒ 换章后句数相同也会重绘（纯逻辑与单测在 utils/desktop-lyrics.ts）
+  startLyricsPublisher(
+    () => ({ state: al.state, index: al.index, innerPos: al.innerPos, sentences: al.sentences }),
+    (p) => b.lyricsState(p),
   );
 
   b.onLyricsCommand((cmd) => {
