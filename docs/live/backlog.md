@@ -85,6 +85,7 @@
 | **`#806`** | `D8` 标题栏悬停显隐（移出 3s 收起；触屏不启用） | ✅ 只切 opacity 不改高度；`toolPins`/`headerVisible` 未动；web 643/643 |
 | **`#807`** | `D3` 正文右键菜单（复制/搜全书/加书签/朗读本段/切分页滚动） | ✅ 复用 `copySelection`/`searchSelectionInBook`/`addBookmarkFromSelection`；图片/PDF 保留系统菜单；web 643/643 |
 | **`#808`** | `D9` 自动滚动（仅滚动模式） | ✅ RAF 匀速；滚轮/触摸/按键/换章/切分页停；朗读时拒启；速度存 localStorage；web 643/643 |
+| **`#809`** | 九条「可直接做」统一重打收口 | ✅ `release-809/YueDu-portable.exe` 74,473,031 B / sha `AD43…F1C7`（+4,404 B vs 799）；包内后端 3 标识、前端 4 标识、main/preload 4 处均命中；locales 2 项；rounds 2026-11-06-13 |
 > 其余 `#463`~`#630` ⇒ done-index（§AY~§BX，逐条原文在那里）；本表只留未完成。`#802`~`#805` ⇒ `rounds/2026-11-06-11`；`#806`~`#808` ⇒ `rounds/2026-11-06-12`。
 
 ---
