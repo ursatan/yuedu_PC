@@ -59,6 +59,11 @@ contextBridge.exposeInMainWorld('yuedu', {
   setAutoLaunch: (enable) => ipcRenderer.invoke('yuedu:auto-launch-set', enable),
   /** 显示/隐藏主窗口（`visible=false` 收进托盘） */
   toggleWindow: (visible) => ipcRenderer.invoke('yuedu:toggle-window', visible),
+  /**
+   * `D4` F11 切换主窗口全屏（界面全局 keydown 调它）。
+   * Web 端没有这个桥 ⇒ 前端回退到浏览器 Fullscreen API。
+   */
+  toggleFullscreen: () => ipcRenderer.invoke('yuedu:fullscreen'),
 
   /* ---- 桌面朗读歌词（仅 Electron；Web 端没有这组桥） ---- */
   /**

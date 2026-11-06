@@ -1734,6 +1734,18 @@ ipcMain.handle('yuedu:toggle-window', (_e, visible) => {
   return { ok: true, visible: !!(mainWindow && mainWindow.isVisible()) };
 });
 
+/**
+ * `D4` F11 全屏：切换主窗口（界面全局 keydown → preload 白名单 → 这里）。
+ * 不自己记账全屏状态，始终按 Electron 的实时值取反（用户用系统快捷键退出全屏后仍一致）。
+ */
+ipcMain.handle('yuedu:fullscreen', () => {
+  const win = mainWindow;
+  if (!win || win.isDestroyed?.() === true) return { ok: false, error: 'NO_WINDOW' };
+  const next = !win.isFullScreen();
+  win.setFullScreen(next);
+  return { ok: true, fullscreen: next };
+});
+
 /* =========================================================================
  * `#453` 内嵌真浏览器 IPC（`WebContentsView` 常驻池）
  *

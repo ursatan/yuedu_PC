@@ -142,6 +142,8 @@ function makeElectronStub(ctx) {
     focus() { this._focused = true; this.em.emit('focus'); }
     blur() { this._focused = false; this.em.emit('blur'); }
     setAlwaysOnTop() {}
+    isFullScreen() { return this._fullscreen === true; }
+    setFullScreen(v) { this._fullscreen = !!v; }
     getBounds() { return { ...this._bounds }; }
     setBounds(b) {
       this._bounds = { ...b };
@@ -376,6 +378,8 @@ test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () =
     'yuedu:ensure-server', 'yuedu:login',
     'yuedu:desktop-status', 'yuedu:desktop-prefs-get', 'yuedu:desktop-prefs-set',
     'yuedu:open-local-book', 'yuedu:file-assoc-set', 'yuedu:auto-launch-set', 'yuedu:toggle-window',
+    // `D4` F11 全屏
+    'yuedu:fullscreen',
     // `#347` 导入链接协议（注册 + 只读查询）
     'yuedu:protocol-assoc-set', 'yuedu:protocol-assoc-get',
     // `#453` 内嵌真浏览器（开/挂/收/导航/执行/状态/关）+ `#456` cookie 读口
@@ -385,6 +389,16 @@ test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () =
   ];
   for (const ch of need) assert.ok(handlers.has(ch), `缺 IPC handle：${ch}`);
   assert.ok((listeners.get('ipc:yuedu:renderer-ready') || []).length > 0, '缺 yuedu:renderer-ready 的 on 监听');
+});
+
+test('★ `D4` F11 全屏：每次按主窗口实时值取反，并如实回报', async () => {
+  const win = windows[0];
+  const r1 = await handlers.get('yuedu:fullscreen')(null);
+  assert.deepEqual(r1, { ok: true, fullscreen: true });
+  assert.equal(win.isFullScreen(), true, '第一次调用必须进全屏');
+  const r2 = await handlers.get('yuedu:fullscreen')(null);
+  assert.deepEqual(r2, { ok: true, fullscreen: false });
+  assert.equal(win.isFullScreen(), false, '第二次调用必须退出全屏');
 });
 
 /**

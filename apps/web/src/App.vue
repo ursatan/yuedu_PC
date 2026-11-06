@@ -15,7 +15,7 @@ import { registerVerificationOpener, type VerificationRequest } from './utils/ve
 // `#740` 验证码认领：Web 与桌面端各带 consumer，先认领者独占（不双开窗口）
 import { claimVerifyCode, verifyCodePending } from './api';
 import { pickClaimTarget, type VerifyCodeMeta } from './utils/verify-code';
-import { isDesktop } from './desktop';
+import { isDesktop, toggleFullscreen } from './desktop';
 // `#552` 巡检播报的出口（带「详情」一跳的那条，见 toast.ts 的 ToastAction）
 import { toast } from './toast';
 
@@ -104,7 +104,20 @@ async function pollDoctorPatrol(): Promise<void> {
   }
 }
 
+/**
+ * `D4`：F11 全屏。**放在 App 的全局 keydown**（不是阅读浮层）—— 任何路由/浮层下都该生效；
+ * 桌面端交给主进程 `setFullScreen`，Web 端回退 Fullscreen API（见 `desktop.ts`）。
+ * 只认无修饰键的 F11（Ctrl+F11 等留给开发者工具），且忽略长按产生的 key repeat。
+ */
+function onGlobalKeydown(e: KeyboardEvent): void {
+  if (e.code !== 'F11' || e.repeat) return;
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  void toggleFullscreen();
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onGlobalKeydown);
   registerVerificationOpener((req, done) => {
     vfReq.value = req;
     vfDone = done;
@@ -119,6 +132,7 @@ onMounted(() => {
   patrolTimer = setInterval(() => void pollDoctorPatrol(), PATROL_POLL_MS);
 });
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown);
   registerVerificationOpener(null);
   stopVerifyCodePoll();
   if (patrolTimer) clearInterval(patrolTimer);

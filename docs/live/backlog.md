@@ -88,6 +88,7 @@
 | **`#798`** | 桌面端 exe 瘦身：语言包裁剪（`zh-CN`/`en-US`） | ✅ `release-799`：`locales` 55→2 项（41.58→0.97MB），便携 exe 77.50→71.02MB（-6.48MB） |
 | **`#799`** | 便携歌词外部开关（env→旗标→偏好→默认 false）+ 重打 bundle/exe（无 minify） | ✅ 61/61 单测；`release-799` exe 74,468,627 B / SHA256 `BBCF6ACC…0001`；剩真机复核 |
 | **`#800`** | `D7` 歌词「同下标换文本」重绘 | ✅ watch 依赖补前后句文本 + payload 指纹去重；3 单测；web 638/638；rounds 800 |
+| **`#801`** | `D4` F11 全屏 IPC | ✅ App 全局 keydown → preload `toggleFullscreen` → `yuedu:fullscreen`；主进程按实时值取反；Web 回退 Fullscreen API；desktop 22/22；typecheck 8/8；rounds 801 |
 > 其余 `#463`~`#630` ⇒ done-index（§AY~§BX，逐条原文在那里）；本表只留未完成。
 
 ---

@@ -133,6 +133,8 @@ interface YueduBridge {
   getProtocolAssoc(): Promise<{ supported: boolean; registered: boolean | null; reason?: string; exePath?: string; schemes?: { scheme: string; hasUrlProtocol: boolean; command: string | null; registered: boolean }[] }>;
   setAutoLaunch(enable: boolean): Promise<AutoLaunchOpResult>;
   toggleWindow(visible: boolean): Promise<{ ok: boolean; visible: boolean }>;
+  /** `D4` F11 全屏：切换主窗口全屏并回报生效值 */
+  toggleFullscreen(): Promise<{ ok: boolean; fullscreen?: boolean; error?: string }>;
   /* ---- 桌面朗读歌词（仅 Electron；浏览器里没有这组方法） ---- */
   lyricsState(state: DesktopLyricsState): void;
   onLyricsCommand(cb: (cmd: 'prev' | 'toggle' | 'next') => void): () => void;
@@ -172,6 +174,36 @@ export const setProtocolAssoc = (on: boolean): Promise<FileAssocOpResult> | null
 export const getProtocolAssoc = () => bridge()?.getProtocolAssoc() ?? null;
 export const setAutoLaunch = (on: boolean): Promise<AutoLaunchOpResult> | null => bridge()?.setAutoLaunch(on) ?? null;
 export const toggleMainWindow = (visible: boolean) => bridge()?.toggleWindow(visible) ?? null;
+
+/**
+ * `D4` F11 全屏切换。
+ *
+ * 桌面端走主进程的 `BrowserWindow#setFullScreen`（能盖住标题栏/任务栏，与系统全屏一致）；
+ * **非桌面 Web 端**没有桥 ⇒ 回退到浏览器 Fullscreen API（在 iframe/不支持时静默失败，不抛给调用方）。
+ * 返回切换后的「是否全屏」仅作参考，调用方不必依赖（桌面端以主进程实时值为准）。
+ */
+export async function toggleFullscreen(): Promise<boolean> {
+  const b = bridge();
+  if (b) {
+    try {
+      const r = await b.toggleFullscreen();
+      return r.ok !== false && r.fullscreen === true;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+      return false;
+    }
+    await document.documentElement.requestFullscreen();
+    return true;
+  } catch {
+    // 浏览器拒绝（无用户手势 / iframe 权限 / 不支持）⇒ 不打扰用户
+    return false;
+  }
+}
 
 /**
  * 歌词窗点了「关闭」⇒ 主进程把开关落盘为 false 并回报。
