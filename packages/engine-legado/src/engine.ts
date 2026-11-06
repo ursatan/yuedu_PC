@@ -81,6 +81,9 @@ import {
   asImageStreamResult,
   // `#759` 单张图片解密下移 worker（默认开；`YUEDU_IMAGE_DECODE_WORKER=0` 回旧行为）
   imageDecodeBindings,
+  // `D2` 标准参数 `decode{}`：对象/JSON 形式 + 服务端 AES-CBC（key 不下发前端）
+  parseImageDecodeSpec,
+  decryptImageWithSpec,
   // `#782` 冷规则首图改在 worker 探测（主线程零阻塞），探测样本单独记账
   planImageDecode,
   recordImageDecodeProbeCost,
@@ -4680,9 +4683,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           ...(wordCountStr ? { 字数: wordCountStr } : {}),
         },
         // 封面二次解密（Legado coverDecodeJs）：前端需走服务端代理
-        ...(typeof rule.coverDecodeJs === 'string' && rule.coverDecodeJs.trim() && rule.coverDecodeJs.trim() !== 'null'
-          ? { coverDecode: true }
-          : {}),
+        ...(parseImageDecodeSpec(rule.coverDecodeJs) ? { coverDecode: true } : {}),
         raw: content,
       };
       if (ctx.onPartial) {
@@ -5169,8 +5170,21 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     ctx: EngineContext,
   ): Promise<Uint8Array | null> {
     const code = (req.isCover ? rule.coverDecodeJs : rule.ruleContent?.imageDecode) ?? '';
-    const js = code.trim();
-    if (!js || js === 'null') return null;
+    /**
+     * `D2`：普通字符串仍是旧语义（JS 自己解密并返回字节）；
+     * `{js, ivPrefixBytes, keyEncoding}`（对象或 JSON 字符串）= 标准参数：
+     * JS 只返回 **key**，IV 取图片前缀，剩余密文交给服务端 `node:crypto` 做 AES-CBC。
+     */
+    const spec = parseImageDecodeSpec(code);
+    if (!spec) return null;
+    const js = spec.js;
+    /** 注入 JS 环境的参数（`iv` 直接给前缀字节，省得脚本自己 slice） */
+    const specBindings: Record<string, unknown> = {
+      ...(spec.ivPrefixBytes
+        ? { ivPrefixBytes: spec.ivPrefixBytes, iv: req.bytes.subarray(0, spec.ivPrefixBytes) }
+        : {}),
+      ...(spec.keyEncoding ? { keyEncoding: spec.keyEncoding } : {}),
+    };
     /**
      * `#759`：能用 worker 时只下发**裸字节描述符**（worker 重建 InputStream 方法）；
      * 不能用时仍按旧行为在宿主 L1 跑（`result` = 挂了流方法的同一数组）。
@@ -5184,12 +5198,17 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const out = await new AnalyzeRule(env).runJs(
         js,
         useWorker
-          ? imageDecodeBindings(req.bytes, req.url)
-          : { result: asImageStreamResult(req.bytes), src: req.url },
+          ? imageDecodeBindings(req.bytes, req.url, specBindings)
+          : { result: asImageStreamResult(req.bytes), src: req.url, ...specBindings },
       );
       // `auto` 的成本样本：L1（同步 ⇒ 墙钟≈CPU）或 #782 的 worker 探测（往返墙钟）
       if (!useWorker) recordImageDecodeL1Cost(js, libText, Date.now() - started);
       else if (probe) recordImageDecodeProbeCost(js, libText, Date.now() - started);
+      if (spec.ivPrefixBytes) {
+        // 标准参数：`js` 只返回 key ⇒ key 留在服务端，AES-CBC 用 node:crypto 完成
+        const keyMaterial = typeof out === 'string' ? out : toBytesOrNull(out);
+        return keyMaterial === null ? null : decryptImageWithSpec(req.bytes, spec, keyMaterial);
+      }
       return toBytesOrNull(out);
     };
     try {
@@ -5606,7 +5625,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       }
 
       // 图片二次解密（Legado ContentRule.imageDecode）：浏览器无法跑源 JS → 前端需走服务端代理
-      const needsDecode = !!(typeof c.imageDecode === 'string' && c.imageDecode.trim() && c.imageDecode.trim() !== 'null');
+      const needsDecode = !!parseImageDecodeSpec(c.imageDecode);
 
       /**
        * `#583` **源自绘 UI 按钮**（七猫段评气泡 / 本章说 / 神评 / 书评）：正文文本里带

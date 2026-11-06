@@ -90,7 +90,44 @@ export async function getCachedChapter(sourceId: string, payload: unknown): Prom
   }
 }
 
+/**
+ * **错误文案**（`D1`）：源规则失效时常把「提示语」当正文返回（实测语料里出现过
+ * `请刷新查看内容`、`未取到媒体地址` 这类占位文本），前端若把它落进离线缓存，
+ * 以后每次点这一章都会命中「坏缓存」，刷新也绕不过 ⇒ 必须**写入前就拒收**。
+ *
+ * ★ 判据只在这一处实现（`stores/reader.ts` / `stores/downloads.ts` 的调用点不再各写一遍）。
+ * ★ 只认**整段精确命中**（含少量带后缀的提示语前缀），不做长度启发式 ——
+ *   正常小说正文里出现「加载失败」四个字不能被误杀。
+ */
+const ERROR_CHAPTER_TEXTS: readonly string[] = [
+  '本章正文为空',
+  '正文为空',
+  '未取到媒体地址',
+  '正文加载失败',
+  '加载失败',
+  '获取正文失败',
+  '页面加载失败',
+  '媒体加载失败',
+  '请求失败',
+  '网络错误',
+  '请刷新查看内容',
+  '该地址无法播放（格式不支持，或直链已失效/防盗链拦截）',
+];
+
+/** 带详情后缀的错误提示（如 `正文加载失败（已自动重试一次）：…`） */
+const ERROR_CHAPTER_PREFIX_RE = /^(?:正文加载失败|未取到媒体地址|本章正文为空|获取正文失败|加载失败|页面加载失败)[（(：:]/;
+
+/** 这段文本是不是「错误提示」而不是真正的正文/标题 */
+export function isErrorChapterText(text: string | undefined): boolean {
+  const t = (text ?? '').trim();
+  if (!t) return false;
+  return ERROR_CHAPTER_TEXTS.includes(t) || ERROR_CHAPTER_PREFIX_RE.test(t);
+}
+
 export async function putCachedChapter(sourceId: string, payload: unknown, data: Omit<CachedChapter, 'at'>): Promise<void> {
+  // `D1`：错误文案（正文或标题）一律不落库 —— 否则会「毒化」这一章的缓存
+  if (isErrorChapterText(data.title)) return;
+  if ((data.paragraphs ?? []).some((p) => isErrorChapterText(p))) return;
   try {
     const db = await openDb();
     await new Promise<void>((resolve) => {

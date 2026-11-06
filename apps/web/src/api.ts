@@ -1150,18 +1150,62 @@ export interface ImportResult {
   results: Array<{ id: string; ok: boolean; name?: string; error?: string; action?: 'inserted' | 'updated' | 'skipped' }>;
 }
 
-/** 提交导入（重复处理：跳过 / 覆盖；`#351` 可只提交选中的 id） */
+/** `D5` 导入进度：失败行带**原始行下标**（前端「重试失败行」按它二次提交） */
+export interface ImportJobFailedRow {
+  index: number;
+  id?: string;
+  name?: string;
+  error: string;
+}
+
+/** `D5` `GET /api/sources/import/:jobId` 响应 */
+export interface ImportJobProgress {
+  id: string;
+  state: 'running' | 'done' | 'error';
+  stage: 'import' | 'persist' | 'done';
+  done: number;
+  total: number;
+  failed: ImportJobFailedRow[];
+  elapsedMs?: number;
+  result?: ImportResult;
+  error?: string;
+}
+
+export async function getImportJob(jobId: string): Promise<ImportJobProgress> {
+  const r = await fetchOrExplain(`${BASE}/sources/import/${encodeURIComponent(jobId)}`, { method: 'GET' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as ImportJobProgress;
+}
+
+/**
+ * `D5` 提交导入：走**异步 job**（立即拿 jobId，轮询进度），提交后消费进度。
+ *
+ * ★ 兼容旧服务端：响应里没有 `jobId`（老 bundle 还没重打）就按原来的同步结果直接返回，
+ * 不会因为协议升级把「导入」变成不可用。
+ */
 export async function importCommit(
   body: ImportInput & { dedupe?: 'skip' | 'overwrite'; selectedRows?: number[] },
+  onProgress?: (p: ImportJobProgress) => void,
 ): Promise<ImportResult> {
   const r = await fetchOrExplain(`${BASE}/sources/import`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, async: true }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
-  return j as ImportResult;
+  if (typeof j?.jobId !== 'string') return j as ImportResult; // 旧服务端：同步协议
+  let p: ImportJobProgress;
+  for (;;) {
+    p = await getImportJob(j.jobId as string);
+    onProgress?.(p);
+    if (p.state === 'error') throw new Error(p.error ?? '导入失败');
+    if (p.state === 'done') break;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  if (!p.result) throw new Error('导入任务已结束但没有结果（请查看服务端日志）');
+  return p.result;
 }
 
 /** `#266` 净化规则导入预览（服务端只负责「text 直传 / URL 抓取」+ 调 core 的解析纯函数） */

@@ -22,6 +22,8 @@ import { createForegroundGate } from './foreground-gate';
 // `#753` B2：登录求值 / Cookie 写 / 源变更失效钩子（`YUEDU_B2_PROCESS=1` 才启用，默认关）
 import { createBatchRunner, batchProcessEnabled, b2ProcessEnabled, type BatchRunner } from './batch-runner';
 import type { BatchLoginResult } from './batch-protocol';
+// `D5` 导入分片执行 + 失败聚合（纯逻辑在 import-job.ts，便于单测）
+import { runImportInChunks, type ImportRowsBatch } from './import-job';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -3092,6 +3094,46 @@ async function resolveImportInput(
   return await fetchImportText(url);
 }
 
+/**
+ * `D5` **导入进度通道**（jobId 轮询）。
+ *
+ * 为什么需要：上千条合集一次同步入库会把事件循环占死，前端只能干等；分片 + job 之后，
+ * `GET /api/sources/import/:jobId` 能拿到 `{done,total,failed[],stage}`。
+ * 旧协议（不传 `async`）**保持原样同步返回**，避免破坏既有调用方。
+ */
+interface ImportJobRecord {
+  id: string;
+  state: 'running' | 'done' | 'error';
+  stage: 'import' | 'persist' | 'done';
+  total: number;
+  done: number;
+  failed: Array<{ index: number; id?: string; name?: string; error: string }>;
+  startedAt: number;
+  endedAt?: number;
+  error?: string;
+  result?: {
+    format: ImportFormatHint;
+    parsedTotal: number;
+    parseErrors: Array<{ index: number; reason: string }>;
+    inserted: number;
+    updated: number;
+    skipped: number;
+    failed: number;
+    results: ImportRowsBatch['results'];
+  };
+}
+let importJobSeq = 0;
+const importJobs = new Map<string, ImportJobRecord>();
+
+/** 只留最近 30 个 job（前端轮询拿到 `done/error` 后就不再需要） */
+function pruneImportJobs(): void {
+  if (importJobs.size <= 30) return;
+  for (const [id, job] of importJobs) {
+    if (importJobs.size <= 20) break;
+    if (job.state !== 'running') importJobs.delete(id);
+  }
+}
+
 /** 导入预览：识别格式 / 解析条数 / 新增·重复·错误统计（**不写任何状态**） */
 app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: string } }>(
   '/api/sources/import-preview',
@@ -3121,6 +3163,11 @@ app.post<{
      * 用 id 当键两行会联动，用户没法只留其中一条。
      */
     selectedRows?: number[];
+    /**
+     * `D5` 进度通道：`true` ⇒ 立即返回 `{jobId,total}`，之后轮询
+     * `GET /api/sources/import/:jobId`。不传 = 原有同步协议。
+     */
+    async?: boolean;
   };
 }>('/api/sources/import', async (req, reply) => {
   const got = await resolveImportInput(req.body);
@@ -3129,6 +3176,65 @@ app.post<{
   const defaultGroup = req.body?.defaultGroup;
   const selectedRows = Array.isArray(req.body?.selectedRows) ? req.body.selectedRows : undefined;
   const parsed = parseImportText(got.text, { format, defaultGroup });
+  if (req.body?.async === true) {
+    // ---- `D5` 异步 job：立即返回 jobId，后台分片入库 ----
+    const total = selectedRows
+      ? new Set(selectedRows.filter((i) => Number.isInteger(i) && i >= 0 && i < parsed.rows.length)).size
+      : parsed.rows.length;
+    const job: ImportJobRecord = {
+      id: `imp-${Date.now().toString(36)}-${++importJobSeq}`,
+      state: 'running', stage: 'import', total, done: 0, failed: [], startedAt: Date.now(),
+    };
+    importJobs.set(job.id, job);
+    pruneImportJobs();
+    void (async () => {
+      try {
+        const out = await runImportInChunks({
+          rows: parsed.rows,
+          ...(selectedRows ? { selectedRows } : {}),
+          dedupe: req.body?.dedupe ?? 'skip',
+          importer: (rows, opts) => hub.importRows(rows, opts),
+          onProgress: (p) => {
+            job.done = p.done;
+            job.total = p.total;
+            job.failed = p.failed;
+            job.stage = p.stage;
+          },
+        });
+        job.done = out.done;
+        job.total = out.total;
+        job.failed = out.failed;
+        job.stage = 'persist';
+        // 与同步路径同一套落盘纪律：先收集、再一次事务写、等落盘完成
+        for (const r of out.results) {
+          if (!r.ok || r.action === 'skipped') continue;
+          sourceLayer.remember(r.id);
+        }
+        sourceLayer.persist();
+        await sourceLayer.whenIdle();
+        markSourcesChanged('导入源');
+        job.result = {
+          format: parsed.format,
+          parsedTotal: parsed.parsedTotal,
+          parseErrors: parsed.errors,
+          inserted: out.inserted,
+          updated: out.updated,
+          skipped: out.skipped,
+          failed: out.failedCount,
+          results: out.results,
+        };
+        job.stage = 'done';
+        job.state = 'done';
+        job.endedAt = Date.now();
+      } catch (e) {
+        job.error = String(e instanceof Error ? e.message : e).slice(0, 300);
+        job.state = 'error';
+        job.stage = 'done';
+        job.endedAt = Date.now();
+      }
+    })();
+    return reply.code(202).send({ jobId: job.id, total });
+  }
   const res = hub.importRows(parsed.rows, {
     dedupe: req.body?.dedupe ?? 'skip',
     ...(selectedRows ? { onlyIndexes: selectedRows } : {}),
@@ -3156,7 +3262,23 @@ app.post<{
   };
 });
 
-// 编辑源：整体替换 raw 并重新编译（M5 源编辑）
+/** `D5` 导入进度轮询：`{done,total,failed[],stage}`；完成时附最终结果 `result`。 */
+app.get<{ Params: { jobId: string } }>('/api/sources/import/:jobId', async (req, reply) => {
+  const job = importJobs.get(req.params.jobId);
+  if (!job) return reply.code(404).send({ error: 'JOB_NOT_FOUND' });
+  return {
+    id: job.id,
+    state: job.state,
+    stage: job.stage,
+    done: job.done,
+    total: job.total,
+    failed: job.failed,
+    elapsedMs: Date.now() - job.startedAt,
+    ...(job.result ? { result: job.result } : {}),
+    ...(job.error ? { error: job.error } : {}),
+  };
+});
+
 /** `#647` **按 id 保存源**（抽成函数，供两条路由共用）—— 同 `removeSourceById` 的理由：
  * 超长 id 走路径会 414/400，用户看到的「保存失败」就是这条。 */
 async function replaceSourceById(id: string, raw: unknown, reply: FastifyReply) {

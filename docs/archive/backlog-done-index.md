@@ -1283,3 +1283,14 @@ query 歧义）。
 | 编号 | 内容 | 状态 |
 |---|---|---|
 | `#782` | **`#759` 残留：慢函数第一张图仍回主线程跑一次（有界）；阈值原为 512KB 经验值**：方案 B：冷规则首图 worker 探测（往返取样；慢⇒worker、快⇒L1），3s×4 最坏块 3004→32ms ⇒ 轮次 2026-11-05-12；阈值已实测标定并落地 **1MB**（空载上界 2.2/3.5MB、负载下包络 1.0~1.2MB；注释含 `with(scope)` 顶层计时坑）⇒ rounds 797 标定 / 799 落地。 | ✅ 11-06 |
+
+## BZ. 2026-11-06（`#798`~`#801` 桌面端 exe 瘦身 / 歌词 / 全屏）
+
+> 从 `docs/live/backlog.md` §5 折叠而来（`#802`~`#805` 入表导致 live 超 7500 字符）。
+
+| 编号 | 内容 | 状态 |
+|---|---|---|
+| `#798` | 桌面端 exe 瘦身：语言包裁剪（`zh-CN`/`en-US`） | ✅ `release-799`：`locales` 55→2 项（41.58→0.97MB），便携 exe 77.50→71.02MB（-6.48MB） |
+| `#799` | 便携歌词外部开关（env→旗标→偏好→默认 false）+ 重打 bundle/exe（无 minify） | ✅ 61/61 单测；`release-799` exe 74,468,627 B / SHA256 `BBCF6ACC…0001`；剩真机复核 |
+| `#800` | `D7` 歌词「同下标换文本」重绘 | ✅ watch 依赖补前后句文本 + payload 指纹去重；3 单测；web 638/638；rounds 800 |
+| `#801` | `D4` F11 全屏 IPC | ✅ App 全局 keydown → preload `toggleFullscreen` → `yuedu:fullscreen`；主进程按实时值取反；Web 回退 Fullscreen API；desktop 22/22；typecheck 8/8；rounds 801 |

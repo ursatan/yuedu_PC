@@ -108,12 +108,16 @@ export interface DownloadDeps {
   persist?(tasks: DownloadTask[]): void;
 }
 
-/** 每本书内部的章节并发（沿用既有「⬇ 缓存」的 3；再高就成爬虫了） */
+/** 每本书内部的章节并发**上限**（沿用既有「⬇ 缓存」的 3；再高就成爬虫了） */
 const CH_CONCURRENCY = 3;
 /** 对齐上游 `onPostError` 的「重试3次」 */
 const MAX_RETRY = 3;
 /** 对齐上游「出现错误等待一秒后重新加入待下载列表」 */
 const RETRY_DELAY_MS = 1000;
+/** `D6` 限速退避起点：1s / 2s / 4s / 8s …（封顶 30s） */
+const RATE_LIMIT_BASE_MS = 1000;
+/** `D6` 退避/`Retry-After` 的单次等待上限 */
+const RATE_LIMIT_MAX_MS = 30_000;
 /** 状态通知 / 落盘的去抖窗口 */
 const FLUSH_MS = 500;
 /** 默认同时下载几本书（上游 `AppConfig.threadCount` 默认更大，但这里是浏览器 + 源站，别太猛） */
@@ -132,6 +136,15 @@ interface InternalTask extends DownloadTask {
   inflight: Set<number>;
   force: boolean;
   localBookUrl?: string;
+  /**
+   * `D6` **自适应并发**：当前允许同时取数的章节数（1 ~ `CH_CONCURRENCY`）。
+   * 收到 429 立刻降到 1；之后每成功一章回升 1，直到上限。
+   */
+  limit: number;
+  /** `D6` 每章单独累计的 429 次数（**不占** `MAX_RETRY` 配额，也不计入 `failed`） */
+  rateLimits: Record<number, number>;
+  /** 等着并发槽位的 worker（`limit` 变化 / 暂停 / 取消时要唤醒它们重新判定） */
+  waiters: Array<() => void>;
 }
 
 export interface DownloadSummary {
@@ -178,6 +191,67 @@ export function createDownloadManager(deps: DownloadDeps) {
   const sleep = (ms: number): Promise<void> =>
     deps.sleep ? deps.sleep(ms) : new Promise((r) => setTimeout(r, ms));
 
+  /** 等一个章节并发槽位（`limit` 变化、暂停、取消都会被 `wakeSlots` 唤醒重判） */
+  function waitSlot(t: InternalTask): Promise<void> {
+    return new Promise((resolve) => t.waiters.push(resolve));
+  }
+  /** 唤醒所有等槽位的 worker —— 它们会重新检查 `state` / `limit` */
+  function wakeSlots(t: InternalTask): void {
+    const ws = t.waiters;
+    if (!ws.length) return;
+    t.waiters = [];
+    for (const w of ws) w();
+  }
+
+  /** 429 指数退避：1s / 2s / 4s / 8s …（封顶 30s） */
+  function rateLimitBackoffMs(n: number): number {
+    return Math.min(RATE_LIMIT_MAX_MS, RATE_LIMIT_BASE_MS * 2 ** Math.max(0, n - 1));
+  }
+
+  /**
+   * `D6` 识别 429 / `Retry-After`。
+   *
+   * 引擎把源站异常统一包成 `Error(message)`，所以既看结构化字段（如果上游给）也看文案；
+   * `Retry-After` 可以是秒数（数字/数字字符串）或 HTTP 日期。
+   */
+  function rateLimitInfo(e: unknown): { retryAfterMs?: number } | null {
+    const err = e as {
+      status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown;
+      retryAfter?: unknown; retryAfterMs?: unknown;
+      headers?: Record<string, unknown>;
+    };
+    const status = Number(err?.status ?? err?.statusCode ?? NaN);
+    const msg = String(err?.message ?? '');
+    const is429 =
+      status === 429 ||
+      (err?.code !== undefined && String(err.code).toUpperCase() === 'TOO_MANY_REQUESTS') ||
+      /(?:^|[^\d])429(?:[^\d]|$)|too[\s_-]?many[\s_-]?requests|rate[\s_-]?limit(?:ed|ing)?/i.test(msg);
+    if (!is429) return null;
+
+    const explicitMs = Number(err?.retryAfterMs);
+    if (Number.isFinite(explicitMs)) {
+      return { retryAfterMs: Math.min(RATE_LIMIT_MAX_MS, Math.max(0, explicitMs)) };
+    }
+    const raw =
+      err?.retryAfter ??
+      err?.headers?.['retry-after'] ??
+      err?.headers?.['Retry-After'];
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return { retryAfterMs: Math.min(RATE_LIMIT_MAX_MS, Math.max(0, raw * 1000)) };
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      const asNumber = Number(raw.trim());
+      if (Number.isFinite(asNumber)) {
+        return { retryAfterMs: Math.min(RATE_LIMIT_MAX_MS, Math.max(0, asNumber * 1000)) };
+      }
+      const at = Date.parse(raw);
+      if (Number.isFinite(at)) {
+        return { retryAfterMs: Math.min(RATE_LIMIT_MAX_MS, Math.max(0, at - Date.now())) };
+      }
+    }
+    return {};
+  }
+
   /** 去抖刷新：通知 UI + 落盘（每章都刷会让 IndexedDB 写入次数爆炸） */
   function flush(): void {
     if (flushTimer) return;
@@ -211,10 +285,17 @@ export function createDownloadManager(deps: DownloadDeps) {
     return { running, waiting, failed, success };
   }
 
-  /** 章节 worker：从本任务的队列里取下标，失败按上游口径重试 */
+  /** 章节 worker：从本任务的队列里取下标，失败按上游口径重试（`D6`：429 走独立退避） */
   async function chapterWorker(t: InternalTask): Promise<void> {
     for (;;) {
       if (t.state !== 'running') return; // 被暂停 / 被取消 / 被新任务取代
+      if (!t.pending.length) return;
+      // `D6` 自适应并发：`limit` 被 429 降到 1 时，其余 worker 在这里等着
+      while (t.inflight.size >= Math.max(1, t.limit)) {
+        if (t.state !== 'running') return;
+        await waitSlot(t);
+        if (t.state !== 'running') return;
+      }
       const idx = t.pending.shift();
       if (idx === undefined) return;
       const ch = t.chapters[idx];
@@ -227,17 +308,38 @@ export function createDownloadManager(deps: DownloadDeps) {
         });
         if (r?.skipped) t.skipped += 1;
         else t.done += 1;
+        // 成功 ⇒ 并发逐步回升（1 → 2 → 3）
+        t.limit = Math.min(CH_CONCURRENCY, t.limit + 1);
+        wakeSlots(t);
       } catch (e) {
-        const n = (t.attempts[idx] ?? 0) + 1;
-        t.attempts[idx] = n;
-        if (n < MAX_RETRY) {
-          t.pending.push(idx); // 放队尾，先跑别的
+        const rl = rateLimitInfo(e);
+        if (rl) {
+          /**
+           * `D6` 限速：**不占** `MAX_RETRY` 配额（`attempts` 不动、不计 `failed`），
+           * 单独累计 429 次数；并发立刻降到 1，退避后重新入队。
+           */
+          const n = (t.rateLimits[idx] ?? 0) + 1;
+          t.rateLimits[idx] = n;
+          t.limit = 1;
+          wakeSlots(t); // 让其它 worker 重新判定（现在只能 1 个在途）
           t.err = String(e instanceof Error ? e.message : e);
-          await sleep(RETRY_DELAY_MS);
+          const delay = rl.retryAfterMs ?? rateLimitBackoffMs(n);
+          await sleep(delay);
+          // 暂停 → 章节回到队列；取消 → 队列保持清空（对齐 `cancel()` 语义）
+          if (t.state === 'running' || t.state === 'paused') t.pending.push(idx);
+          wakeSlots(t);
         } else {
-          t.failed += 1;
-          t.failedIdx.push(idx);
-          t.err = String(e instanceof Error ? e.message : e);
+          const n = (t.attempts[idx] ?? 0) + 1;
+          t.attempts[idx] = n;
+          if (n < MAX_RETRY) {
+            t.pending.push(idx); // 放队尾，先跑别的
+            t.err = String(e instanceof Error ? e.message : e);
+            await sleep(RETRY_DELAY_MS);
+          } else {
+            t.failed += 1;
+            t.failedIdx.push(idx);
+            t.err = String(e instanceof Error ? e.message : e);
+          }
         }
       } finally {
         t.inflight.delete(idx);
@@ -258,6 +360,7 @@ export function createDownloadManager(deps: DownloadDeps) {
 
   async function runTask(t: InternalTask): Promise<void> {
     t.state = 'running';
+    t.limit = CH_CONCURRENCY; // 新一轮从满速开始（429 会在本轮内把它降下来）
     t.updatedAt = now();
     flushNow();
     try {
@@ -335,6 +438,7 @@ export function createDownloadManager(deps: DownloadDeps) {
       failedIdx: [], pending: idxs,
       createdAt: ts, updatedAt: ts,
       chapters, attempts: {}, inflight: new Set<number>(), force: !!seed.force,
+      limit: CH_CONCURRENCY, rateLimits: {}, waiters: [],
       ...(seed.localBookUrl ? { localBookUrl: seed.localBookUrl } : {}),
     };
     tasks.set(seed.key, t);
@@ -347,6 +451,7 @@ export function createDownloadManager(deps: DownloadDeps) {
     const t = tasks.get(key);
     if (!t || (t.state !== 'running' && t.state !== 'queued')) return;
     t.state = 'paused';
+    wakeSlots(t); // 等槽位的 worker 要能立刻看到「已暂停」并退出
     t.updatedAt = now();
     flushNow();
   }
@@ -365,6 +470,7 @@ export function createDownloadManager(deps: DownloadDeps) {
     if (!t) return;
     t.pending = [];
     t.state = 'canceled';
+    wakeSlots(t); // 等槽位的 worker 退出；在途的 429 退避醒来后也不会再入队
     t.updatedAt = now();
     flushNow();
   }
@@ -404,7 +510,10 @@ export function createDownloadManager(deps: DownloadDeps) {
   function pauseAll(): void {
     pausedAll = true;
     for (const t of tasks.values()) {
-      if (t.state === 'running' || t.state === 'queued') t.state = 'paused';
+      if (t.state === 'running' || t.state === 'queued') {
+        t.state = 'paused';
+        wakeSlots(t);
+      }
     }
     flushNow();
   }
@@ -424,6 +533,7 @@ export function createDownloadManager(deps: DownloadDeps) {
       const state: DownloadState = s.state === 'running' || s.state === 'queued' ? 'paused' : s.state;
       tasks.set(s.key, {
         ...s, state, chapters: [], attempts: {}, inflight: new Set<number>(), force: false,
+        limit: CH_CONCURRENCY, rateLimits: {}, waiters: [],
         ...(s.pending ? { pending: [...s.pending] } : { pending: [] }),
         ...(s.failedIdx ? { failedIdx: [...s.failedIdx] } : { failedIdx: [] }),
       });
@@ -441,10 +551,18 @@ export function createDownloadManager(deps: DownloadDeps) {
     },
     get pausedAll(): boolean { return pausedAll; },
     /** 仅供测试：把内部状态摊平（含 `chapters` 长度） */
-    debug(): Array<{ key: string; state: DownloadState; pending: number; done: number; failed: number; skipped: number }> {
+    debug(): Array<{
+      key: string; state: DownloadState; pending: number; done: number; failed: number; skipped: number;
+      /** `D6` 当前自适应并发上限 */
+      limit: number;
+      /** `D6` 429 次数合计（每章单独累计） */
+      rateLimited: number;
+    }> {
       return Array.from(tasks.values()).map((t) => ({
         key: t.key, state: t.state, pending: t.pending.length,
         done: t.done, failed: t.failed, skipped: t.skipped,
+        limit: t.limit,
+        rateLimited: Object.values(t.rateLimits).reduce((a, b) => a + b, 0),
       }));
     },
   };

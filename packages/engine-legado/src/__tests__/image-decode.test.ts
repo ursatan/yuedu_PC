@@ -365,3 +365,80 @@ test('#759 ③ 开关 `=0` / 脚本碰 Buffer ⇒ 不走 worker（旧行为完�
     await (pool as unknown as { destroy?: () => Promise<void> }).destroy?.();
   }
 });
+
+/* ──────────────────────────────────────────────────────────────────────────────
+ * `D2` **图片解密标准参数 `decode{}`**
+ *
+ * `{js, ivPrefixBytes, keyEncoding}`：`js` 只返回 key（可读注入的 `ivPrefixBytes` /
+ * `iv` / `keyEncoding`），IV 取图片前缀，AES-CBC 由服务端 `node:crypto` 完成。
+ * 锁：对象形式能解、JSON 字符串形式能解、标记（`content.imageDecode` /
+ * `detail.coverDecode`) 对两种形式都成立。
+ * ────────────────────────────────────────────────────────────────────────────── */
+
+function makeIvPrefixPayload(plain: Buffer): { image: Uint8Array; keyB64: string; key: Buffer; iv: Buffer } {
+  const iv = Buffer.from('abcdef0123456789');
+  const key = Buffer.from('0123456789abcdef');
+  const enc = aesEncrypt(plain, key.toString('utf-8'), iv.toString('utf-8'));
+  return { image: new Uint8Array(Buffer.concat([iv, enc])), keyB64: key.toString('base64'), key, iv };
+}
+
+/** 用注入的 `ivPrefixBytes` / `iv` / `keyEncoding` 生成 key（证明参数确实进了 JS 环境） */
+const D2_JS = (keyB64: string): string =>
+  `ivPrefixBytes === 16 && keyEncoding === "base64" && iv.length === 16
+    ? ${JSON.stringify(keyB64)}
+    : "错误的 key";`;
+
+test('D2 ①: 对象形式 `decode{}` ⇒ js 只返回 key，服务端 AES-CBC 解出原图', async () => {
+  const sample = makeIvPrefixPayload(PLAIN);
+  const compiled = compileBookSource({
+    bookSourceUrl: BASE,
+    bookSourceName: 'D2 对象形式',
+    bookSourceType: 2,
+    searchUrl: `${BASE}/s?q={{key}}`,
+    ruleSearch: { bookList: '.item', name: 'a@text', bookUrl: 'a@href' },
+    ruleBookInfo: { name: 'h1@text' },
+    ruleToc: { chapterList: '#list li', chapterName: 'a@text', chapterUrl: 'a@href' },
+    ruleContent: {
+      content: 'div.pages@html',
+      imageDecode: { js: D2_JS(sample.keyB64), ivPrefixBytes: 16, keyEncoding: 'base64' } as never,
+    },
+  });
+  assert.ok(compiled.ok && compiled.rule);
+  const out = await new LegadoEngine().decodeImage(
+    compiled.rule as never,
+    { url: `${BASE}/d2/1.jpg`, bytes: sample.image },
+    makeCtx(),
+  );
+  assert.ok(out, '对象形式的 decode{} 必须能解密');
+  assert.deepEqual(Buffer.from(out), PLAIN, '解出的字节与原始图片一致');
+});
+
+test('D2 ②: JSON 字符串形式 `decode{}` 同样可解，且 content()/detail() 标记成立', async () => {
+  const sample = makeIvPrefixPayload(PLAIN);
+  const json = JSON.stringify({ js: D2_JS(sample.keyB64), ivPrefixBytes: 16, keyEncoding: 'base64' });
+  const rule = makeRule(json, {
+    // 封面也换成对象形式（`detail()` 的 `coverDecode` 判据必须认）
+    coverDecodeJs: { js: D2_JS(sample.keyB64), ivPrefixBytes: 16, keyEncoding: 'base64' } as never,
+  });
+  const out = await new LegadoEngine().decodeImage(
+    rule as never,
+    { url: `${BASE}/d2/2.jpg`, bytes: sample.image },
+    makeCtx(),
+  );
+  assert.ok(out);
+  assert.deepEqual(Buffer.from(out), PLAIN);
+
+  const ctx = makeCtx({
+    '*': '<html><body><h1>漫画</h1><ul id="list"><li><a href="/c/1.html">第1话</a></li></ul></body></html>',
+    [`${BASE}/c/1.html`]: '<html><body><div class="pages"><img src="/i/1.jpg"></div></body></html>',
+  });
+  const engine = new LegadoEngine();
+  const d = await engine.detail(rule as never, { action: 'detail', id: JSON.stringify({ bookUrl: `${BASE}/book/1/` }) }, ctx);
+  assert.equal(d.coverDecode, true, '对象形式封面仍须标记 coverDecode');
+  const c = await engine.content(
+    rule as never,
+    { action: 'content', id: JSON.stringify(d.chapters![0]!.payload) },
+    ctx,
+  );
+  assert.equal(c.imageDecode, true, 'JSON 字符串形式正文图仍须标记 imageDecode');
+});

@@ -17,7 +17,10 @@
  * 且「默认勾更新+新增」正好等于旧行为里最常用的组合。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { importCommit, importPreview, type ImportFormatHint, type ImportPreview, type ImportPreviewItem } from '../api';
+import {
+  importCommit, importPreview,
+  type ImportFormatHint, type ImportJobProgress, type ImportPreview, type ImportPreviewItem,
+} from '../api';
 
 const props = defineProps<{
   defaultGroup?: string;
@@ -52,6 +55,18 @@ const preview = ref<ImportPreview | null>(null);
 const busy = ref(false);
 const fetching = ref(false);
 const committing = ref(false);
+/** `D5` 导入 job 进度（提交后轮询填充；失败行留着供二次提交重试） */
+const progress = ref<ImportJobProgress | null>(null);
+/** 上一次提交的入参（「重试失败行」复用同一份文本/URL 与格式） */
+const lastCommitBody = ref<(Parameters<typeof importCommit>[0]) | null>(null);
+const failedRows = computed(() => progress.value?.failed ?? []);
+const jobTotal = computed(() => progress.value?.total || (committing.value ? checkedCount.value : 0));
+const jobDone = computed(() => progress.value?.done ?? 0);
+const jobPct = computed(() => (jobTotal.value ? Math.min(100, Math.round((jobDone.value / jobTotal.value) * 100)) : 0));
+const jobStageLabel = computed(() => {
+  if (!committing.value) return progress.value?.state === 'error' ? '导入出错' : '导入完成';
+  return progress.value?.stage === 'persist' ? '⟳ 正在落盘…' : '⟳ 正在入库…';
+});
 const err = ref('');
 const dragging = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -209,16 +224,20 @@ async function doImport(): Promise<void> {
   if (!preview.value || checkedCount.value === 0) return;
   committing.value = true;
   err.value = '';
+  progress.value = null;
   try {
     // URL 通道始终用服务端抓取（此前抓取时已经拿到同一份内容），其余通道用本地文本
     const body = mode.value === 'url' ? { url: url.value.trim() } : { text: payload.value };
-    const r = await importCommit({
+    const commitBody = {
       ...body,
       format: formatHint.value,
       // `#351` 只提交勾中的行（按**行下标**）：「勾了的新增」条数 = inserted，「勾了的已存在」= updated（覆盖）
       selectedRows: [...checkedIds.value],
       ...(group.value.trim() ? { defaultGroup: group.value.trim() } : {}),
-    });
+    };
+    lastCommitBody.value = commitBody;
+    // `D5`：异步 job + 进度回调（逐片刷新 `done/total` 与失败行）
+    const r = await importCommit(commitBody, (p) => { progress.value = p; });
     emit('imported', { inserted: r.inserted, updated: r.updated, skipped: r.skipped, failed: r.failed });
     /**
      * `#357` **导入成功即关闭对话框**（用户 2026-10-08：从订阅源正文里点
@@ -231,6 +250,27 @@ async function doImport(): Promise<void> {
     if (!r.failed) emit('close');
   } catch (e) {
     err.value = '导入失败：' + (e instanceof Error ? e.message : String(e));
+  } finally {
+    committing.value = false;
+  }
+}
+
+/** `D5` 只重试失败行：用**原始行下标**二次提交，成功后清空失败清单 */
+async function retryFailed(): Promise<void> {
+  const base = lastCommitBody.value;
+  const indexes = failedRows.value.map((f) => f.index);
+  if (!base || !indexes.length || committing.value) return;
+  committing.value = true;
+  err.value = '';
+  try {
+    const r = await importCommit({ ...base, selectedRows: indexes }, (p) => { progress.value = p; });
+    emit('imported', { inserted: r.inserted, updated: r.updated, skipped: r.skipped, failed: r.failed });
+    if (!r.failed) {
+      progress.value = null;
+      emit('close');
+    }
+  } catch (e) {
+    err.value = '重试失败：' + (e instanceof Error ? e.message : String(e));
   } finally {
     committing.value = false;
   }
@@ -417,6 +457,25 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="busy || fetching" class="hint" style="padding: 4px 2px">⟳ 解析中…</div>
         <div v-if="err" class="err">{{ err }}</div>
+
+        <!-- `D5` 异步导入进度 + 失败行二次提交 -->
+        <div v-if="committing || failedRows.length" class="job">
+          <div class="job-top">
+            <span class="job-stage">{{ jobStageLabel }}</span>
+            <span class="job-count">{{ jobDone }} / {{ jobTotal }}（{{ jobPct }}%）</span>
+          </div>
+          <div class="job-bar"><i :style="{ width: jobPct + '%' }" /></div>
+          <div v-if="failedRows.length" class="job-fail">
+            <div class="job-fail-head">失败 {{ failedRows.length }} 条（可二次提交重试）</div>
+            <ul class="errs">
+              <li v-for="f in failedRows.slice(0, 8)" :key="f.index">
+                [{{ f.index || '-' }}] {{ f.name || f.id || '未知源' }}：{{ f.error }}
+              </li>
+            </ul>
+            <div v-if="failedRows.length > 8" class="hint">…还有 {{ failedRows.length - 8 }} 条未展开</div>
+            <button class="btn sm" :disabled="committing" @click="retryFailed">重试失败 {{ failedRows.length }} 条</button>
+          </div>
+        </div>
       </div>
 
       <div class="dlg-foot">
@@ -520,6 +579,17 @@ onBeforeUnmount(() => {
   color: var(--orange); max-height: 110px; overflow: auto;
 }
 .err { font-size: 12px; color: var(--red); }
+
+/* `D5` 导入进度 / 失败行 */
+.job { margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); }
+.job-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.job-stage { color: var(--text-1); }
+.job-bar { height: 6px; border-radius: 999px; background: var(--bg-0); border: 1px solid var(--border); overflow: hidden; }
+.job-bar i { display: block; height: 100%; background: var(--acc); transition: width 0.2s ease; }
+.job-fail { margin-top: 10px; }
+.job-fail-head { font-size: 12px; color: var(--red); margin-bottom: 4px; }
+.job-fail .errs { color: var(--red); max-height: 140px; }
+.job-fail .btn { margin-top: 8px; }
 input, textarea { font-family: inherit; font-size: 13px; }
 .dlg-body input {
   background: var(--bg-0); color: var(--text);

@@ -258,3 +258,86 @@ test('#207 ⑪ 在途章节也在 pending 里（★ 刷新不能静默丢章）'
 test('#207 ⑩ 默认并发 = 2（`DEFAULT_MAX_BOOKS`）', () => {
   assert.equal(DEFAULT_MAX_BOOKS, 2);
 });
+
+/* ──────────────────────────────────────────────────────────────────────────────
+ * `D6` **自适应限速 Pacer**
+ *
+ * 为什么必须有：源站 429 时若还按固定并发猛打，只会把 IP 打进黑名单；
+ * 而把 429 当成普通失败重试 3 次，又会「3 次就放弃」——大晚上整本下不完。
+ * 锁三件事：① 429 走 1s/2s/4s 指数退避（`Retry-After` 优先），**不占** `MAX_RETRY`；
+ *          ② 429 后并发立刻降到 1（不再继续打源站）；
+ *          ③ 成功后并发逐步回升（1 → 2 → 3）。
+ * ────────────────────────────────────────────────────────────────────────────── */
+
+test('D6 ① 429 指数退避 1s/2s/4s（优先 Retry-After），且不占普通重试配额', async () => {
+  const delays: number[] = [];
+  let calls = 0;
+  const deps: DownloadDeps = {
+    loadChapters: async () => chs(1),
+    downloadChapter: async () => {
+      calls += 1;
+      if (calls <= 3) throw Object.assign(new Error('HTTP 429 Too Many Requests'), { status: 429 });
+      if (calls === 4) throw Object.assign(new Error('HTTP 429'), { status: 429, retryAfter: '2' });
+      return { skipped: false };
+    },
+    sleep: async (ms) => { delays.push(ms); },
+    now: () => Date.now(),
+  };
+  const m = createDownloadManager(deps);
+  await m.enqueue(seed('k1'));
+  const t = await settle(m, 'k1', ['done', 'error']);
+
+  assert.equal(t.state, 'done', '429 全部退避成功后必须正常完成');
+  assert.equal(t.done, 1);
+  assert.equal(t.failed, 0, '429 不得计入 failed');
+  assert.equal(calls, 5, '4 次 429 后成功 —— 若 429 占 MAX_RETRY，第 3 次就该放弃');
+  assert.deepEqual(delays, [1000, 2000, 4000, 2000], '1s/2s/4s，第 4 次优先 Retry-After(2s)');
+  assert.equal(m.debug()[0]?.rateLimited, 4, '429 单独计数');
+});
+
+test('D6 ② 429 后并发降到 1；成功后逐步回升到 3', async () => {
+  const n = 6;
+  const attempts = new Map<number, number>();
+  let successInflight = 0;
+  let maxSuccessInflight = 0;
+  const deps: DownloadDeps = {
+    loadChapters: async () => chs(n),
+    downloadChapter: async (_src, _payload, ch) => {
+      const i = Number((ch.payload as { i: number }).i);
+      const at = (attempts.get(i) ?? 0) + 1;
+      attempts.set(i, at);
+      if (at === 1) throw Object.assign(new Error('429 Too Many Requests'), { status: 429 });
+      successInflight += 1;
+      maxSuccessInflight = Math.max(maxSuccessInflight, successInflight);
+      try {
+        await new Promise((r) => setTimeout(r, 3));
+      } finally {
+        successInflight -= 1;
+      }
+      return { skipped: false };
+    },
+    sleep: async () => { /* 退避不真等 */ },
+    now: () => Date.now(),
+  };
+  const m = createDownloadManager(deps);
+  await m.enqueue(seed('k2'));
+
+  // 第一拨 3 个 429 打回来后，Pacer 必须把并发降到 1
+  await waitUntil(() => m.debug().find((x) => x.key === 'k2')?.limit === 1, 200);
+
+  const t = await settle(m, 'k2', ['done', 'error'], 800);
+  assert.equal(t.state, 'done');
+  assert.equal(t.done, n);
+  assert.equal(t.failed, 0);
+  assert.equal(maxSuccessInflight, 3, '成功阶段并发应逐步回升到上限 3');
+  assert.equal(m.debug()[0]?.rateLimited, n, '每章各自记 1 次 429');
+});
+
+/** 轮询等到条件成立（避免靠固定 sleep 猜时序） */
+async function waitUntil(cond: () => boolean, max = 400): Promise<void> {
+  for (let k = 0; k < max; k += 1) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  throw new Error('等待条件超时');
+}

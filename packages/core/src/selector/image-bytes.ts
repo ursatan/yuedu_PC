@@ -1,3 +1,5 @@
+import { createDecipheriv } from 'node:crypto';
+
 /**
  * 图片二次解密的 `result` 绑定 —— **照抄上游 `ImageUtils.decode` 的双形态语义**。
  *
@@ -140,8 +142,139 @@ export interface ImageBytesResult {
 }
 
 /** 构造 `AnalyzeRule.runJs` 的 extra bindings（`result` + `src`，对齐 Legado `ImageUtils.decode`） */
-export function imageDecodeBindings(bytes: Uint8Array, url: string): Record<string, unknown> {
-  return { result: { [IMAGE_BYTES_KEY]: bytes } as ImageBytesResult, src: url };
+export function imageDecodeBindings(
+  bytes: Uint8Array,
+  url: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return { result: { [IMAGE_BYTES_KEY]: bytes } as ImageBytesResult, src: url, ...extra };
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// `D2` **标准参数 `decode{}`** —— 对象/JSON 形式的图片解密
+//
+// 语料里的解密脚本大多只是「自己拼 key/iv，再 AES-CBC」；这类脚本写成字符串既难维护，
+// 也无法把 **key** 留在服务端（前端拿到 `imageDecode: true` 就够）。标准参数把可声明的部分
+// 抽出来：
+// ```json
+// { "js": "java.getString('img_key')", "ivPrefixBytes": 16, "keyEncoding": "base64" }
+// ```
+// 语义：`js` 求值得到 **key**（字符串或字节）；图片前 `ivPrefixBytes` 字节是 IV；
+// 剩余字节是 AES-CBC 密文。**解密在服务端 `node:crypto` 完成，key 不下发前端**。
+// ──────────────────────────────────────────────────────────────────────────────
+
+/** key 的文本编码（`utf8` 是兼容旧写法的默认值） */
+export type ImageKeyEncoding = 'base64' | 'hex' | 'utf8';
+
+/** `decode{}` 标准参数（对象形式，也接受等价的 JSON 字符串） */
+export interface ImageDecodeSpec {
+  /** 返回 key 的 JS（旧语义下也可以是完整解密脚本） */
+  js: string;
+  /** 图片前缀多少字节当 IV（不传 = 旧语义：JS 自己解密并返回字节） */
+  ivPrefixBytes?: number;
+  /** `js` 返回的 key 文本如何解码为字节（默认 `utf8`） */
+  keyEncoding?: ImageKeyEncoding;
+}
+
+const KEY_ENCODINGS: readonly ImageKeyEncoding[] = ['base64', 'hex', 'utf8'];
+
+function normalizeSpec(raw: Record<string, unknown>): ImageDecodeSpec | null {
+  const js = typeof raw['js'] === 'string' ? raw['js'].trim() : '';
+  if (!js || js === 'null') return null;
+  const out: ImageDecodeSpec = { js };
+  const iv = Number(raw['ivPrefixBytes']);
+  if (Number.isFinite(iv) && iv > 0) out.ivPrefixBytes = Math.floor(iv);
+  const enc = raw['keyEncoding'];
+  if (typeof enc === 'string' && (KEY_ENCODINGS as readonly string[]).includes(enc)) {
+    out.keyEncoding = enc as ImageKeyEncoding;
+  }
+  return out;
+}
+
+/**
+ * 解析 `imageDecode` / `coverDecodeJs`：
+ * · 普通字符串 ⇒ `{ js }`（旧写法完全不变）；
+ * · 对象或 JSON 字符串 `{js, ivPrefixBytes, keyEncoding}` ⇒ 标准参数。
+ *
+ * ⚠️ 只把**能 parse 成对象且 `js` 是字符串**的 `{…}` 当 JSON：脚本本身也可能以 `{` 开头
+ * （块语句 / 对象字面量），不能见 `{` 就 `JSON.parse` 后失败当错。
+ */
+export function parseImageDecodeSpec(raw: unknown): ImageDecodeSpec | null {
+  if (raw && typeof raw === 'object' && !(raw instanceof Uint8Array) && !Array.isArray(raw)) {
+    return normalizeSpec(raw as Record<string, unknown>);
+  }
+  if (typeof raw !== 'string') return null;
+  const text = raw.trim();
+  if (!text || text === 'null') return null;
+  if (text.startsWith('{')) {
+    try {
+      const obj = JSON.parse(text) as unknown;
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        const spec = normalizeSpec(obj as Record<string, unknown>);
+        if (spec) return spec;
+      }
+    } catch {
+      /* 不是 JSON ⇒ 当作普通 JS 脚本文本 */
+    }
+  }
+  return { js: text };
+}
+
+/**
+ * key 文本 → 字节。`keyEncoding` 只支持 base64 / hex / utf8（默认 utf8，兼容旧写法）。
+ * `Uint8Array` / 数字数组直接当字节用。
+ */
+export function decodeImageKeyBytes(
+  key: string | Uint8Array | number[],
+  encoding: ImageKeyEncoding = 'utf8',
+): Uint8Array {
+  if (key instanceof Uint8Array) return key;
+  if (Array.isArray(key)) return Uint8Array.from(key);
+  const text = String(key ?? '');
+  if (encoding === 'base64') return new Uint8Array(Buffer.from(text, 'base64'));
+  if (encoding === 'hex') return new Uint8Array(Buffer.from(text, 'hex'));
+  return new Uint8Array(Buffer.from(text, 'utf8'));
+}
+
+/** 按 `ivPrefixBytes` 切出 IV 与密文（前缀不足/超长一律夹到合法区间） */
+export function splitImageCipherBytes(
+  bytes: Uint8Array,
+  ivPrefixBytes: number,
+): { iv: Uint8Array; ciphertext: Uint8Array } {
+  const n = Math.max(0, Math.min(bytes.length, Math.floor(ivPrefixBytes) || 0));
+  return { iv: bytes.subarray(0, n), ciphertext: bytes.subarray(n) };
+}
+
+/** AES-CBC 解密（服务端 `node:crypto`；默认 PKCS7 自动去填充） */
+export function aesCbcDecryptBytes(input: {
+  key: Uint8Array;
+  iv: Uint8Array;
+  ciphertext: Uint8Array;
+  padding?: boolean;
+}): Uint8Array {
+  const { key, iv, ciphertext } = input;
+  if (key.length !== 16 && key.length !== 24 && key.length !== 32) {
+    throw new Error(`AES key 长度非法（${key.length} 字节，需 16/24/32）`);
+  }
+  if (iv.length !== 16) throw new Error(`AES-CBC IV 长度非法（${iv.length} 字节，需 16）`);
+  const decipher = createDecipheriv(`aes-${key.length * 8}-cbc`, key, iv);
+  decipher.setAutoPadding(input.padding !== false);
+  return new Uint8Array(Buffer.concat([decipher.update(ciphertext), decipher.final()]));
+}
+
+/**
+ * 标准参数解密：`keyMaterial` 是 JS 求值出的 key（字符串/字节），
+ * `spec.ivPrefixBytes` 指定图片前缀做 IV，其余为密文。
+ */
+export function decryptImageWithSpec(
+  bytes: Uint8Array,
+  spec: ImageDecodeSpec,
+  keyMaterial: string | Uint8Array | number[],
+): Uint8Array {
+  if (!spec.ivPrefixBytes) throw new Error('decode{} 缺少 ivPrefixBytes');
+  const key = decodeImageKeyBytes(keyMaterial, spec.keyEncoding ?? 'utf8');
+  const { iv, ciphertext } = splitImageCipherBytes(bytes, spec.ivPrefixBytes);
+  return aesCbcDecryptBytes({ key, iv, ciphertext });
 }
 
 /** 判定 `result` 是否是 {@link imageDecodeBindings} 下发的描述符 */

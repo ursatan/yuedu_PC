@@ -20,7 +20,15 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { asImageStreamResult } from '../selector/image-bytes';
+import { createCipheriv } from 'node:crypto';
+import {
+  asImageStreamResult,
+  // `D2` 标准参数 `decode{}`
+  parseImageDecodeSpec,
+  decodeImageKeyBytes,
+  splitImageCipherBytes,
+  decryptImageWithSpec,
+} from '../selector/image-bytes';
 
 const BYTES = Uint8Array.from([0x8c, 0xfb, 0xe9, 0xe5, 0x47, 0xc5, 0xcb, 0x56]);
 
@@ -98,4 +106,80 @@ test('图片解密⑥: InputStream 游标方法 read/skip/readNBytes（Legado「
   assert.equal(r.skip(10), 0, '已在末尾时 skip 返回 0');
   assert.deepEqual([...r.readNBytes(2)], [], '末尾 readNBytes 返回空数组');
   assert.deepEqual([...r.readAllBytes()], [1, 2, 3, 4, 5], '游标读到尾后 readAllBytes() 仍返回全长副本（独立，不共享位置）');
+});
+
+/* ──────────────────────────────────────────────────────────────────────────────
+ * `D2` **标准参数 `decode{}`**
+ *
+ * 语料里的解密脚本大多只是「自己拼 key/iv + AES-CBC」。标准参数把可声明部分抽成
+ * `{js, ivPrefixBytes, keyEncoding}`：`js` 只返回 key，IV 取图片前缀，其余交给
+ * 服务端 `node:crypto` —— 好处是 **key 留在服务端，不下发前端**。
+ *
+ * 这里锁：规范化解析（字符串/对象/JSON 三态）、IV 切片、key 编码、AES-CBC 解密字节。
+ * ────────────────────────────────────────────────────────────────────────────── */
+
+/** 造「16 字节 IV 前缀 + AES-128-CBC/PKCS7 密文」样例，返回（图片字节, base64 key, 明文） */
+function makeIvPrefixSample(): { image: Uint8Array; keyB64: string; plain: Buffer; iv: Buffer } {
+  const iv = Buffer.from('abcdef0123456789'); // 16 字节
+  const key = Buffer.from('0123456789abcdef'); // 16 字节 → AES-128
+  const plain = Buffer.from('D2 标准参数解密：这是一段图片明文', 'utf8');
+  const cipher = createCipheriv('aes-128-cbc', key, iv);
+  const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
+  return {
+    image: new Uint8Array(Buffer.concat([iv, enc])),
+    keyB64: key.toString('base64'),
+    plain,
+    iv,
+  };
+}
+
+test('D2 ①: 16 字节 IV 前缀 + base64 key ⇒ 解出原始字节', () => {
+  const { image, keyB64, plain } = makeIvPrefixSample();
+  const spec = parseImageDecodeSpec({ js: 'ignored', ivPrefixBytes: 16, keyEncoding: 'base64' });
+  assert.ok(spec);
+  const out = decryptImageWithSpec(image, spec!, keyB64);
+  assert.deepEqual(Buffer.from(out), plain);
+});
+
+test('D2 ②: 对象 / JSON 字符串 / 普通字符串三态规范化', () => {
+  const fromObject = parseImageDecodeSpec({ js: 'key', ivPrefixBytes: 16, keyEncoding: 'hex' });
+  assert.deepEqual(fromObject, { js: 'key', ivPrefixBytes: 16, keyEncoding: 'hex' });
+
+  const fromJson = parseImageDecodeSpec('{"js":"key","ivPrefixBytes":16,"keyEncoding":"base64"}');
+  assert.deepEqual(fromJson, { js: 'key', ivPrefixBytes: 16, keyEncoding: 'base64' });
+
+  // 旧写法（普通脚本，含以 `{` 开头但 parse 不成对象的脚本）⇒ 原样当 js
+  assert.deepEqual(parseImageDecodeSpec('result.readAllBytes()'), { js: 'result.readAllBytes()' });
+  assert.deepEqual(parseImageDecodeSpec('{ let x = 1; result }'), { js: '{ let x = 1; result }' });
+  assert.equal(parseImageDecodeSpec('null'), null);
+  assert.equal(parseImageDecodeSpec(''), null);
+  assert.equal(parseImageDecodeSpec({ js: '   ' }), null);
+});
+
+test('D2 ③: IV 切片 + key 编码（base64 / hex / utf8）', () => {
+  const bytes = Uint8Array.from([...Array(16).fill(9), 1, 2, 3]);
+  const { iv, ciphertext } = splitImageCipherBytes(bytes, 16);
+  assert.equal(iv.length, 16);
+  assert.deepEqual([...ciphertext], [1, 2, 3]);
+
+  const raw = Uint8Array.from([1, 2, 3, 4]);
+  assert.deepEqual([...decodeImageKeyBytes(raw)], [1, 2, 3, 4], '字节直接使用');
+  assert.deepEqual([...decodeImageKeyBytes('01020304', 'hex')], [1, 2, 3, 4], 'hex');
+  assert.deepEqual([...decodeImageKeyBytes('AQIDBA==', 'base64')], [1, 2, 3, 4], 'base64');
+  assert.deepEqual([...decodeImageKeyBytes('abcd', 'utf8')], [0x61, 0x62, 0x63, 0x64], 'utf8 默认');
+});
+
+test('D2 ④: key 长度非法必须显式抛错（不得静默回传密文）', () => {
+  const { image, plain } = makeIvPrefixSample();
+  const spec = parseImageDecodeSpec({ js: 'k', ivPrefixBytes: 16, keyEncoding: 'base64' })!;
+  assert.throws(() => decryptImageWithSpec(image, spec, Buffer.from('short').toString('base64')), /key 长度非法/);
+  // 正常对照：同一份样例必须能解出，证明上一条不是「永远抛」
+  const { keyB64 } = makeIvPrefixSample();
+  assert.deepEqual(Buffer.from(decryptImageWithSpec(image, spec, keyB64)), plain);
+});
+
+test('D2 ⑤: 无 ivPrefixBytes 时不得走 AES 分支（旧脚本语义保持）', () => {
+  const { image, keyB64 } = makeIvPrefixSample();
+  const spec = parseImageDecodeSpec({ js: 'k', keyEncoding: 'base64' })!;
+  assert.throws(() => decryptImageWithSpec(image, spec, keyB64), /ivPrefixBytes/);
 });

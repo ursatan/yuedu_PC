@@ -52,6 +52,8 @@ import {
   probePoint,
   // `#779` content 动作的纯计算求值预算（默认 20s；`YUEDU_JS_CONTENT_TIMEOUT_MS` 可回退）
   contentComputeEvalTimeoutMs,
+  // `D2`：`decode{}` 对象/JSON 形式的图片解密规范（封面/正文图的闸门判据与之统一）
+  parseImageDecodeSpec,
 } from '@yuedu/core';
 import {
   deriveId,
@@ -2332,8 +2334,8 @@ export class EngineHub {
     if (!s) return false;
     const rule = s.rule as { coverDecodeJs?: unknown; ruleContent?: { imageDecode?: unknown } } | undefined;
     const code = (isCover ? rule?.coverDecodeJs : rule?.ruleContent?.imageDecode) ?? '';
-    const js = typeof code === 'string' ? code.trim() : '';
-    return js !== '' && js !== 'null';
+    // `D2`：字符串（旧写法）/ 对象 / JSON 字符串三态都认，判据与 `decodeImage` 共用
+    return parseImageDecodeSpec(code) !== null;
   }
 
   /**

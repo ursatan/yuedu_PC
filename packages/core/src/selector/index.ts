@@ -55,8 +55,14 @@ export {
   recordImageDecodeL1Cost,
   resetImageDecodeCostCache,
   shouldRetryImageDecodeInL1,
+  // `D2` 标准参数 `decode{}`（对象/JSON 形式）+ 服务端 AES-CBC
+  parseImageDecodeSpec,
+  decodeImageKeyBytes,
+  splitImageCipherBytes,
+  aesCbcDecryptBytes,
+  decryptImageWithSpec,
 } from './image-bytes';
-export type { ImageBytesResult } from './image-bytes';
+export type { ImageBytesResult, ImageDecodeSpec, ImageKeyEncoding } from './image-bytes';
 // #160：缺省同步 HTTP（worker 版，不依赖子进程）+ curl 兜底与开关，单独导出以便诊断/测试
 export { defaultSyncFetch, workerSyncFetch, canUseWorkerSyncFetch, disposeSyncFetchWorker } from '../net/sync-fetch-worker';
 export type { CacheOps } from './js';
