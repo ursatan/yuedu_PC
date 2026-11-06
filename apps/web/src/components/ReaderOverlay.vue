@@ -156,6 +156,8 @@ void hr.refresh();
 import { imgSrc } from '../utils/img';
 // `#224` 翻页动画档位归一（`PageAnim.kt:9-17`；坏值回落「不动画」）
 import { normalizePageAnim } from '../utils/reader-view-mode';
+// B1 阅读统计：只落前端本地日桶（不进服务端；存储取舍见 utils/read-stats.ts 头注释）
+import { addReadingMs } from '../utils/read-stats';
 // 漫画模式：kind=image 时段落即图片 URL，整宽渲染
 const isComic = computed(() => r.detail?.kind === 'image');
 // 图片展示样式（引擎按 Legado imageStyle 归一：FULL 整宽 / SINGLE 单图逐屏 / TEXT 占位 / DEFAULT 跟随）
@@ -3878,6 +3880,43 @@ watch(isPaged, (paged) => { if (paged) stopAutoScroll(); });
  */
 watch(() => al.isPlaying, (playing) => { if (playing) stopAutoScroll(); });
 onBeforeUnmount(stopAutoScroll);
+
+/* ===================================================================================
+ * B1 阅读统计 · **本地日桶**埋点（用户 2026-11-06 拍板）
+ *
+ * 口径（与看板文案一致）：
+ *  · 只统计「正文已就绪」的时长 —— 目录 / 详情 / 加载中不算；
+ *  · **自动滚动、朗读（听书）不计**（用户决策）；标签页隐藏（`document.hidden`）不计；
+ *  · 受 `prefs.enableReadRecord` 门控：关掉「记录阅读时长」就连本地日桶一起停，
+ *    不能出现「设置里关了、统计里还在涨」的自相矛盾；
+ *  · 只写 localStorage，**不进服务端**；历史总额仍来自服务端旧 `read-records`。
+ *
+ * 结算策略：15s 心跳 + 状态切换时立即结算。
+ * 状态切换必须**先用旧态结算、再按新态重新起表**，否则自动滚动/朗读那几分钟
+ * 会被整段算进「阅读」（切态时间点正好落在两次心跳之间时误差最大）。
+ */
+const statsDocHidden = ref(typeof document !== 'undefined' ? document.hidden : false);
+const statsCountable = computed(() => !!r.chapter
+  && r.prefs.enableReadRecord !== false
+  && !al.isPlaying
+  && !autoScrollOn.value
+  && !statsDocHidden.value);
+let statsMarkMs = 0;
+function settleReadStats(activeNow: boolean): void {
+  const now = Date.now();
+  if (statsMarkMs > 0 && now > statsMarkMs) addReadingMs(now - statsMarkMs, new Date(now));
+  statsMarkMs = activeNow ? now : 0;
+}
+const statsTimer = window.setInterval(() => { if (statsMarkMs > 0) settleReadStats(true); }, 15_000);
+watch(statsCountable, (active) => settleReadStats(active), { immediate: true });
+if (typeof document !== 'undefined') {
+  // 用 `storage event` 之外最可靠的一条：同一页面隐藏/恢复只走 visibilitychange
+  document.addEventListener('visibilitychange', () => { statsDocHidden.value = document.hidden; });
+}
+onBeforeUnmount(() => {
+  window.clearInterval(statsTimer);
+  settleReadStats(false);
+});
 /** `#399` RSS 文章会话：正文页只保留「刷新正文」（其余工具都是书籍/漫画专属，对订阅源无意义） */
 const RSS_ARTICLE_TOOL_IDS = new Set(['refresh']);
 const pinnedTools = computed(() =>
