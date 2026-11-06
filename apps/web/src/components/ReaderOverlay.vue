@@ -156,6 +156,9 @@ void hr.refresh();
 import { imgSrc } from '../utils/img';
 // `#224` 翻页动画档位归一（`PageAnim.kt:9-17`；坏值回落「不动画」）
 import { normalizePageAnim } from '../utils/reader-view-mode';
+// `#825` 分页：测量切页 + 只渲染当前页（及前后各一页）
+import { usePagedChapter } from '../composables/usePagedChapter';
+import type { MeasureInput, PageChunk } from '../utils/paged-layout';
 // B1 阅读统计：只落前端本地日桶（不进服务端；存储取舍见 utils/read-stats.ts 头注释）
 import { addReadingMs } from '../utils/read-stats';
 // 漫画模式：kind=image 时段落即图片 URL，整宽渲染
@@ -214,7 +217,7 @@ const pageAnim = computed(() => normalizePageAnim(r.readStyle?.pageAnim));
  * 章节**进场**动画 class（滚动模式下近似上游分页动画；`#223` 起保留）。
  *
  * ⚠️ 分页模式下**不用**它 —— 那边是「翻一页」的动画，由 `.se-paged-<档位>` 负责。
- * 两套不能同时挂：进场动画是 `transform + opacity`，翻页动画要动 `scrollLeft`，
+ * 两套不能同时挂：进场动画是 `transform + opacity`，翻页动画动的是页轨道的 `translateX`，
  * 一起用会让「翻页看着像整章在动」。
  */
 const pageAnimClass = computed(() => {
@@ -228,30 +231,24 @@ const pageAnimClass = computed(() => {
 });
 
 /* ===================================================================================
- * `#224` **分页模式**
+ * `#825` **分页模式**
  *
- * ## 为什么要重做而不是「给滚动加个动画」
  * 上游 Legado 的阅读器本来就是**分页的自定义 View**（`ReadView.kt:898 isScroll = pageAnim() == 3`
- * ⇒「滚动」只是它五档里的一档）。本仓 Web 阅读浮层从头到尾是**滚动式**，
- * 所以契约里 `pageAnim` 的另外四档此前是**假设置**（见契约 `user-data.ts`「暂缓 / 不做」段）。
- * 要让它们成真，必须**先有「页」这个概念**。
+ * ⇒「滚动」只是它五档里的一档）；`#224` 起本仓 Web 阅读浮层补上「页」这个概念。
  *
- * ## 为什么用 CSS multi-column（而不是把正文切成一段段 DOM）
- * ① **图文混排不能破坏**（用户明确要求）。切成 N 段 DOM 意味着图片要跟着判断落在哪一段、
- *    跨段的段落会被截断，排版（首行缩进/段距/行距）也要在段边界重新对齐。
- *    `column` 是**浏览器自己的分页引擎**：段落、`<img>`、`<h3>` 都当普通内容流排，
- *    我们只决定「一屏显示第几列」。
- * ② `column` 的分页与 Legado 的 `ChapterProvider`/`TextChapterLayout` 语义一致（都是按列宽切）。
- * ③ 内容改动（换段、简繁转换、图片加载完）**不需要重算分页** —— 浏览器自己重排，我们只读列数。
+ * ## 实现路线（`#825` 重建）
+ * 页的边界由 `utils/paged-layout.ts` **离屏测量**得出（字符区间切片），渲染层只挂当前页 ±1。
+ * 翻页 = 改 `curPage` + 换切片 + `translateX` 过渡，**零测量、零重排**。
  *
- * ## 关键几何
- * `.se-body` 横向滚，每列宽 = 可视宽，列间距 = 一个可视宽（这样「翻一屏」= 跳一整个间距）。
- * `scrollWidth / (colW + gap)` = 总列数。翻页 = 改 `scrollLeft`。
+ * ⚠️ 不再用 CSS multi-column：列几何是浏览器算的且**整章一起重排**（字体晚到 / resize /
+ * 页眉高度变化 / 图片加载完都会让列宽与位移失效，用户实测「翻一两页就失灵」），
+ * 而且列数只能从 DOM 反读 ⇒ 测量与渲染互相绑定。`#811` 只掐掉了「滚动回调里写 inline 列宽」
+ * 那条自激回路，方案本身仍不可靠。
  *
- * ## ⚠️ 与滚动模式的互斥点（一处一处列清，避免以后改样式时踩回去）
- * · `overflow-y` 必须从 `auto` 变 `hidden`（分页时纵向由列高管）
+ * ## 与滚动模式的互斥点（一处一处列清，避免以后改样式时踩回去）
+ * · `overflow-y` 必须从 `auto` 变 `hidden`（分页时纵向由页高管，见 `.se-body.se-paged`）
  * · 页眉/页脚仍 `sticky`（列容器内不动），但**自动隐藏的判据要换成「翻过页」**（滚动距离是 0）
- * · 进度计算不能再用「容器底 − 内容顶」（分页时整列都在视口内）⇒ 改成「当前页 / 总页数」
+ * · 进度计算不能再用「容器底 − 内容顶」⇒ 改成「当前页 / 总页数」
  */
 const isPaged = computed(() => r.viewMode === 'paged');
 /**
@@ -267,165 +264,144 @@ const isPaged = computed(() => r.viewMode === 'paged');
  * ⚠️ 所有**几何/翻页/列测量**都必须读这个，而不是 `isPaged`；
  * 只有「用户偏好是否分页」的提示文案（样式面板开关、自动滚动禁用）才继续读 `isPaged`。
  */
-const pagedActive = computed(() => isPaged.value && !!r.chapter);
+const pagedActive = computed(() => isPaged.value && !!r.chapter && !isComic.value && !isPdfChapter.value && !isHtmlChapter.value);
 
 /**
  * 当前页（1 起）与总页数。
  *
- * ## 为什么总页数是「算出来的」而不是「切出来的」
- * `column` 的列数由浏览器按内容高度决定，我们只能在**布局完成后**读
- * `scrollWidth`。所以它是**响应式派生值**，不是状态 —— 任何时候
- * 「内容变了 / 窗口变了 / 字号变了」都要重算，故意的（放在 `computed` 里自动跟随）。
- *
- * ## 为什么要 `Math.max(1, ...)`
- * 内容为空（加载中/出错）时 `scrollWidth` 可能是 0 ⇒ 列数算成 0 ⇒
- * 「第 0 / 共 0 页」这种没法看的东西，还会把翻页按钮的边界判据（`page < pageCount`）全部失效。
+ * `#825`：总页数不再「由浏览器列数算出来」，而是 `paged-layout` 测量切页的结果派生；
+ * 翻页只改 `curPage`（见 `gotoPage`）。
  */
-const pageCount = ref(1);
 const curPage = ref(1);
+/**
+ * `#825` 分页状态机：**测量切页**（不再用 CSS 多列）。
+ *
+ * 组件只提供「页尺寸 + 排版变量 + 章文本」，页由 `utils/paged-layout.ts` 量出来；
+ * 翻页只改 `curPage`（零测量、零重排）。重建/取消/签名缓存都在 composable 里。
+ */
+const paged = usePagedChapter();
+/** 顶层解构：模板里直接 `pagedReady` / `pagedPages`（嵌套 ref 在模板里不会被自动解包） */
+const pagedPages = paged.pages;
+const pagedReady = paged.ready;
+/** 总页数（派生自布局结果；没有布局时恒为 1） */
+const pageCount = paged.pageCount;
 
-/** 分页几何：列宽 / 列间距（**真实像素**，由 `applyPagedMetrics` 从 `clientWidth` 量出来） */
-const pagedMetrics = { colW: 0, gap: 0 };
+/** 分页视口 / 正文格的限宽 —— 与滚动模式 `.rd-content` 的 `max-width: 918px` 同一口径 */
+const PAGED_VIEW_MAX_W = 918;
+/**
+ * 底部翻页条（`.se-paged-nav`，绝对定位、浮在正文上）占掉的高度。
+ *
+ * ★ 必须**从测量高度里扣掉**：否则每页最后两三行会被翻页条盖住（用户看到的是「字没了」）。
+ * 渲染侧的 `.rd-content` 仍是整页高 ⇒ 测量比渲染矮 34px 只会在页尾留一条空白，不改变换行。
+ */
+const PAGED_NAV_RESERVE = 34;
+
+/** 取 `--rd-*` 的像素值（拿不到就回落上游默认值，与 `styles/reader-theme.ts` 的 `var(--x, N)` 一致） */
+function varPx(vars: Record<string, string>, key: string, dflt: number): number {
+  const n = Number.parseFloat(vars[key] ?? '');
+  return Number.isFinite(n) && n >= 0 ? n : dflt;
+}
 
 /**
- * `#224` **把分页的列几何写成真实像素**。
- *
- * ## 为什么必须由 JS 写（两个实测踩到的 CSS 坑）
- * ① `column-width: 100%` —— `column-width` **不接受百分比**（规范里是 `<length>`），
- *    浏览器**静默丢弃**该声明并回落 `auto` ⇒ 所有内容挤成 1 列、`pageCount` 恒为 1，
- *    **不报错**。探针实测 `columnWidth: "auto"` 而代码里明明写了 `100%`。
- * ② `column-gap: 100%` —— 百分比相对**列宽**解析，列宽是 auto 时实测得到 **100px**
- *    （≈ 默认 `normal`），不是「一屏宽」⇒ 步进算错、翻页跳错位置。
- *
- * ⇒ 结论：**列几何只由 JS 量一次**，CSS / `measurePages` / `gotoPage` 三处共用同一份数，
- * 不会各自解释一遍（这三个地方各算一次是分页出错最常见的来源）。
+ * `#825` 生成测量输入：**宽高从真实容器量**，排版量直接复用 `readerStyleVars`
+ * （与渲染同一份，签名才可信）。拿不到容器 / 没章时返回 `null`。
  */
-function applyPagedMetrics(): void {
+function buildPagedInput(): MeasureInput | null {
   const el = pageBodyEl.value;
-  if (!el || !pagedActive.value) {
-    pagedMetrics.colW = 0;
-    pagedMetrics.gap = 0;
-    // ★★★ 切回滚动模式时**必须清掉这些 inline 声明**（探针实测抓到）：
-    //   `column-width` 一旦写成 inline style，优先级高于样式表里的任何规则
-    //   ⇒ 光把 `se-paged` class 摘掉，`column-width` 仍停在 871px，
-    //   滚动模式就**继承了这个列宽**（短行、右侧留白），而界面上看不出任何异常。
-    //   （这是 inline style 的经典陷阱：**加得容易、去不掉**，除非显式 removeProperty。）
-    el?.style.removeProperty('column-width');
-    el?.style.removeProperty('column-gap');
-    el?.style.removeProperty('height');
-    // ★ `#251` 页眉/页脚已回归文档流（三段布局，见样式块）⇒ 不再需要预留 padding；
-    //   这里改成**清掉** inline padding（防御 `#250` 时代的旧值残留，理由同上面几条）。
-    el?.style.removeProperty('padding-top');
-    el?.style.removeProperty('padding-bottom');
-    // ★ 同理清 `overflow-x`（分页时靠横向滚动翻页；不清 ⇒ 切回滚动后
-    //   正文比容器窄时**底部多出一条横向滚动条**，正是用户截图 4 里那条）。
-    //   只在分页时设过才清，避免无谓的样式抖动。
-    if (el?.style.overflowX === 'auto') el.style.removeProperty('overflow-x');
-    return;
-  }
-  // ★ 用 `getBoundingClientRect().width` 而不是 `clientWidth`：
-  //   `clientWidth` **不含** padding，而 `column-width` 是相对**内容盒**解析的
-  //   ⇒ 必须减掉左右 padding。`clientWidth - paddingLeft - paddingRight` 才是内容盒宽。
-  const rect = el.getBoundingClientRect();
+  if (!el || !r.chapter) return null;
   const cs = getComputedStyle(el);
-  const padL = parseFloat(cs.paddingLeft) || 0;
-  const padR = parseFloat(cs.paddingRight) || 0;
-  const colW = Math.max(1, Math.floor(rect.width - padL - padR));
-  // ★ 间距 = **一个列宽** ⇒ 步进恒为 2 × colW，翻一页正好跳过「空档 + 新页」。
-  //   为什么要那一屏宽的空档：① 列与列之间有视觉分隔（文字不会被切在两列边上挨着）；
-  //   ② 「翻一屏 = 跳一个步进」是干净的整数运算，页数 = round(scrollWidth / 步进)。
-  const gap = colW;
-  // `#810` **幂等**：几何没变就不写 inline（见上方 ① 的注释）。
-  // 这一句是「分页卡死」反馈环的断路器：滚动事件里反复写 column-width 会让
-  // 浏览器对整个多列容器重新布局（长章节上每次几十毫秒），把主线程打满。
-  if (pagedMetrics.colW === colW && pagedMetrics.gap === gap
-    && el.style.columnWidth === `${colW}px` && el.style.columnGap === `${gap}px`) {
-    el.style.removeProperty('padding-top');
-    el.style.removeProperty('padding-bottom');
-    return;
-  }
-  pagedMetrics.colW = colW;
-  pagedMetrics.gap = gap;
-  el.style.setProperty('column-width', `${colW}px`);
-  el.style.setProperty('column-gap', `${gap}px`);
-  // ★★ **不写 `height`**（2026-10-03 用户实测四个 bug 之一：切到分页后**标题栏整条消失**）。
-  //   `.se-panel` 只有 `max-height: 92vh`（高度由**内容**决定），而分页前量到的
-  //   `rect.height` 恰恰是**正文撑开后的高度**（几千 px）⇒ 把它写回 `height`
-  //   就是在说「这个盒子要几千 px 高」⇒ 面板顶到 92vh 上限 ⇒ `.se-scroll` 被压扁
-  //   ⇒ **`.se-head`（返回详情/目录/最大化/更多/关闭）被 flex 挤没**，用户「无法退出该模式」。
-  //   正确关系是**反过来**：**容器定高、内容填满**（这也是 foliate-js paginator 的做法 ——
-  //   它给容器 `height: 100%` 并让列容器 `height: 100%`，而不是让内容决定容器）。
-  //   `.se-body` 的高度改由 CSS 的 `height: 100%`（见样式块）承担，
-  //   而 `.se-scroll` 的高度来自 `.se-panel` 的 flex ⇒ 链子自上而下、不会自我放大。
-  //
-  // ★ `#251` 页眉/页脚在文档流里占真实高度 ⇒ 列容器高度自然被挤小，无需任何 padding；
-  //   同样清掉 inline padding（与滚动模式分支对称，防止旧值残留）。
-  el.style.removeProperty('padding-top');
-  el.style.removeProperty('padding-bottom');
+  const rect = el.getBoundingClientRect();
+  const padX = (Number.parseFloat(cs.paddingLeft) || 0) + (Number.parseFloat(cs.paddingRight) || 0);
+  const padY = (Number.parseFloat(cs.paddingTop) || 0) + (Number.parseFloat(cs.paddingBottom) || 0);
+  const viewW = Math.max(1, Math.min(PAGED_VIEW_MAX_W, Math.round(rect.width - padX)));
+  const viewH = Math.max(1, Math.round(rect.height - padY));
+  const vars = r.readerStyleVars as Record<string, string>;
+  // `.rd-content` 的上下 padding 由排版档位决定 ⇒ 从可用高里扣掉（测量盒只给 content-box 高）
+  const pt = varPx(vars, '--rd-pt', 6);
+  const pb = varPx(vars, '--rd-pb', 6);
+  return {
+    chapterKey: `${r.sourceId ?? ''}|${r.chapterIdx}|${r.chapter.title ?? ''}`,
+    paragraphs: r.displayParagraphs ?? [],
+    title: {
+      text: r.displayTitle || '',
+      className: highlightClass(titleRuleStyle.value).join(' '),
+      style: { ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle.value) },
+    },
+    width: viewW,
+    height: Math.max(1, viewH - pt - pb - PAGED_NAV_RESERVE),
+    styleVars: vars,
+    fontFamily: cs.fontFamily,
+  };
 }
 
 /**
- * 重新量列数。
+ * 重建（120ms 节流）。
  *
- * ## 什么时候必须调
- * 任何会改变「每页能装多少内容」的事之后：换章、DOM 渲染完、**图片加载完**、窗口改大小、
- * 字号/行距/边距变化、字体落地。
- *
- * ## ★ 两个实测踩到的坑（都在这里）
- * ① **不能提前 return 掉清理**（2026-10-03 用户报「切回滚动模式没恢复」）：
- *    原实现在 `!isPaged` 分支直接 `return`，**跳过了** `applyPagedMetrics()`
- *    ⇒ 上一轮写进 inline 的 `column-width` / `overflow-x` 永远留在元素上
- *    ⇒ 滚动模式**继承**了分页的列宽与横向滚动（用户截图里底部那条多余横向滚动条）。
- *    ⇒ 现在统一走 `applyPagedMetrics()`，它内部**自己判**要不要清理，不在这里重复判断。
- * ② **量得太早会得到 1 页**（用户报「每章只有一页」）：
- *    `column` 的列数是**布局完成后**才有的量；正文还在加载（`r.chapter` 刚设、DOM 未更新）
- *    时量 ⇒ `scrollWidth` 只有一个容器宽 ⇒ 页数恒 1，且**再也不会自己更新**。
- *    ⇒ 用 `nextTick` + `requestAnimationFrame` 双跳（等 DOM 真的画完）再量，
- *      并在 `onPageScroll` / 图片 load 后**重复量**（见 `remeasureSoon`）。
+ * ★ 只在「首次进入 / 布局签名变化」时真正量；翻页路径**从不**调它。
  */
-function measurePages(): void {
-  // ★ 无论哪个模式都先走这里 —— 它内部会判断要不要写/清 inline（清理不能被跳过）
-  // ★ `#251`：`syncTipPadding` 已删（页眉/页脚回归文档流，不再需要 padding 预留），
-  //   但「清 inline 残留」仍要走这里（见 `applyPagedMetrics` 开头）。
-  applyPagedMetrics();
-  if (!pagedActive.value) {
-    // 滚动模式：这两个值没人读，清掉省得页脚模板在切换瞬间显示残留页码
-    pageCount.value = 1;
-    curPage.value = 1;
-    // ★ `#251` 滚动模式下正文格高度会随窗口/页眉页脚显隐变化 ⇒ 分页无关，
-    //   但 ResizeObserver 仍要挂着（`pageRO` 建立处），进度条等几何靠滚动回调自行更新。
-    return;
-  }
-  const el = pageBodyEl.value;
-  if (!el) { pageCount.value = 1; curPage.value = 1; return; }
-  // 先重读一次：写完 column-width/gap 后列数才刚变
-  const step = pagedMetrics.colW + pagedMetrics.gap;
-  const n = step > 0 ? Math.max(1, Math.round(el.scrollWidth / step)) : 1;
-  pageCount.value = n;
-  curPage.value = Math.min(Math.max(1, curPage.value), n);
+let rebuildTimer = 0;
+/** 重建期间容器又变过尺寸 ⇒ 这一轮结束再补一次（否则「边量边拖窗口」会留下旧几何） */
+let rebuildWhileBusy = false;
+/** `document.fonts.ready` 是否已兑现 / 已完成的布局是不是在它之后量的（避免无谓的二次全量重建） */
+let fontsReadyDone = false;
+let builtAfterFonts = false;
+
+function schedulePagedRebuild(delay = 120, force = false): void {
+  if (!pagedActive.value) return;
+  // 正在量的时候不要再排一个（会打断当前这轮、两头都慢）；只记一个「完成后再来一次」
+  if (paged.measuring.value) { rebuildWhileBusy = true; return; }
+  if (rebuildTimer) { clearTimeout(rebuildTimer); rebuildTimer = 0; }
+  rebuildTimer = window.setTimeout(() => {
+    rebuildTimer = 0;
+    void runPagedRebuild(force);
+  }, delay);
 }
 
-/**
- * `measurePages` 的「等一等再量」版（`#244`）。
- *
- * ## 为什么需要它
- * `column` 的列数只在**布局完成**后存在。正文挂载（`nextTick`）之后，浏览器还要再做一次
- * 布局与绘制；图片解码完又会再变一次。实测：只 `nextTick` 量 ⇒ 页数偏小（用户报「每章只有一页」）。
- *
- * ## rAF 双跳而不是单跳
- * 单个 rAF 只保证「下一帧」，那一帧可能仍在首帧布局。**两个 rAF** 才落在「布局已定」之后。
- * 这是纯经验值，但比猜 `setTimeout(…, 50)` 稳（后者在慢机器上仍不够、快的机器上白等）。
- */
-function remeasureSoon(): void {
-  void nextTick(() => {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        measurePages();
-        // 列数变了以后当前页可能越界 / 位置要回第 1 页（换章时）
-        if (pagedActive.value) gotoPage(curPage.value);
-      });
-    });
-  });
+/** 真正跑一次重建：记住锚点段 ⇒ 重建后回到它所在的页（改字号/拖窗口时不会跳回第 1 页） */
+async function runPagedRebuild(force = false): Promise<void> {
+  if (!pagedActive.value) { paged.reset(); return; }
+  const input = buildPagedInput();
+  if (!input) return;
+  const pageAtStart = curPage.value;
+  const anchor = paged.firstChunkOfPage(pageAtStart);
+  const ok = await paged.rebuild(input, force);
+  if (ok && fontsReadyDone) builtAfterFonts = true;
+  if (rebuildWhileBusy) {
+    rebuildWhileBusy = false;
+    if (pagedActive.value) schedulePagedRebuild(0);
+  }
+  if (!ok) return; // 被取消（切模式/换章）—— 旧结果绝不覆盖新章
+  const n = pageCount.value;
+  // ★ 用户在**测量期间自己翻了页** ⇒ 尊重用户当前页码（只夹范围），绝不按旧锚点把人家拉回去。
+  //   `#811` 实测症状就是「翻一两页就回到第 1 页」：一轮晚到的重建按「开始量时」的锚点收尾。
+  if (curPage.value !== pageAtStart) {
+    curPage.value = Math.min(Math.max(1, curPage.value), n);
+  } else if (anchor) {
+    // 用「片起点」而不是「段下标」：跨页段的段头在前一页，只按段下标会退回一页
+    curPage.value = Math.min(Math.max(1, paged.pageOfChunk(anchor.para, anchor.start)), n);
+  } else {
+    curPage.value = Math.min(Math.max(1, curPage.value), n);
+  }
+  void nextTick(updateProgress);
+}
+
+/** 闪一下某一段（跳转反馈；分页下只闪当前页里能看见的那一片） */
+function flashPara(idx: number): void {
+  // 分页时轨道里同时挂着前后页 ⇒ 必须限定「当前页」，否则会闪到看不见的邻页副本
+  const scope = pagedActive.value
+    ? pageBodyEl.value?.querySelector<HTMLElement>('.se-paged-page.se-paged-current')
+    : pageBodyEl.value;
+  const el = scope?.querySelector<HTMLElement>(`.rd-content p[data-p="${idx}"]`);
+  if (!el) return;
+  el.classList.add('rd-flash');
+  window.setTimeout(() => el.classList.remove('rd-flash'), 1600);
+}
+
+/** 分页下跳到「某一段所在页」—— 布局还没好就先等它建完（否则会停在第 1 页） */
+async function jumpToParaPaged(idx: number): Promise<void> {
+  if (!paged.ready.value || paged.measuring.value) await runPagedRebuild(false);
+  gotoPage(paged.pageOfPara(idx));
+  void nextTick(() => flashPara(idx));
 }
 
 /**
@@ -450,32 +426,22 @@ function flashTurn(): void {
   });
 }
 
-/** 跳到第 p 页（1 起）。`scroll-behavior: smooth` 负责过渡（见 CSS）。 */
+/**
+ * 跳到第 p 页（1 起）。
+ *
+ * ★★ **翻页路径上零测量、零同步重排**（`#825` 的核心纪律）：
+ * 这里只改 `curPage`，渲染层按页码换切片，`transform` 由 CSS 过渡 ——
+ * 不读任何布局、不写 inline 尺寸。
+ */
 function gotoPage(p: number): void {
-  const el = pageBodyEl.value;
-  if (!el || !pagedActive.value) return;
-  // ★ 用 `pagedMetrics` 而不是就地重算 —— 与 `applyPagedMetrics` / CSS 写进去的是同一份数
-  //   （就地重算会与 `applyPagedMetrics` 的 padding 处理有细微差异 ⇒ 翻页差几像素）。
-  //   为 0 说明还没量过（首帧 / 从滚动模式刚切来）⇒ 先量一次再算。
-  if (pagedMetrics.colW <= 0) applyPagedMetrics();
+  if (!pagedActive.value) { curPage.value = 1; return; }
   const n = Math.min(Math.max(1, p), pageCount.value);
-  el.scrollLeft = (n - 1) * (pagedMetrics.colW + pagedMetrics.gap);
+  if (n === curPage.value) return;
   curPage.value = n;
   scrolledDown.value = n > 1; // 页眉自动隐藏的判据：翻过页就收起（滚动模式下才有「滚下去」）
   flashTurn();
   // 翻页后同步一次阅读进度（否则进度条要等下一次滚动才动）
   void nextTick(updateProgress);
-}
-
-/** 目录/朗读定位跳到某一段时，必须回到它所在的那一页 —— 否则「跳过去」会停在第 1 页。 */
-function pageOfElement(el: Element | null): number {
-  const body = pageBodyEl.value;
-  if (!body || !el) return 1;
-  const step = pagedMetrics.colW + pagedMetrics.gap;
-  if (step <= 0) return 1;
-  // 用 rect 差（`offsetLeft` 在 column 容器里不是相对列的）
-  const dx = (el as HTMLElement).getBoundingClientRect().left - body.getBoundingClientRect().left;
-  return Math.max(1, Math.floor(dx / step) + 1);
 }
 
 /**
@@ -503,21 +469,19 @@ async function nextChapterPastEnd(): Promise<void> {
  * `#244` **首页往前 ⇒ 进上一章的末页**。
  *
  * ## 为什么不能只 `chOffset(-1)`
- * 换章后 `watch(r.chapter)` 会把 `curPage` 重置为 **1**（新章从头读）⇒
- * 「往前翻」的结果落在**上一章的第一页**，等于往前跳了一整章 —— 用户会以为翻页失灵。
- * ⇒ 进章后要显式跳到该章的**末页**。
+ * 换章后页码会被重置为 **1**（新章从头读）⇒「往前翻」的结果落在上一章的**第一页**，
+ * 等于往前跳了一整章 —— 用户会以为翻页失灵。
  *
- * ## 为什么分两步（`remeasureSoon` + `gotoPage`）
- * 新章的**页数还没量出来**（列数要等布局定）⇒ `pageCount` 还是上一章的值或 1。
- * `gotoPage(Number.MAX_SAFE_INTEGER)` 内部会 `Math.min(…, pageCount)` 夹住，
- * 所以「尽量跳到最大页」是此刻**唯一正确**的写法（foliate-js 遇到底页未知时同样处理）。
+ * ## `#825` 的写法：**等这一次重建跑完**再跳末页
+ * 新章的页数只有量完才知道。先 `await runPagedRebuild(true)`（它会取消在途的那次重建），
+ * 拿到 `pageCount` 再 `gotoPage(pageCount)` —— 比旧版「`gotoPage(MAX_SAFE_INTEGER)` 靠夹取」
+ * 更直白，也不会在「旧章末页」上停一帧。
  */
-function prevChapterToEnd(): void {
+async function prevChapterToEnd(): Promise<void> {
   r.chOffset(-1);
-  void nextTick(() => {
-    remeasureSoon();
-    gotoPage(Number.MAX_SAFE_INTEGER);
-  });
+  await nextTick();
+  await runPagedRebuild(true);
+  gotoPage(pageCount.value);
 }
 
 /**
@@ -547,23 +511,23 @@ function onImgError(p: string, ev: Event) {
 // 换章后滚动容器回到顶部（否则新章内容从上次的滚动位置开始 → 看起来像「新图接在旧图后面」）
 // 同时清掉**按下标索引**的图片状态（换章后下标含义全变了）并重算进度
 //
-// ★ `#224` **它就是 `.se-body`（= 分页模式的列容器）**，两个 ref 指向同一个 DOM 节点。
+// ★ `#224` **它就是 `.se-body`（= 分页模式的正文格）**，两个 ref 指向同一个 DOM 节点。
 //   之所以不合并成一个：`bodyEl` 记的是「正文块」（选区定位 / 朗读跟随 / 章内工具条都按它算），
-//   `pageBodyEl` 记的是「列容器」（量列数 / 翻页要它的 clientWidth 与 scrollLeft）。
+//   `pageBodyEl` 记的是「分页容器」（量页宽/页高喂给 `buildPagedInput()`）。
 //   语义不同、以后可能拆开，但**现在**共用一个元素 —— 模板上写 `:ref="setBodyEl"`（回调 ref），
 //   一次赋值同步两个，避免模板写两个 ref 绑同一节点那种「谁后绑谁赢」的坑。
 const bodyEl = ref<HTMLElement | null>(null);
-/** `#224` **分页模式的列容器** = `.se-body`。量列数只在分页时做，滚动模式根本不碰它。 */
+/** `#224` **分页模式的正文格** = `.se-body`。只在分页时量它的宽高（喂 `buildPagedInput()`），滚动模式不碰。 */
 const pageBodyEl = ref<HTMLElement | null>(null);
 /** 模板用的 ref 回调：一次赋值同步到两个语义 ref */
 function setBodyEl(el: unknown): void {
   const e = (el as HTMLElement | null) ?? null;
+  const changed = pageBodyEl.value !== e;
   bodyEl.value = e;
   pageBodyEl.value = e;
-  // `#224`/`#244` 分页：DOM 刚拿到时布局**还没定**（`column` 的列数此刻还不存在）
-  // ⇒ 用 `remeasureSoon()`（nextTick + 双 rAF）而不是直接量，否则页数恒为 1。
+  // `#825` 分页：DOM 刚拿到时布局还没定 ⇒ 排队一次重建（`schedulePagedRebuild` 内部节流/去重）。
   // `#811`：详情页不再挂分页几何 ⇒ 只有「真的在阅读」才排队重量
-  if (e && pagedActive.value) remeasureSoon();
+  if (changed && e && pagedActive.value) schedulePagedRebuild(0);
 }
 /**
  * ★ `#230` **滚动容器 = `.se-scroll`（「页眉 + 正文 + 页脚」这一段）**。
@@ -585,15 +549,11 @@ watch(
     if (scrollEl.value) scrollEl.value.scrollTop = 0;
     // ★ `#251`：真正的滚动容器是正文格，换章必须把它也拨回顶部
     if (pageBodyEl.value) pageBodyEl.value.scrollTop = 0;
-    // `#224` 换章 ⇒ 回到第 1 页并重算列数（新章的段落数/图片高度都变了）
+    // `#825` 换章 ⇒ 回到第 1 页并重建（新章的段落/标题全变了）。
+    // ★ `reset()` 先 abort 在途重建：它属于**旧章**，绝不能把旧章的页覆盖到新章上。
     curPage.value = 1;
-    // `#244`：换章后必须**等布局定下来**再量（`remeasureSoon`），否则新章页数仍沿用旧的
-    if (pageBodyEl.value) pageBodyEl.value.scrollLeft = 0;
-    // `#811`：**同步**先把几何切到位 —— 退回详情页（`r.chapter` 变 null）时，
-    //   `remeasureSoon` 要等 2 帧才执行 `applyPagedMetrics`，中间详情页会闪一下
-    //   「被列布局裁掉 + 横向滚动条」。这一次调用是幂等的，滚动模式只是清 inline。
-    applyPagedMetrics();
-    remeasureSoon();
+    paged.reset();
+    if (pagedActive.value) schedulePagedRebuild(0);
     imgState.value = {};
     imgRetry.value = {};
     hideSelMenu();
@@ -1192,9 +1152,8 @@ function imgSrcOf(p: string, i: number): string {
 }
 function onComicImgLoad(i: number): void {
   imgState.value = { ...imgState.value, [i]: 'ok' };
-  // ★ `#244`：图片加载完**列数会变**（一张图可能高出一整屏）
-  // ⇒ 必须重量，否则页数停在「图片没来之前」的那个值（用户报「每章只有一页」在漫画里尤其明显）。
-  if (pagedActive.value) remeasureSoon();
+  // `#825`：漫画/PDF **不进分页**（`pagedActive` 对 `kind=image` 恒假）⇒ 图片加载不影响页数。
+  // 真正图文混排的正文里，内嵌 `<img>` 的高度变化由 `schedulePagedRebuild` 的 resize/签名路径兜住。
 }
 function onComicImgError(p: string, i: number, ev: Event): void {
   if (!imgOverride.value[p]) {
@@ -2168,27 +2127,8 @@ function onPageScroll(): void {
     progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
     return;
   }
-  const step = pagedMetrics.colW + pagedMetrics.gap;
-  if (step <= 0) return;
-  /**
-   * ★★★ `#811` **分页卡死的主因：这里曾调 `measurePages()`**（原因写在下面这条注释里）——
-   * 而 `measurePages()` → `applyPagedMetrics()` 会往 `.se-body` 写 `column-width/column-gap`。
-   * 哪怕几何没变，**每次写 inline 样式都会让浏览器把整个多列容器重新布局**；
-   * 一次重排又会派发 scroll / 触发 `ResizeObserver` ⇒ 又回到本函数 ⇒ 长章节（实测 22000px 宽）
-   * 上每帧几十毫秒 ⇒ **主线程被打满**：翻页的 smooth 动画永远推进不了（`scrollLeft` 停在 0）、
-   * 页码文案却在变（`pageCount` 每轮重算）、`turning` 的 300ms 定时器饿死、
-   * 实测一次 `evaluate` 要 46 秒、截图报 "renderer is throttled" —— 就是用户说的「界面卡死」。
-   *
-   * ## 现在的口径：**scroll 回调只读不写**
-   * 列数只在**明确的触发点**重算：换章 / 切模式 / 窗口尺寸变 / 图片加载完（各自有调用方）。
-   * 翻一页不改变列几何 ⇒ 没有任何理由在滚动回调里重排。
-   * （`applyPagedMetrics` 另外加了幂等短路，是第二道保险。）
-   */
-  const p = Math.round(el.scrollLeft / (pagedMetrics.colW + pagedMetrics.gap)) + 1;
-  if (p !== curPage.value) curPage.value = Math.min(Math.max(1, p), pageCount.value);
-  scrolledDown.value = curPage.value > 1;
-  if (progressRaf) return;
-  progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
+  // `#825` 分页模式**没有滚动**（`.se-body` 是 `overflow:hidden`，翻页只换切片）
+  // ⇒ 落到这里就直接结束：**不许**在滚动回调里做任何测量/重排（`#811` 卡死的教训）。
 }
 
 /**
@@ -2904,7 +2844,10 @@ async function toggleSelMore(): Promise<void> {
   }
 }
 function selectAllText(): void {
-  const content = bodyEl.value?.querySelector('.rd-content');
+  // 分页时「全选」只能选**当前页**（轨道里还有前后页；选到隐藏页会拿到看不见的文字）
+  const content = pagedActive.value
+    ? bodyEl.value?.querySelector('.se-paged-page.se-paged-current .rd-content')
+    : bodyEl.value?.querySelector('.rd-content');
   if (!content) return;
   const range = document.createRange();
   range.selectNodeContents(content);
@@ -3069,6 +3012,68 @@ const hlSegments = computed(() =>
     return { para, plain, items };
   }),
 );
+
+/**
+ * `#825` 一页里的一个渲染切片。
+ *
+ * 与 `hlSegments` 的关系：切片是「段内字符区间」，渲染前把该段的分段按 `[start, end)` **裁一次**。
+ * 高亮跨页时两边各自显示自己那一截（颜色连续、文字不重复）。
+ */
+type HlSegItem = (typeof hlSegments)['value'][number]['items'][number];
+interface RenderChunk {
+  key: string;
+  /** true = 章标题块（不吃 `data-p`） */
+  title: boolean;
+  para: number;
+  start: number;
+  end: number;
+  cont: boolean;
+  plain: string | null;
+  items: HlSegItem[] | null;
+  /** 该片是这一段的最后一截 ⇒ 段末气泡 / 整宽条挂在它后面 */
+  paraEnd: boolean;
+}
+
+function buildChunkView(c: PageChunk): RenderChunk {
+  if (c.para < 0) {
+    return { key: 't', title: true, para: -1, start: 0, end: 0, cont: false, plain: null, items: null, paraEnd: true };
+  }
+  const seg = hlSegments.value[c.para];
+  const len = hlLayout.value.lengths[c.para] ?? 0;
+  const key = `${c.para}:${c.start}-${c.end}`;
+  const paraEnd = c.end >= len;
+  const base = { key, title: false, para: c.para, start: c.start, end: c.end, cont: c.cont, paraEnd };
+  if (!seg) return { ...base, plain: '', items: null };
+  if (seg.plain !== null) return { ...base, plain: seg.plain.slice(c.start, c.end), items: null };
+  const items: HlSegItem[] = [];
+  for (const it of seg.items) {
+    const a = Math.max(it.at, c.start);
+    const b = Math.min(it.at + it.text.length, c.end);
+    if (b <= a) continue;
+    items.push({ ...it, text: it.text.slice(a - it.at, b - it.at), at: a });
+  }
+  return { ...base, plain: null, items };
+}
+
+/**
+ * 只渲染当前页 ±1（`dx` = 相对当前页的位移，模板里直接 `translateX(dx * 100%)`）。
+ *
+ * ★ `computed` 依赖 `curPage` ⇒ **翻页时只重建这 3 页的切片**，不碰其它页、不做测量。
+ */
+const pagedViews = computed(() => {
+  const out: Array<{ page: number; dx: number; chunks: RenderChunk[] }> = [];
+  if (!pagedActive.value) return out;
+  const list = pagedPages.value;
+  const total = list.length;
+  if (total === 0) return out;
+  const cur = Math.min(Math.max(1, curPage.value), total);
+  const from = Math.max(0, cur - 2);
+  const to = Math.min(total - 1, cur);
+  for (let k = from; k <= to; k += 1) {
+    out.push({ page: k + 1, dx: k + 1 - cur, chunks: list[k]!.map(buildChunkView) });
+  }
+  return out;
+});
 
 /** 点在某条高亮上：弹样式菜单（不再直接删除 —— 用户 2026-09-30 Add） */
 function onHighlightClick(h: { time: number } | null | undefined, ev?: MouseEvent): void {
@@ -3340,12 +3345,14 @@ async function jumpHighlight(h: {
   window.setTimeout(() => { flashRange.value = null; }, 2600);
 }
 function scrollToChapterPos(pos: number): void {
-  const el = bodyEl.value;
-  if (!el) return;
   // ★ 与划线共用同一套坐标系（`utils/chapter-text.ts`）：旧写法「逐段累加 textContent 长度、不补分隔符」
   //   与渲染结构对不上，会跳偏一到两段。这里改成「先算段下标、再按 `data-p` 取元素」。
   const paras = r.displayParagraphs ?? [];
   const idx = paras.length ? bodyPosToPara(buildChapterText(paras), pos).para : 0;
+  // `#825` 分页：没有滚动可以「滚过去」⇒ 换成**跳到该段所在页**（布局没建好就先等它）
+  if (pagedActive.value) { void jumpToParaPaged(idx); return; }
+  const el = bodyEl.value;
+  if (!el) return;
   const target =
     el.querySelector<HTMLElement>(`.rd-content p[data-p="${idx}"]`) ??
     el.querySelector<HTMLElement>(`.rd-content p:nth-of-type(${idx + 1})`);
@@ -3380,10 +3387,23 @@ function scrollToChapterPos(pos: number): void {
  * 朗读是持续行为，每句都闪会一直晃眼 ⇒ **这里不闪**，改用「当前句常亮」（`rd-speaking`）。
  */
 function followReadAloud(pos: number): void {
+  const paras = r.displayParagraphs ?? [];
+  const at = paras.length ? bodyPosToPara(buildChapterText(paras), pos) : { para: 0, char: 0 };
+  // `#825` 分页：**自动跟页** —— 当前朗读句不在当前页时，直接把渲染切到它所在的页。
+  // （取舍：朗读是持续行为，若只更新页码不动内容，用户会看到「读的声音与看到的字不一致」；
+  //   自动跟页最接近 Legado 的 TTS 体验。代价是朗读期间不能"翻到别处看" —— 与上游一致。）
+  if (pagedActive.value) {
+    if (paged.ready.value) {
+      // 用「段 + 段内偏移」而不是只按段：一句话落在跨页段的**续片**上时，按段头会退到上一页
+      const page = paged.pageOfChunk(at.para, at.char);
+      if (page !== curPage.value) gotoPage(page);
+    }
+    highlightSpeakingPara(at.para);
+    return;
+  }
+  const idx = at.para;
   const el = bodyEl.value;
   if (!el) return;
-  const paras = r.displayParagraphs ?? [];
-  const idx = paras.length ? bodyPosToPara(buildChapterText(paras), pos).para : 0;
   const target =
     el.querySelector<HTMLElement>(`.rd-content p[data-p="${idx}"]`) ??
     el.querySelector<HTMLElement>(`.rd-content p:nth-of-type(${idx + 1})`);
@@ -3425,22 +3445,11 @@ const speakingPara = ref(-1);
  * `rd-flash` 是 1.5s 的动画，会自己消失；朗读是持续行为 ⇒ 需要**常亮 + 读完即恢复**。
  */
 function highlightSpeakingPara(idx: number): void {
+  // `#825`：改成**模板绑定**（`<p :class="{ 'rd-speaking': ... }">`）而不是手工加 class ——
+  // 分页下段落可能不在当前页（甚至还没渲染），命令式 add/remove 会摸空。
+  // 绑定后：翻页/换切片时 Vue 自动把 `rd-speaking` 落到正确的那一片上。
   if (idx === speakingPara.value) return;
-  // 先清旧的（只清朗读高亮，不碰用户的划线高亮）
-  if (speakingPara.value >= 0) {
-    speakingEl()?.classList.remove('rd-speaking');
-  }
   speakingPara.value = idx;
-  if (idx < 0) return;
-  speakingEl()?.classList.add('rd-speaking');
-}
-function speakingEl(): HTMLElement | null {
-  const el = bodyEl.value;
-  if (!el || speakingPara.value < 0) return null;
-  return (
-    el.querySelector<HTMLElement>(`.rd-content p[data-p="${speakingPara.value}"]`) ??
-    el.querySelector<HTMLElement>(`.rd-content p:nth-of-type(${speakingPara.value + 1})`)
-  );
 }
 
 /** 离开正文 / 停止朗读 ⇒ 清除高亮（否则会留一条亮着却没在读的段） */
@@ -3799,17 +3808,15 @@ onBeforeUnmount(clearHeadHideTimer);
  * ① 停掉 D9 自动滚动（滚动/分页语义不兼容，别让它继续写 `scrollTop`）；
  * ② 立刻把标题栏**露出且不再自动收**（`headHidden=false` + 清定时器）—— 出口本身不能隐身；
  * ③ `setViewMode('scroll')`（store 内部 `saveReaderViewMode` 落盘 ⇒ **重启后也是滚动**），
- *   再**同步**清掉 inline 列几何（不等 watcher / 不等 rAF，冻结时那些调度可能已经排不上）。
+ *   再**同步**取消在途重建 + 清空页（不等 watcher，冻结时那些调度可能已经排不上）。
  * 幂等：本来就在滚动模式时，等于只做「露标题栏 + 清残留」。
  */
 function forceScrollMode(): void {
   stopAutoScroll();
   revealHead(); // 清掉收起定时器 + `headHidden=false`（标题栏立刻可见）
-  const el = pageBodyEl.value;
-  if (el) el.scrollLeft = 0;
   curPage.value = 1;
   r.setViewMode('scroll');
-  applyPagedMetrics(); // `pagedActive` 此刻已随 `viewMode` 变假 ⇒ 走清理分支
+  paged.reset(); // `#825`：取消在途重建 + 清空页（`pagedActive` 此刻已随 viewMode 变假）
   void nextTick(updateProgress);
   toast('已切回滚动阅读（Ctrl+Shift+M 强制退出分页）', 'info');
 }
@@ -4161,13 +4168,13 @@ const headerVisible = computed(() => {
   if (m === 2) return false;
   if (m === 1) return true;
   /**
-   * ★★ `#811` **分页模式下页眉常显**（`0` 档不自动隐藏）。
+   * ★★ `#811`/`#825` **分页模式下页眉常显**（`0` 档不自动隐藏）。
    *
    * 「自动隐藏」是**滚动语义**（向下滚过 40px 收起，见 `onPageScroll`）。分页模式没有纵向滚动，
    * `scrolledDown` 只是「翻到第 2 页」的副作用（`gotoPage` 写着 `n > 1`）。
-   * 若在分页里按它收页眉，`.rd-tip-off` 从占位变 `display:none` ⇒ **`.se-body` 在翻页中途改高度**
-   * ⇒ 整篇多列重排 ⇒ `scrollLeft` 被冲掉（实测：按 → 后页码变 2/11 但 `scrollLeft` 回到 0，
-   * 用户看到的就是「翻页失效」）。⇒ 页眉高度稳定 = 列几何稳定，翻页才可靠。
+   * 若在分页里按它收页眉，`.rd-tip-off` 从占位变 `display:none` ⇒ `.se-body` 可用高突变
+   * ⇒ 触发一轮重建并改页高（`#811` 实测：按 → 后页码变 2/11 但视觉停在第 1 页，
+   * 用户看到的就是「翻页失效」）。⇒ 页眉高度稳定 = 页高稳定，翻页才可靠。
    */
   if (pagedActive.value) return true;
   return !scrolledDown.value;
@@ -4205,23 +4212,36 @@ onMounted(() => {
   //   面板被父级改宽时 window 未必触发，但 ResizeObserver 一定触发）。
   if (typeof ResizeObserver === 'function' && pageBodyEl.value) {
     pageRO = new ResizeObserver(() => {
-      // ★ `#244`：同样走「锚定」而不是「停在同一页号」—— 见 `onReaderResize` 的注释
-      //   （列宽一变，全部分页位置都变了；停在原页号会让用户看到内容跳了）
-      // ⚠️ `#811` **详情页不参与列布局**（`pagedActive` 只在有 `r.chapter` 时为真），
+      // `#825`：容器尺寸变了 ⇒ 重排（`schedulePagedRebuild` 内部 120ms 节流 + 签名去重）。
+      // ⚠️ `#811` **详情页不参与分页**（`pagedActive` 只在有 `r.chapter` 时为真），
       //   否则「偏好=分页 + 详情页」会让这里的测量对上 `overflow-y:hidden` 的详情容器。
-      if (pagedActive.value) {
-        captureAnchor();
-        measurePages();
-        restoreAnchor();
-        if (anchorP == null) gotoPage(curPage.value);
-        return;
-      }
-      // ★ `#251` 滚动模式：布局纯 CSS 自持，这里无事可做；
-      //   保留一次 `applyPagedMetrics` 纯防御（清掉万一残留的 inline 声明，幂等且廉价）。
-      applyPagedMetrics();
+      // ⚠️ 正在量时**不打断**（只记「完成后再来一次」，见 `rebuildWhileBusy`）。
+      if (pagedActive.value) schedulePagedRebuild(120);
     });
     pageRO.observe(pageBodyEl.value);
   }
+  // `#825` 字体晚到会让切点偏移 ⇒ `document.fonts.ready` 之后补一次**强制**重建。
+  // ★ 只在「现有布局是字体到位**之前**量的」才补：否则每次进入都白跑一整轮（实测 400ms+），
+  //   正好赶在用户刚翻第一两页时收尾，把页码按旧锚点拉回去。
+  const fontsReady = (document as Document & { fonts?: FontFaceSet }).fonts?.ready;
+  if (fontsReady) {
+    void fontsReady.then(() => {
+      fontsReadyDone = true;
+      if (pagedActive.value && paged.ready.value && !builtAfterFonts) schedulePagedRebuild(0, true);
+    });
+  }
+  // `#825` 偏好切换（滚动 ↔ 分页）必须**立即**重建 / 立即取消在途重建。
+  // ★ 注册在 `onMounted`（而不是 setup 顶部）：`pagedActive` 依赖下面才声明的 `isHtmlChapter`，
+  //   在 setup 阶段求值会撞 TDZ。
+  watch(pagedActive, (on) => {
+    if (on) {
+      curPage.value = 1;
+      schedulePagedRebuild(0, true);
+    } else {
+      paged.reset();
+      curPage.value = 1;
+    }
+  });
 });
 onBeforeUnmount(() => {
   // ★ `#144`：离开阅读 = 结算时长并停表
@@ -4248,81 +4268,50 @@ onBeforeUnmount(() => {
 let pageRO: ResizeObserver | null = null;
 
 /**
- * ★ `#244` **按「当前页第一个可见元素」锚定**（foliate-js 的 `#anchor` 思路）。
+ * `#825` 尺寸/排版变化 ⇒ **重排**（不是「重算列数」）。
  *
- * ## 为什么需要
- * 列宽一变，**所有内容的分页位置全变**：原来第 3 页的第 5 段，改窗口后可能落到第 4 页。
- * 若只是「重算页数 + 停在同一页号」，用户会看到**内容跳了**（同一页号里换了内容）。
- * foliate-js 明确把它列为「相对 Epub.js 的优势」：内部有 `#anchor`（Range / Element / 分数），
- * 「**无论窗口怎么缩放，视图都锚在它上面**」。
- *
- * ## 这里的实现（够用版）
- * 取当前页**第一个完全可见的段落**作为锚点，量出它相对列容器左缘的距离；
- * 重排后用二分找出最接近该距离的列号。锚点元素本身按 `data-p`（段号）记住，
- * 换章时自然失效（元素不在了 ⇒ 回退到「停在当前页号」）。
+ * 锚点策略变了：旧版要拿「当前页第一个可见段落 → 列容器左缘距离」再二分回列号；
+ * 现在页是**测量切出来的**，重建时 `runPagedRebuild` 直接记住「当前页第一段」，
+ * 重建完按段落查页码 —— 不需要任何 rect 参与，也不会有「差几像素」。
  */
-let anchorP: number | null = null;
-/** 当前页第一个「完全可见」段落的段号 + 它到列容器左缘的距离 */
-function captureAnchor(): void {
-  const body = pageBodyEl.value;
-  if (!body || !pagedActive.value) { anchorP = null; return; }
-  const left = body.getBoundingClientRect().left;
-  const paras = body.querySelectorAll<HTMLElement>('.rd-content p[data-p]');
-  for (const p of paras) {
-    const r = p.getBoundingClientRect();
-    if (r.right > left + 2 && r.left < left + body.clientWidth - 2) {
-      // 完全落在这一页内才作锚点（半截的段落跨列，拿它当锚会让页面停在奇怪的位置）
-      if (r.left >= left - 1 && r.right <= left + body.clientWidth + 1) {
-        anchorP = Number(p.getAttribute('data-p'));
-        return;
-      }
-      // 第一个跨列的段落：用它的左缘（会被上一列切掉 ⇒ 距离是负的，减去一点容差）
-      anchorP = Number(p.getAttribute('data-p'));
-      return;
-    }
-  }
-  anchorP = null;
-}
-
-/** 重排后按锚点找回列号（二分：列是等距的，直接算即可） */
-function restoreAnchor(): void {
-  const body = pageBodyEl.value;
-  if (!body || anchorP == null) return;
-  const target = body.querySelector<HTMLElement>(`.rd-content p[data-p="${anchorP}"]`);
-  if (!target) { anchorP = null; return; }
-  const left = body.getBoundingClientRect().left;
-  const dx = target.getBoundingClientRect().left - left;
-  const step = pagedMetrics.colW + pagedMetrics.gap;
-  if (step <= 0) return;
-  const page = Math.max(1, Math.round(dx / step) + 1);
-  anchorP = null; // 用一次就清（避免后续量尺寸时反复跳）
-  if (page !== curPage.value) gotoPage(page);
-}
-
 function onReaderResize(): void {
-  // ★ `#251`：滚动模式的几何完全由 CSS 三段布局 + 滚动回调自持（`syncTipPadding` 已删）
-  //   ⇒ 窗口变化无需任何 JS 干预，只有分页需要重排页码。
+  // 滚动模式的几何完全由 CSS 三段布局 + 滚动回调自持 ⇒ 只有分页要重排
   if (!pagedActive.value) return;
-  captureAnchor();
-  measurePages();
-  restoreAnchor();
-  if (anchorP == null) gotoPage(curPage.value);
+  schedulePagedRebuild(120);
 }
 
-/** `#224` 视图模式切回来/切出去 ⇒ 重算并回到第 1 页（两种模式的几何完全不同） */
+/** `#224` 视图模式切回来/切出去 ⇒ 回到第 1 页（两种模式的几何完全不同） */
 watch(
   () => r.viewMode,
-  async () => {
+  async (mode) => {
     // `#811`：**判据统一走 `pagedActive`**（= 偏好是分页 **且** 真的在阅读）。
-    // 在详情页切模式时这里只会清 inline（不会给详情页挂列布局）。
-    if (pageBodyEl.value) pageBodyEl.value.scrollLeft = 0;
+    // `#825`：切走就先取消在途重建（否则旧布局会在切回滚动之后才落地）；
+    //        切进来立刻重建（`schedulePagedRebuild(0, true)`）。
+    paged.cancel();
     curPage.value = 1;
-    // ★ `#244`：切模式后**必须重新写/清 inline**（`applyPagedMetrics` 内部判断），
-    //   所以这里走 `measurePages()` 而不是 `remeasureSoon()` ——
-    //   切回滚动要**立刻**清干净（用户截图里底部那条多余横向滚动条就是它留下的）。
-    measurePages();
-    if (pagedActive.value) remeasureSoon();
+    if (pageBodyEl.value) pageBodyEl.value.scrollTop = 0;
+    if (mode === 'paged' && pagedActive.value) schedulePagedRebuild(0, true);
     else void nextTick(updateProgress);
+  },
+);
+
+/**
+ * `#825` 排版量 / 正文内容变化 ⇒ 重建。
+ *
+ * 覆盖用户能改的所有排版量（字号、行距、段距、字重、字体、四边距、标题样式），
+ * 以及替换规则/简繁转换导致的正文变化（签名里带文本哈希，长度相同也能认出来）。
+ * `schedulePagedRebuild` 自己节流（120ms）+ 签名去重（没变就不量）。
+ */
+watch(
+  [
+    () => r.readerStyleVars,
+    () => r.displayParagraphs,
+    () => r.displayTitle,
+    () => r.chapterIdx,
+    () => r.chapter?.title,
+  ],
+  () => {
+    if (pagedActive.value) schedulePagedRebuild(120);
   },
 );
 </script>
@@ -4572,8 +4561,9 @@ watch(
           <!-- ★ `#221`：**原来这里有一条 `.rd-toolbar`（上一章 / 书名·作者 / 搜索 / 样式 / 朗读 / 下一章）**
                已按用户 2026-10-03 的要求拆走：· 上一章/下一章 ⇒ 键盘左右箭头（`#222`）
                · 书名·作者 ⇒ **页眉**（可配模板、可隐藏）· 搜索/样式/朗读 ⇒ **顶端标题栏**（可配常显或收进「更多」） -->
-          <!-- `#164`：标题是正文卡片的**兄弟**节点 ⇒ 变量要单独绑一次（用不含 background 的那组） -->
-          <h3 class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ r.displayTitle }}</h3>
+          <!-- `#164`：标题是正文卡片的**兄弟**节点 ⇒ 变量要单独绑一次（用不含 background 的那组）。
+               `#825`：分页时标题由第 1 页的切片自己渲染（测量里已计入高度）⇒ 这里不再重复渲染。 -->
+          <h3 v-if="!pagedActive" class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ r.displayTitle }}</h3>
           <!-- `#352`：**html 存在时正文分支优先**（`&& !r.chapter.html`）—— 引擎对「正文里提得到
                媒体直链、但页面没自带播放器」的源会 html + media 并存下发（嗅探语义），
                源规则的展示结果必须原样渲染，媒体只浮现嗅探按钮（见 html 分支的 .rd-sniff）。 -->
@@ -4642,7 +4632,7 @@ watch(
                `#446` 追加 `allow-downloads`：源自绘的「生成 HTML」（⬇️）按钮在缺这个 flag 时
                会被 Chrome **静默丢弃**下载（不报错、源侧仍判成功，用户看到弹窗却没文件）。
                位置与 `InAppBrowser` 的同名授权一致。 -->
-          <div v-else-if="isHtmlChapter" class="rd-content rd-html" :key="'ch-' + r.chapterIdx">
+          <div v-else-if="isHtmlChapter" class="rd-content rd-html" :key="'html-' + r.chapterIdx">
             <!-- `#355` **嗅探条已挪到面板底部**（常驻浮条，不随正文滚动）—— 见模板末尾的
                  `.rd-sniff-dock`。正文 iframe 照常渲染（源规则的展示结果**不变**）；
                  AGE动漫这类自带 `<iframe>` 播放页 / hls.js 播放器的源不会附带 media ⇒ 不出现。 -->
@@ -4667,6 +4657,56 @@ watch(
               allowfullscreen referrerpolicy="no-referrer" title="正文"
             ></iframe>
           </div>
+          <div v-else-if="pagedActive" class="se-paged-view" :key="'pg-' + r.chapterIdx">
+            <!-- `#825` 只渲染当前页（及前后各一页）：翻页改页码 → 每页 `translateX` 跟着变，
+                 由 CSS 过渡完成动画。**没有滚动、没有列、没有 inline 尺寸**。 -->
+            <div class="se-paged-track">
+              <div
+                v-for="pg in pagedViews" :key="pg.page"
+                class="se-paged-page"
+                :class="{ turning, 'se-paged-current': pg.dx === 0, 'se-paged-last': pg.page === pageCount && !!r.chapter.subContent }"
+                :style="{ transform: 'translateX(' + pg.dx * 100 + '%)' }"
+                :data-page="pg.page"
+              >
+                <div class="rd-content" :class="'rd-theme-' + r.readerColorSetName" :style="r.readerStyleVars">
+                  <template v-for="cv in pg.chunks" :key="cv.key">
+                    <!-- 章标题只出现在第 1 页（测量时已把它算进去，见 `paged-layout.ts`） -->
+                    <h3
+                      v-if="cv.title" class="rd-chapter rd-book-title"
+                      :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }"
+                      :class="highlightClass(titleRuleStyle)"
+                    >{{ r.displayTitle }}</h3>
+                    <template v-else>
+                      <p
+                        :data-p="cv.para" :data-p-start="cv.start || undefined"
+                        :class="{ 'rd-p-cont': cv.cont, 'rd-speaking': cv.para === speakingPara }"
+                      ><template v-if="cv.plain !== null">{{ cv.plain }}</template><template v-else><template v-for="(s, j) in (cv.items ?? [])" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" :class="[...highlightClass(s.st), { 'rd-hl-flash': s.flash }]" :style="highlightStyleVars(s.st)" @click.stop="onHighlightClick(s.h, $event)">{{ s.text }}</span></template></template><img
+                        v-for="(m, mi) in (cv.paraEnd ? textMarksAt(cv.para) : [])" :key="'ui-t' + cv.para + '-' + mi"
+                        :src="m.img" class="rd-ui-bubble" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+                      /></p>
+                      <!-- 段末整宽条（神评）只跟在这一段的**最后一片**后面，不会在跨页处重复 -->
+                      <img
+                        v-for="(m, mi) in (cv.paraEnd ? fullMarksAt(cv.para) : [])" :key="'ui-f' + cv.para + '-' + mi"
+                        :src="m.img" class="rd-ui-bar" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+                      />
+                    </template>
+                  </template>
+                  <!-- 章末附加内容（歌词 / 弹幕）只在最后一页；它没参与测量 ⇒ 最后一页允许纵向自滚 -->
+                  <template v-if="pg.page === pageCount">
+                    <img
+                      v-for="(m, mi) in endUiMarks" :key="'ui-e' + mi"
+                      :src="m.img" class="rd-ui-bar rd-ui-end" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+                    />
+                    <details v-if="r.chapter.subContent" class="rd-sub">
+                      <summary>附加内容</summary>
+                      <pre class="rd-sub-body">{{ r.chapter.subContent }}</pre>
+                    </details>
+                  </template>
+                </div>
+              </div>
+            </div>
+            <div v-if="!pagedReady" class="se-paged-wait">排版中…</div>
+          </div>
           <!-- 正文（`#145`）：颜色与排版全部来自 prefs ⇒ 只绑 vars，不在 CSS 里写死主题色 -->
           <div v-else class="rd-content" :class="['rd-theme-' + r.readerColorSetName, pageAnimClass]" :key="'ch-' + r.chapterIdx" :style="r.readerStyleVars">
             <!-- `#146`：正文按「普通/高亮」交替分段渲染（`data-p` 是选区 → 偏移的寻址依据）；
@@ -4674,7 +4714,7 @@ watch(
             <!-- `#583`：段落里的源按钮（段评气泡）放在 `<p>` **末尾**——没有文本节点，不影响划词偏移；
                  整宽条（神评）在段后，本章说/书评在章末。 -->
             <template v-for="seg in hlSegments" :key="seg.para">
-              <p :data-p="seg.para"><template v-if="seg.plain !== null">{{ seg.plain }}</template><template v-else><template v-for="(s, j) in seg.items" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" :class="[...highlightClass(s.st), { 'rd-hl-flash': s.flash }]" :style="highlightStyleVars(s.st)" @click.stop="onHighlightClick(s.h, $event)">{{ s.text }}</span></template></template><img
+              <p :data-p="seg.para" :class="{ 'rd-speaking': seg.para === speakingPara }"><template v-if="seg.plain !== null">{{ seg.plain }}</template><template v-else><template v-for="(s, j) in seg.items" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" :class="[...highlightClass(s.st), { 'rd-hl-flash': s.flash }]" :style="highlightStyleVars(s.st)" @click.stop="onHighlightClick(s.h, $event)">{{ s.text }}</span></template></template><img
                 v-for="(m, mi) in textMarksAt(seg.para)" :key="'ui-t' + seg.para + '-' + mi"
                 :src="m.img" class="rd-ui-bubble" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
               /></p>
@@ -4700,7 +4740,8 @@ watch(
             `#224` **分页翻页控件**：左右两枚按钮 + 居中页码。
             ★ 为什么常驻而不是 hover 才出：分页模式下「能不能往前翻」是**当前位置**决定的
               （第 1 页时左箭头就是灰的），常驻才能让用户一眼看到边界在哪。
-            ★ 放在 `.se-body` **外面**（`.se-paged-nav`）：它自己不能被 `column` 切进某一页。
+            ★ 它是 `.se-body` 里的**绝对定位浮层**（不占流式布局，也不进测量）：
+              正文可用高在 `buildPagedInput()` 里已扣掉 `PAGED_NAV_RESERVE`，不会被它盖住。
           -->
           <div v-if="pagedActive && !isComic" class="se-paged-nav" data-page-nav>
             <button
@@ -5492,8 +5533,8 @@ watch(
   margin-right: auto;
   min-width: 0;
 }
-/* 分页模式（最大化）：维持 `#222` 之前的窄格居中（见上 —— 列宽几何不能动） */
-.se-panel.maxed .se-body.se-paged { max-width: min(918px, 100%); margin-left: auto; margin-right: auto; }
+/* 分页模式（最大化）：居中限宽交给 `.se-paged-view`（`max-width: 918px`），
+   `.se-body` 本身不再收窄 —— 否则可用宽被扣掉两层，正文比非最大化时还窄 32px。 */
 .se-kind { font-size: 12px; color: var(--muted); }
 /* `flex: 1; min-height: 0`：**必须有** `min-height: 0` —— flex 子项默认 `min-height: auto`，
    正文一长就不肯收缩，底部追加的朗读浮条（`#203`）会被顶出浮层外。 */
@@ -5808,114 +5849,97 @@ watch(
 }
 .rd-anim-none { animation: none; }
 
-/* ── `#224` 分页模式（CSS multi-column）────────────────────────────────
- * ## 做法
- * `.se-body` 变成一个**横向可滚的多列容器**：
- *   column-width   = 一屏的宽度（由容器宽度决定，不写死）
- *   column-gap     = **一个容器宽**（关键！见下）
- *   height         = 容器高（列高，超出部分被切到下一列）
- *   column-fill    = auto（列**不**拉平，文字不会因为「分栏均衡」被拉稀）
- * 翻一页 = `scrollLeft += 列宽 + 列间距`。
+/* ── `#825` 分页模式（**测量切页 + 只渲染当前页 ±1**）────────────────────────
+ * ## 结构
+ *   `.se-body.se-paged`   只有 `overflow:hidden`，**不再有任何 `column`**
+ *     `.se-paged-view`    限宽 918 / 100% 高，裁掉窗口外的一切
+ *       `.se-paged-track` 绝对定位铺满（放当前页 ±1，共 3 页）
+ *         `.se-paged-page` 每页绝对铺满 + `translateX(dx * 100%)`
+ *           `.rd-content`  本页正文（padding 来自 `--rd-pt/pr/pb/pl`）
  *
- * ## 为什么 `column-gap` 要等于一个容器宽（而不是 0）
- * 浏览器会**自动算出列数**（按内容高度 / 列高），我们无法指定。
- * 如果 gap = 0，那么「第 2 页」在 scrollLeft 上是 `1 × 列宽`，而**每列之间不留缝**
- * ⇒ 文字紧贴列边（视觉上像被切断）；更糟的是用户**无法用 scrollWidth 反推页数**
- * （`scrollWidth / 列宽` 恰好是列数，公式成立，但没有间隙时无法做「翻一屏 = 跳一个间距」
- * 这个干净的整数步进）。
- * gap = 容器宽 ⇒ 步进 = 容器宽 + 容器宽 = 2 × 容器宽，**页数 = round(scrollWidth / 步进)**，
- * 且列间有一屏宽的「空档」，翻过去正好看到完整新页 —— 这也顺便让「翻页」的观感更清楚。
+ * ## 为什么不再用 column（用户实测「翻一两页就失灵」的根因）
+ * 列几何是浏览器算的，而且**整章一起重排**：字体晚到、窗口 resize、页眉高度变化、
+ * 图片加载完 —— 任何一条都会让列宽/位移失效。`#811` 只是把「滚动回调里写 inline 列宽」
+ * 这个自触发回路掐掉，方案本身仍然不可靠。
  *
- * ## 为什么 `overflow-y: hidden`（不是 auto）
- * 列容器的高度由外层 `.se-scroll` 给定，列高 = 容器高 ⇒ 纵向不会溢出。
- * 若留 `auto`，某些浏览器（Firefox 在 column 下）仍会在纵向给出一个滚动条 ⇒ 分页时多一条无用滚动条。
- *
- * ## 为什么不用 `scroll-snap`
- * `scroll-snap` 在多列容器里对齐不可靠（每列宽度是分数时 snap 点算不准），
- * 而且我们本来就要**精确控制翻页目标**（`gotoPage` 直接写 scrollLeft），snap 只会打架。
+ * 现在页的边界是 `utils/paged-layout.ts` **量出来的字符区间**；翻页只改页码 + 换切片，
+ * 位移动画只碰 `transform`（合成器完成，不触发布局）。布局只在首次进入 / 签名变化时重建。
  */
 .se-body.se-paged {
-  /* ★★ 下面两个值**由 JS 写入真实像素**（`setBodyEl` → `applyPagedMetrics`），
-   *   这里不给 CSS 兜底值 —— 因为**任何 CSS 兜底都是错的**（实测踩过两个）：
-   *   ① `column-width: 100%` —— `column-width` **不接受百分比**
-   *      （规范里它是 `<length>`），浏览器**静默丢弃**该声明并回落 `auto`
-   *      ⇒ 结果：所有内容挤成 1 列，`scrollWidth` 恒等于容器宽、`pageCount` 恒为 1，
-   *      而 computed style 里 `columnWidth` 显示 `auto` —— **不报错**，只是分页根本没发生。
-   *   ② `column-gap: 100%` —— 百分比相对**列宽**解析，而列宽此刻就是 auto（= auto 撑满），
-   *      实测解析成 **100px**（约等于默认 `normal`），不是「一屏宽」
-   *      ⇒ 步进算错 ⇒ 翻页会跳到错的位置（甚至翻不动）。
-   * ⇒ 结论：**分页的列几何必须由 JS 用 `clientWidth` 量出来再写**，
-   *   这样 CSS、`measurePages()`、`gotoPage()` 三处用的是**同一个数**，不会各自解释一遍。
-   *
-   * `column-fill: auto` 是**唯一**可以安全留在 CSS 的（枚举值，不是长度）。
-   */
-  column-fill: auto;
-  /* 纵向由列高管，横向才是翻页方向 */
-  overflow-y: hidden;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  /* 分页不需要纵向滚动条 ⇒ 收掉占宽（`#230` 的 `scrollbar-gutter: stable` 会留白） */
+  box-sizing: border-box;
+  overflow: hidden;
+  /* 分页不需要滚动条（翻页是换切片，不是滚动） */
   scrollbar-gutter: auto;
 }
-/* ============================================================================
- * `#244` **分页模式的「容器定高」链条**（用户 2026-10-03 实测报「切到分页后标题栏整条消失」）
- *
- * ## 事故原委（这是个「高度依赖反向」的自反馈）
- * `.se-panel` 原本只有 `max-height: 92vh`（**没有 `height`**）⇒ 面板高度由**内容**决定。
- * 而 `column` 分页要一个**确定的列高**才知道「一列装多少」⇒ 我此前把
- * 「分页前量到的 `rect.height`」写回 `.se-body` 的 `height` —— 那恰恰是
- * **正文把容器撑开后的高度**（几千 px）⇒ 等于对浏览器说「这个盒子要几千 px 高」
- * ⇒ 面板顶到 92vh ⇒ `.se-scroll` 被压扁 ⇒ **`.se-head`（返回详情/目录/最大化/更多/关闭）
- * 被 flex 挤没** ⇒ 用户「**无法退出该模式**」（那排按钮正是唯一的出口）。
- *
- * ## 正确关系：容器定高、内容填满
- * 这是 foliate-js paginator 的做法（给容器 `height: 100%`，列容器也 `height: 100%`），
- * **不是**让内容反过来决定容器高度。链条自上而下、不会自我放大：
- *   `.se-panel`（分页时给 `height: 92vh`）→ `.se-scroll`（`flex:1; min-height:0`）
- *   → `.se-body`（`height:100%` + `column-fill:auto`）
- * ============================================================================ */
+.se-paged-view {
+  position: relative;
+  width: 100%;
+  max-width: 918px;
+  height: 100%;
+  margin: 0 auto;
+  overflow: hidden;
+}
+.se-paged-track { position: absolute; inset: 0; }
+.se-paged-page {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  backface-visibility: hidden;
+  will-change: transform;
+}
+/* 每页 = 一个完整的正文格：padding 与滚动模式同一组变量（`--rd-pt/pr/pb/pl`） */
+.se-paged-page > .rd-content {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+/* ★ 前后页只是**预渲染**（用来做翻页位移），不能让它们参与框选：
+   否则从本页拖出去会把隔壁页的字一起选进 `selRange`（跨页选区的端点映射必然失败）。 */
+.se-paged-page:not(.se-paged-current) { user-select: none; }
+.se-paged-page:not(.se-paged-current) * { user-select: none; }
+/* 最后一页若带「附加内容」（歌词/弹幕），允许它在页内纵向滚动 ——
+   它**没参与测量**（在正文之后追加），裁掉就等于丢内容。 */
+.se-paged-page.se-paged-last > .rd-content { overflow-y: auto; }
+/* 段中续片：跨页的一段**不缩进**（上一页已经缩进过了）。测量侧同一口径，见 paged-layout.ts */
+.se-paged-page .rd-content p.rd-p-cont { text-indent: 0; }
+/* 首次进入 / 换章时的排版提示（非常短，避免空白页） */
+.se-paged-wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+  font-family: var(--font);
+  pointer-events: none;
+}
+
+/* ★ 分页必须**容器定高**（`height` 而非只有 `max-height`）：
+ *   没有它，`.se-body` 拿不到确定高度，测出来的「一页多高」就是错的。
+ *   链条: `.se-panel`(92vh) → `.se-scroll`(flex:1;min-height:0) → `.se-body`(flex:1) → `.se-paged-view`(100%) */
 .se-paged-host {
-  /* ★ 关键：分页时**给确定高度**（`height` 而非只有 `max-height`）。
-     没有它，下面两级拿不到确定高度，列高也无从谈起（上面的事故链）。 */
   height: 92vh;
   max-height: 92vh;
 }
-/* ★★ `#251`：分页与滚动**共用同一套三段布局**（页眉/页脚文档流 + 正文格 flex:1）。
- * 旧版这里曾给分页单独开「页眉页脚 absolute + .se-body height:100%」的小灶 ——
- * 三段布局后那是自相矛盾的：height:100% 让正文格按**整个 .se-scroll** 的高度算，
- * 直接顶穿页脚（探针实测 bodyBottom=959 > footTop=929）。现在全部删掉：
- * flex:1 + min-height:0 在 92vh 定高链下给出的就是确定的列高，无需任何特例。
- * `.se-body.se-paged` 只保留 box-sizing（列宽测量要含 padding 的一致语义）。 */
-.se-body.se-paged {
-  box-sizing: border-box;
-}
 
 /* ---- 五档翻页动画（`PageAnim.kt:9-17`）----
- * ⚠️ 这些不是「元素进场动画」，而是**翻页那一瞬间的过渡**。
- * 实现方式：`.se-body` 的 `scroll-behavior` + 各档的 `scroll-behavior`/timing 组合 ——
- * 但纯 CSS 改不了 `scrollLeft` 过渡到**不同距离**的节奏，所以：
- *   · 位移型（滑动/覆盖/仿真）用 `scroll-behavior: smooth`（统一 ease 时长），
- *     视觉差异靠 `.se-paged-*` 上加的**短暂高亮/位移**表达；
- *   · 真要做出「仿真」的 3D 翻页，光靠 scroll 过渡不够 —— 那一档用
- *     **整列的一次性 `transform` 动画**近似（内容整体轻微倾斜/位移后归位）。
- * 诚实说明：这三档是**近似**，不是上游 `PageView` 那套自绘翻页的逐像素还原
- * （那需要 Canvas/Skia 或至少拿到每页的位图）。本仓先让设置**不再是假设置**。
+ * 位移型 = 3 页同时 `translateX`，由 `transform` 过渡完成（合成器，不重排）。
+ * 诚实说明：这是**近似**，不是上游 `PageView` 那套自绘逐帧翻页（那需要位图/Canvas）。
  */
-.se-paged-1 { scroll-behavior: smooth; }   /* 滑动 */
-.se-paged-0 { scroll-behavior: smooth; }   /* 覆盖 */
-.se-paged-2 { scroll-behavior: smooth; }   /* 仿真 */
-.se-paged-4 { scroll-behavior: auto; }     /* 无动画 = 瞬切 */
-.se-paged-3 { scroll-behavior: auto; }     /* 滚动 = 瞬切（分页模式下的「无动画」） */
-/* 「仿真」档的近似：翻页瞬间整列轻微 3D 偏转后归位（`turnFlash` 由脚本加一帧 class） */
-.se-paged-2.turning { animation: rd-turn-3d 0.26s ease-out; }
-@keyframes rd-turn-3d {
-  from { transform: perspective(1400px) rotateY(-7deg); filter: brightness(0.94); }
-  to   { transform: none; filter: none; }
-}
-/* 「覆盖」档的近似：新页压上来时前页有个极短的「被盖住」的亮度变化 */
-.se-paged-0.turning { animation: rd-turn-cover 0.22s ease-out; }
-@keyframes rd-turn-cover {
-  from { filter: brightness(0.88); }
+.se-paged-1 .se-paged-page { transition: transform 0.26s cubic-bezier(0.22, 0.61, 0.36, 1); } /* 滑动 */
+.se-paged-0 .se-paged-page { transition: transform 0.22s ease-out; }                          /* 覆盖 */
+.se-paged-2 .se-paged-page { transition: transform 0.3s ease-out; }                           /* 仿真 */
+.se-paged-3 .se-paged-page,
+.se-paged-4 .se-paged-page { transition: none; }                                              /* 瞬切 */
+/* 「仿真」「覆盖」的近似：翻页瞬间整页一次亮度变化（`turning` 由 `flashTurn` 加 300ms） */
+.se-paged-2 .se-paged-page.turning { animation: rd-turn-dim 0.3s ease-out; }
+.se-paged-0 .se-paged-page.turning { animation: rd-turn-dim 0.22s ease-out; }
+@keyframes rd-turn-dim {
+  from { filter: brightness(0.9); }
   to   { filter: none; }
 }
 
@@ -5931,7 +5955,8 @@ watch(
 .se-paged-edge-r::before { right: 0; --edge-dir: to right; }
 
 /* ---- 分页翻页控件（左右箭头 + 居中页码）----
- * 放**列容器外面**（`.se-body` 的兄弟）：它自己不能被 `column` 切进某一页。
+ * 绝对定位浮层（`.se-body` 内、`.se-paged-view` 之外）：不占正文流，也不参与测量。
+ * 正文可用高在 `buildPagedInput()` 里扣掉了 `PAGED_NAV_RESERVE`（34px），页尾留白正好给它。
  * `position: absolute` 贴在浮层底部中央（`#402` 起底部浮动条已移除，仍上让 46px 留白）。 */
 .se-paged-nav {
   position: absolute;
@@ -6728,8 +6753,9 @@ watch(
  * 页眉高度变化**不会**改变 `.se-body` 的 `scrollTop` / `scrollHeight` ⇒ 环的前提不存在。
  * 判据 `scrolledDown` 读的是 `el.scrollTop`（正文格自身），与页眉高度无关。
  *
- * ⚠️ 分页模式下页眉高度变化会改变 `.se-body` 的列高 ⇒ 列数需要重算 ——
- *   `ResizeObserver` 会因盒子变化触发，`measurePages()` 幂等（列几何不变就不写 inline）⇒ 不会自激。
+ * ⚠️ 分页模式下页眉高度变化会改变 `.se-body` 的可用高 ⇒ 需要重建分页 ——
+ *   `ResizeObserver` 会因盒子变化触发，`schedulePagedRebuild(120)` 里有签名去重（见 `buildPagedInput()`），
+ *   高度没变就不会重量 ⇒ 不会自激。
  */
 .rd-tip-off { display: none; }
 /* ⚠️ `#222`/`#229` 遗留下来的两处「满宽」痕迹必须清掉（否则面板会被拉满、滚动条跑到窗口边）：

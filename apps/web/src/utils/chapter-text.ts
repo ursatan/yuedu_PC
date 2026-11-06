@@ -314,13 +314,20 @@ function locate(
   if (para >= layout.starts.length) {
     return { ok: false, why: `${which}：段下标 ${para} 超出布局（共 ${layout.starts.length} 段）` };
   }
+  /**
+   * `#825` 分页：一个段落可能被切成多片渲染，每片带 `data-p-start`（片在段内的起始字符）。
+   * 片内量出的 `char` 是**相对本片**的 ⇒ 必须加回 `data-p-start` 才是段内偏移。
+   * 滚动模式没有这个属性 ⇒ `pStart = 0`，与旧行为完全一致。
+   */
+  const pStart = Math.max(0, Number(paraEl.getAttribute('data-p-start') ?? 0) || 0);
+  const charInPara = (n: number): number => Math.min(pStart + n, layout.lengths[para] ?? (pStart + n));
   // 段内偏移用 Range 量：它天然处理「文本节点被浏览器的断行/内联元素切开」这类情况
-  let char = layout.lengths[para] ?? 0;
+  let char = charInPara(layout.lengths[para] ?? 0);
   try {
     const r = document.createRange();
     r.setStart(paraEl, 0);
     r.setEnd(node, offset);
-    char = r.toString().length;
+    char = charInPara(r.toString().length);
   } catch (err) {
     // 端点不在同一棵树里 ⇒ 保守取整段（调用方还会用 bookText 纠偏）
     return {
