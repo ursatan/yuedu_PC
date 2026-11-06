@@ -228,7 +228,7 @@ const __yueduImageStream = function (bytes) {
 const IMAGE_WORKER_UNSAFE_RE = /\bBuffer\b|\bprocess\b|\brequire\s*\(|\bmodule\b|\bglobalThis\b/;
 
 /**
- * 默认 **auto**：大图（≥512KB）或「该解密函数在 L1 实测慢过（≥80ms）」才下移 worker。
+ * 默认 **auto**：大图（≥1MB）或「该解密函数在 L1 实测慢过（≥80ms）」才下移 worker。
  *
  * 为什么不是无条件 on：实测 51 漫画 40 张真实封面（平均 144KB）L1 解密 P95=30ms，
  * 无条件下移反而把单张墙钟从 13ms 抬到 42ms（结构化克隆 + 线程往返），解密总时长
@@ -256,8 +256,27 @@ export function imageDecodeWorkerEnabled(): boolean {
   return imageDecodeWorkerMode() !== 'off';
 }
 
-/** 大图阈值：51 漫画 40 张真实封面平均 144KB、P95 解密 30ms ⇒ 512KB 以上才值得跨线程 */
-const IMAGE_WORKER_SIZE_THRESHOLD = 512 * 1024;
+/**
+ * 大图阈值：**1MB**（`#759`，轮次 797 实测标定，2026-11-06）。
+ *
+ * 判据是「L1 这一次同步解码要占主线程多久」，取 {@link IMAGE_WORKER_SLOW_MS}（80ms）为界：
+ * · 空载交叉点：逐字节变换 ≈**2.2MB**、纯 base64 ≈**3.5MB** 才到 80ms —— 这是**上界**，
+ *   空载机器上 1MB 并不吃亏（L1 19.1ms / 32.9ms），但机器不会一直空载；
+ * · 有负载下包络：降到 **≈1.0~1.2MB**（1MB 逐字节变换 **L1 首样本 82.9ms**，
+ *   base64 512KB 23.0ms / 1MB 59.6ms）⇒ 取 **1MB** 作为「最坏负载下也会撞线」的包络。
+ *
+ * 口径（别把这条阈值当成「worker 更快」的门槛）：worker 的墙钟**恒慢**
+ * （纯计算 L1 + 1~11ms 的结构化克隆 + 排队往返 ⇒ 单张只慢不快），它**只买「主线程不阻塞」**。
+ * 所以这里按「主线程被同步占住多久才值得付跨线程开销」定价，不按体积拍脑袋：
+ * 小图（51 漫画 40 张真实封面平均 144KB、P95 解密 30ms）留 L1，大图才下移。
+ *
+ * ⚠️ **标定样本必须包进 IIFE**：L1 求值的外层是 `with(scope)`，**顶层**代码里每次变量
+ * 读写都走 Proxy（实测顶层 `for` 100k 次 **2,150ms**，同一循环放进函数体 **10.7ms**，
+ * 差 ~200 倍）；直接拿顶层写法计时会把「编译/代理开销」当解密成本，阈值会算成全错。
+ * 真实源规则都是「定义函数再调用」（如 51漫画 `decryptCover(src){…}`），IIFE/函数
+ * 才是同一口径 —— `tmp/bench-796.ts` 的样本即按此写法。
+ */
+const IMAGE_WORKER_SIZE_THRESHOLD = 1024 * 1024;
 
 /** 「该解密函数在 L1 慢过」的阈值（与 `#747` 的 `cover-decode max≈3.3s` 同一量级以下） */
 const IMAGE_WORKER_SLOW_MS = 80;

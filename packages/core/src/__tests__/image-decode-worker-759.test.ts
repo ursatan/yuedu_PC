@@ -140,7 +140,7 @@ test('#759 ⑥ 开关 / 隔离全局判据：`=1` 强制；`=0` 关；碰 Buffer
  * `#759` 默认 **auto** 的三条判据（实测依据见 `image-bytes.ts` 的 `imageDecodeWorkerMode` 注释）：
  *  · 小图 + 冷规则 ⇒ `#782` 起改为 **worker 探测一次**（不再让主线程跑首图，见下一条用例）；
  *  · 同一解密函数实测慢过（≥80ms）⇒ 后续下移；
- *  · 大图（≥512KB）⇒ 直接下移（用户日志 `m=3268ms` 的来源）。
+ *  · 大图（≥1MB，`#759` 轮次 797 实测标定）⇒ 直接下移（用户日志 `m=3268ms` 的来源）。
  */
 test('#759 ⑧ auto 路由：小图冷规则 → worker 探测；记到慢成本后 → worker；大图 → worker', async () => {
   const js = `/* 759-auto-${Date.now()} */ result.readAllBytes()`;
@@ -149,7 +149,7 @@ test('#759 ⑧ auto 路由：小图冷规则 → worker 探测；记到慢成本
     assert.equal(canDecodeImageInWorker(js, '', 64), true, '#782：冷规则首图也先下移（探测，主线程零阻塞）');
     recordImageDecodeL1Cost(js, '', 120);
     assert.equal(canDecodeImageInWorker(js, '', 64), true, '同一函数实测 ≥80ms 后下移');
-    assert.equal(canDecodeImageInWorker(js, '', 512 * 1024), true, '大图无论如何都下移');
+    assert.equal(canDecodeImageInWorker(js, '', 1024 * 1024), true, '大图无论如何都下移');
     // 小于阈值的样本不得污染成本缓存
     recordImageDecodeL1Cost(js, '', 30);
     resetImageDecodeCostCache();
@@ -178,8 +178,8 @@ test('#782 ① 首次判定：冷规则 probe=true；慢样本 ⇒ 后续 worker
     recordImageDecodeProbeCost(fastJs, '', 30);
     assert.deepEqual(planImageDecode(fastJs, '', 64), { useWorker: false, probe: false }, '便宜函数后续小图回 L1');
 
-    assert.deepEqual(planImageDecode(slowJs, '', 512 * 1024), { useWorker: true, probe: false }, '大图直接下移，不探测');
-    assert.deepEqual(planImageDecode(slowJs, '', 512 * 1024), { useWorker: true, probe: false }, '重复调用不得再开探测');
+    assert.deepEqual(planImageDecode(slowJs, '', 1024 * 1024), { useWorker: true, probe: false }, '大图直接下移，不探测');
+    assert.deepEqual(planImageDecode(slowJs, '', 1024 * 1024), { useWorker: true, probe: false }, '重复调用不得再开探测');
   });
 });
 
@@ -208,6 +208,50 @@ test('#782 ③ 失败回落主线程：探测中断后可重测；L1 样本也�
     assert.equal(planImageDecode(js2, '', 64).probe, true);
     recordImageDecodeL1Cost(js2, '', 4000); // 回落 L1 并实测到慢
     assert.deepEqual(planImageDecode(js2, '', 64), { useWorker: true, probe: false }, '回落样本直接定性为慢');
+  });
+});
+
+/**
+ * `#759` 阈值 **1MB** 的边界（轮次 797 实测标定：空载交叉 2.2/3.5MB，负载 1.0~1.2MB）：
+ *  · 已判 `fast` 的规则：512KB~1MB 之间回 L1（L1 实测 16~33ms，下移只多付往返）；
+ *  · ≥1MB 仍强制 worker（负载下 1MB 逐字节 L1 首样本 82.9ms）；
+ *  · `=on` 无视阈值/成本强制下移，`=off` 一律不下移；
+ *  · `#782` 探测只针对「冷规则 + 小图」，阈值两侧都不改判（体积闸在探测之前）。
+ */
+test('#759 ⑨ 阈值 1MB 边界：fast 规则 512KB~1MB 回 L1；≥1MB 仍下移；on 强制；off 不下移', async () => {
+  const MB = 1024 * 1024;
+  const fastJs = `/* 759-edge-${Date.now()} */ result.readAllBytes()`;
+
+  await withEnv(undefined, async () => {
+    resetImageDecodeCostCache();
+    recordImageDecodeProbeCost(fastJs, '', 30); // 探测样本实测便宜 ⇒ fast
+    for (const len of [512 * 1024, 768 * 1024, MB - 1]) {
+      assert.equal(canDecodeImageInWorker(fastJs, '', len), false, `${len}B（<1MB）fast 规则回 L1`);
+      assert.deepEqual(planImageDecode(fastJs, '', len), { useWorker: false, probe: false }, `${len}B（<1MB）fast 规则回 L1`);
+    }
+    assert.equal(canDecodeImageInWorker(fastJs, '', MB), true, '=1MB 起强制下移');
+    assert.deepEqual(planImageDecode(fastJs, '', MB), { useWorker: true, probe: false }, '=1MB 直接下移，不探测');
+
+    // `#782`：体积闸在探测之前 ⇒ 阈值不影响探测路径本身
+    const coldJs = `/* 759-edge-cold-${Date.now()} */ result.readAllBytes()`;
+    assert.deepEqual(planImageDecode(coldJs, '', 512 * 1024), { useWorker: true, probe: true }, '冷规则 512KB 照样探测');
+    assert.deepEqual(planImageDecode(coldJs, '', MB), { useWorker: true, probe: false }, '冷规则 ≥1MB 直接下移');
+    recordImageDecodeProbeCost(coldJs, '', 3000);
+    assert.deepEqual(planImageDecode(coldJs, '', 512 * 1024), { useWorker: true, probe: false }, '慢样本之后 512KB 不再探测');
+  });
+
+  await withEnv('on', async () => {
+    resetImageDecodeCostCache();
+    recordImageDecodeProbeCost(fastJs, '', 30); // 即便判过 fast，=on 也强制下移
+    assert.deepEqual(planImageDecode(fastJs, '', 64), { useWorker: true, probe: false }, '=on 强制下移（不看阈值/成本）');
+    assert.deepEqual(planImageDecode(fastJs, '', MB), { useWorker: true, probe: false }, '=on 大图也下移');
+  });
+
+  await withEnv('off', async () => {
+    resetImageDecodeCostCache();
+    assert.equal(canDecodeImageInWorker(fastJs, '', MB), false, '=off 大图也不下移');
+    assert.deepEqual(planImageDecode(fastJs, '', MB), { useWorker: false, probe: false }, '=off 一律 L1');
+    assert.deepEqual(planImageDecode(fastJs, '', 64), { useWorker: false, probe: false }, '=off 小图也不下移');
   });
 });
 
