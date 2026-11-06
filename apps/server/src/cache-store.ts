@@ -128,7 +128,7 @@ export const CACHE_CATEGORY_SPECS: readonly CacheCategorySpec[] = [
     key: 'localbook',
     label: '本地书缓存',
     storage: 'server',
-    describe: '本地书章节的**解析结果**（txt 切章 / epub 解压后的正文）。清掉只会重建一次解析，导入的书文件与阅读进度都保留。',
+    describe: '本地书章节的解析结果（txt 切章 / epub 解压后的正文）。清掉只会重建一次解析，导入的书文件与阅读进度都保留。',
     maxItems: 50,
     maxBytes: 30 * MB,
     ttlMs: 24 * 60 * MIN,
