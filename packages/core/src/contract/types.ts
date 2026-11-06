@@ -134,6 +134,61 @@ export function resolveSourceState(s?: SourceState | null): Required<SourceState
   };
 }
 
+/**
+ * `B6` 书源体检五态（体检结果的**唯一口径**，服务端算、前端展示与排序共用）。
+ *
+ * - `ok` 正常：全部环节通过，响应时间未超阈值
+ * - `slow` 较慢：全部通过但响应时间 ≥ `SOURCE_SLOW_RESPOND_MS`
+ * - `degraded` 部分可用：搜索通过、其它环节（发现/详情/目录/正文）有失败
+ * - `broken` 失效：搜索/发现等核心环节失败（规则或站点不可用，但域名还在）
+ * - `dead` 死亡：域名不可达，或连续失败 ≥ `SOURCE_DEAD_FAILURE_LIMIT` 次
+ */
+export type SourceHealthState = 'ok' | 'slow' | 'degraded' | 'broken' | 'dead';
+
+/** 慢速源判定阈值（ms） */
+export const SOURCE_SLOW_RESPOND_MS = 2500;
+/** 连续失败达到该次数即判 `dead` */
+export const SOURCE_DEAD_FAILURE_LIMIT = 3;
+/** `dead` 源的跳过期（3 天）；过期后重新参与体检/搜索/换源 */
+export const SOURCE_DEAD_SKIP_MS = 3 * 24 * 60 * 60 * 1000;
+/** 从未体检过的源用于排序的中性质量分（避免未体检源被压到最底） */
+export const SOURCE_NEUTRAL_QUALITY = 50;
+
+/** 单个源的体检结果（服务端持久化到 `data/source-health.json`） */
+export interface SourceHealth {
+  state: SourceHealthState;
+  /** 质量分 0~100（由五态 + 响应时间 + 失败环节数推导） */
+  quality: number;
+  /** 最近一次体检时间（ms epoch） */
+  checkedAt: number;
+  /** 最近一次体检总耗时（ms） */
+  respondTime: number;
+  /** 连续未通过次数（通过一次即清零） */
+  consecutiveFailures?: number;
+  /** `state==='dead'` 时的跳过截止时间（ms epoch） */
+  deadUntil?: number;
+  /** 失败原因摘要（中文，便于源管理列表直接展示） */
+  message?: string;
+}
+
+/**
+ * 排序用「有效质量分」：未体检 → 中性分；`dead` 仍在跳过期 → 0；
+ * `dead` 已过期 → 中性分（重新参与排序，等下一次体检复评）。
+ */
+export function effectiveSourceQuality(health?: SourceHealth | null, now = Date.now()): number {
+  if (!health) return SOURCE_NEUTRAL_QUALITY;
+  if (health.state === 'dead') {
+    return health.deadUntil != null && health.deadUntil > now ? 0 : SOURCE_NEUTRAL_QUALITY;
+  }
+  const q = Number(health.quality);
+  return Number.isFinite(q) ? Math.max(0, Math.min(100, q)) : SOURCE_NEUTRAL_QUALITY;
+}
+
+/** `dead` 是否仍在跳过期内（体检、搜索、换源都据此排除） */
+export function isSourceHealthDeadActive(health?: SourceHealth | null, now = Date.now()): boolean {
+  return !!health && health.state === 'dead' && health.deadUntil != null && health.deadUntil > now;
+}
+
 /** 统一列表项 —— 小说 / 影视 / 文章共用一套 */
 export interface UnifiedItem {
   id: string;

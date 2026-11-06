@@ -2714,6 +2714,11 @@ export class EngineHub {
             /** `#273` 源白名单：给了就**只搜这几个**（idle 懒加载 / 单源翻页用 —— 点哪个源搜哪个，不惊动整池） */
             sourceIds?: string[];
             /**
+             * `B6` **跳过的源**（`dead` 且未过 3 天跳过期的源）。
+             * 与 `sourceIds` 正交：白名单仍保留 `limit` 语义（不因排除而变成白名单模式）。
+             */
+            skipIds?: string[];
+            /**
              * `#292` **中止信号** —— 调用方（服务端 SSE 路由）在客户端断开时 abort。
              *
              * ## 为什么必须有（不是可选优化）
@@ -2744,7 +2749,9 @@ export class EngineHub {
       .filter((s) => s.state.searchEnabled && (!opts.kinds || opts.kinds.includes(s.kind)))
       .filter((s) => !opts.groups || opts.groups.length === 0 || opts.groups.some((x) => srcGroups(s).includes(x)))
       // `#273` 白名单在 kinds/groups 之后过滤（白名单是调用方从候选里挑出来的，交集必须保留）
-      .filter((s) => !opts.sourceIds || opts.sourceIds.includes(s.id));
+      .filter((s) => !opts.sourceIds || opts.sourceIds.includes(s.id))
+      // `B6` 死源跳过：在 kinds/groups/白名单之后、`limit` 截断之前排除，不占首屏名额
+      .filter((s) => !opts.skipIds || !opts.skipIds.includes(s.id));
     // 演示/生产都能用的熔断：限制单次聚合扫描的源数量，避免成百上千个死源拖垮首屏
     // ⚠️ `#273` 白名单模式跳过 limit：调用方明确点名了源（通常 1 个），再截断反直觉
     if (!opts.sourceIds?.length && opts.limit && opts.limit > 0) pool = pool.slice(0, opts.limit);

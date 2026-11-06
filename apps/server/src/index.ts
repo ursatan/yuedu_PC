@@ -51,8 +51,11 @@ import {
   formatMaterial,
   // `#651` 源库存储（SQLite）
   SourceDb,
+  // `B6` 质量分排序/_dead 跳过判定
+  effectiveSourceQuality,
+  isSourceHealthDeadActive,
 } from '@yuedu/core';
-import type { LocalBookImport, SiteCustomize, UnifiedDetail } from '@yuedu/core';
+import type { LocalBookImport, SiteCustomize, UnifiedDetail, SourceHealth } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 // ★ `#228` / `#217`：本地书「文件名 → 磁盘路径」的唯一实现（可单测，见 local-book-file.ts 头）
 import {
@@ -114,6 +117,8 @@ import { createLayeredRenderer } from './renderer';
 import { normalizeNavUrl } from './nav-url';
 // `#568` P3 站点定制：本地配置存储（per-site CSS/JS · 阅读模式开关）
 import { createSiteCustomizeStore } from './site-customize-store';
+// `B6` 书源体检结果（五态 + 质量分 + `dead` 3 天跳过）持久化
+import { createSourceHealthStore } from './source-health';
 // `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
 import { startStallWatch, trackStart } from './stall-watch';
 // `#476` TTY 日志卸载：控制台写挪到 worker 线程（Windows conhost 同步写是 5s stall 真因）
@@ -406,6 +411,11 @@ let renderBridgePort = Number(process.env.YUEDU_RENDER_PORT ?? 0);
  * 独立文件（见 `site-customize-store.ts` 头注）；渲染器与阅读壳读同一份。
  */
 const siteCustomizeStore = createSiteCustomizeStore(path.join(DATA_DIR, 'site-customize.json'));
+/**
+ * `B6` **书源体检结果**（五态/质量分/`deadUntil`）。
+ * 独立文件：源定义要能干净导入导出，体检结论是「本机事实」，不该随源走。
+ */
+const sourceHealthStore = createSourceHealthStore(path.join(DATA_DIR, 'source-health.json'));
 const webRenderer = createLayeredRenderer({
   bridgePort: () => renderBridgePort,
   // `#568` 渲染输出按站点补注入（唯一注入点在 renderer.ts 的 withCustomize）
@@ -1241,6 +1251,12 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
      * ⇒ 前端「严格小于其余所有源」那种判据**只可能有一个**成立。
      */
     pinned: pinState.ids.includes(s.id),
+    /**
+     * `B6` **体检结果**（五态 + 质量分 + `deadUntil`）。
+     * 前端：源管理列表展示质量列/五态标记；搜索与换源的候选排序按 `effectiveSourceQuality`；
+     * `dead` 且未过期的源不参与搜索/换源（`isSourceHealthDeadActive`）。
+     */
+    health: sourceHealthStore.get(s.id),
   };
 }
 
@@ -4015,6 +4031,8 @@ async function removeSourceById(id: string, reply: FastifyReply) {
     : undefined;
   const ok = hub.removeSource(id);
   if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  // `B6` 体检记录随源删除一起清掉（否则同 id 重新导入会继承旧的 dead 标记）
+  sourceHealthStore.remove(id);
   // `#238` 置顶名单里不能留悬空 id（它会一直占着一个排序位，且 applyPinOrder 会跳过它）
   cleanupPins();
   // `#645`/`#651`：整行进回收站（raw 一起存）⇒ 任何源都可恢复，不再分「文件源/用户源」
@@ -4489,7 +4507,10 @@ app.post<{
   Body: { limit?: number; concurrency?: number; keyword?: string; kind?: string; markOnError?: boolean; checkDiscoveryDeep?: boolean };
 }>('/api/sources/verify-batch', async (req) => {
   const { limit = 20, concurrency = 3, keyword, kind, markOnError, checkDiscoveryDeep } = req.body ?? {};
+  // `B6`：`dead` 且未过跳过期 ⇒ 不再参与体检（3 天后自动回来；`includeDead` 不开放下不给口子）
+  const now = Date.now();
   const ids = hub.listSources({ kind, enabled: true })
+    .filter((s) => !isSourceHealthDeadActive(sourceHealthStore.get(s.id), now))
     .slice(0, Math.min(50, Math.max(1, limit)))
     .map((s) => s.id);
   if (req.query?.wait === '0') {
@@ -4499,6 +4520,175 @@ app.post<{
   const job = enqueueVerifyJob(ids, { keyword, concurrency, markOnError, checkDiscoveryDeep });
   await verifyQueueTail;
   return { total: ids.length, jobId: job.id, results: job.results, ...(job.error ? { error: job.error } : {}) };
+});
+
+/* ------------------------------------------------------------------ `B6` 书源体检 */
+
+/**
+ * `B6` **体检任务**（与 `#200` 批量校验共用串行队列，避免两条任务同时把出口 IP 打爆）。
+ *
+ * 与旧批量校验的关键差异：
+ *  ① **可中止**：`abort` 后不再取新条目，在途请求随 `signal` 立即停；**已完成条目保留**；
+ *  ② **逐条落结果**：每完成一条立刻算五态/质量分并写 `source-health.json`（中止也不丢）；
+ *  ③ **跳过 `dead`**：仍在 3 天跳过期的源默认不进任务，过期后自动回到候选。
+ */
+interface HealthJob {
+  id: string;
+  total: number;
+  done: number;
+  state: 'queued' | 'running' | 'done' | 'cancelled' | 'error';
+  results: Array<{ id: string; health: SourceHealth }>;
+  error?: string;
+  startedAt: number;
+  endedAt?: number;
+  ac: AbortController;
+}
+const healthJobs = new Map<string, HealthJob>();
+let healthJobSeq = 0;
+
+function enqueueHealthJob(
+  ids: string[],
+  opts: { keyword?: string; concurrency?: number },
+): HealthJob {
+  const job: HealthJob = {
+    id: `h${Date.now().toString(36)}${(healthJobSeq++).toString(36)}`,
+    total: ids.length,
+    done: 0,
+    state: 'queued',
+    results: [],
+    startedAt: Date.now(),
+    ac: new AbortController(),
+  };
+  healthJobs.set(job.id, job);
+  if (healthJobs.size > 20) {
+    for (const k of healthJobs.keys()) {
+      if (healthJobs.size <= 20) break;
+      // 只清理已结束的任务（正在跑的不动）
+      if (k !== job.id && healthJobs.get(k)?.state !== 'running' && healthJobs.get(k)?.state !== 'queued') {
+        healthJobs.delete(k);
+      }
+    }
+  }
+  const concurrency = Math.max(1, Math.min(6, opts.concurrency ?? 3));
+  verifyQueueTail = verifyQueueTail.then(async () => {
+    if (job.ac.signal.aborted) {
+      job.state = 'cancelled';
+      job.endedAt = Date.now();
+      return;
+    }
+    job.state = 'running';
+    try {
+      let cursor = 0;
+      const worker = async (): Promise<void> => {
+        while (!job.ac.signal.aborted) {
+          const idx = cursor++;
+          const id = ids[idx];
+          if (!id) return;
+          try {
+            const outcome = await hub.verifySource(id, {
+              ...(opts.keyword ? { keyword: opts.keyword } : {}),
+              signal: job.ac.signal,
+            });
+            job.results.push({ id, health: sourceHealthStore.apply(id, outcome) });
+            job.done += 1;
+          } catch (e) {
+            if (job.ac.signal.aborted) return; // 中止：不把 AbortError 记成体检失败
+            job.results.push({
+              id,
+              health: sourceHealthStore.apply(id, {
+                ok: false,
+                message: String(e instanceof Error ? e.message : e),
+                respondTime: 0,
+                stages: {},
+              }),
+            });
+            job.done += 1;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      job.state = job.ac.signal.aborted ? 'cancelled' : 'done';
+    } catch (e) {
+      job.state = 'error';
+      job.error = String(e instanceof Error ? e.message : e);
+      console.error(`[health-job] ${job.id} 失败：${job.error}`);
+    } finally {
+      job.endedAt = Date.now();
+    }
+  });
+  return job;
+}
+
+function publicHealthJob(job: HealthJob) {
+  return {
+    id: job.id,
+    state: job.state,
+    total: job.total,
+    done: job.done,
+    elapsedMs: (job.endedAt ?? Date.now()) - job.startedAt,
+    ...(job.error ? { error: job.error } : {}),
+    // 中止后也返回已完成条目（「中止后已完成的条目结果要保留」）
+    results: job.results,
+  };
+}
+
+/**
+ * 启动体检。`dead` 源默认跳过（3 天跳过期内）；候选按**有效质量分升序**（差的先查）。
+ * `ids` 显式给定也走同一过滤（除 `includeDead=true`）。
+ */
+app.post<{
+  Body: { ids?: string[]; limit?: number; concurrency?: number; keyword?: string; includeDead?: boolean; kind?: string };
+}>('/api/sources/health/check', async (req) => {
+  const b = req.body ?? {};
+  const now = Date.now();
+  const explicit = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === 'string' && !!x) : null;
+  let pool = hub.listSources({ kind: b.kind, enabled: true });
+  if (explicit) {
+    const wanted = new Set(explicit);
+    pool = pool.filter((s) => wanted.has(s.id));
+  }
+  if (!b.includeDead) pool = pool.filter((s) => !isSourceHealthDeadActive(sourceHealthStore.get(s.id), now));
+  pool = pool
+    .slice()
+    .sort(
+      (a, z) =>
+        effectiveSourceQuality(sourceHealthStore.get(a.id), now) -
+          effectiveSourceQuality(sourceHealthStore.get(z.id), now) || a.id.localeCompare(z.id),
+    );
+  const limit = Math.max(1, Math.min(200, b.limit ?? 20));
+  const ids = pool.slice(0, limit).map((s) => s.id);
+  const job = enqueueHealthJob(ids, { keyword: b.keyword, concurrency: b.concurrency });
+  return { jobId: job.id, total: ids.length, ids };
+});
+
+/** 体检进度/结果（轮询；中止后仍可读到已完成条目） */
+app.get<{ Params: { id: string } }>('/api/sources/health/jobs/:id', async (req, reply) => {
+  const job = healthJobs.get(req.params.id);
+  if (!job) return reply.code(404).send({ error: 'JOB_NOT_FOUND' });
+  return publicHealthJob(job);
+});
+
+/** 中止体检：不再取新条目 + 中断在途请求；已完成条目保留 */
+app.post<{ Params: { id: string } }>('/api/sources/health/jobs/:id/cancel', async (req, reply) => {
+  const job = healthJobs.get(req.params.id);
+  if (!job) return reply.code(404).send({ error: 'JOB_NOT_FOUND' });
+  if (job.state === 'queued' || job.state === 'running') {
+    job.ac.abort();
+    job.state = 'cancelled';
+    job.endedAt = Date.now();
+  }
+  return publicHealthJob(job);
+});
+
+/** 体检结果全表（源管理列表展示质量列/五态；`ids` 可选） */
+app.get<{ Querystring: { ids?: string } }>('/api/sources/health', async (req) => {
+  const wanted = req.query?.ids
+    ? new Set(req.query.ids.split(',').map((x) => x.trim()).filter(Boolean))
+    : null;
+  const results = sourceHealthStore
+    .list()
+    .filter((it) => (wanted ? wanted.has(it.id) : true));
+  return { results };
 });
 
 /** 轮询批量校验任务进度（`#200` 异步队列） */
@@ -7676,8 +7866,14 @@ app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?:
     // `#756` C：聚合搜索是交互路径，图片解密在它跑的时候让路（否则结果解析被同步块挤慢）
     foregroundGate.enter();
 
+    // `B6`：`dead` 且未过 3 天跳过期的源不参与搜索（不占首屏 limit 名额）
+    const now = Date.now();
+    const skipIds = hub
+      .listSources({ enabled: true })
+      .filter((s) => isSourceHealthDeadActive(sourceHealthStore.get(s.id), now))
+      .map((s) => s.id);
     try {
-      for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency, sourceIds, page, signal: ac.signal })) {
+      for await (const ev of hub.aggregateSearch(keyword, { kinds, groups, limit, concurrency, sourceIds, page, skipIds, signal: ac.signal })) {
         if (closed) break;
         send(ev);
       }
