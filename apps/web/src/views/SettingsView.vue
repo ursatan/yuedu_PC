@@ -63,6 +63,8 @@ import {
   isCustomDefaultCoverPath,
   validateDefaultCoverFile,
 } from '../utils/default-cover-core';
+// `#811` 阅读视图模式（滚动/分页）+ 翻页动画档位 —— 设置页也能改，不必先进阅读页
+import { READER_VIEW_MODES, PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
@@ -76,6 +78,23 @@ const reader = useReaderStore();
 const replaceRules = useReplaceRulesStore();
 const dict = useDictStore();
 const origin = window.location.origin;
+
+/**
+ * `#811` 设置页 → 阅读**视图模式** / **翻页动画**。
+ *
+ * ⚠️ `<select>` 的 value 是 `string`，而视图模式是**白名单联合类型** ⇒ 必须在脚本层归一
+ * （与 `utils/reader-view-mode.ts` 的 `normalizeReaderViewMode` 同一纪律：
+ * 来自 DOM 的字符串**绝不**直接断言成 `ReaderViewMode`）。
+ */
+function onReaderViewModeChange(e: Event): void {
+  const v = (e.target as HTMLSelectElement).value;
+  reader.setViewMode(v === 'paged' ? 'paged' : 'scroll');
+}
+function onPageAnimChange(e: Event): void {
+  const n = Number((e.target as HTMLSelectElement).value);
+  if (!Number.isFinite(n)) return;
+  reader.patchReadStyle({ pageAnim: n });
+}
 
 /** 当前生效的那套界面主题（响应式：改颜色后这里立刻跟着变） */
 const theme = computed(() => reader.uiTheme);
@@ -1603,6 +1622,44 @@ watch(section, (s) => {
             <span v-else>窗口 {{ reader.precacheCount }} 章 · 空闲</span>
           </div>
           <button class="btn sm" @click="reader.prefetchWindow()">立即维护窗口</button>
+        </div>
+        <!--
+          `#811` **阅读视图模式 / 翻页动画的第二个入口**（用户 2026-11-06 要求）。
+
+          原来「视图模式」只在阅读页 `更多 → 样式 → 动画` 里，一旦分页把界面冻住就**没有出口**。
+          这里直接写 `reader.viewMode` / `reader.patchReadStyle({ pageAnim })`：
+          与阅读页样式面板**同一条持久化路径**（`utils/reader-view-mode.ts` 的 localStorage
+          + 全局 `prefs`），所以两边永远一致，不存在第二份真相。
+        -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>阅读视图模式</b>
+            <span>
+              滚动 = 整章连续下滑（既有行为）；<b>分页</b> = 一屏一页，点正文左右两侧或 ←/→ 翻页。
+              改完立刻生效并记住（本机偏好），下次打开阅读仍用这个模式。
+              分页若把界面卡住：阅读页按 <b>Ctrl+Shift+M</b> 可强制切回滚动。
+            </span>
+          </div>
+          <div class="setting-input">
+            <select data-reader-view-mode :value="reader.viewMode" @change="onReaderViewModeChange($event)">
+              <option v-for="m in READER_VIEW_MODES" :key="m" :value="m">
+                {{ m === 'scroll' ? '滚动' : '分页' }}
+              </option>
+            </select>
+          </div>
+        </div>
+        <div v-if="reader.viewMode === 'paged'" class="setting-row">
+          <div class="setting-info">
+            <b>翻页动画</b>
+            <span>只在分页模式下有意义（对应上游 `PageAnim` 的五个档位）。</span>
+          </div>
+          <div class="setting-input">
+            <select data-reader-page-anim :value="String(reader.readStyle.pageAnim)" @change="onPageAnimChange($event)">
+              <option v-for="o in PAGE_ANIM_OPTIONS" :key="o.value" :value="String(o.value)" :title="o.hint">
+                {{ o.label }}
+              </option>
+            </select>
+          </div>
         </div>
       </template>
 

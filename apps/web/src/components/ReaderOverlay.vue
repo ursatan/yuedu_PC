@@ -3789,6 +3789,47 @@ watch(
 onBeforeUnmount(clearHeadHideTimer);
 
 /**
+ * `#811` **逃生口：全局 `Ctrl+Shift+M` 强制切回滚动并落盘**。
+ *
+ * ## 为什么必须有它（用户 2026-11-06 的实机事故）
+ * 「视图模式」的唯一入口在阅读页 `更多 → 样式 → 动画`。一旦分页把界面冻住
+ * （或标题栏被 D8 收起 / 被 `inert` 挡住），用户**没有任何出口** ——
+ * 实测只能换一本只有两页的书，趁还能响应时摸进样式面板改回来。
+ *
+ * ## 为什么是「捕获阶段 + 冒泡停掉」而不是再造一个按钮
+ * 冻结时**任何可见层都可能是不可信的**（`inert`、`pointer-events:none`、遮罩层级）。
+ * 键盘事件不依赖命中测试：`window` 的**捕获阶段**监听比所有冒泡监听（含 `onKey`
+ * 与各菜单自己的 keydown）都先跑，`stopPropagation()` 后谁也拦不住。
+ *
+ * ## 它只做三件确定的事
+ * ① 停掉 D9 自动滚动（滚动/分页语义不兼容，别让它继续写 `scrollTop`）；
+ * ② 立刻把标题栏**露出且不再自动收**（`headHidden=false` + 清定时器）—— 出口本身不能隐身；
+ * ③ `setViewMode('scroll')`（store 内部 `saveReaderViewMode` 落盘 ⇒ **重启后也是滚动**），
+ *   再**同步**清掉 inline 列几何（不等 watcher / 不等 rAF，冻结时那些调度可能已经排不上）。
+ * 幂等：本来就在滚动模式时，等于只做「露标题栏 + 清残留」。
+ */
+function forceScrollMode(): void {
+  stopAutoScroll();
+  revealHead(); // 清掉收起定时器 + `headHidden=false`（标题栏立刻可见）
+  const el = pageBodyEl.value;
+  if (el) el.scrollLeft = 0;
+  curPage.value = 1;
+  r.setViewMode('scroll');
+  applyPagedMetrics(); // `pagedActive` 此刻已随 `viewMode` 变假 ⇒ 走清理分支
+  void nextTick(updateProgress);
+  toast('已切回滚动阅读（Ctrl+Shift+M 强制退出分页）', 'info');
+}
+function onForceScrollKey(e: KeyboardEvent): void {
+  if (!r.open) return;
+  // 只认 Ctrl+Shift+M（大小写都收）：不抢任何已有快捷键
+  if (!e.ctrlKey || !e.shiftKey || e.altKey) return;
+  if (e.key !== 'm' && e.key !== 'M') return;
+  e.preventDefault();
+  e.stopPropagation();
+  forceScrollMode();
+}
+
+/**
  * `#808` `D9` **自动滚动阅读**（仅滚动模式）。
  *
  * 口径（用户 2026-11-06 拍板）：
@@ -4127,6 +4168,8 @@ onMounted(() => {
     }
   })();
   window.addEventListener('keydown', onKey);
+  // `#811` 逃生口：**捕获阶段**（第三个参数 true）—— 优先于 `onKey` 与所有菜单的冒泡监听
+  window.addEventListener('keydown', onForceScrollKey, true);
   document.addEventListener('selectionchange', onSelectionChangeThrottled);
   // ★ 捕获阶段监听：子元素 stopPropagation 也拦不住（选区/菜单的收放必须可靠）
   document.addEventListener('mousedown', onDocMouseDown, true);
@@ -4166,6 +4209,7 @@ onBeforeUnmount(() => {
   pageRO?.disconnect();
   pageRO = null;
   window.removeEventListener('keydown', onKey);
+  window.removeEventListener('keydown', onForceScrollKey, true);
   // `#459`：Esc 的监听在 esc-layer 里（组件卸载时一并出栈，避免悬空回调）
   popEsc?.();
   popEsc = null;
