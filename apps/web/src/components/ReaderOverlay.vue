@@ -2271,7 +2271,7 @@ const al = useReadAloudStore();
  *   `TTSReadAloudService.resumeReadAloud()` = `super.resumeReadAloud()` + `play()`）
  * · 未在念（`idle`）→ 展开浮条**并立刻开播**（用户 2026-10-02 晚 Add 3：一个动作完成两件事）
  */
-function onReadAloudEntry(): void {
+async function onReadAloudEntry(): Promise<void> {
   if (al.isPlaying) {
     al.stop();
     // ★ 必须同时**收起整条**：`ReadAloudBar` 的挂载条件是 `(alOpen || al.active)`，
@@ -2286,6 +2286,9 @@ function onReadAloudEntry(): void {
     return;
   }
   alOpen.value = true;
+  // `#822`：开播前读一次设置页的 TTS 配置 —— 总开关关 / 没选引擎时仍走系统语音，
+  // 开了就用用户选的 HTTP 引擎。取配置失败会静默回落系统语音（旧服务端也能读）。
+  await al.refreshTtsBackend();
   al.play();
 }
 
@@ -2604,11 +2607,14 @@ function ctxBookmark(): void {
  * ★ 不新增 store 方法（本轮只允许改本组件）：`play()` 会切句并从第一句开播，
  *   立刻 `pause()` 把首句取消、把 `index` 挪到本段第一句再 `resume()`。
  */
-function readAloudFromParagraph(pos: number): void {
+async function readAloudFromParagraph(pos: number): Promise<void> {
   if (isMedia.value || isComic.value) { toast('正文是图片/媒体，无法朗读', 'warn'); return; }
   alOpen.value = true;
   if (al.isPlaying) al.stop();
+  await al.refreshTtsBackend();
   al.play();
+  // 配置不完整时 `play()` 会直接报错停住 ⇒ 不再做「跳到该段」的后续动作
+  if (!al.isPlaying) return;
   const found = al.sentences.findIndex((s) => s.start >= pos);
   // 段落在最后一句之后（如段落末尾的标点）⇒ 从末句开始，不退回整章开头
   const i = found >= 0 ? found : Math.max(0, al.sentences.length - 1);
@@ -2621,7 +2627,7 @@ function readAloudFromParagraph(pos: number): void {
 }
 function ctxReadAloud(): void {
   hideCtxMenu();
-  readAloudFromParagraph(ctxPos.value);
+  void readAloudFromParagraph(ctxPos.value);
 }
 function ctxToggleViewMode(): void {
   hideCtxMenu();
@@ -3965,7 +3971,7 @@ function runTool(id: ReaderToolId): void {
   if (id === 'back') { if (r.webDoc || r.rssArticle) r.close(); else r.reset(); }
   else if (id === 'switch') switchDlgOpen.value = true;
   else if (id === 'refresh') void onRefreshContent();
-  else if (id === 'readAloud') onReadAloudEntry();
+  else if (id === 'readAloud') void onReadAloudEntry();
   else if (id === 'search') openSearchTab();
   else if (id === 'cache') openCacheDialog();
   else if (id === 'style') readStyleOpen.value = true;

@@ -37,6 +37,8 @@ import {
   splitSentences,
   type Sentence,
 } from '../utils/read-aloud-core';
+import { getTtsConfig, segmentForReadAloud } from '../utils/tts';
+import { createHttpTtsEngine } from '../utils/http-tts-engine';
 
 /** 一档可选音色（= 上游 `TextToSpeech.getVoices()` 的一项） */
 export interface SpeechVoice {
@@ -179,6 +181,11 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   const timerRemainMs = ref(0);
   /** 最近的错误（界面要如实显示，不静默） */
   const error = ref('');
+  /** 当前朗读后端：`web` = 系统语音；`http` = 设置页配置的 HTTP TTS 引擎 */
+  const backend = ref<'web' | 'http'>('web');
+  /** HTTP 模式下正在用的引擎（界面显示「在线 · 名字」） */
+  const backendEngineId = ref('');
+  const backendName = ref('');
   /** 引擎（可在测试里替换） */
   let engine: SpeechEngine = createWebSpeechEngine();
   let keepAlive: ReturnType<typeof setInterval> | null = null;
@@ -203,6 +210,11 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   });
   /** 语速显示值（上游 `upTtsSpeechRateText`） */
   const rateLabel = computed(() => String(speechRateOf(prefs.value.rate, prefs.value.followSystem)));
+  /** 当前是否走 HTTP TTS（界面据此隐藏系统音色、显示引擎名） */
+  const usingHttpTts = computed(() => backend.value === 'http');
+  const engineLabel = computed(() => (usingHttpTts.value ? backendName.value || '未选择' : '系统语音'));
+  /** HTTP 模式但没得用：`missing` = 没选默认引擎；`disabled` = 选了但没启用 */
+  const backendBlocked = ref<'' | 'missing' | 'disabled'>('');
   /** 定时显示（分钟；0 = 未设置） */
   const timerMinutes = computed(() => (timerRemainMs.value > 0 ? Math.ceil(timerRemainMs.value / 60_000) : 0));
 
@@ -219,9 +231,94 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     return buildChapterText(reader.displayParagraphs ?? []).text;
   }
 
-  /** 重新切句（换章 / 简繁切换 / 首次朗读都要走这里） */
+  /**
+   * 重新切句（换章 / 简繁切换 / 首次朗读都要走这里）。
+   *
+   * ★ HTTP TTS 用**内核分段**（`segmentTtsText`，最长 240 字/段）而不是客户端逐句：
+   *   一次合成请求覆盖一段，句间就不会有「每句一个网络往返」的长停顿。
+   *   分段失败（整章只有标点等）回落到逐句，让原有的「没有可朗读内容」路径继续生效。
+   */
   function rebuild(): void {
-    sentences.value = splitSentences(chapterBody());
+    const text = chapterBody();
+    if (backend.value === 'http') {
+      const segs = segmentForReadAloud(text);
+      sentences.value = segs.length ? segs : splitSentences(text);
+      return;
+    }
+    sentences.value = splitSentences(text);
+  }
+
+  /**
+   * 切换朗读后端（系统语音 ⇄ HTTP TTS）。
+   *
+   * ★ 换引擎**不重置进度**：按当前章内偏移在新分段表里重新定位（`locateSentence`），
+   *   正在播就接着播 —— 设置页改了默认引擎后，用户不该被弹回本章开头。
+   */
+  function applyEngine(
+    next: SpeechEngine,
+    kind: 'web' | 'http',
+    id: string,
+    name: string,
+    blocked: '' | 'missing' | 'disabled' = '',
+  ): void {
+    const pos = active.value ? currentPos.value : 0;
+    const wasPlaying = state.value === 'playing';
+    engine.cancel();
+    engine = next;
+    backend.value = kind;
+    backendEngineId.value = id;
+    backendName.value = name;
+    backendBlocked.value = blocked;
+    if (active.value) {
+      rebuild();
+      const loc = locateSentence(sentences.value, pos);
+      index.value = loc.index < 0 ? 0 : loc.index;
+      innerPos.value = loc.index < 0 ? 0 : loc.innerPos;
+      if (wasPlaying) { state.value = 'playing'; speakCurrent(); }
+    }
+  }
+
+  /** 读设置页的 TTS 配置并切换后端（阅读页每次开朗读前调一次） */
+  let backendLoading: Promise<void> | null = null;
+  function refreshTtsBackend(): Promise<void> {
+    if (backendLoading) return backendLoading;
+    backendLoading = (async () => {
+      try {
+        const cfg = await getTtsConfig();
+        const target = cfg.engines.find((e) => e.id === cfg.defaultEngineId);
+        if (cfg.enabled) {
+          if (target?.enabled) {
+            if (backend.value === 'http' && backendEngineId.value === target.id) return;
+            applyEngine(
+              createHttpTtsEngine({
+                engineId: target.id,
+                speed: () => speechRateOf(prefs.value.rate, prefs.value.followSystem),
+              }),
+              'http',
+              target.id,
+              target.name,
+            );
+          } else {
+            applyEngine(
+              createHttpTtsEngine({
+                engineId: '',
+                speed: () => speechRateOf(prefs.value.rate, prefs.value.followSystem),
+              }),
+              'http',
+              '',
+              target?.name || '',
+              target ? 'disabled' : 'missing',
+            );
+          }
+          return;
+        }
+        if (backend.value === 'http') applyEngine(createWebSpeechEngine(), 'web', '', '');
+      } catch {
+        // 旧服务端没有 `/api/tts/*`（或一时网络抖动）：回落系统语音，别把朗读入口变成死按钮
+        if (backend.value === 'http') applyEngine(createWebSpeechEngine(), 'web', '', '');
+      }
+    })();
+    return backendLoading.finally(() => { backendLoading = null; });
   }
 
   function clearTimers(): void {
@@ -354,15 +451,23 @@ export const useReadAloudStore = defineStore('readAloud', () => {
      * 社区通行做法是周期性 `resume()` 把队列唤醒（对已经是 speaking 的状态是幂等的）。
      * 这是**平台缺陷的规避**，不是上游语义（Android 的 TextToSpeech 不需要这一步）。
      */
-    keepAlive = setInterval(() => {
-      if (state.value !== 'playing') return;
-      const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
-      try { synth?.resume(); } catch { /* 引擎不支持就算了，不影响正常路径 */ }
-    }, 5000);
+    if (backend.value !== 'http') {
+      keepAlive = setInterval(() => {
+        if (state.value !== 'playing') return;
+        const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+        try { synth?.resume(); } catch { /* 引擎不支持就算了，不影响正常路径 */ }
+      }, 5000);
+    }
   }
 
   /** 开始/继续朗读当前章 */
   function play(): void {
+    if (backend.value === 'http' && backendBlocked.value) {
+      error.value = backendBlocked.value === 'disabled'
+        ? '这条朗读引擎没启用（去「设置 → 朗读」里打开它）'
+        : '还没有选择朗读引擎（去「设置 → 朗读」里选一条）';
+      return;
+    }
     if (!engine.available()) {
       error.value = '当前浏览器没有语音合成能力（speechSynthesis 不可用）';
       return;
@@ -508,17 +613,22 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   /** 关阅读浮层 ⇒ 停朗读（否则声音会在关掉界面后继续） */
   watch(() => reader.open, (v) => { if (!v) reset(); });
 
-  /** 仅测试/探针用：替换引擎 */
+  /** 仅测试/探针用：替换引擎（同时把后端标记回系统语音，避免和真实 TTS 配置串味） */
   function __setEngine(e: SpeechEngine): void {
     engine = e;
+    backend.value = 'web';
+    backendEngineId.value = '';
+    backendName.value = '';
+    backendBlocked.value = '';
   }
 
   return {
     prefs, state, isPlaying, isPaused, active, sentences, index, innerPos, error,
     currentText, currentPos, currentParagraph, rateLabel, timerMinutes, chaptersDone,
+    usingHttpTts, engineLabel,
     play, pause, resume, stop, prevParagraph, nextParagraph, nextChapter, prevChapter,
     setRate, setFollowSystem, setVoice, setFollowPosition, setTimer, setChapterStop, reset,
-    refreshSentences: rebuild,
+    refreshSentences: rebuild, refreshTtsBackend,
     __setEngine,
   };
 });

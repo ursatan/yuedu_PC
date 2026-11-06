@@ -164,6 +164,11 @@ function onFollowPosChange(e: Event): void {
 /** 顶部工具条那个入口的标题：把「为什么不能读」直接说出来，而不是让用户点了没反应 */
 const engineHint = ref('');
 function checkEngine(): void {
+  // `#822`：在线引擎与系统语音无关 —— 走 HTTP TTS 时不再报「浏览器没有 speechSynthesis」
+  if (al.usingHttpTts) {
+    engineHint.value = '';
+    return;
+  }
   const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
   if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
     engineHint.value = '当前浏览器不支持语音合成（speechSynthesis 不可用），无法朗读';
@@ -175,6 +180,7 @@ function checkEngine(): void {
   }
 }
 onMounted(checkEngine);
+watch(() => al.usingHttpTts, checkEngine);
 </script>
 
 <template>
@@ -220,6 +226,11 @@ onMounted(checkEngine);
       <span class="al-rate" :title="`语速 ${rateText}（上游换算 (值+5)/10）`">
         语速 <b data-al-rate-label>{{ rateText }}</b>
       </span>
+      <!-- `#822`：走 HTTP TTS 时把「当前引擎」放在明面上，用户才知道声音不是系统的 -->
+      <span
+        v-if="al.usingHttpTts" class="al-chip online" data-al-engine
+        :title="`在线朗读引擎：${al.engineLabel}（在「设置 → 朗读」更换）`"
+      >🔌 {{ al.engineLabel }}</span>
       <span v-if="al.timerMinutes > 0" class="al-chip" data-al-timer>⏲ {{ al.timerMinutes }} 分钟</span>
       <span v-if="al.chaptersDone > 0" class="al-chip optional">已读 {{ al.chaptersDone }} 章</span>
 
@@ -240,15 +251,26 @@ onMounted(checkEngine);
            之前只能点浮条上的「✕ 收起」或再点「⚙ 设置」才关，而面板浮在正文上方时
            那两个按钮离它很远 ⇒ 必须自带一个关闭入口。 -->
       <button class="al-set-x" title="关闭设置" aria-label="关闭设置" data-al-settings-close @click="settingsOpen = false">✕</button>
-      <label class="al-set-row">
-        <span class="al-set-label">音色</span>
-        <select class="al-select" data-al-voice :value="al.prefs.voiceId ?? ''" @change="onVoiceChange">
-          <option value="">系统默认</option>
-          <option v-for="v in voices" :key="v.id" :value="v.id">{{ v.name }}（{{ v.lang }}）</option>
-        </select>
-      </label>
-      <p v-if="!voices.length" class="al-set-tip">
-        还没取到音色。Windows / macOS / Android 一般自带；若持续为空，说明系统未安装中文语音包。
+      <!-- `#822`：HTTP TTS 的音色由引擎配置决定（不支持双音色），这里只展示当前引擎 -->
+      <div v-if="al.usingHttpTts" class="al-set-row" data-al-engine-row>
+        <span class="al-set-label">引擎</span>
+        <span class="al-set-engine" :title="al.engineLabel">{{ al.engineLabel }}</span>
+        <span class="al-set-unit">在「设置 → 朗读」里更换</span>
+      </div>
+      <template v-else>
+        <label class="al-set-row">
+          <span class="al-set-label">音色</span>
+          <select class="al-select" data-al-voice :value="al.prefs.voiceId ?? ''" @change="onVoiceChange">
+            <option value="">系统默认</option>
+            <option v-for="v in voices" :key="v.id" :value="v.id">{{ v.name }}（{{ v.lang }}）</option>
+          </select>
+        </label>
+        <p v-if="!voices.length" class="al-set-tip">
+          还没取到音色。Windows / macOS / Android 一般自带；若持续为空，说明系统未安装中文语音包。
+        </p>
+      </template>
+      <p v-if="al.usingHttpTts && al.engineLabel === '未选择'" class="al-set-tip">
+        还没有选择在线引擎：去「设置 → 朗读」里选一条并启用；或关闭总开关改用系统语音。
       </p>
 
       <label class="al-set-row">
@@ -360,6 +382,15 @@ onMounted(checkEngine);
 .al-chip {
   padding: 2px 7px; border-radius: 999px; white-space: nowrap;
   background: var(--brand-soft); color: var(--text-0);
+}
+/* `#822` 在线引擎标记：与「定时 / 已读章数」区分开（这是「声音来自哪里」） */
+.al-chip.online {
+  background: rgba(34, 211, 238, 0.12); color: #7ce7f7;
+  max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+}
+.al-set-engine {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--cy);
 }
 /* 正在读的那句：单行截断（长句会撑破浮条） */
 .al-now { display: flex; gap: 8px; align-items: baseline; margin-bottom: 6px; min-width: 0; }
