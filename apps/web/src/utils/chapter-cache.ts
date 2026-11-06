@@ -142,33 +142,34 @@ export async function putCachedChapter(sourceId: string, payload: unknown, data:
   }
 }
 
-/** 已缓存章节数（按 sourceId 前缀统计） */
+/** 清空一个 store，返回被清的条数（隐私模式/异常时按 0 处理） */
+async function clearStore(name: string): Promise<number> {
+  try {
+    const db = await openDb();
+    return await new Promise<number>((resolve) => {
+      const tx = db.transaction(name, 'readwrite');
+      const store = tx.objectStore(name);
+      const req = store.count();
+      let n = 0;
+      req.onsuccess = () => {
+        n = Number(req.result) || 0;
+        store.clear();
+      };
+      tx.oncomplete = () => resolve(n);
+      tx.onerror = () => resolve(n);
+      tx.onabort = () => resolve(n);
+    });
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * `#516` **清空全部本地缓存**（设置页「清理缓存与 Cookie」用）：
  * 正文 / 书籍详情目录 / 整本下载任务三个 store 一起清。
  * 返回各类被清的条数，便于给用户一个「清了 N 章」的回执。
  */
 export async function clearAllCache(): Promise<{ chapters: number; books: number; downloads: number }> {
-  const clearStore = async (name: string): Promise<number> => {
-    try {
-      const db = await openDb();
-      return await new Promise<number>((resolve) => {
-        const tx = db.transaction(name, 'readwrite');
-        const store = tx.objectStore(name);
-        const req = store.count();
-        let n = 0;
-        req.onsuccess = () => {
-          n = Number(req.result) || 0;
-          store.clear();
-        };
-        tx.oncomplete = () => resolve(n);
-        tx.onerror = () => resolve(n);
-        tx.onabort = () => resolve(n);
-      });
-    } catch {
-      return 0;
-    }
-  };
   return {
     chapters: await clearStore(STORE),
     books: await clearStore(STORE_BOOKS),
@@ -176,6 +177,67 @@ export async function clearAllCache(): Promise<{ chapters: number; books: number
   };
 }
 
+/* ========================= `#816` B5 六类缓存治理（浏览器侧两类） ========================= */
+
+/**
+ * 一类浏览器缓存的口径：**条数 + 估算字节**。
+ * 字节按「记录序列化后的 UTF-8 长度」估算 —— IndexedDB 内部还有索引/页开销，
+ * 设置页只用来给用户看量级，不用于配额强删（强删会误伤手动离线缓存，见 B5 头注）。
+ */
+export interface BrowserCacheUsage {
+  items: number;
+  bytes: number;
+}
+
+async function storeUsage(name: string): Promise<BrowserCacheUsage> {
+  const encoder = new TextEncoder();
+  try {
+    const db = await openDb();
+    return await new Promise<BrowserCacheUsage>((resolve) => {
+      const tx = db.transaction(name, 'readonly');
+      const req = tx.objectStore(name).openCursor();
+      let items = 0;
+      let bytes = 0;
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) {
+          resolve({ items, bytes });
+          return;
+        }
+        items += 1;
+        try {
+          bytes += encoder.encode(JSON.stringify(cur.value)).byteLength;
+        } catch {
+          /* 单条序列化失败只影响这一条的估算，跳过 */
+        }
+        cur.continue();
+      };
+      req.onerror = () => resolve({ items, bytes });
+    });
+  } catch {
+    return { items: 0, bytes: 0 };
+  }
+}
+
+/** 浏览器侧两类：`toc` = 书籍详情+目录（`books`），`content` = 章节正文（`chapters`） */
+export async function browserCacheUsage(): Promise<{ toc: BrowserCacheUsage; content: BrowserCacheUsage }> {
+  return {
+    toc: await storeUsage(STORE_BOOKS),
+    content: await storeUsage(STORE),
+  };
+}
+
+/** 清「目录缓存」（书籍详情 + 目录本地化）；不动阅读进度/书签/书架 */
+export async function clearBookMetaCache(): Promise<number> {
+  return clearStore(STORE_BOOKS);
+}
+
+/** 清「正文缓存」（含预缓存窗口与手动离线缓存）；不动阅读进度/书签/书架 */
+export async function clearChapterCache(): Promise<number> {
+  return clearStore(STORE);
+}
+
+/** 已缓存章节数（按 sourceId 前缀统计） */
 export async function countCached(sourceId: string): Promise<number> {
   try {
     const db = await openDb();
