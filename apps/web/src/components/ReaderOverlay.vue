@@ -2118,6 +2118,8 @@ function onPanelScroll(): void {
 function onPageScroll(): void {
   const el = pageBodyEl.value;
   if (!el) return;
+  // `#803`：右键菜单是光标锚定的，正文一滚就失去语境 ⇒ 直接收掉
+  if (ctxMenuOpen.value) hideCtxMenu();
   // `#377①` 站点浮层出现后：用户滚到哪，弹层就跟着待在**可见带中央**（回灌 iframe 坐标系 Y）
   if (layerSeen.value) pushLayerViewportTop();
   // ★ `#251` 滚动模式：`.se-body` 是**唯一**的滚动容器（`.se-scroll` 已 overflow:hidden）
@@ -2483,6 +2485,124 @@ function hideSelMenu(): void {
 function hideHlMenu(): void {
   hlMenuOpen.value = false;
 }
+
+/* ---------------- `#803` `D3` 正文右键菜单 ---------------- */
+
+/**
+ * 正文右键菜单（用户 2026-11-06 拍板：滚动与分页两种模式都要能用）。
+ *
+ * · 菜单项**只复用现有动作**（复制 / 搜全书 / 加书签 / 朗读 / 切分页滚动），不另写一套业务：
+ *   复制走 `copySelection`（唯一剪贴板出口），搜索走 `searchSelectionInBook`（唯一全书搜索入口），
+ *   书签走 `addBookmarkFromSelection`，朗读走 `al.play()` + 定位到本段。
+ * · **图片 / iframe / PDF / canvas 不拦截** —— 漫画与 PDF 用户要的是浏览器原生的「图片另存为 /
+ *   在新标签打开」；把这些区域的系统菜单保留下来（判据见 `onContentContextMenu` 的第一行）。
+ * · 关：Esc（`onReaderEsc` 最上层）、左键在别处按下（`onDocMouseDown`）、正文滚动/换章。
+ */
+const ctxMenuOpen = ref(false);
+const ctxXY = ref({ x: 0, y: 0 });
+/** 右键时若已有选区，复用选区文字/偏移；没有就只提供「书签 / 朗读本段 / 切模式」 */
+const ctxText = ref('');
+const ctxPos = ref(0);
+const CTX_MENU_W = 132;
+const CTX_MENU_H = 206;
+function hideCtxMenu(): void {
+  ctxMenuOpen.value = false;
+}
+
+function onContentContextMenu(e: MouseEvent): void {
+  if (!r.chapter) return;
+  const t = e.target as HTMLElement | null;
+  // 只在**正文容器**里接管：标题/页眉/页脚/媒体区/空白处保留浏览器系统菜单
+  const content = t?.closest?.('.rd-content') as HTMLElement | null;
+  if (!content) return;
+  // 图片/iframe/PDF/画布保留浏览器系统菜单（漫画「另存为」、PDF 文本选择等）
+  if (t?.closest?.('img, iframe, canvas, .rd-pdf')) return;
+  e.preventDefault();
+  hideSelMenu();
+  hideHlMenu();
+  hideCtxMenu();
+
+  ctxText.value = '';
+  ctxPos.value = 0;
+  // 已有选区：右键落在选区上时浏览器会保留它 ⇒ 复用与选区菜单完全同源的映射（划线/搜索不漂移）
+  const sel = window.getSelection();
+  const selTxt = sel?.toString().trim() ?? '';
+  if (selTxt && sel && sel.rangeCount) {
+    const range0 = sel.getRangeAt(0);
+    const layout = buildChapterText(r.displayParagraphs ?? []);
+    const mapped = domRangeToBodyEx(layout, content, {
+      startContainer: range0.startContainer,
+      startOffset: range0.startOffset,
+      endContainer: range0.endContainer,
+      endOffset: range0.endOffset,
+    });
+    const trimmed = mapped.range ? trimRange(layout.text, mapped.range[0], mapped.range[1]) : null;
+    if (trimmed && trimmed[1] > trimmed[0]) {
+      ctxText.value = layout.text.slice(trimmed[0], trimmed[1]);
+      ctxPos.value = trimmed[0];
+    }
+  }
+  // 没选区：用右键所在段落的起点（书签/朗读都落在本段，而不是整章开头）
+  if (!ctxText.value) {
+    const pEl = t?.closest?.('p[data-p]') as HTMLElement | null;
+    const idx = pEl ? Number(pEl.dataset.p) : -1;
+    if (idx >= 0) ctxPos.value = hlLayout.value.starts[idx] ?? 0;
+  }
+
+  const x = Math.max(8, Math.min(e.clientX + 2, window.innerWidth - CTX_MENU_W - 8));
+  const y = Math.max(8, Math.min(e.clientY + 2, window.innerHeight - CTX_MENU_H - 8));
+  ctxXY.value = { x, y };
+  ctxMenuOpen.value = true;
+}
+
+async function ctxCopy(): Promise<void> {
+  hideCtxMenu();
+  if (!ctxText.value) return;
+  selText.value = ctxText.value; // 复用唯一剪贴板出口
+  selPos.value = ctxPos.value;
+  await copySelection();
+}
+function ctxSearch(): void {
+  hideCtxMenu();
+  if (!ctxText.value) return;
+  selText.value = ctxText.value;
+  selPos.value = ctxPos.value;
+  searchSelectionInBook();
+}
+function ctxBookmark(): void {
+  hideCtxMenu();
+  selText.value = ctxText.value;
+  selPos.value = ctxPos.value;
+  addBookmarkFromSelection();
+}
+/**
+ * 「朗读本段」：从本段起点开始念。
+ * ★ 不新增 store 方法（本轮只允许改本组件）：`play()` 会切句并从第一句开播，
+ *   立刻 `pause()` 把首句取消、把 `index` 挪到本段第一句再 `resume()`。
+ */
+function readAloudFromParagraph(pos: number): void {
+  if (isMedia.value || isComic.value) { toast('正文是图片/媒体，无法朗读', 'warn'); return; }
+  alOpen.value = true;
+  if (al.isPlaying) al.stop();
+  al.play();
+  const found = al.sentences.findIndex((s) => s.start >= pos);
+  // 段落在最后一句之后（如段落末尾的标点）⇒ 从末句开始，不退回整章开头
+  const i = found >= 0 ? found : Math.max(0, al.sentences.length - 1);
+  if (i > 0) {
+    al.pause();
+    al.index = i;
+    al.innerPos = 0;
+    al.resume();
+  }
+}
+function ctxReadAloud(): void {
+  hideCtxMenu();
+  readAloudFromParagraph(ctxPos.value);
+}
+function ctxToggleViewMode(): void {
+  hideCtxMenu();
+  r.setViewMode(isPaged.value ? 'scroll' : 'paged');
+}
 /** 菜单大致高度与半宽：只用来判「上方放得下吗 / 左右越界吗」，比量 DOM 稳（首帧量不到会抖） */
 const SELMENU_H = 34;
 const SELMENU_HALF_W = 175;
@@ -2497,6 +2617,8 @@ const SELMENU_HALF_W = 175;
  */
 function showSelMenuFromSelection(): void {
   if (suppressMenu) return;
+  // `#803`：右键菜单开着时不再被「松开鼠标 / 选区变化」带出选区菜单（两者互斥）
+  if (ctxMenuOpen.value) return;
   const sel = window.getSelection();
   const text = sel?.toString().trim() ?? '';
   if (!sel || !text || !sel.rangeCount) {
@@ -2585,10 +2707,14 @@ function onDocMouseDown(e: MouseEvent): void {
   pointerDown = true;
   hideSelMenu(); // 开始新的选择：先收起上一轮的菜单
   hideHlMenu(); // `#256`：动作栏的关闭时机与选区菜单**不同源**（理由见 hideHlMenu）
+  hideCtxMenu(); // `#803`：左键/右键在别处按下 ⇒ 先收右键菜单（右键会由 contextmenu 重新定位）
 }
 function onDocMouseUp(e: MouseEvent): void {
   const t = e.target as HTMLElement | null;
   pointerDown = false;
+  // `#803`：只对左键弹选区菜单 —— 右键的 `mouseup` 也会走到这里，
+  //   否则用户「选中一段 → 右键」会同时冒出选区菜单和右键菜单。
+  if (e.button !== 0) return;
   if (t?.closest?.('.rd-selmenu')) return;
   // ★ 松开在**按钮/输入框**上不弹：点顶部工具栏（如「☰ 目录」）时，正文里可能还残留着上一段选区，
   //   若照弹就会出现「点了目录按钮、菜单又冒出来」的怪现象。
@@ -3500,6 +3626,7 @@ function onReaderEsc(): void {
   if (cacheOpen.value) { cacheOpen.value = false; return; }
   if (switchDlgOpen.value) { switchDlgOpen.value = false; return; }
   if (dict.lookupOpen) { dict.lookupOpen = false; return; }
+  if (ctxMenuOpen.value) { hideCtxMenu(); return; } // `#803`：右键菜单是最上面一层
   if (selMenuOpen.value) { hideSelMenu(); return; }
   if (sidePanel.value) { sidePanel.value = false; return; }
   // `#370`：Esc 语义与「关闭」按钮一致 —— 退当前最上层（正文层→详情层；详情层→整关）
@@ -4231,6 +4358,7 @@ watch(
           [`se-paged-${pageAnim}`]: isPaged && pageAnim !== 3,
         }"
         @click="isPaged ? onPageAreaClick($event) : undefined"
+        @contextmenu="onContentContextMenu($event)"
         @scroll.passive="onPageScroll"
       >
         <div v-if="r.detailErr" class="err-text" style="margin-bottom: 8px">{{ r.detailErr }}</div>
@@ -4733,6 +4861,20 @@ watch(
           <button class="btn mini primary" @click="confirmCache()">确定（开始后台缓存）</button>
         </div>
       </div>
+    </div>
+
+    <!-- `#803` `D3` 正文右键菜单：随光标定位，与选区菜单共用外观但纵向排列 -->
+    <div
+      v-if="ctxMenuOpen" class="rd-selmenu rd-ctxmenu" data-ctx-menu
+      :style="{ left: ctxXY.x + 'px', top: ctxXY.y + 'px' }"
+      @mousedown.prevent
+      @contextmenu.prevent
+    >
+      <button :disabled="!ctxText" title="复制右键处已选中的文字" @click="ctxCopy()">复制</button>
+      <button :disabled="!ctxText" title="用选中文字搜全书（打开右侧搜索栏）" @click="ctxSearch()">搜全书</button>
+      <button title="在当前段落起点加书签" @click="ctxBookmark()">加书签</button>
+      <button :disabled="isMedia || isComic" title="从本段开始朗读" @click="ctxReadAloud()">朗读本段</button>
+      <button :title="isPaged ? '切到滚动模式' : '切到分页模式'" @click="ctxToggleViewMode()">{{ isPaged ? '切换滚动' : '切换分页' }}</button>
     </div>
 
     <!-- 4-4 选中文字菜单
@@ -5959,6 +6101,9 @@ watch(
 .rd-selmenu button:hover:not(:disabled) { background: var(--brand-soft); color: #fff; }
 /* 高亮/笔记在「标题、图片、选区跨出正文」时禁用 —— 要给用户看得出的理由，而不是点了没反应 */
 .rd-selmenu button:disabled { opacity: 0.4; cursor: not-allowed; }
+/* `#803` `D3`：正文右键菜单 —— 与选区菜单同一外观，但**随光标**定位（无 translate 居中）且纵向排列 */
+.rd-ctxmenu { transform: none; flex-direction: column; align-items: stretch; min-width: 128px; gap: 0; }
+.rd-ctxmenu button { text-align: left; padding: 7px 10px; font-size: 13px; }
 
 /* ── `#255` 选区菜单的「更多」二级下拉 ────────────────────────── */
 /* 「更多」按钮展开时保持高亮，否则用户看不出下拉是从哪儿冒出来的 */
