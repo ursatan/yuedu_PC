@@ -81,15 +81,11 @@
 | **`#636`** | **`Reload`/qyyuapi 外链 JS 系（14~20 源）**：引擎侧已修（`#708`）⇒ 搜索 65s→2s；剩 `URL 非法`＝源自身多站点探测缺书源变量 `url`/`urls` | ✅ 结案：归属源侧（需源规则自行声明 `url`/`urls`；外链 JS 已由用户浏览器下载、引擎镜像兜底已完成），引擎侧无可改项 |
 | **`#638`** | **`SELECTOR_MISS` 组（5 源）**：3 正常 / 1 SafeLine 468 已修（`#705`）/ 1 域名过期（juming 占位页）；Lucky X 等新域未到 | ✅ 结案：归属站侧（需站点换新域含 Lucky X；桌面过盾属站侧风控），引擎侧无可改项 |
 | **`#537`** | `#526` bitmap 桥三条优化（用户 10-20 定「后续迭代」）：① 句柄空闲 30s 自动回收 ② 大图 SAB 二进制通道替 base64 ③ 批量合并 RPC | ⬜ 桌面端歌词那路已收工（`#797`，`apps/desktop` 可改）⇒ 本项可开工；验收：三项各一条前后对比 |
-| **`#779`** | 哔咔 `content` 报 `JS_TIMEOUT@parse`（11-04） | ✅ content 纯计算求值预算 10s→20s（`YUEDU_JS_CONTENT_TIMEOUT_MS`，=0 回退；detail 75s/普通 10s/HTTP +5s 不动）· core+facade 9 条单测 · server 224/224 · 798 |
-| **`#780`** | `s3.go2778.com` 封面超时（27/13） | ✅ 结案：图片类 **10s**（cover=1/正文/retry）、`range` 60s、普通 20s 未动；cover=1 `countBreaker:false`+`bypassBreaker` 不计熔断；线上四档 10.2/10.2/20.2/60.2s 全过、8 连发 0 熔断、熔断期 200 仍可发（795）；误杀 **5/23** 属镜像域波动，用户接受偶发缺图；池隔离 B 不做 |
 | **`#781`** | 爱丽丝源族定性：`m.ailisw.com` 能登（`/user/` → `POST /api/user_login?FORM_HASH=…`，无码；旧「全 404」系只探 3 个猜测路径误判）；与 `.tw` 不同后端，两站不合并 | ✅ 决定已记录（非结案）：m 源可用（需登录），重登先清 Cookie；`.tw` 无账号未登；`als1010` 不验保持；`_____` 挂账不处理；**源未改** ⇒ #11 |
-| **`#789`** | `m.ailisw.com` 正文 61s/章：真因 `nextContentUrl = a.next@href` 串 30 章（已授权清空，单章 60,296→1,256ms）；`replaceFont` 本源 **0 调用**、30 页 `ttf;base64` 命中 **0/30** | ✅ 结案（等需求再做，**不是已实现、是判为不需要**）：字体层惰性索引本源收益 0，不做 |
-| **`#802`** | `D1` 章节错误文案不入缓存 | ✅ `putCachedChapter` 写入前拦正文/标题错误文案；3 单测 |
-| **`#803`** | `D6` 自适应限速 Pacer（429/`Retry-After`/动态并发） | ✅ 退避 1s/2s/4s→30s、429 独立计数不占 `MAX_RETRY`、并发降 1 后回升 3；2 单测；web 643/643 |
-| **`#804`** | `D2` 图片解密标准参数 `decode{}`（`ivPrefixBytes`/`keyEncoding`） | ✅ 对象/JSON 三态 + 服务端 `node:crypto` AES-CBC（key 不下发）；core+engine 全过 |
-| **`#805`** | `D5` 书源导入进度 + 失败重试 | ✅ `async` job + `GET /api/sources/import/:jobId` 轮询 `{done,total,failed[],stage}`；UI 进度条/失败行重试；3 单测；server 226/227；**待重打 bundle 重启 3000** |
-> 其余 `#463`~`#630` ⇒ done-index（§AY~§BX，逐条原文在那里）；本表只留未完成。`#802`~`#805` ⇒ `rounds/2026-11-06-11`。
+| **`#806`** | `D8` 标题栏悬停显隐（移出 3s 收起；触屏不启用） | ✅ 只切 opacity 不改高度；`toolPins`/`headerVisible` 未动；web 643/643 |
+| **`#807`** | `D3` 正文右键菜单（复制/搜全书/加书签/朗读本段/切分页滚动） | ✅ 复用 `copySelection`/`searchSelectionInBook`/`addBookmarkFromSelection`；图片/PDF 保留系统菜单；web 643/643 |
+| **`#808`** | `D9` 自动滚动（仅滚动模式） | ✅ RAF 匀速；滚轮/触摸/按键/换章/切分页停；朗读时拒启；速度存 localStorage；web 643/643 |
+> 其余 `#463`~`#630` ⇒ done-index（§AY~§BX，逐条原文在那里）；本表只留未完成。`#802`~`#805` ⇒ `rounds/2026-11-06-11`；`#806`~`#808` ⇒ `rounds/2026-11-06-12`。
 
 ---
 

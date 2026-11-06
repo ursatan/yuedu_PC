@@ -2118,7 +2118,7 @@ function onPanelScroll(): void {
 function onPageScroll(): void {
   const el = pageBodyEl.value;
   if (!el) return;
-  // `#803`：右键菜单是光标锚定的，正文一滚就失去语境 ⇒ 直接收掉
+  // `#807`：右键菜单是光标锚定的，正文一滚就失去语境 ⇒ 直接收掉
   if (ctxMenuOpen.value) hideCtxMenu();
   // `#377①` 站点浮层出现后：用户滚到哪，弹层就跟着待在**可见带中央**（回灌 iframe 坐标系 Y）
   if (layerSeen.value) pushLayerViewportTop();
@@ -2486,7 +2486,7 @@ function hideHlMenu(): void {
   hlMenuOpen.value = false;
 }
 
-/* ---------------- `#803` `D3` 正文右键菜单 ---------------- */
+/* ---------------- `#807` `D3` 正文右键菜单 ---------------- */
 
 /**
  * 正文右键菜单（用户 2026-11-06 拍板：滚动与分页两种模式都要能用）。
@@ -2617,7 +2617,7 @@ const SELMENU_HALF_W = 175;
  */
 function showSelMenuFromSelection(): void {
   if (suppressMenu) return;
-  // `#803`：右键菜单开着时不再被「松开鼠标 / 选区变化」带出选区菜单（两者互斥）
+  // `#807`：右键菜单开着时不再被「松开鼠标 / 选区变化」带出选区菜单（两者互斥）
   if (ctxMenuOpen.value) return;
   const sel = window.getSelection();
   const text = sel?.toString().trim() ?? '';
@@ -2707,12 +2707,12 @@ function onDocMouseDown(e: MouseEvent): void {
   pointerDown = true;
   hideSelMenu(); // 开始新的选择：先收起上一轮的菜单
   hideHlMenu(); // `#256`：动作栏的关闭时机与选区菜单**不同源**（理由见 hideHlMenu）
-  hideCtxMenu(); // `#803`：左键/右键在别处按下 ⇒ 先收右键菜单（右键会由 contextmenu 重新定位）
+  hideCtxMenu(); // `#807`：左键/右键在别处按下 ⇒ 先收右键菜单（右键会由 contextmenu 重新定位）
 }
 function onDocMouseUp(e: MouseEvent): void {
   const t = e.target as HTMLElement | null;
   pointerDown = false;
-  // `#803`：只对左键弹选区菜单 —— 右键的 `mouseup` 也会走到这里，
+  // `#807`：只对左键弹选区菜单 —— 右键的 `mouseup` 也会走到这里，
   //   否则用户「选中一段 → 右键」会同时冒出选区菜单和右键菜单。
   if (e.button !== 0) return;
   if (t?.closest?.('.rd-selmenu')) return;
@@ -3547,7 +3547,7 @@ function onKey(e: KeyboardEvent) {
   if (!r.open) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  // `#804` `D9`：任何阅读按键（↑/↓、PageUp/PageDown、←/→ …）都算手动操作 ⇒ 自动滚动立即停
+  // `#808` `D9`：任何阅读按键（↑/↓、PageUp/PageDown、←/→ …）都算手动操作 ⇒ 自动滚动立即停
   if (autoScrollOn.value) stopAutoScroll();
   const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
   /**
@@ -3628,7 +3628,7 @@ function onReaderEsc(): void {
   if (cacheOpen.value) { cacheOpen.value = false; return; }
   if (switchDlgOpen.value) { switchDlgOpen.value = false; return; }
   if (dict.lookupOpen) { dict.lookupOpen = false; return; }
-  if (ctxMenuOpen.value) { hideCtxMenu(); return; } // `#803`：右键菜单是最上面一层
+  if (ctxMenuOpen.value) { hideCtxMenu(); return; } // `#807`：右键菜单是最上面一层
   if (selMenuOpen.value) { hideSelMenu(); return; }
   if (sidePanel.value) { sidePanel.value = false; return; }
   // `#370`：Esc 语义与「关闭」按钮一致 —— 退当前最上层（正文层→详情层；详情层→整关）
@@ -3662,7 +3662,7 @@ function toggleToolPin(id: ReaderToolId): void {
 }
 
 /**
- * `#802` `D8` **标题栏悬停显隐**。
+ * `#806` `D8` **标题栏悬停显隐**。
  *
  * 口径（用户 2026-11-06 拍板）：鼠标移入顶部热区 → 标题栏显示；移出 3 秒 → 收起。
  * · **只作用于正文阅读态**（`r.chapter` 非空）；详情页标题栏常显，不进这套判据；
@@ -3747,7 +3747,7 @@ watch(
 onBeforeUnmount(clearHeadHideTimer);
 
 /**
- * `#804` `D9` **自动滚动阅读**（仅滚动模式）。
+ * `#808` `D9` **自动滚动阅读**（仅滚动模式）。
  *
  * 口径（用户 2026-11-06 拍板）：
  * · 用 `requestAnimationFrame` 每帧 `scrollBy(0, speed)`；速度按「px/帧 @60fps」记录，
@@ -3963,8 +3963,8 @@ watch(() => r.chapter, (ch) => {
   moreOpen.value = false;
   toolSettingsOpen.value = false;
   hideHlMenu();
-  hideCtxMenu(); // `#803`：退出正文 ⇒ 右键菜单一并收掉
-  stopAutoScroll(); // `#804`：退出正文 ⇒ 自动滚动一并停
+  hideCtxMenu(); // `#807`：退出正文 ⇒ 右键菜单一并收掉
+  stopAutoScroll(); // `#808`：退出正文 ⇒ 自动滚动一并停
   hlStyleOpen.value = false;
   hlNoteOpen.value = false;
 });
@@ -4227,7 +4227,7 @@ watch(
         'se-paged-edge-r': isPaged && edgeFlash === 1,
       }"
     >
-      <!-- `#802` `D8`：顶部热区 —— 移入显示标题栏、移出 3 秒收起（只切 opacity，不改高度）。
+      <!-- `#806` `D8`：顶部热区 —— 移入显示标题栏、移出 3 秒收起（只切 opacity，不改高度）。
            隐藏时整条 `pointer-events: none`，热区本身仍可接鼠标/点击（触屏点一下也能唤出）。 -->
       <div
         class="rd-head-dock"
@@ -4379,7 +4379,7 @@ watch(
             <button class="rd-toolset-x" title="关闭" @click="toolSettingsOpen = false">✕</button>
           </div>
           <p class="rd-toolset-hint">关掉的按钮<b>不会消失</b> —— 它们收进「更多」菜单，照样能点到。</p>
-          <!-- `#802` `D8`：标题栏整条显隐的开关（与上面的「按钮是否常显」是两件事，互不影响） -->
+          <!-- `#806` `D8`：标题栏整条显隐的开关（与上面的「按钮是否常显」是两件事，互不影响） -->
           <label class="rd-toolset-row rd-toolset-row-autohead">
             <span>🕶 标题栏鼠标移出 3 秒后自动收起（移入顶部即显示；触屏不启用）</span>
             <button
@@ -4388,7 +4388,7 @@ watch(
               @click="toggleHeadAutoHide()"
             ><span class="rd-knob"></span></button>
           </label>
-          <!-- `#804` `D9`：自动滚动（仅滚动模式）。放同一个浮层，避免再开一个「样式」入口 -->
+          <!-- `#808` `D9`：自动滚动（仅滚动模式）。放同一个浮层，避免再开一个「样式」入口 -->
           <label class="rd-toolset-row rd-toolset-row-autoscroll">
             <span>⬇ 自动滚动（仅滚动模式；滚轮/触摸/按键立即停）</span>
             <button
@@ -4960,7 +4960,7 @@ watch(
       </div>
     </div>
 
-    <!-- `#803` `D3` 正文右键菜单：随光标定位，与选区菜单共用外观但纵向排列 -->
+    <!-- `#807` `D3` 正文右键菜单：随光标定位，与选区菜单共用外观但纵向排列 -->
     <div
       v-if="ctxMenuOpen" class="rd-selmenu rd-ctxmenu" data-ctx-menu
       :style="{ left: ctxXY.x + 'px', top: ctxXY.y + 'px' }"
@@ -5271,7 +5271,7 @@ watch(
   border-radius: var(--r); box-shadow: var(--shadow);
   animation: fadein 0.18s ease;
 }
-/* `#802` `D8`：标题栏热区（显隐只切 opacity，高度恒定 —— 见脚本区注释） */
+/* `#806` `D8`：标题栏热区（显隐只切 opacity，高度恒定 —— 见脚本区注释） */
 .rd-head-dock { flex: none; }
 .se-head {
   display: flex; gap: 8px; align-items: center;
@@ -6198,7 +6198,7 @@ watch(
 .rd-selmenu button:hover:not(:disabled) { background: var(--brand-soft); color: #fff; }
 /* 高亮/笔记在「标题、图片、选区跨出正文」时禁用 —— 要给用户看得出的理由，而不是点了没反应 */
 .rd-selmenu button:disabled { opacity: 0.4; cursor: not-allowed; }
-/* `#803` `D3`：正文右键菜单 —— 与选区菜单同一外观，但**随光标**定位（无 translate 居中）且纵向排列 */
+/* `#807` `D3`：正文右键菜单 —— 与选区菜单同一外观，但**随光标**定位（无 translate 居中）且纵向排列 */
 .rd-ctxmenu { transform: none; flex-direction: column; align-items: stretch; min-width: 128px; gap: 0; }
 .rd-ctxmenu button { text-align: left; padding: 7px 10px; font-size: 13px; }
 
@@ -6385,7 +6385,7 @@ watch(
   padding: 7px 0; font-size: 13px; color: var(--text-0);
   border-top: 1px solid var(--border);
 }
-/* `#804` `D9`：自动滚动的速度滑块（宽度固定，避免长文案把行撑歪） */
+/* `#808` `D9`：自动滚动的速度滑块（宽度固定，避免长文案把行撑歪） */
 .rd-autoscroll-range { width: 128px; flex: none; accent-color: var(--brand); cursor: pointer; }
 
 /* ============ `#230` 滚动容器 = 「页眉 + 正文 + 页脚」（`.se-scroll`）============
@@ -6437,7 +6437,7 @@ watch(
   opacity: var(--rd-bg-img-alpha, 1);
   pointer-events: none; /* ★ 不加会吃掉整层点击 —— 正文选不中、按钮点不动 */
 }
-/* 内容层抬到图之上（`#802` 起标题栏包在 `.rd-head-dock` 里 —— 层级判据跟着上移一层） */
+/* 内容层抬到图之上（`#806` 起标题栏包在 `.rd-head-dock` 里 —— 层级判据跟着上移一层） */
 .se-panel > .rd-head-dock,
 .se-panel > .se-scroll { position: relative; z-index: 1; }
 /* ★★ `#251` 标题栏必须**高于**滚动区：两个 z-index 相同（都是 1）时，**DOM 靠后的**画在上面
