@@ -20,6 +20,10 @@
   "build": {
     "appId": "com.yuedu.enginehub",
     "productName": "YueDu",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "directories": {
       "output": "release"
     },
