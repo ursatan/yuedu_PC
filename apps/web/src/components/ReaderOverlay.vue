@@ -100,6 +100,8 @@ import {
   saveToolPins,
   type ReaderToolId,
 } from '../utils/reader-toolbar';
+// `#814` 自动滚动速度档位：与「设置 → 阅读」共用同一个 ref（见该文件顶部）
+import { autoScrollSpeed, setAutoScrollSpeed, AUTO_SCROLL_MIN_SPEED, AUTO_SCROLL_MAX_SPEED } from '../utils/auto-scroll';
 // 高亮样式（上游 `HighlightStyle.kt`；`#256` 起是「独立一套配置」——与阅读样式的全局下划线无关）
 import {
   HIGHLIGHT_STYLE_EMPTY,
@@ -3835,31 +3837,16 @@ function onForceScrollKey(e: KeyboardEvent): void {
  * 口径（用户 2026-11-06 拍板）：
  * · 用 `requestAnimationFrame` 每帧 `scrollBy(0, speed)`；速度按「px/帧 @60fps」记录，
  *   实际按帧间隔换算 ⇒ 高刷屏不会滚得更快（验收要求「匀速」）；
- * · 用户滚轮 / 触摸 / 按键 ⇒ **立即停**；切到分页模式 ⇒ 自动停；朗读正在播 ⇒ 拒绝启动；
- * · 到本章末尾 ⇒ 停（本轮不做「滚到底自动续章」，也不做分页定时翻页）；
- * · 开关与速度放在「更多 → 按钮显示设置」面板里（与 `toolSettingsOpen` 同一个浮层）。
+ * · 用户滚轮 / 触摸 / 点击 / 按键 ⇒ **立即停**；切到分页模式 ⇒ 自动停；朗读开始 ⇒ 自动停；
+ * · 到本章末尾 ⇒ 停（本轮不做「滚到底自动续章」，也不做分页定时翻页）。
  *
- * ★ 没有新增 `readStyle` 字段（避免动 `stores/reader.ts` / `SettingsView.vue`）：
- *   速度只是**本机操作偏好**，用 localStorage 记住；阅读样式是「按书/全局」的另一套语义。
+ * ★ `#814`：速度档位已抽到 `utils/auto-scroll.ts`，**阅读页与设置页共用同一个 ref**
+ *   （旧版只写 localStorage ⇒ 设置页改完，开着的阅读页要重开才生效）。
+ *   开关（`autoScrollOn`）仍是会话态 —— 它只在阅读时才有意义，不该在设置页「预置为开」。
  */
-const AUTO_SCROLL_SPEED_KEY = 'yuedu.reader.autoscroll.speed';
-function loadAutoScrollSpeed(): number {
-  try {
-    const v = Number(localStorage.getItem(AUTO_SCROLL_SPEED_KEY));
-    return Number.isFinite(v) && v >= 0.5 && v <= 4 ? v : 1;
-  } catch {
-    return 1;
-  }
-}
 const autoScrollOn = ref(false);
-const autoScrollSpeed = ref<number>(loadAutoScrollSpeed());
 let autoScrollRaf = 0;
 let autoScrollLastTs = 0;
-function setAutoScrollSpeed(v: number): void {
-  const next = Math.max(0.5, Math.min(4, Number.isFinite(v) ? v : 1));
-  autoScrollSpeed.value = next;
-  try { localStorage.setItem(AUTO_SCROLL_SPEED_KEY, String(next)); } catch { /* 存不下不影响滚动 */ }
-}
 function onAutoScrollSpeedInput(e: Event): void {
   setAutoScrollSpeed(Number((e.target as HTMLInputElement).value));
 }
@@ -3900,6 +3887,12 @@ function toggleAutoScroll(): void {
 }
 // 切到分页 / 离开正文 ⇒ 自动停（用户「切分页自动停」的验收点）
 watch(isPaged, (paged) => { if (paged) stopAutoScroll(); });
+/**
+ * `#814` 朗读一开始就停。
+ * 旧版只在「开自动滚动」时检查 `al.isPlaying`（拒启）—— 反过来的顺序（先开滚动、再点朗读）
+ * 不会停，而「朗读中」是用户列的必停入口之一。
+ */
+watch(() => al.isPlaying, (playing) => { if (playing) stopAutoScroll(); });
 onBeforeUnmount(stopAutoScroll);
 /** `#399` RSS 文章会话：正文页只保留「刷新正文」（其余工具都是书籍/漫画专属，对订阅源无意义） */
 const RSS_ARTICLE_TOOL_IDS = new Set(['refresh']);
@@ -4488,24 +4481,6 @@ watch(
               @click="toggleHeadAutoHide()"
             ><span class="rd-knob"></span></button>
           </label>
-          <!-- `#808` `D9`：自动滚动（仅滚动模式）。放同一个浮层，避免再开一个「样式」入口 -->
-          <label class="rd-toolset-row rd-toolset-row-autoscroll">
-            <span>⬇ 自动滚动（仅滚动模式；滚轮/触摸/按键立即停）</span>
-            <button
-              class="rd-switch" :class="{ on: autoScrollOn }" role="switch"
-              :aria-checked="autoScrollOn" data-toolset="autoScroll"
-              :title="isPaged ? '分页模式不支持自动滚动' : (autoScrollOn ? '点击停止' : '点击开始匀速下滚')"
-              @click="toggleAutoScroll()"
-            ><span class="rd-knob"></span></button>
-          </label>
-          <label class="rd-toolset-row rd-toolset-row-speed">
-            <span>速度 {{ autoScrollSpeed }} px/帧（≈{{ Math.round(autoScrollSpeed * 60) }} px/秒）</span>
-            <input
-              class="rd-autoscroll-range" type="range" min="0.5" max="4" step="0.5"
-              :value="autoScrollSpeed" :disabled="isPaged"
-              @input="onAutoScrollSpeedInput($event)"
-            />
-          </label>
           <label v-for="t in READER_TOOLS" :key="t.id" class="rd-toolset-row">
             <span>{{ t.icon }} {{ t.label }}</span>
             <button
@@ -4557,6 +4532,7 @@ watch(
         @scroll.passive="onPageScroll"
         @wheel.passive="onAutoScrollUserInput"
         @touchstart.passive="onAutoScrollUserInput"
+        @pointerdown="onAutoScrollUserInput"
       >
         <div v-if="r.detailErr" class="err-text" style="margin-bottom: 8px">{{ r.detailErr }}</div>
 
@@ -5019,6 +4995,33 @@ watch(
           <button class="btn mini" @click="readStyleOpen = false">关闭</button>
         </div>
         <ReadStylePanel target="book" />
+        <!-- `#814` 自动滚动（`#808` `D9`）—— 用户 2026-11-06 实测「样式面板里找不到开关和速度滑块」：
+             原来它被放进「更多 → 标题栏按钮显示设置」那一层（那是**按钮显隐**的设置，不是阅读行为），
+             用户按文案去「样式」里找必然找不到。挪到这里：与字号/排版同一个面板，开卷即见。
+             ★ 仍然是**会话开关**（关掉浮层就停），只把速度档位持久化（`utils/auto-scroll.ts`）。 -->
+        <div class="rd-style-autoscroll">
+          <div class="rd-style-autoscroll-head">
+            自动滚动 <span class="rd-toolset-hint" style="margin: 0">仅滚动模式；滚轮/触摸/点击/按键/换章/朗读都会立即停</span>
+          </div>
+          <label class="rd-toolset-row">
+            <span>开启（匀速下滚，到本章末尾自动停）</span>
+            <button
+              class="rd-switch" :class="{ on: autoScrollOn }" role="switch"
+              :aria-checked="autoScrollOn" data-style-autoscroll="on"
+              :title="isPaged ? '分页模式不支持自动滚动' : (autoScrollOn ? '点击停止' : '点击开始匀速下滚')"
+              @click="toggleAutoScroll()"
+            ><span class="rd-knob"></span></button>
+          </label>
+          <label class="rd-toolset-row">
+            <span>速度 {{ autoScrollSpeed }} px/帧（≈{{ Math.round(autoScrollSpeed * 60) }} px/秒）</span>
+            <input
+              class="rd-autoscroll-range" type="range"
+              :min="AUTO_SCROLL_MIN_SPEED" :max="AUTO_SCROLL_MAX_SPEED" step="0.5"
+              :value="autoScrollSpeed" :disabled="isPaged" data-style-autoscroll="speed"
+              @input="onAutoScrollSpeedInput($event)"
+            />
+          </label>
+        </div>
       </div>
     </div>
 
@@ -6262,6 +6265,12 @@ watch(
    （用户 2026-10-03 截图：字号滑块压在正文上）。做法：让 `.rsp` 参与 flex 布局并可收缩，
    滚动交给 `.rsp-body`（Tab 行与底部说明保持固定不滚）。 */
 .rd-dlg-style .rsp { padding: 12px 16px 16px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* `#814`：自动滚动块 —— 与上面样式面板同宽、同底色卡，一眼能看出「这也是阅读行为设置」 */
+.rd-style-autoscroll {
+  margin: 0 16px 14px; padding: 10px 14px 4px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--bg-2);
+}
+.rd-style-autoscroll-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--text-0); font-weight: 600; flex-wrap: wrap; }
 .rd-dlg-tip { font-size: 12px; color: var(--muted); line-height: 1.7; margin: 0 0 12px; }
 .rd-dlg-row { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
 .rd-dlg-num {

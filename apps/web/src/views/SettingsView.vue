@@ -65,6 +65,8 @@ import {
 } from '../utils/default-cover-core';
 // `#811` 阅读视图模式（滚动/分页）+ 翻页动画档位 —— 设置页也能改，不必先进阅读页
 import { READER_VIEW_MODES, PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
+// `#814` 自动滚动速度档位：与阅读页「更多 → 样式 → 自动滚动」共用同一个 ref
+import { autoScrollSpeed, setAutoScrollSpeed, AUTO_SCROLL_MIN_SPEED, AUTO_SCROLL_MAX_SPEED } from '../utils/auto-scroll';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
@@ -94,6 +96,10 @@ function onPageAnimChange(e: Event): void {
   const n = Number((e.target as HTMLSelectElement).value);
   if (!Number.isFinite(n)) return;
   reader.patchReadStyle({ pageAnim: n });
+}
+/** `#814` 自动滚动速度（改完立刻写 localStorage，阅读页那边读的是同一个 ref） */
+function onAutoScrollSpeedInput(e: Event): void {
+  setAutoScrollSpeed(Number((e.target as HTMLInputElement).value));
 }
 
 /** 当前生效的那套界面主题（响应式：改颜色后这里立刻跟着变） */
@@ -1659,6 +1665,26 @@ watch(section, (s) => {
                 {{ o.label }}
               </option>
             </select>
+          </div>
+        </div>
+        <!-- `#814` 自动滚动速度：与阅读页「更多 → 样式 → 自动滚动」共用 `utils/auto-scroll.ts` 的同一个 ref。
+             开关本身留在阅读页（会话态，在设置页「预置为开」没有意义）；这里只放可持久化的速度档位。 -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>自动滚动速度</b>
+            <span>
+              单位是「px/帧 @60fps」：0.5 ≈ 30 px/s（几乎察觉不到），4 ≈ 240 px/s（约每秒 8 行）。
+              开关在<b>阅读页 → 更多 → 样式 → 自动滚动</b>；滚轮/点击/按键/换章/朗读都会立即停。
+            </span>
+          </div>
+          <div class="setting-input">
+            <input
+              data-reader-autoscroll-speed type="range" step="0.5"
+              :min="AUTO_SCROLL_MIN_SPEED" :max="AUTO_SCROLL_MAX_SPEED"
+              :value="autoScrollSpeed"
+              @input="onAutoScrollSpeedInput($event)"
+            />
+            <span data-reader-autoscroll-speed-value>{{ autoScrollSpeed }} px/帧</span>
           </div>
         </div>
       </template>
