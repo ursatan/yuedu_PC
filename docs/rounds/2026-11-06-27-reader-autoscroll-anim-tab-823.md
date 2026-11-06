@@ -22,7 +22,7 @@
 
 ## 2. 改法
 
-1. `ReadStylePanel.vue` 在 `.rsp-body` 末尾（字段循环之后）加具名插槽：
+1. `ReadStylePanel.vue` 加具名插槽（`.rsp-body` **之后**、底部说明之前）：
 
 ```vue
 <slot v-if="activeSection === 'anim'" name="anim" />
@@ -30,11 +30,14 @@
 
 ★ `v-if` 在**插槽出口**上，不在插槽内容里：其它 Tab 连 `<slot>` 节点都不创建 ⇒ 没有空占位、
 没有未渲染控件的 DOM（符合用户「不渲染」而非「隐藏」的要求）。
+★ 为什么放在 `.rsp-body` **外面**：`blocked`（书不在书架 / `canOverrideReadStyle=false`）时
+`.rsp-body` 整块 `v-if` 不渲染，若把卡片放进去，**未入架的书就读不到自动滚动了** ——
+它是阅读行为（会话开关），不该被「样式作用域」连带藏掉（`#814` 旧位置在对话框里，未入架也能用）。
 
 2. `ReaderOverlay.vue` 把卡片改成插槽内容（`<template #anim>`），不再与面板并列。
 
-3. CSS：卡片原来靠 `margin: 0 16px 14px` 撑出与对话框同宽的气泡；进 `.rsp-body` 后父级已有
-`padding: 12px 16px 16px` + `gap: 10px` ⇒ 改成 `flex: none; margin: 0`，避免双重缩进。
+3. CSS：卡片原来靠 `margin: 0 16px 14px` 撑出与对话框同宽的气泡；进面板后父级 `.rsp` 已有
+`padding: 12px 16px 16px` ⇒ 改成 `flex: none; margin: 10px 0 0`（只留上间距 + 不参与收缩）。
 
 ## 3. 顺带两问的答复（用户要求一并回复）
 

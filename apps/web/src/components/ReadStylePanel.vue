@@ -1198,22 +1198,25 @@ function onColorInput(k: string, e: Event): void {
         </template>
       </div>
 
-      <!--
-        `#817` 调用方扩展区（**只在「动画」Tab 渲染**）。
-        用户 2026-11-06 实机反馈：自动滚动卡片原来挂在 `ReadStylePanel` **外面**（与面板并列），
-        于是每个 Tab 底部都显示 —— 那些 Tab 跟自动滚动毫无关系，既占位置又容易误触。
-        ⇒ 收进「动画」Tab（`activeSection === 'anim'`，与「翻页动画」同一页：两者都属于「怎么往下看」）。
-        ★ 用 `v-if` 而**不是**只在插槽内容里判断：其它 Tab 连插槽出口都不创建，
-          不留空占位、也不给未渲染的控件留 DOM。
-      -->
-      <slot v-if="activeSection === 'anim'" name="anim" />
-
       <!-- 模板占位符速查（只在该 Tab 显示，避免到处重复） -->
       <div v-if="activeSection === 'info'" class="rsp-ph">
         <span>可用占位符：</span>
         <code v-for="(v, k) in READER_INFO_PLACEHOLDERS" :key="k">{{ v }}</code>
       </div>
     </div>
+
+    <!--
+      `#817` 调用方扩展区（**只在「动画」Tab 渲染**）。
+      用户 2026-11-06 实机反馈：自动滚动卡片原来挂在 `ReadStylePanel` **外面**（与面板并列），
+      于是每个 Tab 底部都显示 —— 那些 Tab 跟自动滚动毫无关系，既占位置又容易误触。
+      ⇒ 收进「动画」Tab（`activeSection === 'anim'`，与「翻页动画」同一页：两者都属于「怎么往下看」）。
+      ★ 用 `v-if` 而**不是**只在插槽内容里判断：其它 Tab 连插槽出口都不创建，
+        不留空占位、也不给未渲染的控件留 DOM。
+      ★ 位置放在 `.rsp-body` **之外**（但仍在 `.rsp` 里）：`blocked`（书不在书架）时 `.rsp-body`
+        整块不渲染 —— 自动滚动是**阅读行为**（会话开关），不该被「样式作用域」连带藏掉；
+        `#814` 的旧位置在对话框里，未入架的书也能用。
+    -->
+    <slot v-if="activeSection === 'anim'" name="anim" />
 
     <div class="rsp-note">
       阅读样式默认存服务端；当前 tab 为「本书覆盖」时只影响当前这本书。

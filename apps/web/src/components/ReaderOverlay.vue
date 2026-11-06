@@ -6307,10 +6307,10 @@ watch(
    滚动交给 `.rsp-body`（Tab 行与底部说明保持固定不滚）。 */
 .rd-dlg-style .rsp { padding: 12px 16px 16px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* `#814`：自动滚动块 —— 同底色卡，一眼能看出「这也是阅读行为设置」。
-   `#817`：改为渲染在 `ReadStylePanel` 的「动画」Tab 里（`.rsp-body` 内部）⇒
-   不再需要自己撑横向外边距（父级已给 16px 内边距 + 10px 行间距）。 */
+   `#817`：改为渲染在 `ReadStylePanel` 的「动画」Tab 里（`.rsp-body` 之后）⇒
+   不再需要自己撑横向外边距（父级 `.rsp` 已给 16px 内边距），只留一段上间距。 */
 .rd-style-autoscroll {
-  flex: none; margin: 0; padding: 10px 12px 4px;
+  flex: none; margin: 10px 0 0; padding: 10px 12px 4px;
   border: 1px solid var(--border); border-radius: 9px; background: var(--bg-2);
 }
 .rd-style-autoscroll-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--text-0); font-weight: 600; flex-wrap: wrap; }
