@@ -5025,34 +5025,45 @@ watch(
           <span style="flex: 1"></span>
           <button class="btn mini" @click="readStyleOpen = false">关闭</button>
         </div>
-        <ReadStylePanel target="book" />
         <!-- `#814` 自动滚动（`#808` `D9`）—— 用户 2026-11-06 实测「样式面板里找不到开关和速度滑块」：
              原来它被放进「更多 → 标题栏按钮显示设置」那一层（那是**按钮显隐**的设置，不是阅读行为），
              用户按文案去「样式」里找必然找不到。挪到这里：与字号/排版同一个面板，开卷即见。
+             `#817` 再收进 `#anim` 具名插槽 —— **只在「动画」Tab 渲染**（原来与面板并列，
+             每个 Tab 底部都显示，用户实机反馈「跟当前 Tab 无关的一块常驻卡」）。
              ★ 仍然是**会话开关**（关掉浮层就停），只把速度档位持久化（`utils/auto-scroll.ts`）。 -->
-        <div class="rd-style-autoscroll">
-          <div class="rd-style-autoscroll-head">
-            自动滚动 <span class="rd-toolset-hint" style="margin: 0">仅滚动模式；滚轮/触摸/点击/按键/换章/朗读都会立即停</span>
-          </div>
-          <label class="rd-toolset-row">
-            <span>开启（匀速下滚，到本章末尾自动停）</span>
-            <button
-              class="rd-switch" :class="{ on: autoScrollOn }" role="switch"
-              :aria-checked="autoScrollOn" data-style-autoscroll="on"
-              :title="isPaged ? '分页模式不支持自动滚动' : (autoScrollOn ? '点击停止' : '点击开始匀速下滚')"
-              @click="toggleAutoScroll()"
-            ><span class="rd-knob"></span></button>
-          </label>
-          <label class="rd-toolset-row">
-            <span>速度 {{ autoScrollSpeed }} px/帧（≈{{ Math.round(autoScrollSpeed * 60) }} px/秒）</span>
-            <input
-              class="rd-autoscroll-range" type="range"
-              :min="AUTO_SCROLL_MIN_SPEED" :max="AUTO_SCROLL_MAX_SPEED" step="0.5"
-              :value="autoScrollSpeed" :disabled="isPaged" data-style-autoscroll="speed"
-              @input="onAutoScrollSpeedInput($event)"
-            />
-          </label>
-        </div>
+        <ReadStylePanel target="book">
+          <template #anim>
+            <div class="rd-style-autoscroll">
+              <div class="rd-style-autoscroll-head">
+                自动滚动 <span class="rd-toolset-hint" style="margin: 0">仅滚动模式；滚轮/触摸/点击/按键/换章/朗读都会立即停</span>
+              </div>
+              <label class="rd-toolset-row">
+                <span>开启（匀速下滚，到本章末尾自动停）</span>
+                <button
+                  class="rd-switch" :class="{ on: autoScrollOn }" role="switch"
+                  :aria-checked="autoScrollOn" data-style-autoscroll="on"
+                  :title="isPaged ? '分页模式下不可用：自动滚动只在滚动模式生效' : (autoScrollOn ? '点击停止' : '点击开始匀速下滚')"
+                  @click="toggleAutoScroll()"
+                ><span class="rd-knob"></span></button>
+              </label>
+              <label class="rd-toolset-row">
+                <span>速度 {{ autoScrollSpeed }} px/帧（≈{{ Math.round(autoScrollSpeed * 60) }} px/秒）</span>
+                <input
+                  class="rd-autoscroll-range" type="range"
+                  :min="AUTO_SCROLL_MIN_SPEED" :max="AUTO_SCROLL_MAX_SPEED" step="0.5"
+                  :value="autoScrollSpeed" :disabled="isPaged" data-style-autoscroll="speed"
+                  @input="onAutoScrollSpeedInput($event)"
+                />
+              </label>
+              <!-- `#817` 分页提示**写在卡里**而不是只靠 tooltip：
+                   滑块 `disabled` 后不触发 hover，`title` 提示根本不显示；
+                   而「视图模式」就在本 Tab 上方 ⇒ 这里点名怎么切回去，用户一眼能自救。 -->
+              <div v-if="isPaged" class="rd-style-autoscroll-note" data-style-autoscroll="paged-hint">
+                当前是<b>分页</b>模式 —— 自动滚动只在滚动模式生效（切上面「视图模式 → 滚动」即可开启）。
+              </div>
+            </div>
+          </template>
+        </ReadStylePanel>
       </div>
     </div>
 
@@ -6295,12 +6306,17 @@ watch(
    （用户 2026-10-03 截图：字号滑块压在正文上）。做法：让 `.rsp` 参与 flex 布局并可收缩，
    滚动交给 `.rsp-body`（Tab 行与底部说明保持固定不滚）。 */
 .rd-dlg-style .rsp { padding: 12px 16px 16px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-/* `#814`：自动滚动块 —— 与上面样式面板同宽、同底色卡，一眼能看出「这也是阅读行为设置」 */
+/* `#814`：自动滚动块 —— 同底色卡，一眼能看出「这也是阅读行为设置」。
+   `#817`：改为渲染在 `ReadStylePanel` 的「动画」Tab 里（`.rsp-body` 内部）⇒
+   不再需要自己撑横向外边距（父级已给 16px 内边距 + 10px 行间距）。 */
 .rd-style-autoscroll {
-  margin: 0 16px 14px; padding: 10px 14px 4px;
+  flex: none; margin: 0; padding: 10px 12px 4px;
   border: 1px solid var(--border); border-radius: 9px; background: var(--bg-2);
 }
 .rd-style-autoscroll-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--text-0); font-weight: 600; flex-wrap: wrap; }
+/* `#817` 分页时卡内可见提示（不再只靠滑块 tooltip —— 禁用后不触发 hover） */
+.rd-style-autoscroll-note { font-size: 11.5px; line-height: 1.6; color: var(--muted); padding: 2px 0 4px; }
+.rd-style-autoscroll-note b { color: var(--brand); }
 .rd-dlg-tip { font-size: 12px; color: var(--muted); line-height: 1.7; margin: 0 0 12px; }
 .rd-dlg-row { display: flex; align-items: center; gap: 8px; font-size: 13px; flex-wrap: wrap; }
 .rd-dlg-num {
