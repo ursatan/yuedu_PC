@@ -4330,6 +4330,7 @@ watch(
            隐藏时整条 `pointer-events: none`，热区本身仍可接鼠标/点击（触屏点一下也能唤出）。 -->
       <div
         class="rd-head-dock"
+        :class="{ 'rd-head-open': !headCollapsed }"
         @mouseenter="onHeadZoneEnter()"
         @mouseleave="onHeadZoneLeave()"
         @click="revealHead()"
@@ -5370,7 +5371,8 @@ watch(
   border-radius: var(--r); box-shadow: var(--shadow);
   animation: fadein 0.18s ease;
 }
-/* `#806` `D8`：标题栏热区（显隐只切 opacity，高度恒定 —— 见脚本区注释） */
+/* `#806` `D8`：标题栏热区。**详情页**仍在文档流里（标题栏常显，占位是正常的）；
+   阅读态改为绝对定位浮层见 `#811` 的规则块（`position: absolute`，完全不占位）。 */
 .rd-head-dock { flex: none; }
 .se-head {
   display: flex; gap: 8px; align-items: center;
@@ -6547,6 +6549,56 @@ watch(
  * 标题栏抬到 2；侧滑遮罩（z-index 6）/按钮显隐遮罩（60）都是更靠后的兄弟 ⇒ 仍能盖住标题栏。 */
 .se-panel > .rd-head-dock { z-index: 2; }
 
+/* ============================================================================
+ * `#811` **阅读态标题栏 = 绝对定位浮层**（用户 2026-11-06：「标题栏隐藏后上方有较大空白」）
+ *
+ * ## 之前那块空白是怎么来的
+ * D8 的「收起」是 `opacity:0 + pointer-events:none` + `inert`，**高度原样保留 47px**
+ * —— 这是有意防反馈环（见脚本 `headCollapsed` 上方的长注释），代价是标题栏看不见了、
+ * 那块地方还占着：页眉被顶到 47px 下方，视觉上就是一条大空白。
+ *
+ * ## 现在的做法：不参与文档流
+ * 阅读态把 `.rd-head-dock` 改成 `position:absolute; top:0; left:0; right:0`：
+ *  · **收起**：盒子只有 `12px` 高 = **顶部窄带热区**（`.se-head` 自身仍是 47px、`opacity:0`，
+ *    并且 `pointer-events:none` ⇒ 不会挡正文/翻页热区的任何点击）；
+ *  · **展开**（`.rd-head-open`）：`height:auto`，盒子跟着标题栏长高，标题栏浮在内容之上。
+ *
+ * ## 为什么这不仅不产生反馈环，反而**彻底消灭**它
+ * 旧方案怕的是「显隐改高度 ⇒ 正文格高度变 ⇒ scrollTop / 分页列高变 ⇒ 判据翻转」。
+ * 绝对定位后标题栏**从不占任何文档流高度** ⇒ `.se-scroll` 的盒子、`.se-body` 的
+ * `clientHeight` / `scrollHeight` 在收起/展开两态下**逐像素相同** ⇒ 不存在能被高度带翻的判据。
+ * 热区判据也**固定在面板顶部 12px**（不跟着内容走）——
+ * 「鼠标移出 → 收起 → 内容上移 → 鼠标又落进热区」这条环没有入口（内容根本不上移）。
+ *
+ * ## 与 `toolPins` / `headerVisible` 的关系
+ *  · `toolPins`：只决定「哪几枚按钮常显在标题栏」，浮层化不改变任何按钮的可点性；
+ *    唯一变化是「常显的按钮也随整条标题栏一起浮起 / 淡出」—— 这正是 D8 的口径。
+ *  · `headerVisible`（页眉 `ReaderTipBar`）：**另一条独立判据**（`headerMode` / `scrolledDown`），
+ *    本浮层不碰它。页眉在 `.se-scroll` 顶部，标题栏展开时会盖住它的前 47px（浮层语义，
+ *    鼠标移出 3s 即恢复）；页眉自己隐藏时也**不再占位**（`.rd-tip-off` 改 `display:none`，
+ *    理由见那条规则：两态高度不影响 `.se-body` 的 scrollTop）。
+ *  · **详情页**（`r.chapter` 为空）**保持原文档流布局**：详情页标题栏常显，下面就是封面/信息区，
+ *    浮层化只会平白遮住封面 ⇒ 规则只挂在 `.se-mask.rd-view` 下。
+ *
+ * ⚠️ 浮层必须**不透明**：`--rd-bar-head-bg` 默认是 `transparent`（`toolbarTransparent=true`），
+ *   浮起时若还透明，底下的页眉/正文会透出来和按钮叠字。⇒ 阅读态改用 `--rd-bar-bg`
+ *   （面板底色，永远不透明）；「标题栏透明」这条偏好在**详情页**保持原样。
+ */
+.se-mask.rd-view > .se-panel > .rd-head-dock {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  height: 12px; /* 收起态：只剩顶部窄带热区（展开态见下一条 height:auto） */
+}
+.se-mask.rd-view > .se-panel > .rd-head-dock.rd-head-open { height: auto; }
+.se-mask.rd-view > .se-panel > .rd-head-dock > .se-head {
+  background-color: var(--rd-bar-bg, var(--bg-1));
+  border-radius: var(--r) var(--r) 0 0;
+}
+.se-mask.rd-view > .se-panel.maxed > .rd-head-dock > .se-head { border-radius: 0; }
+
 /* ---- `#250` 栏位底色：透明开关的落点 ----
  * 变量由 store 的 `readerBarVars` 注入：透明 ⇒ `transparent`；不透明 ⇒ 按各自 alpha 预混的底色。
  * 三个变量对应三个区域：标题栏 / 页眉 / 页脚（`--rd-bar-head-bg` / `-header-bg` / `-footer-bg`）。
@@ -6611,10 +6663,20 @@ watch(
    `overflow:auto` 让它成为**唯一**的滚动容器 ⇒ 滚动条只在正文格内，
    页眉/页脚视觉上固定不动 —— 正是用户 2026-10-04 的原话。 */
 .se-scroll > .se-body { flex: 1; min-height: 0; }
-/* ★ 自动隐藏 = 只切 `visibility`：**高度保持不变** ⇒ scrollHeight 不变 ⇒ 不会引发
-   「scrollTop 被回调 → 判据翻转 → 反复显隐」的闪烁（见模板注释）。
-   用 `visibility` 不用 `opacity`：前者在辅助技术里也会被读成「隐藏」，且不留下命中测试。 */
-.rd-tip-off { visibility: hidden; }
+/* ★★ `#811` **自动隐藏不再占位**：`display:none`（用户 2026-11-06：
+   「页眉→自动隐藏，只是不显示，占位还在」—— 隐藏了就该让出空间）。
+ *
+ * ## 为什么现在敢从 `visibility:hidden`（保高度）改成 `display:none`
+ * `#231` 那个「页眉闪烁」环的**前提**是：页眉在**滚动容器内部**，显隐改变 scrollHeight，
+ * 浏览器回调 scrollTop ⇒ 「滚过 40px」判据翻转 ⇒ 又显隐。
+ * `#251` 之后滚动容器已经是 `.se-body`，页眉是它的**兄弟**（在 `.se-scroll` 里、正文格外面）：
+ * 页眉高度变化**不会**改变 `.se-body` 的 `scrollTop` / `scrollHeight` ⇒ 环的前提不存在。
+ * 判据 `scrolledDown` 读的是 `el.scrollTop`（正文格自身），与页眉高度无关。
+ *
+ * ⚠️ 分页模式下页眉高度变化会改变 `.se-body` 的列高 ⇒ 列数需要重算 ——
+ *   `ResizeObserver` 会因盒子变化触发，`measurePages()` 幂等（列几何不变就不写 inline）⇒ 不会自激。
+ */
+.rd-tip-off { display: none; }
 /* ⚠️ `#222`/`#229` 遗留下来的两处「满宽」痕迹必须清掉（否则面板会被拉满、滚动条跑到窗口边）：
      · `.se-mask.rd-view { padding-left/right: 0 }` —— 去掉，浮层四周恢复 16px 边距；
      · 模板上 `.se-panel` 的 `rd-reading` class 已一并移除。 */
