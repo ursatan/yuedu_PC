@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { onBeforeUnmount, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useReaderStore, itemKey } from '../stores/reader';
@@ -3531,6 +3531,91 @@ function toggleToolPin(id: ReaderToolId): void {
   toolPins.value = { ...toolPins.value, [id]: !toolPins.value[id] };
   saveToolPins(toolPins.value);
 }
+
+/**
+ * `#802` `D8` **标题栏悬停显隐**。
+ *
+ * 口径（用户 2026-11-06 拍板）：鼠标移入顶部热区 → 标题栏显示；移出 3 秒 → 收起。
+ * · **只作用于正文阅读态**（`r.chapter` 非空）；详情页标题栏常显，不进这套判据；
+ * · 不碰 `headerVisible`（那是页眉，判据完全独立，见上方 `headerVisible` 的注释）；
+ * · `toolPins` 只决定「哪些按钮常显在标题栏」，本功能只控制**整条标题栏**的显隐，两者互不影响；
+ * · 触屏没有 hover ⇒ 不启用自动隐藏（否则用户点不到按钮），触屏仍常显。
+ *
+ * ★ 收起只切 `opacity` / `pointer-events`，**不改高度** —— 与页眉 `.rd-tip-off` 同一条纪律：
+ *   布局高度恒定就不会出现「收起 → 内容上跳 → 用户滚动 → 是否显示判据翻转」的反馈环。
+ */
+const HEAD_AUTOHIDE_KEY = 'yuedu.reader.toolbar.autohide';
+function loadHeadAutoHide(): boolean {
+  try {
+    const v = localStorage.getItem(HEAD_AUTOHIDE_KEY);
+    return v == null ? true : v === '1';
+  } catch {
+    return true; // 隐私模式/坏数据：按默认启用，存不下不影响阅读
+  }
+}
+const headAutoHide = ref<boolean>(loadHeadAutoHide());
+function saveHeadAutoHide(v: boolean): void {
+  try { localStorage.setItem(HEAD_AUTOHIDE_KEY, v ? '1' : '0'); } catch { /* 不打断阅读 */ }
+}
+const HEAD_HIDE_DELAY = 3000;
+const headHidden = ref(false);
+/** 鼠标是否停在热区内 —— 3 秒定时到点时若仍停着就不收（避免「手还在上面，栏先消失」） */
+const headHovering = ref(false);
+let headHideTimer = 0;
+function clearHeadHideTimer(): void {
+  if (headHideTimer) { window.clearTimeout(headHideTimer); headHideTimer = 0; }
+}
+/** 立刻露出标题栏（移入热区 / 点热区 / 关闭子浮层都走这里） */
+function revealHead(): void {
+  clearHeadHideTimer();
+  headHidden.value = false;
+}
+function onHeadZoneEnter(): void {
+  headHovering.value = true;
+  revealHead();
+}
+function onHeadZoneLeave(): void {
+  headHovering.value = false;
+  scheduleHeadHide();
+}
+/** 移出热区后 3s 收起；「更多」/按钮设置/加入书架还开着时先不收（否则用户点开菜单整条消失） */
+function scheduleHeadHide(): void {
+  clearHeadHideTimer();
+  if (!headAutoHide.value || !r.chapter) return;
+  // 触屏没有 hover：收起后用户没有「移入」这个动作，会点不到按钮 ⇒ 不启用
+  if (window.matchMedia && !window.matchMedia('(hover: hover)').matches) return;
+  headHideTimer = window.setTimeout(() => {
+    headHideTimer = 0;
+    if (!headAutoHide.value || !r.chapter) return;
+    if (headHovering.value) return; // 手还在顶部：这次定时作废，等 mouseleave 再排
+    if (moreOpen.value || toolSettingsOpen.value || addShelfOpen.value) return;
+    headHidden.value = true;
+  }, HEAD_HIDE_DELAY);
+}
+function toggleHeadAutoHide(): void {
+  headAutoHide.value = !headAutoHide.value;
+  saveHeadAutoHide(headAutoHide.value);
+  if (!headAutoHide.value) revealHead();
+  else scheduleHeadHide();
+}
+/** 真正应用「收起」：子浮层开着 / 详情态 / 关闭开关时都不收 */
+const headCollapsed = computed(() =>
+  headAutoHide.value
+  && !!r.chapter
+  && headHidden.value
+  && !moreOpen.value
+  && !toolSettingsOpen.value
+  && !addShelfOpen.value,
+);
+// 打开正文 / 换章 ⇒ 给用户 3 秒看标题栏；退回详情或关浮层 ⇒ 立刻恢复常显
+watch(
+  () => [r.open, r.chapter] as const,
+  ([open, ch]) => {
+    if (open && ch) scheduleHeadHide();
+    else revealHead();
+  },
+);
+onBeforeUnmount(clearHeadHideTimer);
 /** `#399` RSS 文章会话：正文页只保留「刷新正文」（其余工具都是书籍/漫画专属，对订阅源无意义） */
 const RSS_ARTICLE_TOOL_IDS = new Set(['refresh']);
 const pinnedTools = computed(() =>
@@ -3938,7 +4023,15 @@ watch(
         'se-paged-edge-r': isPaged && edgeFlash === 1,
       }"
     >
-      <div class="se-head">
+      <!-- `#802` `D8`：顶部热区 —— 移入显示标题栏、移出 3 秒收起（只切 opacity，不改高度）。
+           隐藏时整条 `pointer-events: none`，热区本身仍可接鼠标/点击（触屏点一下也能唤出）。 -->
+      <div
+        class="rd-head-dock"
+        @mouseenter="onHeadZoneEnter()"
+        @mouseleave="onHeadZoneLeave()"
+        @click="revealHead()"
+      >
+      <div class="se-head" :class="{ 'rd-head-hidden': headCollapsed }" :inert="headCollapsed ? true : undefined">
         <!-- 顶部左上角：正文视图**不放章节标题**；详情视图用固定文案「书籍详情」
              （用户 2026-10-23：原「书名-作者」去掉，书名/作者在信息区各占一行）。 -->
         <template v-if="!r.chapter">
@@ -4070,6 +4163,7 @@ watch(
              「网页即正文」会话（`r.webDoc`，openWeb 合成详情）无详情层可退 → 直接整关。 -->
         <button class="btn mini" @click="closeTopLayer">关闭</button>
       </div>
+      </div>
       <!-- 按钮显隐设置（`#221`）：**只渲染正文页自己的按钮**（`#227`）——
            详情页专属的「刷新详情」不参与显隐，它不在这份名单里，也不出现在任何浮层里。
            ⚠️ 条件里带上 `r.chapter`：用户报过「关掉正文页再回来，设置浮层还挂着」，
@@ -4081,6 +4175,15 @@ watch(
             <button class="rd-toolset-x" title="关闭" @click="toolSettingsOpen = false">✕</button>
           </div>
           <p class="rd-toolset-hint">关掉的按钮<b>不会消失</b> —— 它们收进「更多」菜单，照样能点到。</p>
+          <!-- `#802` `D8`：标题栏整条显隐的开关（与上面的「按钮是否常显」是两件事，互不影响） -->
+          <label class="rd-toolset-row rd-toolset-row-autohead">
+            <span>🕶 标题栏鼠标移出 3 秒后自动收起（移入顶部即显示；触屏不启用）</span>
+            <button
+              class="rd-switch" :class="{ on: headAutoHide }" role="switch"
+              :aria-checked="headAutoHide" data-toolset="headAutoHide"
+              @click="toggleHeadAutoHide()"
+            ><span class="rd-knob"></span></button>
+          </label>
           <label v-for="t in READER_TOOLS" :key="t.id" class="rd-toolset-row">
             <span>{{ t.icon }} {{ t.label }}</span>
             <button
@@ -4929,10 +5032,14 @@ watch(
   border-radius: var(--r); box-shadow: var(--shadow);
   animation: fadein 0.18s ease;
 }
+/* `#802` `D8`：标题栏热区（显隐只切 opacity，高度恒定 —— 见脚本区注释） */
+.rd-head-dock { flex: none; }
 .se-head {
   display: flex; gap: 8px; align-items: center;
   padding: 12px 16px; border-bottom: 1px solid var(--border);
+  transition: opacity 0.22s ease;
 }
+.se-head.rd-head-hidden { opacity: 0; pointer-events: none; }
 .se-head strong { font-size: 15px; }
 .rd-head-chapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .rd-pos { display: inline-flex; align-items: center; gap: 6px; min-width: 0; margin: 0 auto; font-family: var(--font); }
@@ -6086,8 +6193,8 @@ watch(
   opacity: var(--rd-bg-img-alpha, 1);
   pointer-events: none; /* ★ 不加会吃掉整层点击 —— 正文选不中、按钮点不动 */
 }
-/* 内容层抬到图之上（`.se-head` / `.se-scroll` 是 flex 子项，需要 z-index 生效得先定位） */
-.se-panel > .se-head,
+/* 内容层抬到图之上（`#802` 起标题栏包在 `.rd-head-dock` 里 —— 层级判据跟着上移一层） */
+.se-panel > .rd-head-dock,
 .se-panel > .se-scroll { position: relative; z-index: 1; }
 /* ★★ `#251` 标题栏必须**高于**滚动区：两个 z-index 相同（都是 1）时，**DOM 靠后的**画在上面
  * ⇒ `.se-scroll` 盖住了「更多」菜单悬垂到滚动区的下半截 —— 用户 2026-10-04 实测：
@@ -6095,7 +6202,7 @@ watch(
  * 真因：菜单命中测试落在 `.se-scroll` 上 ⇒ `.rd-more` 的 `@mouseleave` 立刻触发 ⇒ 菜单被收起。
  * （`#250` 引入的回归 —— 当时两者同时从无定位改成 z-index:1，没注意 DOM 顺序决定同层级绘制先后。）
  * 标题栏抬到 2；侧滑遮罩（z-index 6）/按钮显隐遮罩（60）都是更靠后的兄弟 ⇒ 仍能盖住标题栏。 */
-.se-panel > .se-head { z-index: 2; }
+.se-panel > .rd-head-dock { z-index: 2; }
 
 /* ---- `#250` 栏位底色：透明开关的落点 ----
  * 变量由 store 的 `readerBarVars` 注入：透明 ⇒ `transparent`；不透明 ⇒ 按各自 alpha 预混的底色。
