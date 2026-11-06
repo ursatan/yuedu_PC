@@ -250,6 +250,20 @@ const pageAnimClass = computed(() => {
  * · 进度计算不能再用「容器底 − 内容顶」（分页时整列都在视口内）⇒ 改成「当前页 / 总页数」
  */
 const isPaged = computed(() => r.viewMode === 'paged');
+/**
+ * `#810` **分页布局真正生效**的判据（`isPaged` 只是「用户偏好」）。
+ *
+ * ## 为什么要与 `isPaged` 分开（用户实机复现的根因之一）
+ * `.se-body` 同时承载「详情页」和「正文页」（见模板：详情区在同一个 `.se-body` 里）。
+ * 若只按偏好挂 `se-paged`，**重启后 viewMode 仍是 paged** 时，详情页也会进入列布局：
+ * `overflow-y: hidden` 把详情下半截裁掉、只能横向滚 —— 用户看到「详情页出现分页水平滚动条」，
+ * 且「开始阅读/目录」在视口外，整个界面像卡死。
+ * ⇒ **只有 `r.chapter` 存在（真的在阅读）时才应用分页几何**；详情页始终按滚动布局。
+ *
+ * ⚠️ 所有**几何/翻页/列测量**都必须读这个，而不是 `isPaged`；
+ * 只有「用户偏好是否分页」的提示文案（样式面板开关、自动滚动禁用）才继续读 `isPaged`。
+ */
+const pagedActive = computed(() => isPaged.value && !!r.chapter);
 
 /**
  * 当前页（1 起）与总页数。
@@ -284,7 +298,7 @@ const pagedMetrics = { colW: 0, gap: 0 };
  */
 function applyPagedMetrics(): void {
   const el = pageBodyEl.value;
-  if (!el || !isPaged.value) {
+  if (!el || !pagedActive.value) {
     pagedMetrics.colW = 0;
     pagedMetrics.gap = 0;
     // ★★★ 切回滚动模式时**必须清掉这些 inline 声明**（探针实测抓到）：
@@ -317,6 +331,15 @@ function applyPagedMetrics(): void {
   //   为什么要那一屏宽的空档：① 列与列之间有视觉分隔（文字不会被切在两列边上挨着）；
   //   ② 「翻一屏 = 跳一个步进」是干净的整数运算，页数 = round(scrollWidth / 步进)。
   const gap = colW;
+  // `#810` **幂等**：几何没变就不写 inline（见上方 ① 的注释）。
+  // 这一句是「分页卡死」反馈环的断路器：滚动事件里反复写 column-width 会让
+  // 浏览器对整个多列容器重新布局（长章节上每次几十毫秒），把主线程打满。
+  if (pagedMetrics.colW === colW && pagedMetrics.gap === gap
+    && el.style.columnWidth === `${colW}px` && el.style.columnGap === `${gap}px`) {
+    el.style.removeProperty('padding-top');
+    el.style.removeProperty('padding-bottom');
+    return;
+  }
   pagedMetrics.colW = colW;
   pagedMetrics.gap = gap;
   el.style.setProperty('column-width', `${colW}px`);
@@ -361,7 +384,7 @@ function measurePages(): void {
   // ★ `#251`：`syncTipPadding` 已删（页眉/页脚回归文档流，不再需要 padding 预留），
   //   但「清 inline 残留」仍要走这里（见 `applyPagedMetrics` 开头）。
   applyPagedMetrics();
-  if (!isPaged.value) {
+  if (!pagedActive.value) {
     // 滚动模式：这两个值没人读，清掉省得页脚模板在切换瞬间显示残留页码
     pageCount.value = 1;
     curPage.value = 1;
@@ -395,7 +418,7 @@ function remeasureSoon(): void {
       requestAnimationFrame(() => {
         measurePages();
         // 列数变了以后当前页可能越界 / 位置要回第 1 页（换章时）
-        if (isPaged.value) gotoPage(curPage.value);
+        if (pagedActive.value) gotoPage(curPage.value);
       });
     });
   });
@@ -414,7 +437,7 @@ function remeasureSoon(): void {
 const turning = ref(false);
 let turningTimer = 0;
 function flashTurn(): void {
-  if (!isPaged.value || pageAnim.value === 3 || pageAnim.value === 4) return;
+  if (!pagedActive.value || pageAnim.value === 3 || pageAnim.value === 4) return;
   turning.value = false;
   void nextTick(() => {
     turning.value = true;
@@ -426,7 +449,7 @@ function flashTurn(): void {
 /** 跳到第 p 页（1 起）。`scroll-behavior: smooth` 负责过渡（见 CSS）。 */
 function gotoPage(p: number): void {
   const el = pageBodyEl.value;
-  if (!el || !isPaged.value) return;
+  if (!el || !pagedActive.value) return;
   // ★ 用 `pagedMetrics` 而不是就地重算 —— 与 `applyPagedMetrics` / CSS 写进去的是同一份数
   //   （就地重算会与 `applyPagedMetrics` 的 padding 处理有细微差异 ⇒ 翻页差几像素）。
   //   为 0 说明还没量过（首帧 / 从滚动模式刚切来）⇒ 先量一次再算。
@@ -458,7 +481,7 @@ function pageOfElement(el: Element | null): number {
  * @returns 是否真的翻了（用于「翻不动」时的视觉反馈）
  */
 function turnPage(dir: -1 | 1): boolean {
-  if (!isPaged.value) return false;
+  if (!pagedActive.value) return false;
   const target = curPage.value + dir;
   if (target < 1) return false;
   if (target > pageCount.value) return false;
@@ -535,7 +558,8 @@ function setBodyEl(el: unknown): void {
   pageBodyEl.value = e;
   // `#224`/`#244` 分页：DOM 刚拿到时布局**还没定**（`column` 的列数此刻还不存在）
   // ⇒ 用 `remeasureSoon()`（nextTick + 双 rAF）而不是直接量，否则页数恒为 1。
-  if (e && isPaged.value) remeasureSoon();
+  // `#811`：详情页不再挂分页几何 ⇒ 只有「真的在阅读」才排队重量
+  if (e && pagedActive.value) remeasureSoon();
 }
 /**
  * ★ `#230` **滚动容器 = `.se-scroll`（「页眉 + 正文 + 页脚」这一段）**。
@@ -561,6 +585,10 @@ watch(
     curPage.value = 1;
     // `#244`：换章后必须**等布局定下来**再量（`remeasureSoon`），否则新章页数仍沿用旧的
     if (pageBodyEl.value) pageBodyEl.value.scrollLeft = 0;
+    // `#811`：**同步**先把几何切到位 —— 退回详情页（`r.chapter` 变 null）时，
+    //   `remeasureSoon` 要等 2 帧才执行 `applyPagedMetrics`，中间详情页会闪一下
+    //   「被列布局裁掉 + 横向滚动条」。这一次调用是幂等的，滚动模式只是清 inline。
+    applyPagedMetrics();
     remeasureSoon();
     imgState.value = {};
     imgRetry.value = {};
@@ -1162,7 +1190,7 @@ function onComicImgLoad(i: number): void {
   imgState.value = { ...imgState.value, [i]: 'ok' };
   // ★ `#244`：图片加载完**列数会变**（一张图可能高出一整屏）
   // ⇒ 必须重量，否则页数停在「图片没来之前」的那个值（用户报「每章只有一页」在漫画里尤其明显）。
-  if (isPaged.value) remeasureSoon();
+  if (pagedActive.value) remeasureSoon();
 }
 function onComicImgError(p: string, i: number, ev: Event): void {
   if (!imgOverride.value[p]) {
@@ -2074,7 +2102,7 @@ function updateProgress(): void {
   if (!el || !r.chapter) return;
   // `#224` **分页模式**：整列都在视口内 ⇒ 滚动那套几何算出来恒为 1（读数不动）。
   // 改用「当前页 / 总页数」—— 这也正是分页语义下用户理解的「读到哪了」。
-  if (isPaged.value) {
+  if (pagedActive.value) {
     const n = pageCount.value;
     readRatio.value = n <= 1 ? 1 : Math.min(1, Math.max(0, (curPage.value - 1) / n));
     return;
@@ -2126,7 +2154,9 @@ function onPageScroll(): void {
   //   ⇒ 「向下滚过 40px」的判据改读正文格自己的 scrollTop。
   //   原来读 `.se-scroll` 的（`onPanelScroll` 里）—— 三段布局后它恒为 0，
   //   页眉的「自动隐藏」就永远不会触发。进度条几何也跟着换基准（见 `updateProgress`）。
-  if (!isPaged.value) {
+  // ★ `#811` **这里绝对不能读 `isPaged`** —— 详情页也共用 `.se-body`，
+  //   偏好还是分页时会误把详情页的竖向滚动当成「翻页」。
+  if (!pagedActive.value) {
     scrolledDown.value = el.scrollTop > 40;
     if (progressRaf) return;
     progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
@@ -2134,9 +2164,20 @@ function onPageScroll(): void {
   }
   const step = pagedMetrics.colW + pagedMetrics.gap;
   if (step <= 0) return;
-  // ★ 顺带重量列数：图片加载完 / 字体落地后列数会变，页码必须跟着更新
-  //   （否则用户会停在「第 5 / 共 3 页」这种自相矛盾的显示上）
-  measurePages();
+  /**
+   * ★★★ `#811` **分页卡死的主因：这里曾调 `measurePages()`**（原因写在下面这条注释里）——
+   * 而 `measurePages()` → `applyPagedMetrics()` 会往 `.se-body` 写 `column-width/column-gap`。
+   * 哪怕几何没变，**每次写 inline 样式都会让浏览器把整个多列容器重新布局**；
+   * 一次重排又会派发 scroll / 触发 `ResizeObserver` ⇒ 又回到本函数 ⇒ 长章节（实测 22000px 宽）
+   * 上每帧几十毫秒 ⇒ **主线程被打满**：翻页的 smooth 动画永远推进不了（`scrollLeft` 停在 0）、
+   * 页码文案却在变（`pageCount` 每轮重算）、`turning` 的 300ms 定时器饿死、
+   * 实测一次 `evaluate` 要 46 秒、截图报 "renderer is throttled" —— 就是用户说的「界面卡死」。
+   *
+   * ## 现在的口径：**scroll 回调只读不写**
+   * 列数只在**明确的触发点**重算：换章 / 切模式 / 窗口尺寸变 / 图片加载完（各自有调用方）。
+   * 翻一页不改变列几何 ⇒ 没有任何理由在滚动回调里重排。
+   * （`applyPagedMetrics` 另外加了幂等短路，是第二道保险。）
+   */
   const p = Math.round(el.scrollLeft / (pagedMetrics.colW + pagedMetrics.gap)) + 1;
   if (p !== curPage.value) curPage.value = Math.min(Math.max(1, p), pageCount.value);
   scrolledDown.value = curPage.value > 1;
@@ -2156,7 +2197,8 @@ function onPageScroll(): void {
  * `closest()` 一次判掉，比逐个 class 排除可靠（新增交互元素时不会漏）。
  */
 function onPageAreaClick(e: MouseEvent): void {
-  if (!isPaged.value) return;
+  // `#811`：详情页共用 `.se-body` ⇒ 只认「真的在阅读」的分页，否则详情页点击会被当成翻页
+  if (!pagedActive.value) return;
   // 拖动选区（划线）结束的 click 也会冒到这里 ⇒ 有选区就不翻页
   if (typeof window.getSelection === 'function' && !window.getSelection()?.isCollapsed) return;
   const t = e.target as HTMLElement | null;
@@ -3562,7 +3604,7 @@ function onKey(e: KeyboardEvent) {
    * 末页往后 ⇒ **接下一章**（与滚动模式「滚到底自动续章」同一条边界，不让用户卡住）。
    * 首页往前 ⇒ 上一章末页（对称，否则「往前」在每章第一页都会失灵）。
    */
-  if (isPaged.value && r.chapter) {
+  if (pagedActive.value) {
     switch (e.key) {
       case 'ArrowLeft':
       case 'ArrowUp':
@@ -4053,6 +4095,16 @@ const headerVisible = computed(() => {
   const m = r.readStyle.headerMode;
   if (m === 2) return false;
   if (m === 1) return true;
+  /**
+   * ★★ `#811` **分页模式下页眉常显**（`0` 档不自动隐藏）。
+   *
+   * 「自动隐藏」是**滚动语义**（向下滚过 40px 收起，见 `onPageScroll`）。分页模式没有纵向滚动，
+   * `scrolledDown` 只是「翻到第 2 页」的副作用（`gotoPage` 写着 `n > 1`）。
+   * 若在分页里按它收页眉，`.rd-tip-off` 从占位变 `display:none` ⇒ **`.se-body` 在翻页中途改高度**
+   * ⇒ 整篇多列重排 ⇒ `scrollLeft` 被冲掉（实测：按 → 后页码变 2/11 但 `scrollLeft` 回到 0，
+   * 用户看到的就是「翻页失效」）。⇒ 页眉高度稳定 = 列几何稳定，翻页才可靠。
+   */
+  if (pagedActive.value) return true;
   return !scrolledDown.value;
 });
 /** 页脚可见性：`0` 显示 / `1` 隐藏（上游 `getFooterModes`） */
@@ -4088,7 +4140,9 @@ onMounted(() => {
     pageRO = new ResizeObserver(() => {
       // ★ `#244`：同样走「锚定」而不是「停在同一页号」—— 见 `onReaderResize` 的注释
       //   （列宽一变，全部分页位置都变了；停在原页号会让用户看到内容跳了）
-      if (isPaged.value) {
+      // ⚠️ `#811` **详情页不参与列布局**（`pagedActive` 只在有 `r.chapter` 时为真），
+      //   否则「偏好=分页 + 详情页」会让这里的测量对上 `overflow-y:hidden` 的详情容器。
+      if (pagedActive.value) {
         captureAnchor();
         measurePages();
         restoreAnchor();
@@ -4143,7 +4197,7 @@ let anchorP: number | null = null;
 /** 当前页第一个「完全可见」段落的段号 + 它到列容器左缘的距离 */
 function captureAnchor(): void {
   const body = pageBodyEl.value;
-  if (!body || !isPaged.value) { anchorP = null; return; }
+  if (!body || !pagedActive.value) { anchorP = null; return; }
   const left = body.getBoundingClientRect().left;
   const paras = body.querySelectorAll<HTMLElement>('.rd-content p[data-p]');
   for (const p of paras) {
@@ -4180,7 +4234,7 @@ function restoreAnchor(): void {
 function onReaderResize(): void {
   // ★ `#251`：滚动模式的几何完全由 CSS 三段布局 + 滚动回调自持（`syncTipPadding` 已删）
   //   ⇒ 窗口变化无需任何 JS 干预，只有分页需要重排页码。
-  if (!isPaged.value) return;
+  if (!pagedActive.value) return;
   captureAnchor();
   measurePages();
   restoreAnchor();
@@ -4190,15 +4244,16 @@ function onReaderResize(): void {
 /** `#224` 视图模式切回来/切出去 ⇒ 重算并回到第 1 页（两种模式的几何完全不同） */
 watch(
   () => r.viewMode,
-  async (m) => {
-    // 切回滚动：把横向滚动清掉，否则下一次切分页会停在上次的列位置
-    if (m !== 'paged' && pageBodyEl.value) pageBodyEl.value.scrollLeft = 0;
+  async () => {
+    // `#811`：**判据统一走 `pagedActive`**（= 偏好是分页 **且** 真的在阅读）。
+    // 在详情页切模式时这里只会清 inline（不会给详情页挂列布局）。
+    if (pageBodyEl.value) pageBodyEl.value.scrollLeft = 0;
     curPage.value = 1;
     // ★ `#244`：切模式后**必须重新写/清 inline**（`applyPagedMetrics` 内部判断），
     //   所以这里走 `measurePages()` 而不是 `remeasureSoon()` ——
     //   切回滚动要**立刻**清干净（用户截图里底部那条多余横向滚动条就是它留下的）。
     measurePages();
-    if (m === 'paged') remeasureSoon();
+    if (pagedActive.value) remeasureSoon();
     else void nextTick(updateProgress);
   },
 );
@@ -4222,9 +4277,9 @@ watch(
         /* `#433` HTML 正文：面板给**确定高度**（见样式块 `.se-panel.rd-html-view`）——
            否则 `height:auto` 的面板与「撑满剩余高度的 iframe」互为依赖，会塌成一条。 */
         'rd-html-view': isHtmlChapter,
-        'se-paged-host': isPaged,
-        'se-paged-edge-l': isPaged && edgeFlash === -1,
-        'se-paged-edge-r': isPaged && edgeFlash === 1,
+        'se-paged-host': pagedActive,
+        'se-paged-edge-l': pagedActive && edgeFlash === -1,
+        'se-paged-edge-r': pagedActive && edgeFlash === 1,
       }"
     >
       <!-- `#806` `D8`：顶部热区 —— 移入显示标题栏、移出 3 秒收起（只切 opacity，不改高度）。
@@ -4447,12 +4502,12 @@ watch(
         class="se-body"
         :ref="setBodyEl"
         :class="{
-          'se-paged': isPaged,
+          'se-paged': pagedActive,
           'se-html': isHtmlChapter,
           turning,
-          [`se-paged-${pageAnim}`]: isPaged && pageAnim !== 3,
+          [`se-paged-${pageAnim}`]: pagedActive && pageAnim !== 3,
         }"
-        @click="isPaged ? onPageAreaClick($event) : undefined"
+        @click="pagedActive ? onPageAreaClick($event) : undefined"
         @contextmenu="onContentContextMenu($event)"
         @scroll.passive="onPageScroll"
         @wheel.passive="onAutoScrollUserInput"
@@ -4595,7 +4650,7 @@ watch(
               （第 1 页时左箭头就是灰的），常驻才能让用户一眼看到边界在哪。
             ★ 放在 `.se-body` **外面**（`.se-paged-nav`）：它自己不能被 `column` 切进某一页。
           -->
-          <div v-if="isPaged && !isComic" class="se-paged-nav" data-page-nav>
+          <div v-if="pagedActive && !isComic" class="se-paged-nav" data-page-nav>
             <button
               class="se-paged-arrow" :disabled="curPage <= 1" data-page-prev
               title="上一页（←）" @click="turnPage(-1)"
