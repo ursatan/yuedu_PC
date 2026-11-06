@@ -2045,7 +2045,7 @@ async function navReload(): Promise<void> {
  */
 
 // 换章要复位导航栈，否则会沿用上一章的来路
-watch(() => r.chapterIdx, () => { resetNav(); });
+watch(() => r.chapterIdx, () => { resetNav(); stopAutoScroll(); });
 const totalPct = computed(() => {
   const n = totalCh.value;
   if (!n || !r.chapter) return 0;
@@ -3547,6 +3547,8 @@ function onKey(e: KeyboardEvent) {
   if (!r.open) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  // `#804` `D9`：任何阅读按键（↑/↓、PageUp/PageDown、←/→ …）都算手动操作 ⇒ 自动滚动立即停
+  if (autoScrollOn.value) stopAutoScroll();
   const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
   /**
    * ★ `#224` **分页模式**：`←/→` 改成**页内翻页**，上下章让给 `PageUp/PageDown` 与 `↑/↓`。
@@ -3743,6 +3745,79 @@ watch(
   },
 );
 onBeforeUnmount(clearHeadHideTimer);
+
+/**
+ * `#804` `D9` **自动滚动阅读**（仅滚动模式）。
+ *
+ * 口径（用户 2026-11-06 拍板）：
+ * · 用 `requestAnimationFrame` 每帧 `scrollBy(0, speed)`；速度按「px/帧 @60fps」记录，
+ *   实际按帧间隔换算 ⇒ 高刷屏不会滚得更快（验收要求「匀速」）；
+ * · 用户滚轮 / 触摸 / 按键 ⇒ **立即停**；切到分页模式 ⇒ 自动停；朗读正在播 ⇒ 拒绝启动；
+ * · 到本章末尾 ⇒ 停（本轮不做「滚到底自动续章」，也不做分页定时翻页）；
+ * · 开关与速度放在「更多 → 按钮显示设置」面板里（与 `toolSettingsOpen` 同一个浮层）。
+ *
+ * ★ 没有新增 `readStyle` 字段（避免动 `stores/reader.ts` / `SettingsView.vue`）：
+ *   速度只是**本机操作偏好**，用 localStorage 记住；阅读样式是「按书/全局」的另一套语义。
+ */
+const AUTO_SCROLL_SPEED_KEY = 'yuedu.reader.autoscroll.speed';
+function loadAutoScrollSpeed(): number {
+  try {
+    const v = Number(localStorage.getItem(AUTO_SCROLL_SPEED_KEY));
+    return Number.isFinite(v) && v >= 0.5 && v <= 4 ? v : 1;
+  } catch {
+    return 1;
+  }
+}
+const autoScrollOn = ref(false);
+const autoScrollSpeed = ref<number>(loadAutoScrollSpeed());
+let autoScrollRaf = 0;
+let autoScrollLastTs = 0;
+function setAutoScrollSpeed(v: number): void {
+  const next = Math.max(0.5, Math.min(4, Number.isFinite(v) ? v : 1));
+  autoScrollSpeed.value = next;
+  try { localStorage.setItem(AUTO_SCROLL_SPEED_KEY, String(next)); } catch { /* 存不下不影响滚动 */ }
+}
+function onAutoScrollSpeedInput(e: Event): void {
+  setAutoScrollSpeed(Number((e.target as HTMLInputElement).value));
+}
+function stopAutoScroll(): void {
+  if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = 0; }
+  autoScrollLastTs = 0;
+  autoScrollOn.value = false;
+}
+/** 滚轮 / 触摸 / 按键都会走到这里（任何「手动操作」的意图都立即停） */
+function onAutoScrollUserInput(): void {
+  if (autoScrollOn.value) stopAutoScroll();
+}
+function tickAutoScroll(ts: number): void {
+  autoScrollRaf = 0;
+  if (!autoScrollOn.value) return;
+  const el = pageBodyEl.value;
+  if (!el || isPaged.value) { stopAutoScroll(); return; }
+  // 到底（或本章不足一屏）：不再滚（本轮不做自动续章）
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) {
+    stopAutoScroll();
+    toast('已到本章末尾，自动滚动停止', 'info');
+    return;
+  }
+  if (!autoScrollLastTs) autoScrollLastTs = ts;
+  const dt = Math.min(50, ts - autoScrollLastTs); // 标签页切回时别一次滚一大段
+  autoScrollLastTs = ts;
+  el.scrollBy(0, autoScrollSpeed.value * (dt / (1000 / 60)));
+  autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+}
+function toggleAutoScroll(): void {
+  if (autoScrollOn.value) { stopAutoScroll(); return; }
+  if (isPaged.value) { toast('分页模式不支持自动滚动，请先切到滚动模式', 'warn'); return; }
+  if (al.isPlaying) { toast('朗读进行中，先停止朗读再开自动滚动', 'warn'); return; }
+  if (!pageBodyEl.value) { toast('正文还没准备好', 'warn'); return; }
+  autoScrollOn.value = true;
+  autoScrollLastTs = 0;
+  autoScrollRaf = requestAnimationFrame(tickAutoScroll);
+}
+// 切到分页 / 离开正文 ⇒ 自动停（用户「切分页自动停」的验收点）
+watch(isPaged, (paged) => { if (paged) stopAutoScroll(); });
+onBeforeUnmount(stopAutoScroll);
 /** `#399` RSS 文章会话：正文页只保留「刷新正文」（其余工具都是书籍/漫画专属，对订阅源无意义） */
 const RSS_ARTICLE_TOOL_IDS = new Set(['refresh']);
 const pinnedTools = computed(() =>
@@ -3888,6 +3963,8 @@ watch(() => r.chapter, (ch) => {
   moreOpen.value = false;
   toolSettingsOpen.value = false;
   hideHlMenu();
+  hideCtxMenu(); // `#803`：退出正文 ⇒ 右键菜单一并收掉
+  stopAutoScroll(); // `#804`：退出正文 ⇒ 自动滚动一并停
   hlStyleOpen.value = false;
   hlNoteOpen.value = false;
 });
@@ -4311,6 +4388,24 @@ watch(
               @click="toggleHeadAutoHide()"
             ><span class="rd-knob"></span></button>
           </label>
+          <!-- `#804` `D9`：自动滚动（仅滚动模式）。放同一个浮层，避免再开一个「样式」入口 -->
+          <label class="rd-toolset-row rd-toolset-row-autoscroll">
+            <span>⬇ 自动滚动（仅滚动模式；滚轮/触摸/按键立即停）</span>
+            <button
+              class="rd-switch" :class="{ on: autoScrollOn }" role="switch"
+              :aria-checked="autoScrollOn" data-toolset="autoScroll"
+              :title="isPaged ? '分页模式不支持自动滚动' : (autoScrollOn ? '点击停止' : '点击开始匀速下滚')"
+              @click="toggleAutoScroll()"
+            ><span class="rd-knob"></span></button>
+          </label>
+          <label class="rd-toolset-row rd-toolset-row-speed">
+            <span>速度 {{ autoScrollSpeed }} px/帧（≈{{ Math.round(autoScrollSpeed * 60) }} px/秒）</span>
+            <input
+              class="rd-autoscroll-range" type="range" min="0.5" max="4" step="0.5"
+              :value="autoScrollSpeed" :disabled="isPaged"
+              @input="onAutoScrollSpeedInput($event)"
+            />
+          </label>
           <label v-for="t in READER_TOOLS" :key="t.id" class="rd-toolset-row">
             <span>{{ t.icon }} {{ t.label }}</span>
             <button
@@ -4360,6 +4455,8 @@ watch(
         @click="isPaged ? onPageAreaClick($event) : undefined"
         @contextmenu="onContentContextMenu($event)"
         @scroll.passive="onPageScroll"
+        @wheel.passive="onAutoScrollUserInput"
+        @touchstart.passive="onAutoScrollUserInput"
       >
         <div v-if="r.detailErr" class="err-text" style="margin-bottom: 8px">{{ r.detailErr }}</div>
 
@@ -6288,6 +6385,8 @@ watch(
   padding: 7px 0; font-size: 13px; color: var(--text-0);
   border-top: 1px solid var(--border);
 }
+/* `#804` `D9`：自动滚动的速度滑块（宽度固定，避免长文案把行撑歪） */
+.rd-autoscroll-range { width: 128px; flex: none; accent-color: var(--brand); cursor: pointer; }
 
 /* ============ `#230` 滚动容器 = 「页眉 + 正文 + 页脚」（`.se-scroll`）============
  * 用户 2026-10-03 的原话（两件事一起要求）：
