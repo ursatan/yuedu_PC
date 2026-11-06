@@ -14,6 +14,7 @@ import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
 import SiteCustomizeDialog from '../components/SiteCustomizeDialog.vue';
 // `#816` B5 六类缓存治理（分类占用 / 单类清理 / 配额可调）
 import CacheGovernancePanel from '../components/CacheGovernancePanel.vue';
+import TtsEnginePanel from '../components/TtsEnginePanel.vue';
 import { listSiteCustomize, removeSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 // `#635` 启停（本机偏好）+ 列表展示用纯逻辑（源归属 / 更新时间 / 内容摘要）
 import { isSiteCustomizeEnabled, setSiteCustomizeEnabled } from '../site-customize';
@@ -337,6 +338,8 @@ const SECTIONS = [
   // `#144`：用户全局净化规则（端点与契约早就封好，本轮才接上界面与引擎应用点）
   { id: 'purify', name: '净化' },
   { id: 'playback', name: '播放' },
+  // `#822` B2 在线朗读（HTTP TTS）：总开关默认关，用户自选引擎
+  { id: 'tts', name: '朗读' },
   // `#574` 站点定制（per-site CSS/JS + 阅读模式）的批量管理：列表/编辑/删除
   { id: 'site', name: '站点定制' },
   { id: 'network', name: '服务与网络' },
@@ -1734,6 +1737,11 @@ watch(section, (s) => {
           <div class="setting-info"><b>播放内核</b><span>m3u8/mp4 直链（video 标签）；播放页管道待接入 play action</span></div>
           <span class="tag orange">建设中</span>
         </div>
+      </template>
+
+      <!-- `#822` 朗读（HTTP TTS） -->
+      <template v-else-if="section === 'tts'">
+        <TtsEnginePanel />
       </template>
 
       <!-- 服务与网络 -->
