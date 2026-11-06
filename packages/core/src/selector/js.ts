@@ -709,6 +709,26 @@ const SYNC_HTTP_TIMEOUT_DEFAULT_MS = 15_000;
  * —— 不纳入就会吃 10s 池超时被 kill（表现 `JS_TIMEOUT`），而 L1 的同步 HTTP 超时是 15s。
  */
 const HTTP_API_RE = /java\.(ajax|ajaxAll|post|get|connect|head|getStrResponse|importScript|cacheFile|queryTTF|queryBase64TTF)\s*\(/;
+/**
+ * `#779` **content 动作的纯计算求值预算**（默认 20s）。
+ *
+ * 背景：content 规则常见「大批量纯计算」（哔咔 40 张图逐张签名/解码，**不含** `java.ajax`）
+ * ⇒ 吃不到 `syncTimeoutMs + 5s` 分级，落 worker 池默认 **10s**。真机现场：`content 已 8s`
+ * 后立刻 `JS_TIMEOUT@parse`（总时长约 10s），同窗口另一 attempt 正常跑完（`PICADIAG 图数=40`）。
+ *
+ * 只有 **content 动作**（由 hub 按 `action` 注入 `EngineContext.jsComputeTimeoutMs`）才用它；
+ * detail 的 75s 行动预算、普通求值的 10s、含 HTTP 的 `+5s` 分级全部不动。
+ *
+ * 回退（一行）：环境变量 `YUEDU_JS_CONTENT_TIMEOUT_MS=10000`；设 `0`/非法值 = 不覆盖
+ * （content 回到池默认 10s，与改动前逐字一致）。
+ */
+const CONTENT_COMPUTE_TIMEOUT_DEFAULT_MS = 20_000;
+export function contentComputeEvalTimeoutMs(): number | undefined {
+  const raw = process.env['YUEDU_JS_CONTENT_TIMEOUT_MS'];
+  if (raw === undefined || raw.trim() === '') return CONTENT_COMPUTE_TIMEOUT_DEFAULT_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+}
 let syncBudgetUsed = 0;
 
 /**
@@ -4492,6 +4512,12 @@ function isCloneable(v: unknown, depth = 0): boolean {
 export interface HybridEvalOptions extends JsEvalOptions {
   /** worker 池（须由 createWorkerSandboxPool 创建——带品牌标记；不传/非品牌 → 全部走 L1） */
   pool?: import('../contract/engine').JsSandboxPool & { __yueduWorkerPool?: boolean };
+  /**
+   * `#779` **纯计算脚本的 worker 求值预算**（毫秒；不传 = 池默认 10s）。
+   * 只有 content 动作由引擎传 20s（见 `contentComputeEvalTimeoutMs`）；含 HTTP 的脚本
+   * 仍走 `syncTimeoutMs + 5s`，本值对它们不生效。
+   */
+  computeTimeoutMs?: number;
   /** JS 渲染器（WebViewProvider）：java.webView/startBrowserAwait 走真渲染；不传降级静态抓取 */
   renderer?: WebRendererHook;
   /**
@@ -6407,7 +6433,12 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
           : {}),
         ...(vmW ? { vm: true } : {}),
         rpc,
-        ...(HTTP_API_RE.test(code) ? { timeoutMs: httpTimeoutMs + 5_000 } : {}),
+        ...(HTTP_API_RE.test(code)
+          ? { timeoutMs: httpTimeoutMs + 5_000 }
+          : // `#779`：content 动作的纯计算脚本给显式预算（默认 20s）；其余仍不给 ⇒ 池默认 10s
+            opts.computeTimeoutMs !== undefined && opts.computeTimeoutMs > 0
+            ? { timeoutMs: opts.computeTimeoutMs }
+            : {}),
       })
       .then((v) => rehydrateWorkerJsoup(v, jsoupDom, domClient));
   };

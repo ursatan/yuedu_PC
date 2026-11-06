@@ -336,6 +336,15 @@ export interface EngineContext {
   deadlineAt?: number;
   http: HttpClient;
   sandbox: JsSandboxPool;
+  /**
+   * `#779` **本行动的纯计算 JS 求值预算（毫秒）**（不传 = worker 池默认 10s）。
+   *
+   * 只由 hub 按 `action === 'content'` 注入（默认 20s，可用 `YUEDU_JS_CONTENT_TIMEOUT_MS`
+   * 覆盖；`0` = 回退）。引擎把它原样透传给 `createHybridJsEvaluator({ computeTimeoutMs })`。
+   * 与 `deadlineAt`（行动总预算，detail 75s / 其余 60s）是两件事：后者管 HTTP 与整次行动，
+   * 本值只管「一次纯计算求值」的 worker 硬超时。含 HTTP 的脚本仍走 `syncTimeoutMs + 5s`。
+   */
+  jsComputeTimeoutMs?: number;
   trace: TraceSink;
   variables: VariableStore;
   storage: KeyValueStore;

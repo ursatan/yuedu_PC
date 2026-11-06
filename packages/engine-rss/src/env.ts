@@ -609,6 +609,9 @@ export function makeRssEnv(
     jsEvalSync: createJsEvaluator(syncEvalOpts),
     jsEval: createHybridJsEvaluator({
       ...syncEvalOpts,
+      // `#779` content 动作的纯计算求值预算（hub 只对 `action==='content'` 注入 20s；
+      // 其余动作缺省 ⇒ 不覆盖，沿用 worker 池默认 10s）
+      ...(ctx.jsComputeTimeoutMs ? { computeTimeoutMs: ctx.jsComputeTimeoutMs } : {}),
       pool: ctx.sandbox as JsSandboxPool,
       renderer: ctx.webRenderer,
       /**

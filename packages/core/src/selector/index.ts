@@ -11,7 +11,7 @@ export { xpathGetString, xpathGetStringList, xpathGetElements } from './xpath';
 // `jsonGetObject` = 上游 `getObject`（`ctx.read` 原文，对象也算命中），与 `jsonGetList` 是两条路径，见 `#309`
 export { jsonGetString, jsonGetList, jsonGetObject } from './jsonpath';
 export { regexGetString, regexGetElements, compileKotlinRegex } from './regex';
-export { createJsEvaluator, createHybridJsEvaluator, syncRenderEnabled, makeStrResponse, isStrResponse, readStrResponse, makeInfoMapBinding, normalizeRhinoSyntax, cloneableFieldsOf, curlSyncFetch, makeCacheOps } from './js';
+export { createJsEvaluator, createHybridJsEvaluator, syncRenderEnabled, makeStrResponse, isStrResponse, readStrResponse, makeInfoMapBinding, normalizeRhinoSyntax, cloneableFieldsOf, curlSyncFetch, makeCacheOps, contentComputeEvalTimeoutMs } from './js';
 // `#344`：jsLib 三形态解析（JSON 映射表 / 单 URL / 内联 JS）—— 两引擎共用的唯一实现
 export { parseJsLibMap, isAbsUrl, jsLibUrls, resolveJsLibText } from './js-lib';
 /**

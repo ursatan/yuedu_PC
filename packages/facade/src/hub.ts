@@ -50,6 +50,8 @@ import {
   recordBlock,
   // `#771` 冻结定向探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）
   probePoint,
+  // `#779` content 动作的纯计算求值预算（默认 20s；`YUEDU_JS_CONTENT_TIMEOUT_MS` 可回退）
+  contentComputeEvalTimeoutMs,
 } from '@yuedu/core';
 import {
   deriveId,
@@ -941,6 +943,8 @@ export class EngineHub {
     onTrace?: (e: { at: number; msg?: string; level?: 'info' | 'warn' | 'error' }) => void,
     /** `#769` 本动作的行动预算（毫秒）；缺省 = `HubOptions.timeoutMs`（detail 用 75s，见常量注释） */
     budgetMs?: number,
+    /** `#779` 本动作的纯计算求值预算（毫秒）；只有 content 传（默认 20s），缺省 = worker 池默认 10s */
+    jsComputeTimeoutMs?: number,
   ): EngineContext {
     // `#769` 行动预算：detail = 75s（目录多页 + 首屏冻结），其余 = timeoutMs
     const budget = Math.max(1, budgetMs ?? this.timeoutMs);
@@ -1163,6 +1167,8 @@ export class EngineHub {
         : AbortSignal.timeout(budget),
       // 行动预算的**绝对截止时刻**：引擎据此把每个请求的超时压进剩余预算（见 EngineContext.deadlineAt）
       deadlineAt: Date.now() + budget,
+      // `#779` content 的纯计算求值预算（不传 ⇒ 引擎不覆盖，worker 池默认 10s）
+      ...(jsComputeTimeoutMs ? { jsComputeTimeoutMs } : {}),
       http,
       sandbox: this.sandbox,
       // `#453`（D13 = A+B）：把**源身份**随渲染请求下发 —— 渲染层据此选中该源的常驻浏览器会话。
@@ -2480,6 +2486,14 @@ export class EngineHub {
     // `#200`：正文走正文池、其余走详情池 —— 两池独立计数，正文洪峰不挤掉交互请求
     // `#769`：**只有 detail（详情 + 目录）**放宽行动预算；搜索/发现/正文不动。
     const actionBudgetMs = action === 'detail' ? Math.max(this.timeoutMs, DETAIL_ACTION_BUDGET_MS) : this.timeoutMs;
+    /**
+     * `#779` **content 的纯计算求值预算**（默认 20s，`YUEDU_JS_CONTENT_TIMEOUT_MS` 可覆盖/回退）。
+     *
+     * 与上面的行动预算互不相干：它管的是 worker 里**一次纯计算求值**的硬超时（哔咔 content
+     * 40 张图批量计算撞池默认 10s ⇒ `JS_TIMEOUT@parse`）。判据用 `action`（不是规则文本）；
+     * detail/搜索/发现/正文以外一律不传 ⇒ 池默认 10s 保持不变。
+     */
+    const actionJsComputeMs = action === 'content' ? contentComputeEvalTimeoutMs() : undefined;
     const ctx = this.makeContext(
       sourceId,
       {
@@ -2501,6 +2515,7 @@ export class EngineHub {
           }
         : undefined,
       actionBudgetMs,
+      actionJsComputeMs,
     );
     /**
      * `java.toast` / `java.longToast` 的**原话收集槽**。

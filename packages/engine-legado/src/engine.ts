@@ -932,6 +932,9 @@ function makeEnv(
        */
       ...(ctx.verificationCode ? { verificationCodeAsync: (u: string) => ctx.verificationCode!(u) } : {}),
       lib: resolveLib(lib),
+      // `#779` content 动作的纯计算求值预算（hub 只对 `action==='content'` 注入 20s；
+      // 其余动作缺省 ⇒ 不覆盖，沿用 worker 池默认 10s）
+      ...(ctx.jsComputeTimeoutMs ? { computeTimeoutMs: ctx.jsComputeTimeoutMs } : {}),
       /**
        * `#636` 第二层：**jsLib 是「远程 URL 表」的源 ⇒ lib 名字镜像到 realm 全局**。
        *
