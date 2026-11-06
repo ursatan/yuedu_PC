@@ -1294,3 +1294,20 @@ query 歧义）。
 | `#799` | 便携歌词外部开关（env→旗标→偏好→默认 false）+ 重打 bundle/exe（无 minify） | ✅ 61/61 单测；`release-799` exe 74,468,627 B / SHA256 `BBCF6ACC…0001`；剩真机复核 |
 | `#800` | `D7` 歌词「同下标换文本」重绘 | ✅ watch 依赖补前后句文本 + payload 指纹去重；3 单测；web 638/638；rounds 800 |
 | `#801` | `D4` F11 全屏 IPC | ✅ App 全局 keydown → preload `toggleFullscreen` → `yuedu:fullscreen`；主进程按实时值取反；Web 回退 Fullscreen API；desktop 22/22；typecheck 8/8；rounds 801 |
+
+## CA. 2026-11-06（`#806`~`#815` 阅读交互 / 打包收口）
+
+> 从 `docs/live/backlog.md` §5 折叠而来（`#821` 双音色入表导致 live 超 7500 字符）。
+
+| 编号 | 内容 | 状态 |
+|---|---|---|
+| `#806` | `D8` 标题栏悬停显隐（移出 3s 收起；触屏不启用） | ✅ 只切 opacity 不改高度；`toolPins`/`headerVisible` 未动；web 643/643 |
+| `#807` | `D3` 正文右键菜单（复制/搜全书/加书签/朗读本段/切分页滚动） | ✅ 复用 `copySelection`/`searchSelectionInBook`/`addBookmarkFromSelection`；图片/PDF 保留系统菜单；web 643/643 |
+| `#808` | `D9` 自动滚动（仅滚动模式） | ✅ RAF 匀速；滚轮/触摸/按键/换章/切分页停；朗读时拒启；速度存 localStorage；web 643/643 |
+| `#809` | 九条「可直接做」统一重打收口 | ✅ `release-809/YueDu-portable.exe` 74,473,031 B / sha `AD43…F1C7`（+4,404 B vs 799）；包内后端 3 标识、前端 4 标识、main/preload 4 处均命中；locales 2 项；rounds 2026-11-06-13 |
+| `#810` | 便携 exe 启动慢归因与优化 | ✅ 根因=portable 每次 `RMDir` 重解压 316MB/49 文件（热中位 46.4s、不复用）；新增 zip 目标，解压一次后热启中位 **7.8s（-83%）**；release-810 exe 74,473,027 B + zip 117,420,367 B；rounds 2026-11-06-14 |
+| `#811` | P0 切分页后全交互失效 | ✅ 既有缺陷：偏好误用 `.se-body` + 回调自激重排；修=`pagedActive`+只读；r15 |
+| `#812` | 逃生口：设置页模式入口 + 快捷键 | ✅ 可改 viewMode/pageAnim 并落盘；捕获阶段 `Ctrl+Shift+M` 回滚；r16 |
+| `#813` | P1 页眉/标题栏隐藏仍占位 | ✅ 标题栏绝对定位（收起 12px 热区）；`.rd-tip-off` 不占位；r17 |
+| `#814` | 自动滚动开关/滑块找不到 | ✅ 判定=(a) 折叠错面板；搬进样式面板；速度共用 `utils/auto-scroll.ts`；补点击/朗读停；r18 |
+| `#815` | 划词菜单与右键菜单重叠 | ✅ 有选区右键不接管；无选区右键仅 3 项；两菜单同口径关闭 |

@@ -1,5 +1,5 @@
 /**
- * `#818` **音频响应类型判定**（纯字节嗅探 + 配置回退）。
+ * `#820` **音频响应类型判定**（纯字节嗅探 + 配置回退）。
  *
  * 为什么需要：很多 TTS 引擎回 `application/octet-stream` 或干脆没有 `content-type`，
  * 而 `<audio>`/Web Audio 需要正确的 MIME 才能解码。配置里的 `contentType` 只是**期望值**，

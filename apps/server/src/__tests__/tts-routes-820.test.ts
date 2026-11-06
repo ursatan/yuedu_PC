@@ -1,5 +1,5 @@
 /**
- * `#818` TTS 路由面（Fastify `inject`，不监听端口）。
+ * `#820` TTS 路由面（Fastify `inject`，不监听端口）。
  *
  * 锁「默认关」的对外表现：首次 `GET /api/tts/config` 一定是 `enabled:false / engines:[]`；
  * 打开 → 选引擎 → `POST /api/tts/speak` 拿到音频字节，正是 UI 那轮要接的完整链路。

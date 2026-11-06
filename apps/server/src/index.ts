@@ -119,7 +119,7 @@ import { createLayeredRenderer } from './renderer';
 import { normalizeNavUrl } from './nav-url';
 // `#568` P3 站点定制：本地配置存储（per-site CSS/JS · 阅读模式开关）
 import { createSiteCustomizeStore } from './site-customize-store';
-// `#818` B2 第一批：HTTP TTS（引擎配置存储 / `@js:` 沙箱 / 合成服务 / 路由；UI 留给后续会话）
+// `#820` B2 第一批：HTTP TTS（引擎配置存储 / `@js:` 沙箱 / 合成服务 / 路由；UI 留给后续会话）
 import { createTtsStore } from './tts-store';
 import { createTtsService } from './tts-service';
 import { registerTtsRoutes } from './tts-routes';
@@ -434,7 +434,7 @@ const siteCustomizeStore = createSiteCustomizeStore(path.join(DATA_DIR, 'site-cu
  */
 const sourceHealthStore = createSourceHealthStore(path.join(DATA_DIR, 'source-health.json'));
 /**
- * `#818` **HTTP TTS 引擎配置**（默认关：文件不存在 = 一条引擎都没有）。
+ * `#820` **HTTP TTS 引擎配置**（默认关：文件不存在 = 一条引擎都没有）。
  * 独立文件而非用户快照：引擎头里可能有 API Key，备份 ZIP 不能带走（见 `tts-store.ts` 头注）。
  */
 const ttsStore = createTtsStore(path.join(DATA_DIR, 'tts-engines.json'));
@@ -7789,7 +7789,7 @@ app.delete<{ Querystring: { host?: string } }>('/api/site-customize', async (req
   return { ok };
 });
 
-// `#818` B2 第一批：HTTP TTS 路由（`/api/tts/*`）。UI（设置项/播放按钮）留给后续会话。
+// `#820` B2 第一批：HTTP TTS 路由（`/api/tts/*`）。UI（设置项/播放按钮）留给后续会话。
 // 复用 `proxyHttp`（同一个加固 HttpClient：超时/体积/重定向护栏都在这一层）。
 registerTtsRoutes(app, { store: ttsStore, service: createTtsService({ store: ttsStore, http: proxyHttp }) });
 

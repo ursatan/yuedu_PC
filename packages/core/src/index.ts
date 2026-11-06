@@ -70,7 +70,7 @@ export type { WorkerSandboxOptions } from './sandbox/worker-pool';
 // `#754` DOM 后端启动预热 / 状态（服务与批处理子进程启动后调用；默认不预热）
 export { prewarmDomBackend, domBackendStatus } from './sandbox/dom-backend';
 export type { DomWarmupResult } from './sandbox/dom-backend';
-// `#818` B2 第一批：HTTP TTS 的配置/分段/请求构造（纯逻辑，浏览器侧也可走深路径导入）
+// `#820` B2 第一批：HTTP TTS 的配置/分段/请求构造（纯逻辑，浏览器侧也可走深路径导入）
 export * from './tts';
 
 // 运行时实现层（M0 骨架补齐）
