@@ -150,7 +150,10 @@ export function segmentTtsText(
       message: `文本超过 ${TTS_LIMITS.segmentInput} 字，请按章/段提交`,
     };
   }
-  const maxChars = clampInt(opts.maxChars ?? TTS_LIMITS.segmentChars, 20, 1000);
+  // 缺省 = `segmentChars`；显式 NaN（路由把 undefined 转成了 Number）也按缺省，不能落到下限 20
+  const maxChars = Number.isFinite(opts.maxChars)
+    ? clampInt(opts.maxChars as number, 20, 1000)
+    : TTS_LIMITS.segmentChars;
 
   const units: Unit[] = [];
   for (const u of sentenceUnits(raw)) {

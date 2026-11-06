@@ -117,6 +117,7 @@ export type TtsErrorCode =
   | 'TTS_JS_ERROR'
   | 'TTS_URL_INVALID'
   | 'TTS_HTTP_TIMEOUT'
+  | 'TTS_HTTP_ERROR'
   | 'TTS_HTTP_STATUS'
   | 'TTS_CONTENT_TYPE'
   | 'TTS_EMPTY_AUDIO';

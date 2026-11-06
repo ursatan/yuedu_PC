@@ -119,6 +119,10 @@ import { createLayeredRenderer } from './renderer';
 import { normalizeNavUrl } from './nav-url';
 // `#568` P3 站点定制：本地配置存储（per-site CSS/JS · 阅读模式开关）
 import { createSiteCustomizeStore } from './site-customize-store';
+// `#818` B2 第一批：HTTP TTS（引擎配置存储 / `@js:` 沙箱 / 合成服务 / 路由；UI 留给后续会话）
+import { createTtsStore } from './tts-store';
+import { createTtsService } from './tts-service';
+import { registerTtsRoutes } from './tts-routes';
 // `B6` 书源体检结果（五态 + 质量分 + `dead` 3 天跳过）持久化
 import { createSourceHealthStore } from './source-health';
 // `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
@@ -429,6 +433,11 @@ const siteCustomizeStore = createSiteCustomizeStore(path.join(DATA_DIR, 'site-cu
  * 独立文件：源定义要能干净导入导出，体检结论是「本机事实」，不该随源走。
  */
 const sourceHealthStore = createSourceHealthStore(path.join(DATA_DIR, 'source-health.json'));
+/**
+ * `#818` **HTTP TTS 引擎配置**（默认关：文件不存在 = 一条引擎都没有）。
+ * 独立文件而非用户快照：引擎头里可能有 API Key，备份 ZIP 不能带走（见 `tts-store.ts` 头注）。
+ */
+const ttsStore = createTtsStore(path.join(DATA_DIR, 'tts-engines.json'));
 const webRenderer = createLayeredRenderer({
   bridgePort: () => renderBridgePort,
   // `#568` 渲染输出按站点补注入（唯一注入点在 renderer.ts 的 withCustomize）
@@ -7779,6 +7788,10 @@ app.delete<{ Querystring: { host?: string } }>('/api/site-customize', async (req
   const ok = siteCustomizeStore.remove(req.query?.host);
   return { ok };
 });
+
+// `#818` B2 第一批：HTTP TTS 路由（`/api/tts/*`）。UI（设置项/播放按钮）留给后续会话。
+// 复用 `proxyHttp`（同一个加固 HttpClient：超时/体积/重定向护栏都在这一层）。
+registerTtsRoutes(app, { store: ttsStore, service: createTtsService({ store: ttsStore, http: proxyHttp }) });
 
 /**
  * `#512` **详情分阶段（SSE）**：`info` 事件先到（书籍信息，无目录），`done` 带完整结果。

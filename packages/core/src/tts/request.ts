@@ -126,6 +126,14 @@ export async function buildTtsRequest(
   const rendered = renderTemplate(raw, bindings, opts.evalJs);
   if (!rendered.ok) return { ok: false, code: rendered.code, message: rendered.message };
 
+  // 兜底 body 也要插值（`engine.body` 是独立字段，不在 `engine.url` 的串里）
+  let body = engine.body;
+  if (body) {
+    const rb = renderTemplate(body, bindings, opts.evalJs);
+    if (!rb.ok) return { ok: false, code: rb.code, message: rb.message };
+    body = rb.value;
+  }
+
   const split = splitUrlOptions(rendered.value);
   if (isTtsJsRule(split.url)) {
     // `@js:` 之后仍然残留脚本标记 ⇒ 上游写法是「前缀 + @result 拼接」，这里求值后应已消失；
@@ -139,7 +147,7 @@ export async function buildTtsRequest(
   };
   const req = optionToRequest(split.option, {
     method: engine.method ?? 'GET',
-    body: engine.body,
+    body,
     headers: headerObj,
   });
 
