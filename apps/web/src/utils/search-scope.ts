@@ -13,6 +13,12 @@
 import { matchSourceGroup, sourceGroupOptions, type SourceGroupOption } from '../source-groups';
 // `#310`「能不能搜」判据唯一实现（能力门 hasSearch + 用户开关 searchEnabled + 源 enabled）
 import { searchUsable } from './source-gate';
+// `B6` 质量分/`dead` 跳过口径（与服务端同一实现，避免两边漂移）
+import {
+  effectiveSourceQuality,
+  isSourceHealthDeadActive,
+  type SourceHealth,
+} from '@yuedu/core/contract';
 
 /** 搜索页候选池的最小源结构（`SourceInfo` 的子集，避免把 api 类型拖进来） */
 export interface ScopePoolSource {
@@ -30,6 +36,8 @@ export interface ScopePoolSource {
    * 与 `#293` 在源管理页/发现页修的是同一类缺陷，只是那两处修了、这两处漏了。
    */
   hasSearch?: boolean;
+  /** `B6` 体检结果（质量分参与候选池排序；`dead` 未过期的源不进候选池） */
+  health?: SourceHealth;
 }
 
 /** 引擎显示名（与 `stores/sources.ts` 的 ENGINE_LABELS 同文案；demo 是内置演示源） */
@@ -76,7 +84,16 @@ export function itemKindLabel(kind: string): string {
  * 判据实现移交给 `source-gate.ts`，不再与源管理页/发现页各写一遍。
  */
 export function searchableSources<T extends ScopePoolSource>(sources: readonly T[]): T[] {
-  return sources.filter((s) => searchUsable(s));
+  return sources
+    .filter((s) => searchUsable(s))
+    // `B6` `dead` 且未过 3 天跳过期的源不参与搜索/换源（服务端同样跳，前端这里保证列表不出现）
+    .filter((s) => !isSourceHealthDeadActive(s.health))
+    // `B6` **质量分参与排序**：高→低；同分按源名稳定排序（未体检源取中性分，不会被压到底）
+    .sort(
+      (a, z) =>
+        effectiveSourceQuality(z.health) - effectiveSourceQuality(a.health) ||
+        (a.name ?? a.id).localeCompare(z.name ?? z.id, 'zh'),
+    );
 }
 
 export interface ScopeFilters {

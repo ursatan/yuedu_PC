@@ -184,3 +184,23 @@ test('#618 searchTier：四档编号与边界（空关键词一律 0 档）', ()
   assert.equal(searchTier('无关', '', [], '诡秘之主'), 3);
   assert.equal(searchTier('无关', '', [], ''), 0, '空关键词不分档（退化成来源数优先）');
 });
+
+test('B6 质量分：同档/同源数时高质量优先；卡内多源按质量分降序', () => {
+  const qualities: Record<string, number> = { 'src-hi': 96, 'src-lo': 20, 'src-mid': 70 };
+  const perSrc = {
+    'src-lo': { pages: [[item({ title: '低分书' })]] },
+    'src-hi': { pages: [[item({ title: '高分书' })]] },
+    // 同一作品在两个源：卡内顺序应由质量分决定（hi 在前）
+    'src-mid': { pages: [[item({ title: '双源书' })]] },
+  };
+  const q = (id: string) => qualities[id] ?? 50;
+  const hits = aggregatePerSrc(perSrc, 200, { sourceQuality: q });
+  assert.deepEqual(hits.map((h) => h.title).filter((t) => t !== '双源书'), ['高分书', '低分书']);
+
+  const twoSrc = aggregatePerSrc(
+    { 'src-lo': { pages: [[item({ title: '双源书' })]] }, 'src-hi': { pages: [[item({ title: '双源书' })]] } },
+    200,
+    { sourceQuality: q },
+  )[0];
+  assert.deepEqual(twoSrc.sources.map((s) => s.sourceId), ['src-hi', 'src-lo']);
+});

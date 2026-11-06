@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue';
 import { aggregateSearch, runAction, type EngineEvent, type ScanSummary } from '../api';
 import { aggregatePerSrc, rawCountByKind, type MergedHit, type RawSearchItem } from '../utils/search-merge';
 import { filterCandidates, searchableSources } from '../utils/search-scope';
+// `B6` 质量分（搜索候选池排序 + 聚合卡内多源顺序）
+import { effectiveSourceQuality } from '@yuedu/core/contract';
 
 /**
  * 聚合搜索状态（`#273` 重构 · `#275` 三级筛选 + 单源交互修复）。
@@ -99,13 +101,29 @@ export const useSearchStore = defineStore('search', () => {
    */
   const MAX_PAGES_PER_SRC = 20;
 
+  /**
+   * `B6` 源质量分缓存（id → 有效质量分）。`doSearch` 拿到源库元信息后同步；
+   * 未体检/未收录的源回落到中性分（与 `effectiveSourceQuality(undefined)` 一致）。
+   */
+  const qualityBySource = ref<Record<string, number>>({});
+  function syncQualityFromSources(list: Array<{ id: string; health?: Parameters<typeof effectiveSourceQuality>[0] }>): void {
+    const next: Record<string, number> = {};
+    for (const s of list) next[s.id] = effectiveSourceQuality(s.health);
+    qualityBySource.value = next;
+  }
+
   // —— getters ——
   /** 聚合视图 hits：各源各页 flat → dedupId 合并 → 排序 → 截断（`utils/search-merge.ts`） */
   const mergedHits = computed<MergedHit[]>(() =>
     // `#511` 传「已落地的搜索词」（不是正在输入的 keyword）做匹配度评分；
     // `#618` 去重键恒含作者（对齐上游 `SearchModel.mergeItems` 的 name+author 判据）——
     // 否则「同名不同作者」被并成一张卡，点进去只有其中一家的书。
-    aggregatePerSrc(perSrc.value, 200, { keyword: searchedKeyword.value, authorAware: true }),
+    // `B6` 质量分只在「档位/匹配度/来源数」打平时参与排序，且决定同卡多源顺序。
+    aggregatePerSrc(perSrc.value, 200, {
+      keyword: searchedKeyword.value,
+      authorAware: true,
+      sourceQuality: (id) => qualityBySource.value[id] ?? effectiveSourceQuality(undefined),
+    }),
   );
 
   /**
@@ -244,6 +262,8 @@ export const useSearchStore = defineStore('search', () => {
       const { useSourcesStore } = await import('./sources');
       const st = useSourcesStore();
       await st.loadMeta();
+      // `B6` 源库元信息 → 质量分缓存（搜索候选池排序 + 聚合卡内多源顺序共用）
+      syncQualityFromSources(st.sources);
       const pool = searchableSources(st.sources);
       const picked = filterCandidates(pool, {
         engine: scopeEngine.value, type: scopeType.value, group: scopeGroup.value,

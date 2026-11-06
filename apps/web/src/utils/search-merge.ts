@@ -179,11 +179,20 @@ export function searchTier(title: string, author: string, tags: string[], keywor
  *    此前只有换源对话框开，聚合视图会把「同名不同作者」并成一张卡；
  *  · 排序改为 **档位优先**（{@link searchTier}）→ 档内来源数 ↓ → relevance ↓ → updatedAt ↓；
  *    `opts.precision` 对应上游「精确搜索」偏好：丢掉第 3 档（完全不沾关键词的条目）。
+ *
+ * `B6` `opts.sourceQuality`：质量分**只做次要排序键**（档位/匹配度/来源数之后，updatedAt 之前），
+ * 不压过原有相关性；同一张卡内多个源引用按质量分降序（决定详情默认落在哪个源）。
  */
 export function aggregatePerSrc(
   perSrc: Record<string, { pages?: RawSearchItem[][] } | RawSearchItem[]>,
   maxHits = 200,
-  opts: { authorAware?: boolean; keyword?: string; precision?: boolean } = {},
+  opts: {
+    authorAware?: boolean;
+    keyword?: string;
+    precision?: boolean;
+    /** `B6` 源的排序用质量分（缺省按 0 —— 调用方不传时排序与旧版一致） */
+    sourceQuality?: (sourceId: string) => number;
+  } = {},
 ): MergedHit[] {
   const merges = new Map<string, MergedHit>();
   for (const [sourceId, scope] of Object.entries(perSrc)) {
@@ -232,12 +241,27 @@ export function aggregatePerSrc(
    * 以及结果顺序 → 上游按 `origins.size` 降序 —— 三者不冲突，只是粒度从粗到细。
    */
   const kw = opts.keyword ?? '';
+  const q = opts.sourceQuality ?? (() => 0);
+  // 同卡内多源引用按质量分降序（稳定兜底 title/sourceId），让「换源/详情」默认落到体检更好的源
+  for (const h of merges.values()) {
+    h.sources.sort(
+      (a, b) => q(b.sourceId) - q(a.sourceId) || a.title.localeCompare(b.title, 'zh') || a.sourceId.localeCompare(b.sourceId),
+    );
+  }
   const tierOf = (h: MergedHit): number => searchTier(h.title, h.author ?? '', h.tags, kw);
+  // 卡级质量 = 该卡最高质量源（只在「档位/匹配度/来源数」完全打平时才起作用）
+  const cardQuality = (h: MergedHit): number => {
+    let best = 0;
+    for (const s of h.sources) best = Math.max(best, q(s.sourceId));
+    return best;
+  };
   const hits = [...merges.values()].sort(
     (a, b) =>
       tierOf(a) - tierOf(b) ||
       (kw ? searchRelevance(b.title, b.author ?? '', kw) - searchRelevance(a.title, a.author ?? '', kw) : 0) ||
       b.sources.length - a.sources.length ||
+      // `B6` 质量分仅作同档次要键（不压过相关性；见函数注释）
+      cardQuality(b) - cardQuality(a) ||
       b.updatedAt - a.updatedAt,
   );
   return hits.length > maxHits ? hits.slice(0, maxHits) : hits;

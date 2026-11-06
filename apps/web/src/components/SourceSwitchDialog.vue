@@ -25,7 +25,9 @@ import { aggregatePerSrc, itemAuthorKey, type MergedHit, type RawSearchItem } fr
 import { useSourcesStore } from '../stores/sources';
 import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
 // `#310`「能不能搜」判据唯一实现（能力门 hasSearch + 用户开关 + 源 enabled）
-import { searchUsable } from '../utils/source-gate';
+// `B6`：候选池按体检质量分排序，`dead` 未过期的源直接不进换源候选
+import { searchableSources } from '../utils/search-scope';
+import { effectiveSourceQuality } from '@yuedu/core/contract';
 import SourceGroupFilter from './SourceGroupFilter.vue';
 
 const props = defineProps<{
@@ -70,8 +72,10 @@ const ENGINE_KINDS_BY_ITEM: Record<string, string[]> = {
  * 此前这里是手写的一份拷贝，与聚合搜索页那份已经漂移（那处也漏了能力门）。
  */
 const pool = computed(() =>
-  st.sources.filter((s) => (ENGINE_KINDS_BY_ITEM[props.kind] ?? [props.kind]).includes(s.kind)
-    && searchUsable(s)),
+  // `B6` `searchableSources` 内含能力门 + `dead` 跳过 + 质量分降序（与服务端同一判据）
+  searchableSources(
+    st.sources.filter((s) => (ENGINE_KINDS_BY_ITEM[props.kind] ?? [props.kind]).includes(s.kind)),
+  ),
 );
 const groupOpts = computed(() => sourceGroupOptions(pool.value, { includeUngrouped: true }));
 /** `''` = 全部分组；换分组 ⇒ 对该分组内的源重新搜索（watch） */
@@ -90,7 +94,13 @@ const targetIds = computed(() => {
 const authorAware = ref(false); // ☑ 校验作者：作者并进 dedup key
 const byMs = ref(false); // ☑ 按响应时间排序（快的在前）
 
-const hits = computed<MergedHit[]>(() => aggregatePerSrc(bySrc.value, 200, { authorAware: authorAware.value }));
+/** `B6` 源质量分（换源候选卡内多源顺序 + 同档次要排序） */
+function srcQuality(id: string): number {
+  return effectiveSourceQuality(st.sources.find((s) => s.id === id)?.health);
+}
+const hits = computed<MergedHit[]>(() =>
+  aggregatePerSrc(bySrc.value, 200, { authorAware: authorAware.value, sourceQuality: srcQuality }),
+);
 /** `#286` 按响应时间排序：卡片取其各源里最快的 ms 升序（没量到的排最后，保持原序兜底） */
 const sortedHits = computed<MergedHit[]>(() => {
   if (!byMs.value) return hits.value;

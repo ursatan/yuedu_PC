@@ -11,6 +11,8 @@ import {
 } from '../api';
 // `#280` 筛选框字段口径（名称/URL/注释/分组）唯一实现
 import { matchSourceQuery } from '../utils/source-query';
+// `B6` 质量分排序（未体检 = 中性分；`dead` 未过期 = 0）
+import { effectiveSourceQuality } from '@yuedu/core/contract';
 
 /** 源/引擎全局状态：源管理、规则工坊、首页共用一份，跨路由不丢。 */
 export const useSourcesStore = defineStore('sources', () => {
@@ -310,6 +312,14 @@ export const useSourcesStore = defineStore('sources', () => {
     else if (by === 'customOrder') list.sort((a, b) => (a.customOrder ?? 0) - (b.customOrder ?? 0));
     else if (by === 'respondTime') list.sort((a, b) => (a.respondTime ?? Infinity) - (b.respondTime ?? Infinity));
     else if (by === 'addedAt') list.sort((a, b) => b.addedAt - a.addedAt);
+    // `B6` 质量分（高→低；同分按名称稳定排序）
+    else if (by === 'quality') {
+      list.sort(
+        (a, b) =>
+          effectiveSourceQuality(b.health) - effectiveSourceQuality(a.health) ||
+          (a.name ?? a.id).localeCompare(b.name ?? b.id, 'zh'),
+      );
+    }
     return list;
   });
 

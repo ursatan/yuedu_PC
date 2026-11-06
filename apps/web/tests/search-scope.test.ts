@@ -83,3 +83,19 @@ test('itemKindLabel：UnifiedItem kind → 中文标签（结果卡类型标记�
   assert.equal(itemKindLabel(''), ''); // 空 kind 回落空串
   assert.equal(itemKindLabel('unknown-x'), 'unknown-x'); // 未知回落原文
 });
+
+test('B6 searchableSources：dead 未过期不进池、质量分降序（未体检取中性分）', () => {
+  const now = Date.now();
+  const dead = { state: 'dead' as const, quality: 0, checkedAt: now, respondTime: 0, deadUntil: now + 3600_000 };
+  const expired = { state: 'dead' as const, quality: 0, checkedAt: now, respondTime: 0, deadUntil: now - 1 };
+  const pool = [
+    src({ id: 'low', health: { state: 'broken', quality: 35, checkedAt: now, respondTime: 100 } }),
+    src({ id: 'high', health: { state: 'ok', quality: 98, checkedAt: now, respondTime: 100 } }),
+    src({ id: 'unknown' }),
+    src({ id: 'dead', health: dead }),
+    src({ id: 'expired', health: expired }),
+  ];
+  const out = searchableSources(pool);
+  // dead 未过期 ⇒ 连候选都不出现；已过期 ⇒ 回来按中性分（50）与未体检源同分（同分按源名）
+  assert.deepEqual(out.map((s) => s.id), ['high', 'expired', 'unknown', 'low']);
+});

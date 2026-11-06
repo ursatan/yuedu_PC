@@ -4,7 +4,7 @@ import { androidToast } from './android-toast';
 // `#482` 验证门：拿到 `needVerification` 时等人工在浮层里过验证，通过后自动重跑一次
 import { requestVerification } from './utils/verification-gate';
 // `#208` ⑤ UI 集成：口令解码与直链规则类型来自契约层（深路径入口，见 `core/contract/index.ts` 的「两处放行」）
-import type { DirectLinkUploadRule, ImportResult as SnapshotImportResult } from '@yuedu/core/contract';
+import type { DirectLinkUploadRule, ImportResult as SnapshotImportResult, SourceHealth } from '@yuedu/core/contract';
 // `#740` 纯 Web 端验证码浮层的类型（认领 consumer / pending 元数据）
 import type { VerifyCodeConsumer, VerifyCodeMeta } from './utils/verify-code';
 
@@ -85,6 +85,11 @@ export interface SourceInfo {
    */
   pinned?: boolean;
   lastUpdateTime?: number;
+  /**
+   * `B6` **体检结果**（服务端 `publicSource` 下发）：五态 + 质量分 + `deadUntil`。
+   * 未体检过的源无此字段 —— 排序/展示按 `effectiveSourceQuality` 的中性分处理。
+   */
+  health?: SourceHealth;
 }
 
 const BASE = '/api';
@@ -1066,6 +1071,65 @@ export async function verifyBatch(
     body: JSON.stringify(opts),
   });
   return r.json();
+}
+
+/* ---------------------------------------------------------------- `B6` 书源体检 */
+
+export interface HealthCheckOpts {
+  ids?: string[];
+  limit?: number;
+  concurrency?: number;
+  keyword?: string;
+  kind?: string;
+  /** 默认 false：`dead` 且未过 3 天跳过期的源不体检 */
+  includeDead?: boolean;
+}
+
+export interface HealthCheckItem {
+  id: string;
+  health: SourceHealth;
+}
+
+export interface HealthJob {
+  id: string;
+  state: 'queued' | 'running' | 'done' | 'cancelled' | 'error';
+  total: number;
+  done: number;
+  elapsedMs: number;
+  error?: string;
+  /** 中止后仍保留已完成条目 */
+  results: HealthCheckItem[];
+}
+
+export async function startHealthCheck(opts: HealthCheckOpts = {}): Promise<{ jobId: string; total: number; ids: string[] }> {
+  const r = await fetch(`${BASE}/sources/health/check`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
+export async function getHealthJob(jobId: string): Promise<HealthJob> {
+  const r = await fetch(`${BASE}/sources/health/jobs/${encodeURIComponent(jobId)}`);
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
+export async function cancelHealthJob(jobId: string): Promise<HealthJob> {
+  const r = await fetch(`${BASE}/sources/health/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
+export async function getSourceHealth(): Promise<Array<SourceHealth & { id: string }>> {
+  const r = await fetch(`${BASE}/sources/health`);
+  const j = await r.json();
+  return (j.results ?? []) as Array<SourceHealth & { id: string }>;
 }
 
 // ---- 导入源（格式识别 + 预览 + 提交）：解析在服务端做一份权威实现 ----

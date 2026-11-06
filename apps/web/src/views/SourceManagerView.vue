@@ -11,7 +11,11 @@ import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 // `#359` 源变量（`source.getVariable()`）：聚合源的 `Get('url')` 靠它，服务端早有端点、缺界面
 import SourceVariableDialog from '../components/SourceVariableDialog.vue';
-import { setSourceState, verifySource, type SourceInfo, type ValidateSummary } from '../api';
+import {
+  setSourceState, verifySource, type SourceInfo, type ValidateSummary,
+  // `B6` 书源体检：启动/轮询/中止（逐条落结果，中止保留已完成条目）
+  startHealthCheck as apiStartHealthCheck, getHealthJob, cancelHealthJob, type HealthJob,
+} from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
 // `#208` ⑤ UI 集成：分享口令（源 → 口令）与口令导入（口令 → 源）
 import SharePassphraseDialog from '../components/SharePassphraseDialog.vue';
@@ -193,6 +197,7 @@ onMounted(() => {
   if (route.query['doctor'] === '1') void loadDoctorIds();
 });
 onBeforeUnmount(() => {
+  healthPollSeq += 1; // `B6` 停止体检轮询（任务本身继续跑，回到页面可再拉状态）
   document.removeEventListener('click', onDocClickForOps);
   document.removeEventListener('scroll', onOpsReposition, true);
   window.removeEventListener('resize', onOpsReposition);
@@ -217,6 +222,81 @@ const validateResult = ref<ValidateSummary | null>(null);
 const validateOpen = ref(false);
 const verifyingId = ref<string | null>(null);
 const batchVerifying = ref(false);
+
+/* ------------------------------------------------------------------ `B6` 书源体检 */
+/** 当前/最近一次体检任务（`done/cancelled/error` 后仍保留，便于看已完成条目） */
+const healthJob = ref<HealthJob | null>(null);
+/** 轮询代次：新任务/卸载自增，旧循环自行退出 */
+let healthPollSeq = 0;
+const healthBusy = computed(
+  () => !!healthJob.value && (healthJob.value.state === 'queued' || healthJob.value.state === 'running'),
+);
+const HEALTH_STATE_LABELS: Record<string, string> = {
+  ok: '正常', slow: '较慢', degraded: '部分可用', broken: '失效', dead: '死亡',
+};
+function healthLabel(state?: string): string {
+  return state ? HEALTH_STATE_LABELS[state] ?? state : '未体检';
+}
+function healthTip(s: SourceInfo): string {
+  const h = s.health;
+  if (!h) return '尚未体检（质量分按中性 50 参与排序）';
+  const when = h.checkedAt ? new Date(h.checkedAt).toLocaleString() : '—';
+  const dead = h.state === 'dead' && h.deadUntil != null && h.deadUntil > Date.now()
+    ? `\n跳过至：${new Date(h.deadUntil).toLocaleString()}（3 天内不体检/不搜索/不换源）`
+    : h.state === 'dead'
+      ? '\n跳过期已过，等待重新体检复评'
+      : '';
+  return `状态：${healthLabel(h.state)}（质量分 ${h.quality}）\n最近体检：${when}\n耗时 ${h.respondTime}ms\n${h.message ?? ''}${dead}`;
+}
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 启动体检：选中了源就只查选中，否则由服务端按「有效质量分升序」取前 20 个
+ * （最差的先查；`dead` 且未过 3 天跳过期的源默认不参与）。
+ */
+async function runHealthCheck(): Promise<void> {
+  if (healthBusy.value) return;
+  const ids = [...selected.value];
+  healthPollSeq += 1;
+  healthJob.value = null;
+  try {
+    const r = await apiStartHealthCheck({
+      ...(ids.length ? { ids, limit: ids.length } : { limit: 20 }),
+      concurrency: 3,
+    });
+    const my = healthPollSeq;
+    if (!r.total) {
+      healthJob.value = {
+        id: r.jobId, state: 'done', total: 0, done: 0, elapsedMs: 0, results: [],
+      };
+      return;
+    }
+    while (my === healthPollSeq) {
+      const j = await getHealthJob(r.jobId);
+      if (my !== healthPollSeq) return;
+      healthJob.value = j;
+      if (j.state === 'done' || j.state === 'cancelled' || j.state === 'error') {
+        await st.loadMeta(true); // 刷新质量列/五态标记
+        return;
+      }
+      await sleep(700);
+    }
+  } catch (e) {
+    healthJob.value = {
+      id: '', state: 'error', total: 0, done: 0, elapsedMs: 0, results: [], error: String(e),
+    };
+  }
+}
+
+/** 中止：服务端不再取新条目 + 中断在途请求；**已完成条目保留** */
+async function cancelHealthCheck(): Promise<void> {
+  const job = healthJob.value;
+  if (!job || job.state === 'done' || job.state === 'cancelled' || job.state === 'error') return;
+  try {
+    healthJob.value = await cancelHealthJob(job.id);
+    await st.loadMeta(true);
+  } catch { /* 忽略：轮询会把最终状态带回来 */ }
+}
 
 // 选中项（复选框）
 const selected = ref<Set<string>>(new Set());
@@ -476,6 +556,10 @@ function startEdit(s: SourceInfo) {
             >{{ it.label }}</div>
           </div>
         </div>
+        <!-- `B6` 书源体检：选中则查选中，否则服务端按质量分升序取前 20（dead 未过期不参与） -->
+        <button class="btn sm" :disabled="healthBusy" @click="runHealthCheck">
+          🩺 {{ healthBusy ? '体检中…' : selected.size ? `体检（选中 ${selected.size}）` : '体检（前 20）' }}
+        </button>
         <span class="v-sep"></span>
         <button class="btn sm" @click="st.exportSources('all')">↧ 导出全部</button>
         <button class="btn sm" @click="st.exportSources('ok')">↧ 导出可读</button>
@@ -537,6 +621,7 @@ function startEdit(s: SourceInfo) {
           <option value="name">名称 A→Z</option>
           <option value="group">分组</option>
           <option value="respondTime">响应时间</option>
+          <option value="quality">质量分（高→低）</option>
           <option value="addedAt">导入时间</option>
         </select>
         <label class="chk"><input type="checkbox" v-model="st.srcOnlyEnabled" /> 仅启用</label>
@@ -562,6 +647,32 @@ function startEdit(s: SourceInfo) {
           <span v-for="(iss, i) in r.issues" :key="i"> → [{{ iss.level }}] {{ iss.path }}: {{ iss.message }}</span>
         </li>
       </ul>
+    </div>
+
+    <!-- `B6` 体检进度/结果：可中止；中止后已完成条目仍列在这里 -->
+    <div v-if="healthJob" class="card health-panel">
+      <div class="health-head">
+        <strong>🩺 书源体检：</strong>
+        <span>
+          {{ healthJob.state === 'queued' ? '排队中' : healthJob.state === 'running' ? '进行中'
+            : healthJob.state === 'cancelled' ? '已中止' : healthJob.state === 'error' ? '出错' : '完成' }}
+          · {{ healthJob.done }}/{{ healthJob.total }} · {{ Math.round(healthJob.elapsedMs / 1000) }}s
+          <template v-if="healthJob.error"> · {{ healthJob.error }}</template>
+        </span>
+        <button v-if="healthBusy" class="btn mini" @click="cancelHealthCheck">中止（保留已完成）</button>
+        <button v-else class="btn mini ghost" @click="healthJob = null">关闭</button>
+      </div>
+      <ul v-if="healthJob.results.length" class="health-list">
+        <li v-for="r in healthJob.results" :key="r.id">
+          <span class="health-badge" :class="'h-' + r.health.state">{{ healthLabel(r.health.state) }}</span>
+          <b>{{ r.health.quality }}</b>
+          <code>{{ r.id }}</code>
+          <span class="health-msg">{{ r.health.message }}</span>
+        </li>
+      </ul>
+      <div v-else class="health-empty">
+        {{ healthBusy ? '等待首个条目完成…' : '没有符合条件的源（`dead` 源在 3 天跳过期内不参与体检）' }}
+      </div>
     </div>
 
     <!-- 源表格：复选框 + 开关 + 操作（无 全/无 列头按钮） -->
@@ -612,6 +723,8 @@ function startEdit(s: SourceInfo) {
             <th style="width: 36px"><input type="checkbox" :checked="allSelected" @change="toggleAll" /></th>
             <th>名称</th><th>分组</th><th>类型</th>
             <th>启用</th><th>搜索</th><th>发现</th>
+            <!-- `B6` 书源体检：五态 + 质量分（排序/搜索/换源都吃这个分） -->
+            <th style="width: 84px" title="书源体检结果：五态（正常/较慢/部分可用/失效/死亡）+ 质量分 0~100；dead 源 3 天内不体检/不搜索/不换源">体检</th>
             <!-- `#428`（`D12`=A）按源忽略 TLS 校验：站点证书过期/自签名时才开，默认关 -->
             <th style="width: 56px" title="忽略 TLS 校验（⚠️ 该源的请求不再校验服务端身份，可被中间人替换）：仅在站点证书过期/自签名且你仍要用该源时开启">TLS</th>
             <th>操作</th>
@@ -665,6 +778,13 @@ function startEdit(s: SourceInfo) {
                     : (s.state.exploreEnabled ? '点击禁用发现（不出现在发现页）' : '点击启用发现')"
                 @click="exploreSwitchEnabled(s) && st.toggle(s.id, 'exploreEnabled', !s.state.exploreEnabled)"
               ></div>
+            </td>
+            <!-- `B6` 体检：未体检显示 —；dead 且未过期用死亡色标出跳过态 -->
+            <td class="src-health" :title="healthTip(s)">
+              <span v-if="s.health" class="health-badge" :class="'h-' + s.health.state">
+                {{ healthLabel(s.health.state) }} <b>{{ s.health.quality }}</b>
+              </span>
+              <span v-else class="health-none">—</span>
             </td>
             <!--
               `#428`（`D12`=A，用户 2026-10-12 拍板）**按源忽略 TLS 校验**。
@@ -853,6 +973,22 @@ function startEdit(s: SourceInfo) {
 .edit-area:focus { border-color: var(--acc-dim); }
 .fail-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--danger); line-height: 1.7; }
 .fail-list code { color: var(--gold); }
+/* `B6` 书源体检：五态徽标 + 进度面板 */
+.health-panel { padding: 12px 16px; margin-bottom: 14px; font-size: 13px; }
+.health-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.health-list { margin: 8px 0 0; padding: 0; list-style: none; max-height: 220px; overflow: auto; }
+.health-list li { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; }
+.health-msg { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.health-empty { margin-top: 8px; color: var(--muted); }
+.health-badge { display: inline-block; padding: 1px 6px; border-radius: 8px; font-size: 12px; line-height: 18px; white-space: nowrap; }
+.health-badge.h-ok { background: rgba(74, 222, 128, 0.16); color: var(--green); }
+.health-badge.h-slow { background: rgba(250, 204, 21, 0.16); color: var(--yellow, #facc15); }
+.health-badge.h-degraded { background: rgba(250, 204, 21, 0.12); color: var(--yellow, #facc15); }
+.health-badge.h-broken { background: rgba(255, 84, 112, 0.14); color: var(--red); }
+.health-badge.h-dead { background: rgba(255, 84, 112, 0.2); color: var(--red); text-decoration: line-through; }
+.health-none { color: var(--muted); }
+.src-health b { font-weight: 600; margin-left: 2px; }
+
 .batch-wrap { position: relative; }
 .batch-menu {
   position: absolute; top: calc(100% + 4px); left: 0; z-index: 30;
