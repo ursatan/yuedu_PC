@@ -1,0 +1,151 @@
+/**
+ * `#818` **B2 第一批：HTTP TTS 的契约面**（服务端 + 引擎内核，不含 UI）。
+ *
+ * ## 为什么单独一套类型
+ * 本仓的「源」是书源/订阅源，字段与 Legado 的 `BookSource` / `RssSource` 对齐；
+ * TTS 在上游是**独立实体** `HttpTTS`（`BaseSource` 的兄弟），有自己的一份 JSON
+ * （`name` / `url` / `contentType` / `header` / `jsLib` / `concurrentRate` / `loginUrl`）。
+ * 硬塞进源契约会让源库/源表单被污染，所以单独一份 `TtsEngineConfig`。
+ *
+ * ## 默认关（用户 2026-11-06 拍板）
+ *  · 全局开关 `TtsConfigFile.enabled` 缺省 **false**：没有用户显式打开之前，任何合成请求
+ *    都被 `TTS_DISABLED` 拒绝（不预设可用状态）；
+ *  · 单引擎 `enabled` 也缺省 **false**：新建/导入的引擎默认不参与朗读，用户要自己选；
+ *  · 不内置任何引擎（发布包不带任何源规则，也不带任何 TTS 引擎）。
+ *
+ * ## 双音色
+ * **本轮不做**（用户拍板：等 A1 单音色稳定后再上、默认关）。见 `docs/live/backlog.md`。
+ */
+
+/** 各类上限（也是接口校验的唯一一份；路由/store 不重复写字面量） */
+export const TTS_LIMITS = {
+  /** 引擎名 */
+  name: 64,
+  /** url 模板（`@js:` 形态也走这个上限） */
+  url: 4096,
+  /** POST 体 */
+  body: 8192,
+  /** Legado TTS 的 `jsLib` 前导脚本 */
+  jsLib: 50000,
+  /** 自定义头条数 / 单值长度 */
+  headers: 24,
+  headerValue: 2000,
+  /** `header` 原始串（JSON 或「K: V」逐行） */
+  headerRaw: 8192,
+  /** 单次合成（= 一个朗读分段）的文本长度 */
+  text: 5000,
+  /** 分段接口的整段输入长度 */
+  segmentInput: 30000,
+  /** 单段目标字符数（句太长时才硬切） */
+  segmentChars: 240,
+  /** 分段结果条数（防「一次贴整本书」把界面打爆） */
+  segments: 500,
+  /** 单请求超时 */
+  timeoutMin: 1000,
+  timeoutMax: 60000,
+  timeoutDefault: 15000,
+  /** 合成的音频体积上限（单段；超过就是引擎配错） */
+  audioBytes: 12 * 1024 * 1024,
+} as const;
+
+/**
+ * 一条 TTS 引擎配置。
+ *
+ * 兼容面：`name` / `url` / `contentType` / `header` / `jsLib` / `loginUrl` / `concurrentRate`
+ * 与 Legado `HttpTTS` 的 JSON 同名同义（可直接粘贴上游引擎 JSON）；
+ * `method` / `body` / `headers` / `timeoutMs` / `remark` 是本仓扩展（HTTP 层更可控）。
+ */
+export interface TtsEngineConfig {
+  /** 稳定 id（`tts-<hash>`；同 name+url 稳定，便于 UI 持久选择） */
+  id: string;
+  /** 显示名（用户自选引擎时看到的那一行） */
+  name: string;
+  /** **默认 false**：不预设可用状态 */
+  enabled: boolean;
+  /**
+   * 请求地址模板。支持：
+   *  · `{{speakText}}` / `{{speakSpeed}}` / `{{speakVolume}}`（Legado 绑定名）；
+   *  · 任意 `{{表达式}}`（在受限沙箱里求值，见 `tts/js.ts`）；
+   *  · `@js:` / `<js>` 形态（先求值脚本，再对结果做 `{{}}` 插值）；
+   *  · `,{…}` 尾选项（Legado `UrlOption`：`method` / `headers` / `body`）。
+   */
+  url: string;
+  /** 期望的音频类型；上游没给时用作回传类型（缺省 `audio/mpeg`） */
+  contentType?: string;
+  /** 缺省 GET（Legado 的 HttpTTS 也是 GET 为主） */
+  method?: 'GET' | 'POST';
+  /** POST 体（支持 `{{}}` 插值） */
+  body?: string;
+  /** 结构化请求头（优先于 `header`） */
+  headers?: Record<string, string>;
+  /** Legado 原始 `header` 串：JSON 对象或「Key: Value」逐行 */
+  header?: string;
+  /** Legado `jsLib`：`@js:`/`{{}}` 求值前注入的前导脚本（同一沙箱） */
+  jsLib?: string;
+  /** Legado `loginUrl`（**本轮只存不跑**：TTS 登录流程不在 B2 第一批范围） */
+  loginUrl?: string;
+  /** Legado `concurrentRate`（**本轮只存不调度**：服务端不内置请求节奏器） */
+  concurrentRate?: string;
+  /** 单请求超时（毫秒），缺省 15s */
+  timeoutMs?: number;
+  /** 备注（界面展示；不参与请求） */
+  remark?: string;
+  updatedAt?: number;
+}
+
+/** 落盘形态（`data/tts-engines.json`） */
+export interface TtsConfigFile {
+  /** **默认 false**：全局总开关 */
+  enabled: boolean;
+  /** 用户选中的默认引擎 id（空 = 没选） */
+  defaultEngineId: string;
+  engines: TtsEngineConfig[];
+}
+
+/** 默认（= 什么都没配）——「默认关」的落点 */
+export const EMPTY_TTS_CONFIG: TtsConfigFile = { enabled: false, defaultEngineId: '', engines: [] };
+
+/** 失败码：**服务端与前端共用一份**（前端据 code 出文案，不靠 message 猜） */
+export type TtsErrorCode =
+  | 'TTS_DISABLED'
+  | 'TTS_ENGINE_NOT_FOUND'
+  | 'TTS_ENGINE_DISABLED'
+  | 'TTS_CONFIG_INVALID'
+  | 'TTS_TEXT_EMPTY'
+  | 'TTS_TEXT_TOO_LONG'
+  | 'TTS_JS_TIMEOUT'
+  | 'TTS_JS_ERROR'
+  | 'TTS_URL_INVALID'
+  | 'TTS_HTTP_TIMEOUT'
+  | 'TTS_HTTP_STATUS'
+  | 'TTS_CONTENT_TYPE'
+  | 'TTS_EMPTY_AUDIO';
+
+/** 配置校验失败码（`normalizeTtsEngine` 的 `error`，与请求失败码分开） */
+export type TtsConfigError =
+  | 'NAME_REQUIRED'
+  | 'NAME_TOO_LONG'
+  | 'URL_REQUIRED'
+  | 'URL_TOO_LONG'
+  | 'URL_INVALID'
+  | 'CONTENT_TYPE_INVALID'
+  | 'METHOD_INVALID'
+  | 'BODY_TOO_LONG'
+  | 'JS_LIB_TOO_LONG'
+  | 'HEADER_INVALID'
+  | 'HEADER_TOO_LARGE'
+  | 'TIMEOUT_INVALID'
+  | 'ID_INVALID';
+
+/** 一条校验结果 */
+export type TtsValidation =
+  | { ok: true; engine: TtsEngineConfig }
+  | { ok: false; error: TtsConfigError; message: string };
+
+/** `@js:` 求值器的返回。宿主（server）实现，core 只消费 */
+export type TtsJsResult =
+  | { ok: true; value: string }
+  | { ok: false; code: 'TTS_JS_TIMEOUT' | 'TTS_JS_ERROR'; message: string };
+
+/** `@js:` 求值器：受限沙箱，**不得**暴露网络/文件/进程（见 `apps/server/src/tts-js.ts`） */
+export type TtsJsEvaluator = (code: string, bindings: Record<string, unknown>) => TtsJsResult;

@@ -18,6 +18,7 @@
     "./diagnose": "./src/diag/diagnose.ts",
     "./self-fetch": "./src/diag/self-fetch.ts",
     "./site-customize": "./src/site-customize.ts",
+    "./tts": "./src/tts/index.ts",
     "./export": "./src/export/index.ts"
   },
   "scripts": {
