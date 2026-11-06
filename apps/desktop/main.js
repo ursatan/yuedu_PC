@@ -55,8 +55,14 @@ const http = require('node:http');
 const PORT = Number(process.env.PORT ?? 3000);
 const URL_BASE = `http://127.0.0.1:${PORT}`;
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-/** 桌面歌词的硬开关（给运维/排障用）：`YUEDU_LYRICS=0` 时无论设置页怎么点都不弹 */
-const LYRICS_ENV_OFF = /^(0|off|false)$/i.test(String(process.env.YUEDU_LYRICS ?? '').trim());
+/**
+ * 桌面歌词的开关优先级（便携端可用，见 `desktop-lib.resolveLyricsEnabled`）：
+ * `YUEDU_LYRICS` > 便携 exe 同目录的 `lyrics-off.txt`/`lyrics-on.txt` > 桌面偏好 > 默认 false。
+ * 这里**不缓存**结果：env 与旗标文件都可能在运行中被改，每次重算并打一行来源日志。
+ */
+let lyricsGate = { enabled: false, source: 'default', forced: false, conflict: false, reason: '', dir: '' };
+/** 用户在本轮点了歌词窗「关闭」⇒ 即使外部配置强制开，也不再弹（重启后恢复） */
+let lyricsDismissed = false;
 /** `msg(e)`：错误转一行可读文本（本文件里到处要它，避免各写一遍 `e && e.message`） */
 const msg = (e) => String((e && e.message) || e || '未知错误');
 // 惰性求值：普通 node 直接 require 本文件时 app 为 undefined（语法检查场景）
@@ -117,10 +123,9 @@ function loadPrefs() {
   prefs = n.prefs;
   // 归一告警 + 读取告警都留痕（铁律 3：静默兜底 = 反复出现形同问题的温床）
   prefsWarnings = [...prefsWarnings, ...n.warnings];
-  if (LYRICS_ENV_OFF) {
-    prefs.lyricsEnabled = false;
-    prefsWarnings.push('YUEDU_LYRICS=0 ⇒ 桌面歌词已强制关闭（删掉该环境变量后可在桌面端设置页重新开启）');
-  }
+  // 外部配置（env / 便携旗标）在偏好之上再生效；来源日志见 [lyrics]
+  resolveLyricsGate();
+  refreshGateWarning();
   for (const w of prefsWarnings) log('[desktop-prefs]', w);
 }
 
@@ -133,6 +138,70 @@ function savePrefs() {
     log('[desktop-prefs] 写入失败', desktopPrefsFile(), msg(e));
     return { ok: false, error: msg(e) };
   }
+}
+
+/**
+ * 便携旗标文件所在目录。
+ *
+ * 便携版每次启动都解压到随机 `%TEMP%`（`process.execPath` 指向临时目录），
+ * 所以**必须**用 electron-builder 注入的 `PORTABLE_EXECUTABLE_FILE` 找用户双击的原始 exe；
+ * 开发态回落到仓库根，方便本地 `lyrics-off.txt` 自测。
+ * （仓库没有 `portable.txt → 数据同目录` 的既有约定，这里不新造数据目录，只读旗标。）
+ */
+function lyricsFlagDir() {
+  const p = process.env.PORTABLE_EXECUTABLE_FILE;
+  if (p) {
+    try { return path.dirname(p); } catch { /* 坏路径 ⇒ 回落 */ }
+  }
+  if (app.isPackaged) {
+    try { return path.dirname(app.getPath('exe')); } catch { /* 回落 */ }
+  }
+  return REPO_ROOT;
+}
+
+/**
+ * 重算歌词开关的优先级链并留一行来源日志（用户自查「为什么没弹窗」就看这行）。
+ * 结果放 `lyricsGate`，**不写回** `prefs.lyricsEnabled` —— 持久化的用户选择要保住：
+ * 删掉旗标/环境变量后，设置页里原来的开关仍然有效。
+ */
+function resolveLyricsGate() {
+  const dir = lyricsFlagDir();
+  const has = (name) => {
+    try { return fs.existsSync(path.join(dir, name)); } catch { return false; }
+  };
+  const r = lib.resolveLyricsEnabled({
+    envRaw: process.env.YUEDU_LYRICS,
+    flagOff: has(lib.LYRICS_FLAG_FILES.off),
+    flagOn: has(lib.LYRICS_FLAG_FILES.on),
+    prefsEnabled: prefs.lyricsEnabled === true,
+  });
+  lyricsGate = { ...r, dir };
+  log(`[lyrics] source=${r.source} enabled=${r.enabled}${r.reason ? ` (${r.reason})` : ''}${r.conflict ? ' [conflict]' : ''}`);
+  return lyricsGate;
+}
+
+/** 外部配置生效时给设置页一句可自查的提示（并进 `prefsWarnings`） */
+function lyricsGateWarning() {
+  if (!lyricsGate.forced) return null;
+  if (lyricsGate.conflict) return '桌面歌词：同时发现 lyrics-off.txt 与 lyrics-on.txt ⇒ 已按关闭处理（删掉其中一个即可）';
+  return `桌面歌词已被外部配置${lyricsGate.enabled ? '强制开启' : '强制关闭'}（${lyricsGate.reason}；目录 ${lyricsGate.dir}）`;
+}
+
+/** 重算告警里的「外部配置」那一条：不重复累积，也不让旧结论留着骗人 */
+function refreshGateWarning() {
+  prefsWarnings = prefsWarnings.filter((w) => !/^桌面歌词(已被外部配置|：同时发现)/.test(w));
+  const w = lyricsGateWarning();
+  if (w) prefsWarnings.push(w);
+}
+
+/** 发给界面/歌词窗的开关值：外部配置 + 本轮「关闭」都要算进去 */
+function lyricsEnabled() {
+  return lyricsGate.enabled === true && !lyricsDismissed;
+}
+
+/** 界面拿到的偏好：`lyricsEnabled` 用**生效值**（而不是持久化值），否则开关会骗人 */
+function prefsForUi() {
+  return { ...prefs, lyricsEnabled: lyricsEnabled() };
 }
 
 /* =========================================================================
@@ -155,10 +224,6 @@ let lyricsLocked = false;
 let lyricsMoveTimer = null;
 /** 程序性 setBounds 期间不要回写位置，否则「重置位置」刚清成 null 又被写成默认坐标 */
 let lyricsApplyingBounds = false;
-
-function lyricsEnabled() {
-  return !LYRICS_ENV_OFF && prefs.lyricsEnabled === true;
-}
 
 /** 歌词窗需要的外观字段（只作用于背景的 alpha 与文字颜色/字号） */
 function lyricsPrefsPayload() {
@@ -1571,8 +1636,11 @@ ipcMain.on('yuedu:renderer-ready', () => {
 
 /** 一次性把桌面端能力与**当前真实状态**交出去（界面据此渲染，不自己猜） */
 async function desktopStatus() {
+  // 每次问状态都重算一遍：用户可以正在改旗标文件/环境变量，界面不能停在旧结论上
+  resolveLyricsGate();
+  refreshGateWarning();
   return {
-    prefs,
+    prefs: prefsForUi(),
     prefsWarnings,
     prefsFile: desktopPrefsFile(),
     tray: tray ? { ok: true, icon: trayIconPath() } : { ok: false, reason: trayError || '未创建' },
@@ -1588,17 +1656,29 @@ async function desktopStatus() {
 
 ipcMain.handle('yuedu:desktop-status', () => desktopStatus());
 
-ipcMain.handle('yuedu:desktop-prefs-get', () => ({ prefs, warnings: prefsWarnings, file: desktopPrefsFile() }));
+ipcMain.handle('yuedu:desktop-prefs-get', () => {
+  resolveLyricsGate();
+  refreshGateWarning();
+  return { prefs: prefsForUi(), warnings: prefsWarnings, file: desktopPrefsFile() };
+});
 
 ipcMain.handle('yuedu:desktop-prefs-set', async (_e, patch) => {
   const before = { ...prefs };
-  const n = lib.normalizePrefs({ ...prefs, ...(patch && typeof patch === 'object' ? patch : {}) });
+  const p = patch && typeof patch === 'object' ? patch : {};
+  /**
+   * 外部配置（env / 便携旗标）**高于**设置页：
+   * 强制期间不采纳 `lyricsEnabled` 的改动（但保留用户原来的持久化选择，
+   * 删掉旗标/环境变量后它仍然有效），并把生效值 + 告警一起回给界面。
+   */
+  resolveLyricsGate();
+  const next = { ...prefs, ...p };
+  if (lyricsGate.forced && p.lyricsEnabled !== undefined) next.lyricsEnabled = prefs.lyricsEnabled;
+  const n = lib.normalizePrefs(next);
   prefs = n.prefs;
   prefsWarnings = n.warnings;
-  if (LYRICS_ENV_OFF) {
-    prefs.lyricsEnabled = false;
-    prefsWarnings.push('YUEDU_LYRICS=0 ⇒ 桌面歌词已强制关闭（删掉该环境变量后可在桌面端设置页重新开启）');
-  }
+  if (p.lyricsEnabled === true && !lyricsGate.forced) lyricsDismissed = false; // 用户重新开启 ⇒ 解除本轮关闭
+  resolveLyricsGate();
+  refreshGateWarning();
   const saved = savePrefs();
   const shortcutTouched = prefs.shortcut !== before.shortcut || prefs.shortcutEnabled !== before.shortcutEnabled;
   if (shortcutTouched) applyShortcut();
@@ -1607,7 +1687,7 @@ ipcMain.handle('yuedu:desktop-prefs-set', async (_e, patch) => {
   if (prefs.lyricsX !== before.lyricsX || prefs.lyricsY !== before.lyricsY) applyLyricsPosition();
   syncLyricsWindow();
   sendLyricsUpdate();
-  return { ok: saved.ok !== false, error: saved.error, prefs, warnings: prefsWarnings, shortcut: { ...shortcutState } };
+  return { ok: saved.ok !== false, error: saved.error, prefs: prefsForUi(), warnings: prefsWarnings, shortcut: { ...shortcutState } };
 });
 
 /* ---- 桌面朗读歌词：渲染进程 → 主进程 → 歌词窗 ---- */
@@ -1624,8 +1704,14 @@ ipcMain.on('yuedu:lyrics-command', (_e, cmd) => {
 });
 
 ipcMain.on('yuedu:lyrics-close', () => {
-  // 「关闭」只关悬浮窗：把开关落盘为 false，朗读/应用都继续；下次从设置页再开
-  prefs.lyricsEnabled = false;
+  /**
+   * 「关闭」只关悬浮窗，朗读/应用都继续。
+   * · 普通情况：把开关落盘为 false，下次从设置页再开；
+   * · 外部配置强制开（`lyrics-on.txt` / `YUEDU_LYRICS=1`）：不能改外部配置，但本轮先不弹，
+   *   重启后恢复（`lyricsDismissed` 只在本次进程内有效）。
+   */
+  lyricsDismissed = true;
+  if (!lyricsGate.forced) prefs.lyricsEnabled = false;
   savePrefs();
   syncLyricsWindow();
   try { mainWindow?.webContents.send('yuedu:lyrics-enabled', false); } catch { /* ignore */ }

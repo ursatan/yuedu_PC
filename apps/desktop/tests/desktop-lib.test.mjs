@@ -405,3 +405,48 @@ test('lyricsBoundsFromPrefs：默认底部居中留 72px；多显示器/分辨�
   assert.deepEqual(lib.clampLyricsBounds({ x: 0, y: 0, width: 720, height: 180 }, wa), { x: 100, y: 50, width: 720, height: 180 });
 });
 
+/* ---------------- 桌面歌词开关优先级链（env > 旗标 > 偏好 > 默认） ---------------- */
+
+test('★ 歌词优先级①：环境变量最高——0 压过 lyrics-on.txt 与偏好开，1 压过 lyrics-off.txt', () => {
+  const on = lib.resolveLyricsEnabled({ envRaw: '1', flagOn: false, flagOff: true, prefsEnabled: false });
+  assert.equal(on.enabled, true);
+  assert.equal(on.source, 'env');
+  assert.equal(on.forced, true);
+  const off = lib.resolveLyricsEnabled({ envRaw: '0', flagOn: true, flagOff: false, prefsEnabled: true });
+  assert.equal(off.enabled, false);
+  assert.equal(off.source, 'env');
+  // 大小写/同义词也认；拼错/空串视为未设置，不猜
+  assert.equal(lib.parseLyricsEnv(' OFF '), false);
+  assert.equal(lib.parseLyricsEnv('Enabled'), true);
+  assert.equal(lib.parseLyricsEnv(''), null);
+  assert.equal(lib.parseLyricsEnv('yyds'), null);
+});
+
+test('★ 歌词优先级②：没有环境变量时，旗标文件压过偏好；两个旗标同时存在按关闭', () => {
+  const flagOff = lib.resolveLyricsEnabled({ envRaw: '', flagOff: true, flagOn: false, prefsEnabled: true });
+  assert.equal(flagOff.enabled, false, 'lyrics-off.txt 必须压过设置页的「开」');
+  assert.equal(flagOff.source, 'flag');
+  assert.equal(flagOff.forced, true);
+  const flagOn = lib.resolveLyricsEnabled({ envRaw: undefined, flagOff: false, flagOn: true, prefsEnabled: false });
+  assert.equal(flagOn.enabled, true, 'lyrics-on.txt 必须压过设置页的「关」');
+  assert.equal(flagOn.source, 'flag');
+  const both = lib.resolveLyricsEnabled({ flagOff: true, flagOn: true, prefsEnabled: true });
+  assert.equal(both.enabled, false, '冲突时按关闭');
+  assert.equal(both.conflict, true);
+});
+
+test('★ 歌词优先级③④：无外部配置时才看偏好；偏好也没有（或关）⇒ 默认 false', () => {
+  const prefsOn = lib.resolveLyricsEnabled({ flagOff: false, flagOn: false, prefsEnabled: true });
+  assert.equal(prefsOn.enabled, true);
+  assert.equal(prefsOn.source, 'prefs');
+  assert.equal(prefsOn.forced, false);
+  const dflt = lib.resolveLyricsEnabled({});
+  assert.equal(dflt.enabled, false);
+  assert.equal(dflt.source, 'default');
+  assert.equal(dflt.forced, false);
+  // 文件名的约定要稳定（便携启动器与文档都按这两个名字）
+  assert.equal(lib.LYRICS_FLAG_FILES.off, 'lyrics-off.txt');
+  assert.equal(lib.LYRICS_FLAG_FILES.on, 'lyrics-on.txt');
+});
+
+

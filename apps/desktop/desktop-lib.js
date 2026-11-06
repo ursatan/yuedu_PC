@@ -428,6 +428,68 @@ function parseRegQueryValue(stdout, name) {
 
 const LYRICS_WINDOW_SIZE = Object.freeze({ width: 720, height: 180 });
 
+/** 便携场景的旗标文件：放在**原始便携 exe 同目录**（用户双击的那个 exe 旁边） */
+const LYRICS_FLAG_FILES = Object.freeze({
+  off: 'lyrics-off.txt',
+  on: 'lyrics-on.txt',
+});
+
+/**
+ * 解析环境变量 `YUEDU_LYRICS`：只认明确的 0/1（以及常见同义词），
+ * 其余（空串 / 拼错 / 未知词）一律当作**未设置** —— 不猜用户意图。
+ */
+function parseLyricsEnv(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s) return null;
+  if (['0', 'off', 'false', 'no', 'disabled'].includes(s)) return false;
+  if (['1', 'on', 'true', 'yes', 'enabled'].includes(s)) return true;
+  return null;
+}
+
+/**
+ * 桌面歌词开关的**优先级链**（便携端可用）：
+ * ① `YUEDU_LYRICS=0|1` ② exe 同目录的 `lyrics-off.txt` / `lyrics-on.txt`
+ * ③ `desktop-prefs.json` 的 `lyricsEnabled` ④ 默认 false。
+ *
+ * 两个旗标同时存在时**按关闭处理**（宁可少弹一个窗，也不要在用户明确留了 off 时还弹）；
+ * `conflict=true` 让调用方给出可自查的告警。
+ */
+function resolveLyricsEnabled(input) {
+  const env = parseLyricsEnv(input?.envRaw);
+  const flagOff = input?.flagOff === true;
+  const flagOn = input?.flagOn === true;
+  const prefsEnabled = input?.prefsEnabled === true;
+  if (env !== null) {
+    return {
+      enabled: env,
+      source: 'env',
+      forced: true,
+      conflict: false,
+      reason: `YUEDU_LYRICS=${String(input?.envRaw ?? '').trim()}`,
+    };
+  }
+  if (flagOff || flagOn) {
+    const conflict = flagOff && flagOn;
+    return {
+      enabled: flagOn && !flagOff,
+      source: 'flag',
+      forced: true,
+      conflict,
+      reason: conflict
+        ? `同时存在 ${LYRICS_FLAG_FILES.off} 与 ${LYRICS_FLAG_FILES.on} ⇒ 按关闭处理`
+        : `旗标文件 ${flagOn ? LYRICS_FLAG_FILES.on : LYRICS_FLAG_FILES.off}`,
+    };
+  }
+  return {
+    enabled: prefsEnabled,
+    source: prefsEnabled ? 'prefs' : 'default',
+    forced: false,
+    conflict: false,
+    reason: '',
+  };
+}
+
+
 /**
  * 渲染进程上报的朗读状态 → 主进程可安全使用的白名单结构。
  *
@@ -548,6 +610,9 @@ module.exports = {
   trayMenuSpec,
   // 桌面朗读歌词（纯判定；Electron 侧的建窗/显隐在 main.js）
   LYRICS_WINDOW_SIZE,
+  LYRICS_FLAG_FILES,
+  parseLyricsEnv,
+  resolveLyricsEnabled,
   normalizeLyricsState,
   lyricsShouldShow,
   clampLyricsBounds,

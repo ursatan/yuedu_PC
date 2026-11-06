@@ -702,6 +702,53 @@ test('★ 桌面歌词：拖动位置落盘；「重置位置」回默认且不�
   assert.equal(onDisk.lyricsY, null);
 });
 
+test('★ 歌词外部开关：便携 exe 同目录旗标运行中即时生效；env 最高；冲突按关闭', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuedu-lyrics-flag-'));
+  const prevPortable = process.env.PORTABLE_EXECUTABLE_FILE;
+  const prevEnv = process.env.YUEDU_LYRICS;
+  const flagOff = path.join(dir, 'lyrics-off.txt');
+  const flagOn = path.join(dir, 'lyrics-on.txt');
+  const status = () => handlers.get('yuedu:desktop-status')();
+  const warnHas = (s, kw) => (s.prefsWarnings || []).some((w) => w.includes(kw));
+  try {
+    // 先在设置页打开（持久化偏好 true），作为「旗标/env 缺失时的兜底」
+    await handlers.get('yuedu:desktop-prefs-set')(null, { lyricsEnabled: true });
+    process.env.PORTABLE_EXECUTABLE_FILE = path.join(dir, 'YueDu-portable.exe');
+    delete process.env.YUEDU_LYRICS;
+    assert.equal((await status()).prefs.lyricsEnabled, true, '无外部配置 ⇒ 听偏好的');
+
+    fs.writeFileSync(flagOff, 'off');
+    let s = await status();
+    assert.equal(s.prefs.lyricsEnabled, false, 'lyrics-off.txt 必须压过偏好里的「开」');
+    assert.ok(warnHas(s, '强制关闭'), '设置页要能知道为什么点了没弹窗');
+
+    fs.writeFileSync(flagOn, 'on');
+    s = await status();
+    assert.equal(s.prefs.lyricsEnabled, false, '两个旗标冲突 ⇒ 按关闭');
+    assert.ok(warnHas(s, '同时发现'), '冲突要给出可自查提示');
+
+    fs.rmSync(flagOff);
+    s = await status();
+    assert.equal(s.prefs.lyricsEnabled, true, '只剩 lyrics-on.txt ⇒ 强制开');
+    assert.ok(warnHas(s, '强制开启'));
+
+    // 环境变量最高：0 压过 lyrics-on.txt；1 也压过残留的 off 旗标
+    process.env.YUEDU_LYRICS = '0';
+    s = await status();
+    assert.equal(s.prefs.lyricsEnabled, false, 'YUEDU_LYRICS=0 必须压过 lyrics-on.txt');
+    fs.writeFileSync(flagOff, 'off');
+    process.env.YUEDU_LYRICS = '1';
+    s = await status();
+    assert.equal(s.prefs.lyricsEnabled, true, 'YUEDU_LYRICS=1 必须压过 lyrics-off.txt');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (prevPortable === undefined) delete process.env.PORTABLE_EXECUTABLE_FILE;
+    else process.env.PORTABLE_EXECUTABLE_FILE = prevPortable;
+    if (prevEnv === undefined) delete process.env.YUEDU_LYRICS;
+    else process.env.YUEDU_LYRICS = prevEnv;
+  }
+});
+
 test('自检出口写出的 JSON 与上面看到的事实一致（探针就是读它）', async () => {
   await waitFor(() => fs.existsSync(process.env.YUEDU_SELFCHECK), 8000, 'selfcheck.json 未产出');
   const rep = JSON.parse(fs.readFileSync(process.env.YUEDU_SELFCHECK, 'utf8'));
