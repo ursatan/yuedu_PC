@@ -1,4 +1,11 @@
 /**
+ * SPDX-License-Identifier: GPL-3.0-only
+ * 桌面朗读歌词窗（`createLyricsWindow` / `syncLyricsWindow` / `installLyricsPowerWatch`）
+ * 设计参考：byl669/legado-lyrics-overlay（GPL-3.0）
+ *   app/src/main/java/io/legado/app/service/ReadAloudLyricsWindow.kt
+ * 修改：Android `TYPE_APPLICATION_OVERLAY` 悬浮窗 → Electron 独立无边框透明置顶 BrowserWindow；
+ *   显隐门槛收敛到 `desktop-lib.lyricsShouldShow()` 单一出口；位置落桌面偏好而非系统悬浮窗参数。
+ *
  * 悦读桌面端（Electron 封装）
  * 启动流程：探测内置服务(3000) → 未启动则拉起 bundle server → 就绪后开窗加载。
  * 加固：服务日志落盘 server.log；加载失败显示离线页并自动重试；崩溃自动重启服务。
@@ -28,6 +35,8 @@ const fs = require('node:fs');
 const {
   app, BrowserWindow, ipcMain, session, shell,
   Tray, Menu, nativeImage, globalShortcut, dialog,
+  // 桌面朗读歌词：屏幕工作区与锁屏/休眠事件（老版本/测试桩可能为 undefined）
+  screen, powerMonitor,
   // `#453`：内嵌真浏览器（Electron ≥30 才有；老版本为 undefined ⇒ 一律走回落分支）
   WebContentsView,
 } = require('electron');
@@ -46,6 +55,8 @@ const http = require('node:http');
 const PORT = Number(process.env.PORT ?? 3000);
 const URL_BASE = `http://127.0.0.1:${PORT}`;
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+/** 桌面歌词的硬开关（给运维/排障用）：`YUEDU_LYRICS=0` 时无论设置页怎么点都不弹 */
+const LYRICS_ENV_OFF = /^(0|off|false)$/i.test(String(process.env.YUEDU_LYRICS ?? '').trim());
 /** `msg(e)`：错误转一行可读文本（本文件里到处要它，避免各写一遍 `e && e.message`） */
 const msg = (e) => String((e && e.message) || e || '未知错误');
 // 惰性求值：普通 node 直接 require 本文件时 app 为 undefined（语法检查场景）
@@ -106,6 +117,10 @@ function loadPrefs() {
   prefs = n.prefs;
   // 归一告警 + 读取告警都留痕（铁律 3：静默兜底 = 反复出现形同问题的温床）
   prefsWarnings = [...prefsWarnings, ...n.warnings];
+  if (LYRICS_ENV_OFF) {
+    prefs.lyricsEnabled = false;
+    prefsWarnings.push('YUEDU_LYRICS=0 ⇒ 桌面歌词已强制关闭（删掉该环境变量后可在桌面端设置页重新开启）');
+  }
   for (const w of prefsWarnings) log('[desktop-prefs]', w);
 }
 
@@ -118,6 +133,168 @@ function savePrefs() {
     log('[desktop-prefs] 写入失败', desktopPrefsFile(), msg(e));
     return { ok: false, error: msg(e) };
   }
+}
+
+/* =========================================================================
+ * 桌面朗读歌词（Electron 独立置顶窗）
+ *
+ * 参照 `byl669/legado-lyrics-overlay`（GPL-3.0）的
+ * `ReadAloudLyricsWindow`：数据口径（当前句 + 句内进度）、单一显隐出口
+ * `canShow()`、文字恒不透明只让背景带 alpha。Android 的
+ * `TYPE_APPLICATION_OVERLAY` 在这里换成 Electron 的 `transparent + alwaysOnTop`
+ * BrowserWindow；不引入任何第三方悬浮窗依赖。
+ * ========================================================================= */
+
+/** 歌词窗渲染进程；按需创建，隐藏不销毁（位置与 DOM 都留着，回来更快） */
+let lyricsWin = null;
+let lyricsReady = false;
+/** 渲染进程上报的朗读状态（白名单结构，见 desktop-lib.normalizeLyricsState） */
+let lyricsState = lib.normalizeLyricsState(null);
+/** 锁屏/休眠期间强制隐藏；`powerMonitor` 不可用时保持 false */
+let lyricsLocked = false;
+let lyricsMoveTimer = null;
+/** 程序性 setBounds 期间不要回写位置，否则「重置位置」刚清成 null 又被写成默认坐标 */
+let lyricsApplyingBounds = false;
+
+function lyricsEnabled() {
+  return !LYRICS_ENV_OFF && prefs.lyricsEnabled === true;
+}
+
+/** 歌词窗需要的外观字段（只作用于背景的 alpha 与文字颜色/字号） */
+function lyricsPrefsPayload() {
+  return {
+    fontSize: prefs.lyricsFontSize,
+    textColor: prefs.lyricsTextColor,
+    readColor: prefs.lyricsReadColor,
+    bgOpacity: prefs.lyricsBgOpacity,
+    showNeighbors: prefs.lyricsShowNeighbors === true,
+  };
+}
+
+function lyricsWorkArea(bounds, x, y) {
+  try {
+    const display = bounds && screen?.getDisplayMatching
+      ? screen.getDisplayMatching(bounds)
+      : screen?.getDisplayNearestPoint
+        ? screen.getDisplayNearestPoint({ x: Number(x) || 0, y: Number(y) || 0 })
+        : screen?.getPrimaryDisplay?.();
+    if (display?.workArea) return display.workArea;
+  } catch { /* 无桌面会话/测试桩 */ }
+  return { x: 0, y: 0, width: 1280, height: 800 };
+}
+
+function sendLyricsUpdate() {
+  try {
+    if (!lyricsWin || lyricsWin.isDestroyed() || !lyricsReady) return;
+    lyricsWin.webContents.send('yuedu:lyrics-update', {
+      state: lyricsState,
+      prefs: lyricsPrefsPayload(),
+    });
+  } catch { /* 窗口正在销毁 */ }
+}
+
+/** 把偏好里的位置落到窗口上（重置位置 / 改分辨率后调用） */
+function applyLyricsPosition() {
+  if (!lyricsWin || lyricsWin.isDestroyed()) return;
+  const current = lyricsWin.getBounds();
+  const bounds = lib.lyricsBoundsFromPrefs(prefs, lyricsWorkArea(current, current.x, current.y));
+  lyricsApplyingBounds = true;
+  try { lyricsWin.setBounds(bounds); } catch { /* ignore */ }
+  setTimeout(() => { lyricsApplyingBounds = false; }, 300);
+}
+
+function createLyricsWindow() {
+  if (!screen) return null; // 普通 node/测试桩：没有桌面会话就绝不建窗
+  try {
+    const preview = lib.lyricsBoundsFromPrefs(prefs, lyricsWorkArea(null, prefs.lyricsX, prefs.lyricsY));
+    lyricsWin = new BrowserWindow({
+      ...preview,
+      title: '悦读 · 桌面歌词',
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      hasShadow: false,
+      // 不抢焦点：用户在其他应用里操作时，点歌词按钮也不应把主窗口/前台应用顶走
+      focusable: false,
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        preload: path.join(__dirname, 'lyrics-preload.js'),
+        backgroundThrottling: false,
+      },
+    });
+    lyricsWin.setAlwaysOnTop(true, 'screen-saver');
+    lyricsReady = false;
+    lyricsWin.loadFile(path.join(__dirname, 'lyrics.html')).catch((e) => log('[lyrics] 页面加载失败：', msg(e)));
+    lyricsWin.webContents.on('did-finish-load', () => {
+      lyricsReady = true;
+      sendLyricsUpdate();
+    });
+    // 拖动后落盘（250ms 防抖；程序性 setBounds 不算用户拖动）
+    lyricsWin.on('move', () => {
+      if (lyricsApplyingBounds) return;
+      if (lyricsMoveTimer) clearTimeout(lyricsMoveTimer);
+      lyricsMoveTimer = setTimeout(() => {
+        lyricsMoveTimer = null;
+        try {
+          if (!lyricsWin || lyricsWin.isDestroyed()) return;
+          const b = lyricsWin.getBounds();
+          prefs.lyricsX = b.x;
+          prefs.lyricsY = b.y;
+          savePrefs();
+        } catch { /* ignore */ }
+      }, 250);
+    });
+    lyricsWin.on('closed', () => { lyricsWin = null; lyricsReady = false; });
+    return lyricsWin;
+  } catch (e) {
+    lyricsWin = null;
+    lyricsReady = false;
+    log('[lyrics] 创建失败：', msg(e));
+    return null;
+  }
+}
+
+/**
+ * 唯一的显隐出口：暂停/主窗口回焦/锁屏/关开关都只改条件，最后都走这里。
+ * 不再在多个事件里各写一份 `show()/hide()`。
+ */
+function syncLyricsWindow() {
+  const focused = !!(mainWindow && !(mainWindow.isDestroyed?.() === true) && mainWindow.isFocused?.() === true);
+  const shouldShow = lib.lyricsShouldShow({
+    enabled: lyricsEnabled(),
+    active: lyricsState.active,
+    playing: lyricsState.playing,
+    hasContent: lyricsState.hasContent,
+    focused,
+    screenLocked: lyricsLocked,
+  });
+  if (!shouldShow) {
+    try {
+      if (lyricsWin && !lyricsWin.isDestroyed() && lyricsWin.isVisible()) lyricsWin.hide();
+    } catch { /* ignore */ }
+    return;
+  }
+  const win = lyricsWin && !lyricsWin.isDestroyed() ? lyricsWin : createLyricsWindow();
+  if (!win || win.isDestroyed()) return;
+  if (!win.isVisible()) win.showInactive();
+  sendLyricsUpdate();
+}
+
+/** 锁屏/休眠隐藏 + 恢复后按状态回来（Windows 上 powerMonitor 可用；测试桩没有就跳过） */
+function installLyricsPowerWatch() {
+  if (!powerMonitor || typeof powerMonitor.on !== 'function') return;
+  const setLocked = (v) => { lyricsLocked = v; syncLyricsWindow(); };
+  powerMonitor.on('lock-screen', () => setLocked(true));
+  powerMonitor.on('unlock-screen', () => setLocked(false));
+  powerMonitor.on('suspend', () => setLocked(true));
+  powerMonitor.on('resume', () => setLocked(false));
 }
 
 /* =========================================================================
@@ -1145,7 +1322,13 @@ function createWindow() {
     title: '悦读 · EngineHub',
     autoHideMenuBar: true,
     show: false,
-    webPreferences: { contextIsolation: true, preload: path.join(__dirname, 'preload.js') },
+    webPreferences: {
+      contextIsolation: true,
+      preload: path.join(__dirname, 'preload.js'),
+      // 主窗口收起/最小化后仍要推进朗读；Chromium 默认会节流隐藏窗口的定时器与渲染，
+      // 桌面歌词的逐句进度会因此变慢甚至停住（设置页已承诺「关窗后后台朗读不中断」）。
+      backgroundThrottling: false,
+    },
   });
   mainWindow.loadURL(URL_BASE).catch(() => showOffline());
   mainWindow.once('ready-to-show', () => { mainWindow.show(); closeSplash(); });
@@ -1178,11 +1361,19 @@ function createWindow() {
   });
   mainWindow.on('show', rebuildTrayMenu);
   mainWindow.on('hide', rebuildTrayMenu);
+  // 桌面歌词的唯一触发源：主窗口焦点/显隐变化 ⇒ 走同一个 syncLyricsWindow()
+  for (const ev of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore']) {
+    mainWindow.on(ev, syncLyricsWindow);
+  }
   // 窗口重新加载（含离线页换回应用）后渲染进程要重新握手，否则「双击打开」会一直攒着
   mainWindow.webContents.on('did-navigate', () => { rendererReady = false; });
   mainWindow.on('closed', () => {
     mainWindow = null;
     rendererReady = false;
+    // 主窗口没了 ⇒ 歌词窗也必须收掉（否则会变成关不掉的置顶孤儿）
+    try { if (lyricsWin && !lyricsWin.isDestroyed()) lyricsWin.destroy(); } catch { /* ignore */ }
+    lyricsWin = null;
+    lyricsReady = false;
     if (offlineWatch) { clearInterval(offlineWatch); offlineWatch = null; }
     // `#453`：主窗口没了 ⇒ 挂在上面的内嵌 view 全销毁（否则窗口一关留下一堆孤儿）
     try { destroyAllViews(); } catch { /* ignore */ }
@@ -1404,11 +1595,40 @@ ipcMain.handle('yuedu:desktop-prefs-set', async (_e, patch) => {
   const n = lib.normalizePrefs({ ...prefs, ...(patch && typeof patch === 'object' ? patch : {}) });
   prefs = n.prefs;
   prefsWarnings = n.warnings;
+  if (LYRICS_ENV_OFF) {
+    prefs.lyricsEnabled = false;
+    prefsWarnings.push('YUEDU_LYRICS=0 ⇒ 桌面歌词已强制关闭（删掉该环境变量后可在桌面端设置页重新开启）');
+  }
   const saved = savePrefs();
   const shortcutTouched = prefs.shortcut !== before.shortcut || prefs.shortcutEnabled !== before.shortcutEnabled;
   if (shortcutTouched) applyShortcut();
   else rebuildTrayMenu();
+  // 位置被清空/改写时把窗口挪到新位置；外观/开关变化则推给歌词窗并重算显隐
+  if (prefs.lyricsX !== before.lyricsX || prefs.lyricsY !== before.lyricsY) applyLyricsPosition();
+  syncLyricsWindow();
+  sendLyricsUpdate();
   return { ok: saved.ok !== false, error: saved.error, prefs, warnings: prefsWarnings, shortcut: { ...shortcutState } };
+});
+
+/* ---- 桌面朗读歌词：渲染进程 → 主进程 → 歌词窗 ---- */
+ipcMain.on('yuedu:lyrics-state', (_e, raw) => {
+  lyricsState = lib.normalizeLyricsState(raw);
+  syncLyricsWindow();
+  sendLyricsUpdate();
+});
+
+ipcMain.on('yuedu:lyrics-command', (_e, cmd) => {
+  const allowed = new Set(['prev', 'toggle', 'next']);
+  if (!allowed.has(cmd)) return;
+  try { mainWindow?.webContents.send('yuedu:lyrics-command', cmd); } catch { /* 主窗口还没起 */ }
+});
+
+ipcMain.on('yuedu:lyrics-close', () => {
+  // 「关闭」只关悬浮窗：把开关落盘为 false，朗读/应用都继续；下次从设置页再开
+  prefs.lyricsEnabled = false;
+  savePrefs();
+  syncLyricsWindow();
+  try { mainWindow?.webContents.send('yuedu:lyrics-enabled', false); } catch { /* ignore */ }
 });
 
 ipcMain.handle('yuedu:open-local-book', () => openLocalBookDialog());
@@ -1639,6 +1859,8 @@ async function bootstrap() {
   try { applyShortcut(); } catch (e) { log('[shortcut] 应用异常：', msg(e)); }
   splashStep('正在打开界面…');
   createWindow();
+  // 桌面歌词：锁屏/休眠隐藏，恢复后按播放状态回来（失败不影响主界面）
+  try { installLyricsPowerWatch(); } catch (e) { log('[lyrics] 电源监听启动异常：', msg(e)); }
   // `#727` 验证码输入窗：服务端一有 pending 就开内置窗口（失败不影响主界面）
   try { startVerifyCodeWatch(); } catch (e) { log('[verify-code] 轮询启动异常：', msg(e)); }
   app.on('activate', () => {

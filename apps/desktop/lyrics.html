@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self'" />
+  <title>悦读 · 桌面歌词</title>
+  <style>
+    :root {
+      --ly-bg-opacity: 0.72;
+      --ly-font-size: 22px;
+      --ly-text: #F2F2F2;
+      --ly-read: #5B8DEF;
+      --ly-muted: #9AA0A6;
+      --ly-btn-bg: rgba(255, 255, 255, 0.10);
+      --ly-btn-bg-hover: rgba(255, 255, 255, 0.20);
+    }
+
+    html, body {
+      height: 100%;
+      margin: 0;
+      background: transparent;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    body {
+      font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    }
+
+    .ly-card {
+      position: relative;
+      box-sizing: border-box;
+      height: 100%;
+      padding: 10px 14px 8px;
+      border-radius: 14px;
+      /* 透明度只作用于背景：文字/图标颜色一律不透明 */
+      background: rgba(12, 14, 18, var(--ly-bg-opacity));
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      overflow: hidden;
+      -webkit-app-region: drag;
+    }
+
+    .ly-line {
+      margin: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1.35;
+      /* 关键：不写 opacity；上下句只靠字号与颜色区分 */
+      opacity: 1;
+    }
+
+    .ly-prev, .ly-next {
+      font-size: calc(var(--ly-font-size) * 0.62);
+      color: var(--ly-muted);
+      min-height: calc(var(--ly-font-size) * 0.84);
+    }
+
+    .ly-cur {
+      font-size: var(--ly-font-size);
+      font-weight: 600;
+      color: var(--ly-text);
+      min-height: calc(var(--ly-font-size) * 1.35);
+    }
+
+    .ly-read { color: var(--ly-read); }
+    .ly-unread { color: var(--ly-text); }
+
+    .ly-actions {
+      -webkit-app-region: no-drag;
+      position: absolute;
+      right: 10px;
+      bottom: 6px;
+      display: flex;
+      gap: 4px;
+    }
+
+    .ly-actions button {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: 7px;
+      background: var(--ly-btn-bg);
+      color: var(--ly-text);
+      /* 图标/文字不透明；hover 只换底色，不换透明度 */
+      opacity: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      -webkit-app-region: no-drag;
+    }
+
+    .ly-actions button:hover {
+      background: var(--ly-btn-bg-hover);
+    }
+
+    .ly-actions button:active {
+      background: rgba(255, 255, 255, 0.28);
+    }
+
+    .ly-actions svg {
+      width: 15px;
+      height: 15px;
+      fill: currentColor;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="ly-card">
+    <div class="ly-line ly-prev" id="lyPrev"></div>
+    <div class="ly-line ly-cur" id="lyCur"><span class="ly-read" id="lyRead"></span><span class="ly-unread" id="lyUnread"></span></div>
+    <div class="ly-line ly-next" id="lyNext"></div>
+
+    <div class="ly-actions">
+      <button type="button" data-cmd="prev" title="上一句" aria-label="上一句">
+        <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zm3.5 7 10.5 7V5z"/></svg>
+      </button>
+      <button type="button" data-cmd="toggle" title="播放/暂停" aria-label="播放/暂停" id="lyToggle">
+        <svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>
+      </button>
+      <button type="button" data-cmd="next" title="下一句" aria-label="下一句">
+        <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>
+      </button>
+      <button type="button" data-cmd="close" title="关闭歌词窗（不退出应用）" aria-label="关闭歌词窗">
+        <svg viewBox="0 0 24 24"><path d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.4 4.3 19.71 2.89 18.3 9.17 12 2.89 5.71 4.3 4.29l6.29 6.3 6.3-6.3z"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <script src="lyrics.js"></script>
+</body>
+</html>

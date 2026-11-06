@@ -107,6 +107,13 @@ function makeElectronStub(ctx) {
       this.em = makeEmitter();
       this.webContents = new FakeWebContents(this);
       this._visible = !!opts.show;
+      this._focused = opts.focusable === false ? false : true;
+      this._bounds = {
+        x: typeof opts.x === 'number' ? opts.x : 0,
+        y: typeof opts.y === 'number' ? opts.y : 0,
+        width: opts.width || 1280,
+        height: opts.height || 860,
+      };
       this.url = '';
       this.destroyed = false;
       windows.push(this);
@@ -118,12 +125,31 @@ function makeElectronStub(ctx) {
       queueMicrotask(() => this.em.emit('ready-to-show'));
       return Promise.resolve();
     }
+    /** 桌面歌词窗（透明置顶）：`main.js` 用 loadFile + did-finish-load */
+    loadFile(p) {
+      this.url = p;
+      queueMicrotask(() => this.webContents.emit('did-finish-load'));
+      return Promise.resolve();
+    }
     show() { this._visible = true; this.em.emit('show'); }
+    /** `showInactive()` 不抢焦点 —— 歌词窗必须走这条 */
+    showInactive() { this._visible = true; this.em.emit('show'); }
     hide() { this._visible = false; this.em.emit('hide'); }
     isVisible() { return this._visible; }
     isMinimized() { return false; }
     isDestroyed() { return this.destroyed; }
-    getContentBounds() { return { x: 0, y: 0, width: this.opts.width || 1280, height: this.opts.height || 860 }; }
+    isFocused() { return this._focused; }
+    focus() { this._focused = true; this.em.emit('focus'); }
+    blur() { this._focused = false; this.em.emit('blur'); }
+    setAlwaysOnTop() {}
+    getBounds() { return { ...this._bounds }; }
+    setBounds(b) {
+      this._bounds = { ...b };
+      this.em.emit('move');
+    }
+    getContentBounds() {
+      return { x: 0, y: 0, width: this.opts.width || 1280, height: this.opts.height || 860 };
+    }
     /** `#453`：WebContentsView 的父容器（addChildView / removeChildView） */
     get contentView() {
       if (!this._cv) {
@@ -137,8 +163,7 @@ function makeElectronStub(ctx) {
       return this._cv;
     }
     restore() {}
-    focus() {}
-    destroy() { this.destroyed = true; }
+    destroy() { this.destroyed = true; this.em.emit('closed'); }
     on(...a) { this.em.on(...a); return this; }
     once(...a) { this.em.once(...a); return this; }
     emit(...a) { this.em.emit(...a); }
@@ -175,10 +200,21 @@ function makeElectronStub(ctx) {
     setAppUserModelId: () => {},
   };
 
+  /** 单屏 1280×800（workArea 底部留空，用于断言默认位置「底部居中」） */
+  const fakeDisplay = { id: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 }, workArea: { x: 0, y: 0, width: 1280, height: 800 } };
+  const powerMonitor = makeEmitter();
+  ctx.powerMonitor = powerMonitor;
+
   const electron = {
     app,
     BrowserWindow: FakeBrowserWindow,
     WebContentsView: FakeWebContentsView, // `#453` 内嵌真浏览器
+    screen: {
+      getDisplayMatching: () => fakeDisplay,
+      getDisplayNearestPoint: () => fakeDisplay,
+      getPrimaryDisplay: () => fakeDisplay,
+    },
+    powerMonitor,
     ipcMain: {
       handle(ch, fn) { handlers.set(ch, fn); },
       on(ch, fn) { push(listeners, 'ipc:' + ch, fn); },
@@ -539,6 +575,131 @@ test('退出时不再拦截关闭（否则点「退出」只会把窗口又收�
   let prevented = false;
   win.emit('close', { preventDefault: () => { prevented = true; } });
   assert.equal(prevented, false);
+});
+
+/**
+ * 桌面朗读歌词（对比参照项目 `legado-lyrics-overlay` 的 `canShow()`）：
+ * 这里验的是**主进程的决策与接线** —— 桩能证明「什么时候建窗/显示/隐藏、参数对不对、
+ * 位置有没有落盘」；窗口真的浮在别的应用之上、拖动是否跟手，只能真机手测。
+ *
+ * ⚠️ `ctx.windows` 里不止主窗口（还有渲染桥的隐藏宿主窗 / 可能的 splash），
+ *   所以按 `lyrics.html` 认歌词窗，别按下标猜。
+ */
+const lyricsWinOf = () => windows.find((w) => /lyrics\.html$/.test(String(w.url)));
+
+test('★ 桌面歌词：默认关；开着但主窗有焦点也不建窗；失焦才显示，回焦即隐藏', async () => {
+  const win = windows[0];
+  const emitState = (patch = {}) => {
+    const state = { active: true, playing: true, paused: false, index: 2, innerPos: 3, prev: '上一句', current: '当前句子', next: '下一句', ...patch };
+    for (const fn of listeners.get('ipc:yuedu:lyrics-state') || []) fn({}, state);
+  };
+  win.focus();
+  emitState();
+  // 默认偏好是关的 ⇒ 朗读中 + 失焦也不该冒出置顶窗
+  assert.equal(JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8')).lyricsEnabled, false, '默认必须是关');
+  assert.equal(lyricsWinOf(), undefined, '开关关着时不许建歌词窗');
+
+  const r = await handlers.get('yuedu:desktop-prefs-set')(null, { lyricsEnabled: true });
+  assert.equal(r.prefs.lyricsEnabled, true);
+  assert.equal(lyricsWinOf(), undefined, '主窗有焦点时（即使朗读中）不该建/显示歌词窗');
+
+  // 主窗口失焦 ⇒ 建窗并显示（showInactive：不抢前台焦点）
+  win.blur();
+  const lw = lyricsWinOf();
+  assert.ok(lw, '失焦后应创建歌词窗');
+  assert.equal(lw.isVisible(), true, '失焦 + 朗读中 ⇒ 显示');
+  assert.equal(lw.opts.transparent, true);
+  assert.equal(lw.opts.frame, false);
+  assert.equal(lw.opts.alwaysOnTop, true);
+  assert.equal(lw.opts.skipTaskbar, true);
+  assert.equal(lw.opts.focusable, false, '歌词窗不许抢焦点');
+  assert.equal(lw.opts.webPreferences.backgroundThrottling, false, '后台歌词进度不能变慢');
+  assert.equal(lw.opts.webPreferences.contextIsolation, true);
+  assert.match(String(lw.opts.webPreferences.preload), /lyrics-preload\.js$/);
+  // 默认位置：主屏（1280×800）底部居中、留 72px
+  assert.deepEqual(lw.getBounds(), { x: 280, y: 548, width: 720, height: 180 });
+
+  // 回焦 ⇒ 隐藏（不是销毁，位置与 DOM 留着）
+  win.focus();
+  assert.equal(lw.isVisible(), false, '主窗回焦必须隐藏');
+  assert.equal(lw.isDestroyed(), false, '隐藏不销毁，回来更快');
+});
+
+test('★ 桌面歌词：暂停即隐藏、恢复即回来；锁屏/休眠隐藏、解锁后才回来', () => {
+  const win = windows[0];
+  const lw = lyricsWinOf();
+  const emitState = (patch = {}) => {
+    const state = { active: true, playing: true, paused: false, index: 2, innerPos: 3, prev: '上一句', current: '当前句子', next: '下一句', ...patch };
+    for (const fn of listeners.get('ipc:yuedu:lyrics-state') || []) fn({}, state);
+  };
+  win.blur();
+  emitState();
+  assert.equal(lw.isVisible(), true, '失焦 + 播放中 ⇒ 显示');
+
+  emitState({ playing: false, paused: true });
+  assert.equal(lw.isVisible(), false, '暂停即隐藏（不用等回焦）');
+
+  emitState({ playing: true, paused: false });
+  assert.equal(lw.isVisible(), true, '恢复播放且仍失焦 ⇒ 回来');
+
+  ctx.powerMonitor.emit('lock-screen');
+  assert.equal(lw.isVisible(), false, '锁屏必须隐藏（别把歌词留在锁屏界面上）');
+  ctx.powerMonitor.emit('unlock-screen');
+  assert.equal(lw.isVisible(), true, '解锁后仍失焦 ⇒ 回来');
+
+  ctx.powerMonitor.emit('suspend');
+  assert.equal(lw.isVisible(), false, '休眠同样隐藏');
+  ctx.powerMonitor.emit('resume');
+  assert.equal(lw.isVisible(), true, '唤醒后仍失焦 ⇒ 回来');
+});
+
+test('★ 桌面歌词：按钮命令白名单转发；「关闭」只关窗/落盘为关，不退出应用', () => {
+  const win = windows[0];
+  const lw = lyricsWinOf();
+  win.blur();
+  assert.equal(lw.isVisible(), true);
+
+  win.webContents.sent.length = 0;
+  for (const fn of listeners.get('ipc:yuedu:lyrics-command') || []) fn({}, 'next');
+  assert.deepEqual(win.webContents.sent.at(-1), { channel: 'yuedu:lyrics-command', args: ['next'] }, '下一句要转给主窗口的朗读状态机');
+  for (const fn of listeners.get('ipc:yuedu:lyrics-command') || []) fn({}, 'toggle');
+  assert.equal(win.webContents.sent.at(-1).args[0], 'toggle');
+  // 白名单外的命令不转发（歌词窗被注入脚本时也拿不到额外能力）
+  for (const fn of listeners.get('ipc:yuedu:lyrics-command') || []) fn({}, 'quit');
+  assert.equal(win.webContents.sent.at(-1).args[0], 'toggle', '非法命令必须被丢弃');
+
+  win.webContents.sent.length = 0;
+  for (const fn of listeners.get('ipc:yuedu:lyrics-close') || []) fn({});
+  assert.equal(lw.isVisible(), false, '「关闭」只隐藏歌词窗');
+  assert.equal(ctx.quitCalled, false, '「关闭」绝不能退出应用');
+  assert.equal(win.webContents.sent.at(-1).channel, 'yuedu:lyrics-enabled');
+  assert.equal(win.webContents.sent.at(-1).args[0], false, '要通知设置页开关已变关');
+  const onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.equal(onDisk.lyricsEnabled, false, '关闭必须落盘（不然下次启动又冒出来）');
+});
+
+test('★ 桌面歌词：拖动位置落盘；「重置位置」回默认且不被程序性 setBounds 回写', async () => {
+  const win = windows[0];
+  const lw = lyricsWinOf();
+  await handlers.get('yuedu:desktop-prefs-set')(null, { lyricsEnabled: true });
+  win.blur();
+  assert.equal(lw.isVisible(), true);
+
+  // 用户拖动（250ms 防抖后落盘）
+  lw.setBounds({ x: 300, y: 200, width: 720, height: 180 });
+  await new Promise((r) => setTimeout(r, 320));
+  let onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.equal(onDisk.lyricsX, 300);
+  assert.equal(onDisk.lyricsY, 200);
+
+  // 重置 ⇒ 回到底部居中；这次 setBounds 属于程序性移动，不能把 null 又写回成坐标
+  const r = await handlers.get('yuedu:desktop-prefs-set')(null, { lyricsX: null, lyricsY: null });
+  assert.equal(r.prefs.lyricsX, null);
+  assert.deepEqual(lw.getBounds(), { x: 280, y: 548, width: 720, height: 180 });
+  await new Promise((r) => setTimeout(r, 320));
+  onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.equal(onDisk.lyricsX, null, '程序性 setBounds 不许被当成用户拖动');
+  assert.equal(onDisk.lyricsY, null);
 });
 
 test('自检出口写出的 JSON 与上面看到的事实一致（探针就是读它）', async () => {

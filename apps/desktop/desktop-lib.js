@@ -1,4 +1,11 @@
 /**
+ * SPDX-License-Identifier: GPL-3.0-only
+ * 桌面朗读歌词的纯判定（`normalizeLyricsState` / `lyricsShouldShow` / `lyricsBoundsFromPrefs`）
+ * 设计参考：byl669/legado-lyrics-overlay（GPL-3.0）
+ *   app/src/main/java/io/legado/app/service/ReadAloudLyricsWindow.kt 的 `canShow()` 五重门槛
+ * 修改：门槛改为「开关 + 朗读中 + 非暂停 + 有当前句 + 主窗失焦 + 未锁屏」的显式条件，
+ *   并新增位置夹取（多显示器/分辨率变化时不让窗跑到屏幕外）。
+ *
  * 桌面端（Electron 外壳）的**纯逻辑**：不 `require('electron')`、不读盘、不写注册表。
  *
  * ## 为什么要单独一个文件（`#209`）
@@ -70,6 +77,23 @@ const DEFAULT_PREFS = Object.freeze({
   shortcut: 'CommandOrControl+Shift+Y',
   /** 只在**第一次**收起窗口时弹一次托盘气泡（弹第二次就是打扰） */
   trayHintShown: false,
+  /**
+   * 桌面朗读歌词悬浮窗（`#` 本轮新增）。
+   *
+   * 默认 **false**：它是一扇系统级置顶窗，首次见到就弹出来比「找不到入口」更打扰；
+   * 另一个依据是参照项目 `legado-lyrics-overlay` 的 `getPrefBoolean(PreferKey.readAloudLyrics)`
+   * 默认也是关（用户显式开启后才出现）。入口只在 Electron 的设置页，Web 端不显示。
+   */
+  lyricsEnabled: false,
+  lyricsFontSize: 22,
+  lyricsTextColor: '#F2F2F2',
+  lyricsReadColor: '#5B8DEF',
+  /** 0~1；只作用于背景，文字/图标永远不透明 */
+  lyricsBgOpacity: 0.72,
+  lyricsShowNeighbors: true,
+  /** 上次拖动后的屏幕坐标（DIP）；null = 用主屏底部居中的默认位置 */
+  lyricsX: null,
+  lyricsY: null,
 });
 
 const PREF_KEYS = Object.freeze(Object.keys(DEFAULT_PREFS));
@@ -119,6 +143,36 @@ function normalizePrefs(raw) {
     const v = normalizeAccelerator(src.shortcut);
     if (v) prefs.shortcut = v;
     else warnings.push(`快捷键 ${JSON.stringify(src.shortcut)} 不合法（要写成 Control+Shift+Y 这类带修饰键的组合）⇒ 已用默认值 ${DEFAULT_PREFS.shortcut}`);
+  }
+
+  /* ---- 桌面歌词：数值 / 颜色 / 坐标（不是布尔，单独校验） ---- */
+  if ('lyricsFontSize' in src) {
+    const v = Number(src.lyricsFontSize);
+    if (Number.isFinite(v) && v >= 14 && v <= 40) prefs.lyricsFontSize = Math.round(v);
+    else warnings.push(`lyricsFontSize 需要 14~40 的数字，读到 ${JSON.stringify(src.lyricsFontSize)} ⇒ 已用默认值 ${DEFAULT_PREFS.lyricsFontSize}`);
+  }
+
+  for (const [key, fallback] of [
+    ['lyricsTextColor', DEFAULT_PREFS.lyricsTextColor],
+    ['lyricsReadColor', DEFAULT_PREFS.lyricsReadColor],
+  ]) {
+    if (!(key in src)) continue;
+    if (typeof src[key] === 'string' && /^#[0-9a-fA-F]{6}$/.test(src[key])) prefs[key] = src[key].toUpperCase();
+    else warnings.push(`${key} 需要 #RRGGBB，读到 ${JSON.stringify(src[key])} ⇒ 已用默认值 ${fallback}`);
+  }
+
+  if ('lyricsBgOpacity' in src) {
+    const v = Number(src.lyricsBgOpacity);
+    if (Number.isFinite(v) && v >= 0 && v <= 1) prefs.lyricsBgOpacity = Math.round(v * 100) / 100;
+    else warnings.push(`lyricsBgOpacity 需要 0~1 的数字，读到 ${JSON.stringify(src.lyricsBgOpacity)} ⇒ 已用默认值 ${DEFAULT_PREFS.lyricsBgOpacity}`);
+  }
+
+  for (const key of ['lyricsX', 'lyricsY']) {
+    if (!(key in src)) continue;
+    if (src[key] === null) { prefs[key] = null; continue; }
+    const v = Number(src[key]);
+    if (Number.isFinite(v)) prefs[key] = Math.round(v);
+    else warnings.push(`${key} 需要数字或 null，读到 ${JSON.stringify(src[key])} ⇒ 已用默认值 null`);
   }
 
   for (const k of Object.keys(src)) {
@@ -369,6 +423,83 @@ function parseRegQueryValue(stdout, name) {
 }
 
 /* ------------------------------------------------------------------ *
+ * 桌面朗读歌词（纯判定）
+ * ------------------------------------------------------------------ */
+
+const LYRICS_WINDOW_SIZE = Object.freeze({ width: 720, height: 180 });
+
+/**
+ * 渲染进程上报的朗读状态 → 主进程可安全使用的白名单结构。
+ *
+ * 为什么在主进程再归一一次：IPC 的另一头是网页上下文，字段可能缺、可能是任意 JSON；
+ * 直接塞进 `webContents.send` 会让歌词窗拿到不可渲染的值（比如 innerPos 超过句长）。
+ */
+function normalizeLyricsState(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const text = (v) => (typeof v === 'string' ? v.slice(0, 800) : '');
+  const current = text(src.current);
+  const index = Number(src.index);
+  const inner = Number(src.innerPos);
+  return {
+    active: src.active === true,
+    playing: src.playing === true,
+    paused: src.paused === true,
+    index: Number.isFinite(index) ? Math.max(0, Math.round(index)) : 0,
+    // 句内进度必须夹在**当前句长度**内，否则歌词窗的 read/unread 切分会越界
+    innerPos: Number.isFinite(inner) ? Math.max(0, Math.min(current.length, Math.round(inner))) : 0,
+    prev: text(src.prev),
+    current,
+    next: text(src.next),
+    hasContent: current.trim().length > 0,
+  };
+}
+
+/**
+ * 唯一的显隐出口（对参照项目 `ReadAloudLyricsWindow.canShow()` 的移植）：
+ * 开启 + 正在播 + 有内容 + 主窗口失焦 + 未锁屏/休眠。暂停即隐藏由 `playing` 覆盖。
+ */
+function lyricsShouldShow(s) {
+  return !!(
+    s &&
+    s.enabled === true &&
+    s.active === true &&
+    s.playing === true &&
+    s.hasContent === true &&
+    s.focused !== true &&
+    s.screenLocked !== true
+  );
+}
+
+/** 把窗口矩形夹进显示器工作区，避免拖到副屏再拔掉后窗口跑到屏幕外 */
+function clampLyricsBounds(bounds, workArea) {
+  const wa = workArea && typeof workArea === 'object'
+    ? workArea
+    : { x: 0, y: 0, width: 1280, height: 800 };
+  const width = Math.max(200, Math.round(Number(bounds?.width) || LYRICS_WINDOW_SIZE.width));
+  const height = Math.max(80, Math.round(Number(bounds?.height) || LYRICS_WINDOW_SIZE.height));
+  const maxX = wa.x + Math.max(0, wa.width - width);
+  const maxY = wa.y + Math.max(0, wa.height - height);
+  const x = Math.min(Math.max(Math.round(Number(bounds?.x) || 0), wa.x), maxX);
+  const y = Math.min(Math.max(Math.round(Number(bounds?.y) || 0), wa.y), maxY);
+  return { x, y, width, height };
+}
+
+/** 首次位置：主屏底部居中（留 72px 给任务栏/呼吸区）；已有坐标则用坐标 */
+function lyricsBoundsFromPrefs(prefs, workArea) {
+  const wa = workArea && typeof workArea === 'object'
+    ? workArea
+    : { x: 0, y: 0, width: 1280, height: 800 };
+  const size = LYRICS_WINDOW_SIZE;
+  const x = Number.isFinite(prefs?.lyricsX)
+    ? prefs.lyricsX
+    : wa.x + Math.round((wa.width - size.width) / 2);
+  const y = Number.isFinite(prefs?.lyricsY)
+    ? prefs.lyricsY
+    : wa.y + wa.height - size.height - 72;
+  return clampLyricsBounds({ x, y, ...size }, wa);
+}
+
+/* ------------------------------------------------------------------ *
  * 托盘菜单（结构可断言，点击回调由 main.js 挂）
  * ------------------------------------------------------------------ */
 
@@ -415,4 +546,10 @@ module.exports = {
   regArgsFor,
   parseRegQueryValue,
   trayMenuSpec,
+  // 桌面朗读歌词（纯判定；Electron 侧的建窗/显隐在 main.js）
+  LYRICS_WINDOW_SIZE,
+  normalizeLyricsState,
+  lyricsShouldShow,
+  clampLyricsBounds,
+  lyricsBoundsFromPrefs,
 };

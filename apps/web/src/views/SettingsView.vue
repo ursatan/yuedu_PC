@@ -67,7 +67,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
   isDesktop, getDesktopStatus, setDesktopPrefs, setFileAssoc, setProtocolAssoc, setAutoLaunch,
-  toggleMainWindow, pickAndOpenLocalBook,
+  toggleMainWindow, pickAndOpenLocalBook, onLyricsEnabledChange,
   type DesktopStatus, type DesktopPrefs,
 } from '../desktop';
 
@@ -762,6 +762,15 @@ onMounted(async () => {
   // `#209`：桌面端状态只在桌面端外壳里有意义（浏览器下 `desk` 保持 null，分区也不渲染）
   if (isDesktop()) void refreshDesktop();
 });
+
+/**
+ * 歌词窗点了「关闭」⇒ 主进程已把开关落盘为 false，这里同步勾选框。
+ * 只改本地显示，不再回写一次（避免把主进程刚做的事又绕一圈）。
+ */
+const offLyricsEnabled = onLyricsEnabledChange((enabled) => {
+  if (desk.value) desk.value = { ...desk.value, prefs: { ...desk.value.prefs, lyricsEnabled: enabled } };
+});
+onBeforeUnmount(() => offLyricsEnabled());
 
 function clearWatch() {
   if (!confirm('清空观影历史？')) return;
@@ -2260,6 +2269,92 @@ watch(section, (s) => {
               <button class="btn sm" data-desk-open-local @click="pickAndOpenLocalBook()">📄 选择文件…</button>
               <button class="btn sm" data-desk-hide-window @click="toggleMainWindow(false)">收进托盘</button>
               <button class="btn sm" data-desk-show-window @click="toggleMainWindow(true)">显示窗口</button>
+            </div>
+          </div>
+
+          <!--
+            桌面朗读歌词（独立置顶窗）。
+            ★ 只在 Electron 分区里出现：浏览器下整个桌面端分区都不渲染（`isDesktop()`），
+              所以 Web 端没有这个功能的入口、也不影响布局 —— 歌词窗是外壳的独立 BrowserWindow，
+              不是网页里的浮层。
+          -->
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>桌面朗读歌词</b>
+              <span>
+                朗读时另开一个置顶小窗，显示「上一句 / 当前句 / 下一句」与当前句进度。
+                <b>仅当主窗口失去焦点（你在别的软件里）时才出现</b>，回到主窗口或暂停朗读即隐藏。
+                首次打开默认关闭 —— 系统级置顶窗的打扰比「找不到入口」更大。
+              </span>
+            </div>
+            <div class="setting-input">
+              <label class="rr-global">
+                <input
+                  type="checkbox" data-desk-lyrics-enabled :checked="desk.prefs.lyricsEnabled"
+                  @change="patchDesktop({ lyricsEnabled: ($event.target as HTMLInputElement).checked })"
+                />启用
+              </label>
+            </div>
+          </div>
+
+          <div v-if="desk.prefs.lyricsEnabled" class="setting-row">
+            <div class="setting-info">
+              <b>字号与颜色</b>
+              <span>透明度只作用于背景：文字始终不透明，避免整窗半透明后看不清。</span>
+            </div>
+            <div class="setting-input" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+              <label class="rr-global">
+                字号
+                <input
+                  type="number" min="14" max="40" step="1" style="width: 64px"
+                  data-desk-lyrics-font :value="desk.prefs.lyricsFontSize"
+                  @change="patchDesktop({ lyricsFontSize: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </label>
+              <label class="rr-global">
+                文字
+                <input
+                  type="color" data-desk-lyrics-text-color :value="desk.prefs.lyricsTextColor"
+                  @change="patchDesktop({ lyricsTextColor: ($event.target as HTMLInputElement).value })"
+                />
+              </label>
+              <label class="rr-global">
+                已读
+                <input
+                  type="color" data-desk-lyrics-read-color :value="desk.prefs.lyricsReadColor"
+                  @change="patchDesktop({ lyricsReadColor: ($event.target as HTMLInputElement).value })"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div v-if="desk.prefs.lyricsEnabled" class="setting-row">
+            <div class="setting-info">
+              <b>背景透明度</b>
+              <span>{{ Math.round(desk.prefs.lyricsBgOpacity * 100) }}% —— 越低越透（文字不受影响）</span>
+            </div>
+            <div class="setting-input" style="display: flex; gap: 8px; align-items: center">
+              <input
+                type="range" min="0" max="100" step="1" style="width: 180px"
+                data-desk-lyrics-bg-opacity :value="Math.round(desk.prefs.lyricsBgOpacity * 100)"
+                @change="patchDesktop({ lyricsBgOpacity: Number(($event.target as HTMLInputElement).value) / 100 })"
+              />
+            </div>
+          </div>
+
+          <div v-if="desk.prefs.lyricsEnabled" class="setting-row">
+            <div class="setting-info">
+              <b>显示上下句</b>
+              <span>关掉后只显示当前句（窗更矮、更不挡内容）</span>
+            </div>
+            <div class="setting-input" style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap">
+              <label class="rr-global">
+                <input
+                  type="checkbox" data-desk-lyrics-neighbors :checked="desk.prefs.lyricsShowNeighbors"
+                  @change="patchDesktop({ lyricsShowNeighbors: ($event.target as HTMLInputElement).checked })"
+                />显示
+              </label>
+              <button class="btn sm" data-desk-lyrics-reset-pos @click="patchDesktop({ lyricsX: null, lyricsY: null })">重置位置</button>
             </div>
           </div>
 

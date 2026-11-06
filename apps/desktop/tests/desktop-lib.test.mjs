@@ -328,3 +328,80 @@ test('regArgsFor 能吃下协议计划的每一条 op（与文件关联共用同
     assert.equal(a[a.length - 1], '/f');
   }
 });
+
+/* ---------------- 桌面朗读歌词（纯判定） ---------------- */
+
+test('歌词默认关：首次不弹置顶窗；外观字段有安全默认值', () => {
+  const { prefs } = normalizePrefs({});
+  assert.equal(prefs.lyricsEnabled, false, '默认必须是关（系统级置顶窗的打扰更大）');
+  assert.equal(prefs.lyricsFontSize, 22);
+  assert.equal(prefs.lyricsTextColor, '#F2F2F2');
+  assert.equal(prefs.lyricsReadColor, '#5B8DEF');
+  assert.equal(prefs.lyricsBgOpacity, 0.72);
+  assert.equal(prefs.lyricsShowNeighbors, true);
+  assert.equal(prefs.lyricsX, null);
+  assert.equal(prefs.lyricsY, null);
+});
+
+test('歌词外观归一：字号超出 14~40 回落默认、颜色只收 #RRGGBB、透明度只收 0~1、坐标取整/null', () => {
+  const { prefs, warnings } = normalizePrefs({
+    lyricsFontSize: 99,
+    lyricsTextColor: 'red',
+    lyricsReadColor: '#5b8def',
+    lyricsBgOpacity: 2,
+    lyricsX: 12.6,
+    lyricsY: 'oops',
+  });
+  assert.equal(prefs.lyricsFontSize, 22, '超出范围回落默认并告警（与其它坏值同一口径）');
+  assert.equal(prefs.lyricsTextColor, '#F2F2F2', '非法颜色回落默认');
+  assert.equal(prefs.lyricsReadColor, '#5B8DEF', '合法颜色统一大写');
+  assert.equal(prefs.lyricsBgOpacity, 0.72, '超出 0~1 回落默认');
+  assert.equal(prefs.lyricsX, 13, '坐标取整');
+  assert.equal(prefs.lyricsY, null);
+  assert.ok(warnings.length >= 4, `非法值必须留告警，不静默：${JSON.stringify(warnings)}`);
+  // 边界内的合法值要原样留下（12.6 已经是合法数字；再验一个正常值）
+  const ok = normalizePrefs({ lyricsFontSize: 30, lyricsBgOpacity: 0.35 }).prefs;
+  assert.equal(ok.lyricsFontSize, 30);
+  assert.equal(ok.lyricsBgOpacity, 0.35);
+  assert.equal(ok.lyricsTextColor, '#F2F2F2');
+});
+
+test('normalizeLyricsState：IPC 另一头是网页上下文 ⇒ 字段逐个白名单，进度夹进当前句长度', () => {
+  const s = lib.normalizeLyricsState({
+    active: true, playing: true, paused: false, index: 3.4, innerPos: 999,
+    prev: '上', current: '当前句', next: '下', extra: 'ignored',
+  });
+  assert.equal(s.index, 3);
+  assert.equal(s.innerPos, '当前句'.length, 'innerPos 不许超过当前句长度');
+  assert.equal(s.hasContent, true);
+  assert.deepEqual(Object.keys(s).sort(), ['active', 'current', 'hasContent', 'index', 'innerPos', 'next', 'paused', 'playing', 'prev']);
+  assert.equal(s.extra, undefined);
+  // 垃圾输入 ⇒ 全零结构，不抛
+  const empty = lib.normalizeLyricsState(null);
+  assert.equal(empty.hasContent, false);
+  assert.equal(empty.current, '');
+  assert.equal(empty.active, false);
+});
+
+test('★ lyricsShouldShow：单一出口——开关 / 朗读中 / 非暂停 / 有内容 / 主窗失焦 / 未锁屏，缺一不可', () => {
+  const base = { enabled: true, active: true, playing: true, hasContent: true, focused: false, screenLocked: false };
+  assert.equal(lib.lyricsShouldShow(base), true);
+  for (const key of ['enabled', 'active', 'playing', 'hasContent']) {
+    assert.equal(lib.lyricsShouldShow({ ...base, [key]: false }), false, `${key}=false 必须隐藏`);
+  }
+  assert.equal(lib.lyricsShouldShow({ ...base, focused: true }), false, '主窗有焦点必须隐藏');
+  assert.equal(lib.lyricsShouldShow({ ...base, screenLocked: true }), false, '锁屏/休眠必须隐藏');
+  assert.equal(lib.lyricsShouldShow(null), false);
+});
+
+test('lyricsBoundsFromPrefs：默认底部居中留 72px；多显示器/分辨率变化时夹回工作区', () => {
+  const wa = { x: 100, y: 50, width: 1280, height: 800 };
+  const d = lib.lyricsBoundsFromPrefs({ lyricsX: null, lyricsY: null }, wa);
+  assert.deepEqual(d, { x: 100 + 280, y: 50 + 800 - 180 - 72, width: 720, height: 180 });
+  // 坐标落在副屏（已拔掉）⇒ 夹回主屏内，不许整窗跑到屏幕外
+  const off = lib.lyricsBoundsFromPrefs({ lyricsX: 5000, lyricsY: -300 }, wa);
+  assert.equal(off.x, 100 + (1280 - 720));
+  assert.equal(off.y, 50);
+  assert.deepEqual(lib.clampLyricsBounds({ x: 0, y: 0, width: 720, height: 180 }, wa), { x: 100, y: 50, width: 720, height: 180 });
+});
+

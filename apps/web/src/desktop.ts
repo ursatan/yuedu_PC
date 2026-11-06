@@ -17,7 +17,9 @@
  * 而**入库主键必须由前端算**（`#202` 不变量 ①）⇒ 前端收到的必须是「文件名 + 字节」，
  * 用完 `utils/local-book-key.ts` 与书架导入**同一条式子**算 key，再走同一个上传函数。
  */
+import { watch } from 'vue';
 import { useReaderStore } from './stores/reader';
+import { useReadAloudStore } from './stores/read-aloud';
 import { importLocalBookFile } from './user-data';
 import { localBookUrlOf } from './utils/local-book-key';
 import { encodeItemKey } from './utils/user-map';
@@ -36,6 +38,15 @@ export interface DesktopPrefs {
   shortcutEnabled: boolean;
   shortcut: string;
   trayHintShown: boolean;
+  /* ---- 桌面朗读歌词（仅 Electron；Web 端不读取这些字段） ---- */
+  lyricsEnabled: boolean;
+  lyricsFontSize: number;
+  lyricsTextColor: string;
+  lyricsReadColor: string;
+  lyricsBgOpacity: number;
+  lyricsShowNeighbors: boolean;
+  lyricsX: number | null;
+  lyricsY: number | null;
 }
 
 export interface DesktopShortcutState {
@@ -70,6 +81,19 @@ export interface ShellOpenFile {
   path: string;
   bytes: number;
   data: Uint8Array | ArrayBuffer;
+}
+
+/** 桌面歌词窗需要的朗读状态（字段与 `apps/desktop/desktop-lib.normalizeLyricsState` 对齐） */
+export interface DesktopLyricsState {
+  active: boolean;
+  playing: boolean;
+  paused: boolean;
+  index: number;
+  /** 句内已读字符数（来自 Web Speech `onBoundary`，精度到词） */
+  innerPos: number;
+  prev: string;
+  current: string;
+  next: string;
 }
 
 export interface DesktopOpResult {
@@ -118,6 +142,10 @@ interface YueduBridge {
   getProtocolAssoc(): Promise<{ supported: boolean; registered: boolean | null; reason?: string; exePath?: string; schemes?: { scheme: string; hasUrlProtocol: boolean; command: string | null; registered: boolean }[] }>;
   setAutoLaunch(enable: boolean): Promise<AutoLaunchOpResult>;
   toggleWindow(visible: boolean): Promise<{ ok: boolean; visible: boolean }>;
+  /* ---- 桌面朗读歌词（仅 Electron；浏览器里没有这组方法） ---- */
+  lyricsState(state: DesktopLyricsState): void;
+  onLyricsCommand(cb: (cmd: 'prev' | 'toggle' | 'next') => void): () => void;
+  onLyricsEnabled(cb: (enabled: boolean) => void): () => void;
   onOpenFiles(cb: (files: ShellOpenFile[]) => void): () => void;
   onSchemeUrl(cb: (url: string) => void): () => void;
   onNavigate(cb: (path: string) => void): () => void;
@@ -153,6 +181,14 @@ export const setProtocolAssoc = (on: boolean): Promise<FileAssocOpResult> | null
 export const getProtocolAssoc = () => bridge()?.getProtocolAssoc() ?? null;
 export const setAutoLaunch = (on: boolean): Promise<AutoLaunchOpResult> | null => bridge()?.setAutoLaunch(on) ?? null;
 export const toggleMainWindow = (visible: boolean) => bridge()?.toggleWindow(visible) ?? null;
+
+/**
+ * 歌词窗点了「关闭」⇒ 主进程把开关落盘为 false 并回报。
+ * 设置页据此同步勾选框（否则页面开着时仍显示「开」，用户以为还能弹出来）。
+ * 浏览器里没有桥 ⇒ 返回空退订函数，调用方不用判空。
+ */
+export const onLyricsEnabledChange = (cb: (enabled: boolean) => void): (() => void) =>
+  bridge()?.onLyricsEnabled(cb) ?? (() => {});
 
 /* ------------------------------------------------------------------ *
  * 「双击打开」→ 导入 → 阅读
@@ -233,6 +269,63 @@ export async function pickAndOpenLocalBook(): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ *
+ * 桌面朗读歌词：把**现有**朗读 store 的状态上报，不另造播放器
+ * ------------------------------------------------------------------ */
+
+/**
+ * 只做三件事：① 把 `index` / `innerPos` / 前后句 / 播放态发给主进程；
+ * ② 接歌词窗的上一句/播放暂停/下一句命令；③ 40ms 节流（与参照项目一致）。
+ *
+ * 这里**不创建窗口、不做 UI**：歌词窗是 `apps/desktop/lyrics.html` 的独立 BrowserWindow，
+ * 浏览器里 `bridge()` 为 null ⇒ 整段不会执行，Web 端不出现任何入口。
+ */
+function initLyricsPublisher(b: YueduBridge): void {
+  const al = useReadAloudStore();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const publish = () => {
+    const list = al.sentences;
+    const index = list.length ? Math.max(0, Math.min(list.length - 1, al.index)) : 0;
+    const current = list[index]?.text ?? '';
+    const prev = index > 0 ? (list[index - 1]?.text ?? '') : '';
+    const next = index + 1 < list.length ? (list[index + 1]?.text ?? '') : '';
+    b.lyricsState({
+      active: al.state !== 'idle',
+      playing: al.state === 'playing',
+      paused: al.state === 'paused',
+      index,
+      innerPos: al.innerPos,
+      prev,
+      current,
+      next,
+    });
+  };
+
+  const schedule = () => {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      publish();
+    }, 40);
+  };
+
+  watch(
+    () => [al.state, al.index, al.innerPos, al.sentences.length] as const,
+    schedule,
+    { immediate: true },
+  );
+
+  b.onLyricsCommand((cmd) => {
+    if (cmd === 'prev') al.prevParagraph();
+    else if (cmd === 'next') al.nextParagraph();
+    else if (cmd === 'toggle') {
+      if (al.state === 'playing') al.pause();
+      else al.resume();
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ *
  * 启动时接线
  * ------------------------------------------------------------------ */
 
@@ -265,6 +358,9 @@ export function initDesktopBridge(): void {
 
   // 托盘菜单「桌面端设置…」
   b.onNavigate((p) => { void router.push(p); });
+
+  // 桌面朗读歌词：只上报既有朗读状态，不新建播放器/窗口
+  initLyricsPublisher(b);
 
   b.rendererReady();
 }

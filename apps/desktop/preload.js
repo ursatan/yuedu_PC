@@ -1,4 +1,9 @@
 /**
+ * SPDX-License-Identifier: GPL-3.0-only
+ * 桌面朗读歌词桥（`lyricsState` / `onLyricsCommand` / `onLyricsEnabled`）
+ * 设计参考：byl669/legado-lyrics-overlay（GPL-3.0）
+ * 修改：只保留「状态下发 + 上一句/播放暂停/下一句 + 关闭」四类消息的白名单。
+ *
  * 预加载脚本：向 Web 应用暴露受控的桌面端能力。
  *
  * 分两块：① 登录窗（既有）；② `#209` 桌面端专属（托盘 / 全局快捷键 / 文件关联 / 开机自启）。
@@ -54,6 +59,17 @@ contextBridge.exposeInMainWorld('yuedu', {
   setAutoLaunch: (enable) => ipcRenderer.invoke('yuedu:auto-launch-set', enable),
   /** 显示/隐藏主窗口（`visible=false` 收进托盘） */
   toggleWindow: (visible) => ipcRenderer.invoke('yuedu:toggle-window', visible),
+
+  /* ---- 桌面朗读歌词（仅 Electron；Web 端没有这组桥） ---- */
+  /**
+   * 把主窗口现有朗读状态上报给主进程（`index` / `innerPos` / 前后句 / 播放态）。
+   * 主进程只在「开关开 + 正在播 + 有内容 + 主窗口失焦 + 未锁屏」时显示歌词窗。
+   */
+  lyricsState: (state) => ipcRenderer.send('yuedu:lyrics-state', state),
+  /** 歌词窗按钮（上一句/播放暂停/下一句）→ 主窗口的朗读 store 执行 */
+  onLyricsCommand: (cb) => subscribe('yuedu:lyrics-command', cb),
+  /** 歌词窗上点「关闭」后主进程回告开关已落盘为 false */
+  onLyricsEnabled: (cb) => subscribe('yuedu:lyrics-enabled', cb),
 
   /** 主进程送来「要打开的本地书」（双击 txt/epub 或托盘菜单挑的）→ 返回退订函数 */
   onOpenFiles: (cb) => subscribe('yuedu:open-files', cb),

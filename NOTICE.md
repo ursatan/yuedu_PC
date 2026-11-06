@@ -24,6 +24,7 @@
 | 项目 | 说明 |
 |---|---|
 | **Legado（阅读）** | Android 小说阅读器，书源规则引擎的语义来源 <https://github.com/gedoor/legado> |
+| **byl669/legado-lyrics-overlay** | 朗读桌面歌词悬浮窗（Android `TYPE_APPLICATION_OVERLAY`）的**显隐门槛 / 三段式布局 / 文字恒不透明**设计参考 <https://github.com/byl669/legado-lyrics-overlay>（GPL-3.0）。本仓只在 Electron 外壳里以独立 `BrowserWindow` 重实现，未拷贝其 `--el-*` 样式；见 `apps/desktop/lyrics.js`、`lyrics.html`、`lyrics-preload.js` 文件头注释 |
 | **jsoup** | HTML 解析与选择器；本仓的 `jsoup-select` 兼容层按 1.16.2 的 `Evaluator` 语义逐条对齐 |
 | **apple-cms 生态** | 影视源（CMS）采集接口的事实标准（本仓 `engine-maccms`） |
 
