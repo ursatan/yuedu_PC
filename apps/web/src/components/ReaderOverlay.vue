@@ -2150,6 +2150,8 @@ function onPageScroll(): void {
   if (!el) return;
   // `#807`：右键菜单是光标锚定的，正文一滚就失去语境 ⇒ 直接收掉
   if (ctxMenuOpen.value) hideCtxMenu();
+  // `#815`：划词菜单同理（选区在滚出视口后就点不到了）—— 两种文字菜单的关闭条件必须一致
+  if (selMenuOpen.value) hideSelMenu();
   // `#377①` 站点浮层出现后：用户滚到哪，弹层就跟着待在**可见带中央**（回灌 iframe 坐标系 Y）
   if (layerSeen.value) pushLayerViewportTop();
   // ★ `#251` 滚动模式：`.se-body` 是**唯一**的滚动容器（`.se-scroll` 已 overflow:hidden）
@@ -2533,22 +2535,26 @@ function hideHlMenu(): void {
 /* ---------------- `#807` `D3` 正文右键菜单 ---------------- */
 
 /**
- * 正文右键菜单（用户 2026-11-06 拍板：滚动与分页两种模式都要能用）。
+ * 正文右键菜单（`#807` `D3`；`#815` 起与划词菜单**互斥分配**）。
  *
- * · 菜单项**只复用现有动作**（复制 / 搜全书 / 加书签 / 朗读 / 切分页滚动），不另写一套业务：
- *   复制走 `copySelection`（唯一剪贴板出口），搜索走 `searchSelectionInBook`（唯一全书搜索入口），
- *   书签走 `addBookmarkFromSelection`，朗读走 `al.play()` + 定位到本段。
- * · **图片 / iframe / PDF / canvas 不拦截** —— 漫画与 PDF 用户要的是浏览器原生的「图片另存为 /
- *   在新标签打开」；把这些区域的系统菜单保留下来（判据见 `onContentContextMenu` 的第一行）。
- * · 关：Esc（`onReaderEsc` 最上层）、左键在别处按下（`onDocMouseDown`）、正文滚动/换章。
+ * ## 为什么要互斥（用户 2026-11-06：「阅读界面，划词 → 菜单 和 右键菜单有重叠」）
+ * `#807` 把「复制 / 搜全书 / 加书签」也挂进了右键菜单，而这三项**前提都是「有选区」**
+ * —— 恰好和划词菜单重号：选中一段再右键 ⇒ 两套菜单同时抢同一批动作。
+ *
+ * ## 分配口径（一条铁律：**选区类动作只由划词菜单出**）
+ * · **有选区 + 右键** ⇒ 本菜单**不接管**（不 `preventDefault`）：留给划词菜单 + 浏览器系统菜单（「复制」）；
+ * · **无选区 + 右键** ⇒ 只保留非选区类动作：加书签（本段） / 朗读本段 / 切换分页·滚动；
+ * · 图片 / iframe / PDF / canvas 一律不拦截（系统菜单的「图片另存为 / 在新标签打开」更合适）。
+ *
+ * 关：Esc（`onReaderEsc` 最上层）、在别处按下（`onDocMouseDown`）、正文滚动、换章 / 退出正文。
  */
 const ctxMenuOpen = ref(false);
 const ctxXY = ref({ x: 0, y: 0 });
-/** 右键时若已有选区，复用选区文字/偏移；没有就只提供「书签 / 朗读本段 / 切模式」 */
-const ctxText = ref('');
+/** 右键所在**段落**的正文起点（加书签 / 朗读都落在本段，而不是整章开头） */
 const ctxPos = ref(0);
 const CTX_MENU_W = 132;
-const CTX_MENU_H = 206;
+/** 3 项 ≈ 3×34 + 内边距（`#815` 删掉「复制 / 搜全书」后从 206 收窄，定位才不会偏） */
+const CTX_MENU_H = 128;
 function hideCtxMenu(): void {
   ctxMenuOpen.value = false;
 }
@@ -2561,37 +2567,23 @@ function onContentContextMenu(e: MouseEvent): void {
   if (!content) return;
   // 图片/iframe/PDF/画布保留浏览器系统菜单（漫画「另存为」、PDF 文本选择等）
   if (t?.closest?.('img, iframe, canvas, .rd-pdf')) return;
+  /**
+   * `#815` **有选区 ⇒ 不接管**：不调 `preventDefault()`，系统菜单照样弹出（「复制」用它）。
+   * 选区类动作（复制 / 搜全书 / 选中加书签 / 高亮 / 笔记…）一律归划词菜单，
+   * 避免两套菜单对「当前选区」各算一份偏移。
+   */
+  const selNow = window.getSelection();
+  if (selNow && selNow.rangeCount && (selNow.toString().trim() ?? '')) return;
+
   e.preventDefault();
   hideSelMenu();
   hideHlMenu();
   hideCtxMenu();
 
-  ctxText.value = '';
   ctxPos.value = 0;
-  // 已有选区：右键落在选区上时浏览器会保留它 ⇒ 复用与选区菜单完全同源的映射（划线/搜索不漂移）
-  const sel = window.getSelection();
-  const selTxt = sel?.toString().trim() ?? '';
-  if (selTxt && sel && sel.rangeCount) {
-    const range0 = sel.getRangeAt(0);
-    const layout = buildChapterText(r.displayParagraphs ?? []);
-    const mapped = domRangeToBodyEx(layout, content, {
-      startContainer: range0.startContainer,
-      startOffset: range0.startOffset,
-      endContainer: range0.endContainer,
-      endOffset: range0.endOffset,
-    });
-    const trimmed = mapped.range ? trimRange(layout.text, mapped.range[0], mapped.range[1]) : null;
-    if (trimmed && trimmed[1] > trimmed[0]) {
-      ctxText.value = layout.text.slice(trimmed[0], trimmed[1]);
-      ctxPos.value = trimmed[0];
-    }
-  }
-  // 没选区：用右键所在段落的起点（书签/朗读都落在本段，而不是整章开头）
-  if (!ctxText.value) {
-    const pEl = t?.closest?.('p[data-p]') as HTMLElement | null;
-    const idx = pEl ? Number(pEl.dataset.p) : -1;
-    if (idx >= 0) ctxPos.value = hlLayout.value.starts[idx] ?? 0;
-  }
+  const pEl = t?.closest?.('p[data-p]') as HTMLElement | null;
+  const idx = pEl ? Number(pEl.dataset.p) : -1;
+  if (idx >= 0) ctxPos.value = hlLayout.value.starts[idx] ?? 0;
 
   const x = Math.max(8, Math.min(e.clientX + 2, window.innerWidth - CTX_MENU_W - 8));
   const y = Math.max(8, Math.min(e.clientY + 2, window.innerHeight - CTX_MENU_H - 8));
@@ -2599,23 +2591,9 @@ function onContentContextMenu(e: MouseEvent): void {
   ctxMenuOpen.value = true;
 }
 
-async function ctxCopy(): Promise<void> {
-  hideCtxMenu();
-  if (!ctxText.value) return;
-  selText.value = ctxText.value; // 复用唯一剪贴板出口
-  selPos.value = ctxPos.value;
-  await copySelection();
-}
-function ctxSearch(): void {
-  hideCtxMenu();
-  if (!ctxText.value) return;
-  selText.value = ctxText.value;
-  selPos.value = ctxPos.value;
-  searchSelectionInBook();
-}
 function ctxBookmark(): void {
   hideCtxMenu();
-  selText.value = ctxText.value;
+  selText.value = ''; // 无选区语境：书签就是「本段起点」，别沿用上一轮的选区文字
   selPos.value = ctxPos.value;
   addBookmarkFromSelection();
 }
@@ -2749,9 +2727,15 @@ function onDocMouseDown(e: MouseEvent): void {
    */
   if (t?.closest?.('[data-hl-menu]')) return;
   pointerDown = true;
-  hideSelMenu(); // 开始新的选择：先收起上一轮的菜单
   hideHlMenu(); // `#256`：动作栏的关闭时机与选区菜单**不同源**（理由见 hideHlMenu）
   hideCtxMenu(); // `#807`：左键/右键在别处按下 ⇒ 先收右键菜单（右键会由 contextmenu 重新定位）
+  /**
+   * `#815` **互斥分配**：右键 + 已有选区 ⇒ **保留**划词菜单，不要收掉。
+   * 此时右键菜单自己不会弹（`onContentContextMenu` 有选区直接返回到系统菜单），
+   * 于是「选区类动作」只有划词菜单这一套 —— 两套菜单不会同时抢同一批动作。
+   */
+  if (e.button === 2 && (window.getSelection()?.toString().trim() ?? '')) return;
+  hideSelMenu(); // 开始新的选择：先收起上一轮的菜单
 }
 function onDocMouseUp(e: MouseEvent): void {
   const t = e.target as HTMLElement | null;
@@ -4035,7 +4019,9 @@ watch(() => r.open, (v) => {
   hlNoteOpen.value = false;
 });
 watch(() => r.chapter, (ch) => {
-  if (ch) return;
+  // `#815`：**任何换章**（不只是退出正文）都要收掉两种文字菜单 —— 正文一换，选区必然失效
+  hideSelMenu();
+  if (ch) { hideCtxMenu(); return; }
   moreOpen.value = false;
   toolSettingsOpen.value = false;
   hideHlMenu();
@@ -5070,8 +5056,7 @@ watch(
       @mousedown.prevent
       @contextmenu.prevent
     >
-      <button :disabled="!ctxText" title="复制右键处已选中的文字" @click="ctxCopy()">复制</button>
-      <button :disabled="!ctxText" title="用选中文字搜全书（打开右侧搜索栏）" @click="ctxSearch()">搜全书</button>
+      <!-- `#815`：只剩**非选区类**动作。选区类（复制 / 搜全书 / 选中加书签…）全归划词菜单 -->
       <button title="在当前段落起点加书签" @click="ctxBookmark()">加书签</button>
       <button :disabled="isMedia || isComic" title="从本段开始朗读" @click="ctxReadAloud()">朗读本段</button>
       <button :title="isPaged ? '切到滚动模式' : '切到分页模式'" @click="ctxToggleViewMode()">{{ isPaged ? '切换滚动' : '切换分页' }}</button>
