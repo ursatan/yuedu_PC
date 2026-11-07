@@ -154,6 +154,8 @@ void hr.refresh();
 
 // 图片/封面统一走服务端代理（防盗链 + 解密 + 动图透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
+// `#834` 漫画图片客户端队列（预取窗口 / 在飞 ≤3 / 退避重试；服务端 per-host 配额不动）
+import { ComicImageQueue, type ComicImgDim, type ComicImgStatus } from '../utils/comic-image-queue';
 // `#224` 翻页动画档位归一（`PageAnim.kt:9-17`；坏值回落「不动画」）
 import { normalizePageAnim } from '../utils/reader-view-mode';
 // `#825` 分页：测量切页 + 只渲染当前页（及前后各一页）
@@ -942,8 +944,11 @@ watch(
     curPage.value = 1;
     paged.reset();
     if (pagedActive.value) schedulePagedRebuild(0);
-    imgState.value = {};
-    imgRetry.value = {};
+    // `#834` 换章 ⇒ 旧索引含义全变：取消在飞的漫画图请求并清空状态（含预取宽高）
+    comicQueue.reset();
+    comicStatus.value = {};
+    comicDims.value = {};
+    comicUrl.value = {};
     hideSelMenu();
     hideHlMenu(); // `#256`：换章 ⇒ 动作栏指的那条高亮可能已经不在本章了
     selText.value = '';
@@ -951,6 +956,8 @@ watch(
       updateProgress();
       // 交接后新章可能本身不足一屏（或正好在章末）⇒ 立即补一次边界判定
       if (infiniteActive.value) infOnScroll();
+      // `#834` 新章的 `.rd-imgwrap` 已渲染 ⇒ 重新挂预取观察器
+      setupComicObserver();
     });
   },
 );
@@ -1520,48 +1527,132 @@ const refreshContentHint = computed(() => '重新加载当前章正文（不动�
  * =================================================================================== */
 
 /**
- * **4-1 图片加载状态**（用户要求：不要只剩一条黑条，要有加载提示；失败给「重新加载」）。
+ * **4-1 漫画图片**：预取窗口 + 独立队列（`#834`）。
  *
- * 状态按**下标**存（换章时清空，见下面的 watch）：
- *   `undefined` = 还没加载（懒加载还没轮到）→ 显示占位 + 转圈；
- *   `'ok'`      = 已加载完 → 占位消失；
- *   `'err'`     = 代理与直连都失败 → 显示「↻ 重新加载」。
- * 重试靠 `imgRetry` 计数 → 在**代理 URL** 上追加 `&_r=N` 打掉浏览器缓存（直连/data: URL 不加，
- * 加了反而会坏）。`imgOverride` 的既有「代理失败回退直连」策略保留，只是最后一级不再静默隐藏。
+ * ## 改动前摸到的三个瓶颈（对应用户实机「多张图 8~10s 才超时」）
+ * ① `<img loading="lazy">` 的触发距离由浏览器定（约 1 屏）⇒ 滚到哪儿才现发请求，没有预取；
+ * ② 一话几十张**没有并发闸**：浏览器同源 6 条连接 + 服务端 `maxPerHost=2`
+ *    （`packages/core/src/net/index.ts:197`）一起堵，单张慢就整批等；
+ * ③ 占位高度写死 240px ⇒ 长图（真实高 2000px+）一加载就把下面所有图往下顶，阅读位置跳走。
+ *
+ * ## 现在的做法
+ * · `IntersectionObserver`（root = `.se-body`，上下各 **2 屏**）决定哪些图进预取窗口；
+ * · 进窗口的图交给 `ComicImageQueue`：**在飞 ≤3**，失败退避 600ms / 1800ms 后换候选
+ *   （代理 → 直连 → 代理 `retry=1`），全失败落 `err` 显示「↻ 重新加载」；
+ * · 队列用 `new Image()` 预取，**先拿 `naturalWidth/Height`** ⇒ 占位按真实宽高比撑开，
+ *   图入画时版面不跳（长图仍 `width:100%; height:auto`，不裁切）；
+ * · DOM `<img>` 只在 `ok` 时挂载 —— 预取已进 HTTP 缓存
+ *   （`/api/proxy` 回 `cache-control: public, max-age=3600`，见 `apps/server/src/index.ts:6985`）。
+ *
+ * ⚠️ 并发上限只作用在**漫画图片**这一条客户端链路上，**不动服务端全局 per-host**
+ *   （那是正文/封面共享配额，见 `docs/ref/2026-11-07-reader-pagination-scroll-comic-research.md` Q4）。
+ * ⚠️ 这里不触碰分页测量：漫画/PDF 本就 `pagedActive` 恒假（`kind=image`）。
  */
-const imgState = ref<Record<number, 'ok' | 'err'>>({});
-const imgRetry = ref<Record<number, number>>({});
-function imgSrcOf(p: string, i: number): string {
-  const base = imgOverride.value[p] ?? imgSrc(p, { sourceId: r.sourceId });
-  const n = imgRetry.value[i] ?? 0;
-  if (!n) return base;
-  // ⚠️ `imgSrc` 给的是**相对地址**（`/api/proxy?…`）—— 第一版只放行 `^https?:` ⇒ 重试参数永远加不上
-  //    （探针抓到：点重试后 src 仍是原样）。这里同时接受绝对与根相对两种形态。
-  if (!/^(https?:|\/)/i.test(base) || !base.includes('/api/proxy')) return base;
-  // `#780`：重试请求带 `retry=1` ⇒ 服务端把**响应头预算**从 20s 放到 10s（只影响这一发重试）；
-  // `_r` 仍保留（同一地址重复请求要打掉浏览器缓存）。`cover=1` 优先，不会因 retry 被抬回 10s。
-  return `${base}&_r=${n}&retry=1`;
+const COMIC_PREFETCH_MARGIN = '200% 0px 200% 0px';
+const comicStatus = ref<Record<number, ComicImgStatus>>({});
+const comicDims = ref<Record<number, ComicImgDim>>({});
+const comicUrl = ref<Record<number, string>>({});
+
+const comicQueue = new ComicImageQueue({
+  maxInflight: 3,
+  retryDelaysMs: [600, 1800],
+  timeoutMs: 12_000,
+  onUpdate: (u) => {
+    const i = Number(u.key);
+    if (!Number.isFinite(i) || i < 0) return;
+    // 直接按下标写响应式对象（Vue 3 对新增键也是可追踪的）——不整表复制，减少无谓重渲染
+    if (u.status === 'idle') delete comicStatus.value[i];
+    else comicStatus.value[i] = u.status;
+    if (u.dim) comicDims.value[i] = u.dim;
+    if (u.status === 'ok' && u.url) comicUrl.value[i] = u.url;
+  },
+});
+
+const comicStatusOf = (i: number): ComicImgStatus => comicStatus.value[i] ?? 'idle';
+/** 已知尺寸 ⇒ 用真实宽高比占位；未知 ⇒ 走 CSS 默认 2/3 */
+function comicWrapStyle(i: number): Record<string, string> | undefined {
+  const dim = comicDims.value[i];
+  return dim ? { aspectRatio: `${dim.w} / ${dim.h}` } : undefined;
 }
-function onComicImgLoad(i: number): void {
-  imgState.value = { ...imgState.value, [i]: 'ok' };
-  // `#825`：漫画/PDF **不进分页**（`pagedActive` 对 `kind=image` 恒假）⇒ 图片加载不影响页数。
-  // 真正图文混排的正文里，内嵌 `<img>` 的高度变化由 `schedulePagedRebuild` 的 resize/签名路径兜住。
+
+/**
+ * 候选地址（按尝试顺序）。
+ * ① 代理：防盗链 / 解密 / 动图透传都靠它；
+ * ② 直连：服务端不可用时至少还能试一下裸连（与既有 `imgOverride` 回退语义一致）；
+ * ③ 代理 + `retry=1`：服务端图片预算固定 10s，`_r` 打掉浏览器缓存（同一地址重发）。
+ * ⚠️ `imgSrc` 可能返回根相对地址（`/api/proxy?…`），追加参数用 `&` 而不是 `?`。
+ */
+function comicCandidates(p: string): string[] {
+  const raw = String(p ?? '').trim();
+  const proxy = imgSrc(raw, { sourceId: r.sourceId });
+  const list: string[] = [];
+  if (proxy) list.push(proxy);
+  if (raw && raw !== proxy) list.push(raw);
+  if (proxy.includes('/api/proxy')) list.push(`${proxy}&retry=1&_r=1`);
+  return list;
 }
-function onComicImgError(p: string, i: number, ev: Event): void {
-  if (!imgOverride.value[p]) {
-    imgOverride.value[p] = p; // 第一级：代理失败 → 回退直连（与旧行为一致，但**不显示失败**）
+function requestComicImage(i: number, p: string): void {
+  comicQueue.request(String(i), comicCandidates(p));
+}
+function retryComicImg(i: number, p: string): void {
+  comicQueue.retry(String(i), comicCandidates(p));
+}
+/** DOM `<img>` 在 `ok` 之后仍报错（缓存被挤掉等）⇒ 落 `err`，由用户点「重新加载」 */
+function onComicDomError(i: number): void {
+  comicQueue.markError(String(i));
+}
+
+let comicObserver: IntersectionObserver | null = null;
+function teardownComicObserver(): void {
+  comicObserver?.disconnect();
+  comicObserver = null;
+}
+/**
+ * 重新挂预取观察器。
+ * · 观察目标是模板里的 `.rd-imgwrap[data-ci]`（换章后会整批重建 ⇒ 必须重新 observe）；
+ * · `root` 用真正滚动容器 `.se-body`，`rootMargin` 用百分比（相对容器高度）；
+ * · 没有 `IntersectionObserver` 的极端环境 ⇒ 退化为「全部请求」，队列仍限并发。
+ */
+function setupComicObserver(): void {
+  teardownComicObserver();
+  if (!isComic.value || isPdfChapter.value || !showImages.value) return;
+  const root = pageBodyEl.value;
+  const paras = r.chapter?.paragraphs ?? [];
+  if (!root || !paras.length) return;
+  const wraps = Array.from(root.querySelectorAll<HTMLElement>('.rd-imgwrap[data-ci]'));
+  if (!wraps.length) return;
+  if (typeof IntersectionObserver === 'undefined') {
+    paras.forEach((p, i) => requestComicImage(i, p));
     return;
   }
-  (ev.target as HTMLImageElement).style.visibility = 'hidden';
-  imgState.value = { ...imgState.value, [i]: 'err' };
+  comicObserver = new IntersectionObserver((entries) => {
+    const cur = r.chapter?.paragraphs ?? [];
+    for (const en of entries) {
+      if (!en.isIntersecting) continue;
+      const i = Number((en.target as HTMLElement).dataset['ci'] ?? '-1');
+      const p = cur[i];
+      if (i >= 0 && typeof p === 'string' && p) requestComicImage(i, p);
+    }
+  }, { root, rootMargin: COMIC_PREFETCH_MARGIN, threshold: 0 });
+  for (const w of wraps) comicObserver.observe(w);
 }
-function retryComicImg(p: string, i: number): void {
-  delete imgOverride.value[p];
-  imgRetry.value = { ...imgRetry.value, [i]: (imgRetry.value[i] ?? 0) + 1 };
-  const next = { ...imgState.value };
-  delete next[i];
-  imgState.value = next;
-}
+
+onMounted(() => { void nextTick(setupComicObserver); });
+onBeforeUnmount(() => { teardownComicObserver(); comicQueue.reset(); });
+// 浮层开/关：关闭时立即取消在飞请求（不再为看不见的图占带宽），打开时补挂一次。
+// ⚠️ 必须 `reset()` 而不是 `cancelAll()`：后者保留状态表，勾住 `loading` 的图重开后
+//    会因「已加载中」被去重掉，永远不再发起请求（首版踩过的坑）。
+watch(() => r.open, (open) => {
+  if (!open) {
+    teardownComicObserver();
+    comicQueue.reset();
+    comicStatus.value = {};
+    comicDims.value = {};
+    comicUrl.value = {};
+  } else {
+    void nextTick(setupComicObserver);
+  }
+});
 
 /**
  * **4-2 半透明浮动进度条**。
@@ -2463,15 +2554,17 @@ function updateProgress(): void {
     return;
   }
   if (isComic.value) {
-    const imgs = Array.from(el.querySelectorAll<HTMLImageElement>('.rd-comic img'));
-    if (!imgs.length) { curImg.value = 1; readRatio.value = 1; return; }
+    // `#834` 按**占位容器**计数，不能按 `.rd-comic img` —— 只有预取完成的图才挂 `<img>`，
+    // 按 img 数会把「读到第几张」算小（未加载的图全被漏掉）。
+    const wraps = Array.from(el.querySelectorAll<HTMLElement>('.rd-comic .rd-imgwrap'));
+    if (!wraps.length) { curImg.value = 1; readRatio.value = 1; return; }
     const top = el.getBoundingClientRect().top + 8;
-    let idx = imgs.length;
-    for (let i = 0; i < imgs.length; i += 1) {
-      if (imgs[i]!.getBoundingClientRect().bottom > top) { idx = i + 1; break; }
+    let idx = wraps.length;
+    for (let i = 0; i < wraps.length; i += 1) {
+      if (wraps[i]!.getBoundingClientRect().bottom > top) { idx = i + 1; break; }
     }
     curImg.value = idx;
-    readRatio.value = idx / imgs.length;
+    readRatio.value = idx / wraps.length;
     return;
   }
   const content = el.querySelector<HTMLElement>('.rd-content');
@@ -5030,24 +5123,25 @@ watch(
           </div>
           <div v-else-if="isComic" class="rd-content rd-comic" :class="{ single: comicStyle === 'SINGLE' }">
             <template v-if="showImages">
-              <!-- 4-1：每张图包一层 —— 未加载时给「占位 + 转圈」，失败给「↻ 重新加载」，
-                   不让中间那张图只剩一条黑条（用户实测：看不出是没加载还是加载失败） -->
+              <!-- `#834` 每张图包一层占位：`IntersectionObserver` 观察它（`data-ci`）决定是否进
+                   预取窗口；宽高比优先用预取拿到的**真实值**（`comicDims`），未知时走 CSS 默认 2/3。
+                   加载指示分「排队中 / 加载中」两档（并发上限 3），失败给「↻ 重新加载」。
+                   DOM `<img>` 只在 `ok` 时挂载 ⇒ 预取已完成、命中 HTTP 缓存，入画不改变版面。 -->
               <div
                 v-for="(p, i) in r.chapter.paragraphs" :key="p + '#' + i"
-                class="rd-imgwrap" :class="imgState[i] ?? 'loading'"
+                class="rd-imgwrap" :class="comicStatusOf(i)" :style="comicWrapStyle(i)" :data-ci="i"
               >
                 <img
-                  :src="imgSrcOf(p, i)" loading="lazy" decoding="async" alt=""
-                  :style="imgState[i] === 'err' ? 'visibility:hidden' : ''"
-                  @load="onComicImgLoad(i)"
-                  @error="onComicImgError(p, i, $event)"
+                  v-if="comicStatusOf(i) === 'ok'"
+                  :src="comicUrl[i]" decoding="async" alt=""
+                  @error="onComicDomError(i)"
                 />
-                <div v-if="imgState[i] === 'err'" class="rd-imgfail">
+                <div v-if="comicStatusOf(i) === 'err'" class="rd-imgfail">
                   <span>第 {{ i + 1 }} 张加载失败</span>
-                  <button class="btn mini" @click.stop="retryComicImg(p, i)">↻ 重新加载</button>
+                  <button class="btn mini" @click.stop="retryComicImg(i, p)">↻ 重新加载</button>
                 </div>
-                <div v-else-if="imgState[i] !== 'ok'" class="rd-imgload">
-                  <span class="rd-spin"></span>第 {{ i + 1 }}/{{ r.chapter.paragraphs?.length ?? 0 }} 张加载中…
+                <div v-else-if="comicStatusOf(i) === 'loading' || comicStatusOf(i) === 'queued'" class="rd-imgload">
+                  <span class="rd-spin"></span>第 {{ i + 1 }}/{{ r.chapter.paragraphs?.length ?? 0 }} 张{{ comicStatusOf(i) === 'queued' ? '排队中…' : '加载中…' }}
                 </div>
               </div>
             </template>
@@ -6740,9 +6834,11 @@ watch(
 .rd-media { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 /* gap:0 + 图片 display:block —— 逐图之间不留任何细缝（此前 2px 会看到一条线） */
 .rd-comic { display: flex; flex-direction: column; gap: 0; line-height: 0; font-size: 0; }
-/* SINGLE：一屏一张图（滚动吸附，对齐 Legado imgStyleSingle） */
+/* SINGLE：一屏一张图（滚动吸附，对齐 Legado imgStyleSingle）。
+   `#834` 吸附与「至少一屏」挂到**占位容器**上：图片现在装在 `.rd-imgwrap` 里，
+   旧选择器 `.rd-comic.single img` 只会把 `<img>` 自身拉高、与容器的宽高比打架。 */
 .rd-comic.single { scroll-snap-type: y mandatory; }
-.rd-comic.single img { min-height: 92vh; object-fit: contain; scroll-snap-align: start; }
+.rd-comic.single .rd-imgwrap { min-height: 92vh; scroll-snap-align: start; }
 .rd-imgtext { opacity: .7; word-break: break-all; }
 .rd-comic img { width: 100%; height: auto; display: block; background: #111; min-height: 60px; vertical-align: top; }
 /* 正文区颜色改由内联 `readerStyleVars` 提供（见 `#145` 的 CSS 注释），此处不再有 .rd-dark / .rd-sepia */
@@ -6823,14 +6919,15 @@ watch(
 .sw-item:hover { background: var(--bg3); }
 .sw-src { color: var(--faint); font-size: 11px; margin-left: 8px; font-family: var(--mono); }
 /* ============ 4-1 图片加载态 ============ */
-/* 未加载时给一个**有高度的占位**（黑底 + 转圈），这样「中间还缺一张图」一眼可见；
-   加载成功后占位收起（去掉 min-height），不留空隙。 */
+/* 未加载时给一个**按宽高比撑开的占位**（黑底 + 转圈），这样「中间还缺一张图」一眼可见，
+   也不会因为「固定 240px → 长图真实高 2000px」的落差把下面的图整体顶走（`#834`）。
+   真实宽高比由内联 `aspectRatio` 覆盖；未知时用 2/3（竖版漫画页的常见比例）。 */
 .rd-imgwrap {
-  position: relative; width: 100%; min-height: 240px;
+  position: relative; width: 100%; aspect-ratio: 2 / 3;
   display: flex; align-items: center; justify-content: center;
-  background: #111;
+  background: #111; overflow: hidden;
 }
-.rd-imgwrap.ok { min-height: 0; background: transparent; }
+.rd-imgwrap.ok { background: transparent; }
 .rd-imgwrap img { width: 100%; height: auto; display: block; }
 .rd-imgload {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
