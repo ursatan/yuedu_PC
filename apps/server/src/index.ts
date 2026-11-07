@@ -7964,6 +7964,12 @@ app.post<{ Body: { keyword: string; kinds?: string[]; groups?: string[]; limit?:
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  // ★ `#PDF-worker` `.mjs` 必须显式声明 JS 类型。缺了它 ⇒ `application/octet-stream`
+  //   ⇒ 浏览器对 `import()` / `new Worker(..., {type:'module'})` 做严格 MIME 校验时会**直接拒绝**。
+  //   实测症状：PDF 章节 canvas 恒 0，控制台只有一句
+  //   「Setting up fake worker failed」（pdf.js 的 worker 加载失败后回落的提示），
+  //   `pdf.worker.min-<hash>.mjs` 本身 `200` 但 content-type 是 octet-stream。
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -7983,6 +7989,11 @@ const MIME: Record<string, string> = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.eot': 'application/vnd.ms-fontobject',
+  // `.wasm`：pdf.js 等库的可选 wasm 后端，类型错会被 `WebAssembly.instantiateStreaming` 拒载
+  '.wasm': 'application/wasm',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.map': 'application/json; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
