@@ -385,6 +385,8 @@ async function runPagedRebuild(force = false): Promise<boolean> {
     curPage.value = Math.min(Math.max(1, curPage.value), n);
   }
   void nextTick(updateProgress);
+  // `#845` 排队中的书签跳转：这一轮把页表建好了 ⇒ 现在落位（覆盖上面按锚点回位的结果）
+  applyPendingPagedJump();
   return true;
 }
 
@@ -400,11 +402,56 @@ function flashPara(idx: number): void {
   window.setTimeout(() => el.classList.remove('rd-flash'), 1600);
 }
 
-/** 分页下跳到「某一段所在页」—— 布局还没好就先等它建完（否则会停在第 1 页） */
-async function jumpToParaPaged(idx: number): Promise<void> {
-  if (!paged.ready.value || paged.measuring.value) await runPagedRebuild(false);
-  gotoPage(paged.pageOfPara(idx));
-  void nextTick(() => flashPara(idx));
+/**
+ * `#845` **布局没就绪时排队的书签跳转**。
+ *
+ * 缺陷形态（验收实测，字号 32→44 · 15→25 页）：改字号后**第一次**点书签停在第 1 页，
+ * 再点一次才到第 5 页（旧构建连点 3 次 3/3 都停第 1 页）。
+ *
+ * 真因不是「页码夹取」本身，而是 `jumpBookmark` 会先 `r.openChapter(ch)`——
+ * 即便点的是**当前章**，`chapter.value` 也会被换成新对象 ⇒ `watch(() => r.chapter)`
+ * 先 `curPage = 1` + `paged.reset()`（页表清空），再 `schedulePagedRebuild(0)`；
+ * 于是同一时刻有两轮重建：书签这一轮 await 的 `rebuild()` 被另一轮 `cancel()` 掉，
+ * 返回 `false`，此时页表是空的 ⇒ `pageOfChunk` 只能回落到 1，而且**原来不会重试**。
+ *
+ * 所以跳转要把「目标段 + 段内偏移」排队，谁最后把页表建好，谁在收尾时落位；
+ * 这样无论哪一轮赢，落点都由同一套 `pageOfChunk(para, start)` 口径算出。
+ */
+let pendingPagedJump: { idx: number; start: number } | null = null;
+
+/** 页表就绪 ⇒ 把排队中的书签落位（由 `runPagedRebuild` 的**成功收尾**调用，只做一次） */
+function applyPendingPagedJump(): void {
+  const pend = pendingPagedJump;
+  if (!pend) return;
+  if (!pagedActive.value || paged.pages.value.length === 0) return;
+  pendingPagedJump = null;
+  const n = pageCount.value;
+  gotoPage(Math.min(Math.max(1, paged.pageOfChunk(pend.idx, pend.start)), n));
+  void nextTick(() => flashPara(pend.idx));
+}
+
+/**
+ * 分页下跳到「某段 + 段内偏移所在页」。
+ *
+ * ★ 两条纪律（`#844` 验收实测）：
+ * 1. **一律先等这一轮重建**：字号刚改 / 换章 / 正在 `measuring` 时，`pages` 还是上一份页表，
+ *    直接查会夹到第 1 页（「改字号后第一次点书签停在第 1 页，再点才到第 5 页」）；
+ *    `rebuild()` 命中签名缓存会立刻返回，签名变了才会真重建 —— 所以无条件 await 代价可忽略。
+ * 2. **用 `pageOfChunk(para, start)` 而不是 `pageOfPara`**：书签记的是「段 + 段内偏移」，
+ *    长段跨页时只按段头会落到段开头那一页（「para55 偏移 +900 期望第 6 页、实际第 5 页」）。
+ *
+ * `#845`：await 拿到 `false` / 空页表时**不再夹成第 1 页结束**，改为留在队列里等下一次成功收尾
+ * （见 `pendingPagedJump`）。
+ */
+async function jumpToParaPaged(idx: number, start = 0): Promise<void> {
+  pendingPagedJump = { idx, start };
+  const built = await runPagedRebuild(false);
+  if (built && paged.pages.value.length > 0) {
+    applyPendingPagedJump();
+    return;
+  }
+  // 这一轮被更晚的重建取代了（换章 / 改字号刚 reset 过）⇒ 让它建完再落位；不要再叠加一轮
+  if (pagedActive.value && !paged.measuring.value) schedulePagedRebuild(0);
 }
 
 /**
@@ -4237,9 +4284,11 @@ function scrollToChapterPos(pos: number): void {
   // ★ 与划线共用同一套坐标系（`utils/chapter-text.ts`）：旧写法「逐段累加 textContent 长度、不补分隔符」
   //   与渲染结构对不上，会跳偏一到两段。这里改成「先算段下标、再按 `data-p` 取元素」。
   const paras = r.displayParagraphs ?? [];
-  const idx = paras.length ? bodyPosToPara(buildChapterText(paras), pos).para : 0;
+  const at = paras.length ? bodyPosToPara(buildChapterText(paras), pos) : { para: 0, char: 0 };
   // `#825` 分页：没有滚动可以「滚过去」⇒ 换成**跳到该段所在页**（布局没建好就先等它）
-  if (pagedActive.value) { void jumpToParaPaged(idx); return; }
+  // `#844`：把**段内偏移**一起带过去（长段跨页时按段头会落到上一页）
+  if (pagedActive.value) { void jumpToParaPaged(at.para, at.char); return; }
+  const idx = at.para;
   const el = bodyEl.value;
   if (!el) return;
   const target =
@@ -5130,6 +5179,7 @@ onMounted(() => {
       curPage.value = 1;
       schedulePagedRebuild(0, true);
     } else {
+      pendingPagedJump = null; // `#845` 离开分页 ⇒ 排队中的书签跳转作废
       paged.reset();
       curPage.value = 1;
     }
