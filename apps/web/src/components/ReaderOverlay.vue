@@ -502,6 +502,8 @@ const pendingTailFor = ref<number | null>(null);
  *    `@click` 根本不会触发（不是章边界判断写错，而是**按钮把章边界也当成页边界**禁掉了）。
  * ② 即便触发，旧实现 `chOffset(-1) → nextTick → 量页` 量的是**尚未换掉的旧章**，
  *    新章正文异步到达后又被重置为第 1 页 ⇒ 净效果仍是「没反应」。
+ * ③ `#832`：重建失败 / 阅读模式在加载中被切走时不再静默 `return` —— 给出明确 toast
+ *    （「点了没反应」是用户报障的原始症状，静默分支不能留）。
  */
 async function prevChapterToEnd(): Promise<void> {
   if (!r.chapter) return;
@@ -516,9 +518,10 @@ async function prevChapterToEnd(): Promise<void> {
   const p = r.chOffset(-1); // `openChapter` 会**同步**改 `chapterIdx`，正文异步到达
   const target = r.chapterIdx;
   if (!p) {
+    // `#832` 上游在第 1 章首页明确提示「没有上一页」⇒ 这里也不能静默
     edgeFlash.value = -1;
     window.setTimeout(() => { edgeFlash.value = 0; }, 260);
-    toast('已是第一页', 'info');
+    toast('没有上一章', 'info');
     return;
   }
   pendingTailFor.value = target; // 加载态 + 防重入（重复点不会叠请求）
@@ -536,7 +539,9 @@ async function prevChapterToEnd(): Promise<void> {
   if (!built) built = await runPagedRebuild(); // 被更晚的一次重建取代 ⇒ 再收一次，避免把旧页数当末页
   if (pendingTailFor.value !== target || r.chapterIdx !== target) return;
   pendingTailFor.value = null;
-  if (!built || !pagedActive.value) return;
+  // `#832` 不允许「点了没反应」：重建失败 / 模式已切走都要有明确反馈
+  if (!pagedActive.value) { toast('阅读模式已切换，本次「上一章」翻页已取消', 'info'); return; }
+  if (!built) { toast('上一章排版失败，请再点一次', 'warn'); return; }
   gotoPage(pageCount.value); // 落点 = 上一章最后一页（页数此时必须是新章的）
 }
 
