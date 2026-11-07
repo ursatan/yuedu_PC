@@ -603,10 +603,14 @@ function setBodyEl(el: unknown): void {
 }
 /* ==================== `#833` 滚动模式「无限滚动」 ==================== */
 
-/** 触底阈值（px）：距底不足这么多就开始接下一章（≈半屏，够预取又不至于无谓请求） */
-const INF_BOTTOM_PX = 480;
-/** 顶部「armed」阈值（px）：先离开顶部再回来才允许向上加载，避免停在顶部无限连拉 */
-const INF_ARM_TOP_PX = 12;
+/**
+ * 触底**提前量**：约 1 屏（内部常量，不对用户暴露）。
+ * 上游 Legado 是「页边界」触发 + 等量位移补偿；`reader` 项目向下留 480px。
+ * 我们按容器高度算，滚到章末前就开始接下一章，避免「触底才加载」的白屏。
+ */
+const INF_BOTTOM_SCREENS = 1;
+/** 顶部**提前量**（px）：距章首 200px 内开始接上一章（`reader` 是 12px，这里留更大余量） */
+const INF_TOP_PX = 200;
 /** 失败后的冷却（ms）：就地显示重试按钮，冷却期内滚动不再自动重试 */
 const INF_RETRY_COOLDOWN = 20000;
 
@@ -923,10 +927,10 @@ function infOnScroll(): void {
   if (d > 1) infScrollDir = 1;
   else if (d < -1) infScrollDir = -1;
   infLastSt = st;
-  if (st > INF_ARM_TOP_PX) infArmedUp = true;
+  if (st > INF_TOP_PX) infArmedUp = true;
   infMaybeAdopt();
-  if (!infPrev.value && infArmedUp && st <= INF_ARM_TOP_PX) void infLoad(-1);
-  if (!infNext.value && body.scrollHeight - st - body.clientHeight <= INF_BOTTOM_PX) void infLoad(1);
+  if (!infPrev.value && infArmedUp && st <= INF_TOP_PX) void infLoad(-1);
+  if (!infNext.value && body.scrollHeight - st - body.clientHeight <= body.clientHeight * INF_BOTTOM_SCREENS) void infLoad(1);
 }
 
 /**
