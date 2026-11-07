@@ -14,8 +14,10 @@
  * 组装逻辑在 `user-snapshot.ts`）⇒ 备份 = **快照 json 打成一个条目的 zip**，
  * 恢复 = 解出那份 json → `importSnapshot(store, body, { overwrite: true })`。
  *
- * ★★ **恢复必须走非累加管线**（`importSnapshot` 的 `overwrite`）：
+ * ★★ **恢复默认走非累加管线**（`importSnapshot` 的 `overwrite: true`）：
  * 累加型 API 不能用于「恢复备份」—— 那样只会把旧的记录再插一遍，删掉的东西回不来。
+ * `B7` ③ 起用户可选「合并」：`overwrite: false` ⇒ 只补缺失、不覆盖现有（跨设备合并用），
+ * 但仍不删除本机多出来的记录。两种模式都在确认框里写明后果。
  *
  * ## 为什么恢复要 `confirm=1`
  * 恢复是**破坏性**操作（会覆盖同名主键的数据）。一个误触的 POST 不该把书架改写，
@@ -33,7 +35,7 @@
 import { importSnapshot, type ImportResult } from '@yuedu/core';
 import { WebDavClient, type WebDavHttp } from '@yuedu/facade';
 import type { UserDataStore } from '@yuedu/core';
-import type { WebDavConfigStore } from './webdav-sync';
+import { clampBackupKeep, type WebDavConfigStore } from './webdav-sync';
 import {
   SNAPSHOT_ENTRY,
   buildBackup,
@@ -183,17 +185,59 @@ export async function listBackups(
     .sort((a, b) => b.lastModify - a.lastModify || b.name.localeCompare(a.name));
 }
 
+/** `B7` ③ 恢复方式：覆盖（默认）= 同主键用备份替换；合并 = 只补缺失、现有内容保留 */
+export type RestoreMode = 'overwrite' | 'merge';
+
+/** `B7` ④ 轮转结果（界面用来回显「删了哪几份 / 留了哪几份」） */
+export interface PruneResult {
+  keep: number;
+  kept: string[];
+  deleted: string[];
+}
+
+/**
+ * `B7` ④ 按「保留份数」清理旧备份：保留最新的 N 份，其余删除。
+ *
+ * 只在**一次成功备份之后**调用（由路由决定），不在读取列表时偷偷删：
+ * 删除是不可逆动作，必须与「刚写了一份新备份」绑定，用户才说得清为什么少了文件。
+ * 默认 N=1 ⇒ 每次备份成功后只留最新一份（同一天覆盖的场景本来就只剩一份）。
+ *
+ * @param keep 1~10（越界会被夹紧；不传按 1）
+ */
+export async function pruneBackups(
+  configStore: WebDavConfigStore,
+  keep: unknown = 1,
+  opts: { http?: WebDavHttp } = {},
+): Promise<PruneResult> {
+  const n = clampBackupKeep(keep);
+  const files = await listBackups(configStore, opts);
+  const stale = files.slice(n);
+  const client = clientOf(configStore, opts.http);
+  const deleted: string[] = [];
+  for (const f of stale) {
+    // 逐份删：单个失败不阻断其余（下一轮还会重试到它）
+    try {
+      await client.remove(`${client.root}${f.name}`);
+      deleted.push(f.name);
+    } catch {
+      /* 删不掉就留着，下次备份再清 */
+    }
+  }
+  return { keep: n, kept: files.slice(0, n).map((f) => f.name), deleted };
+}
+
 /**
  * 从远端恢复一份备份。
  *
  * @param name 备份文件名（先用 `listBackups` 列出来，别让用户手打）
  * @param opts.password 备份口令（备份里带了加密的 Cookie/源变量时必须给）
+ * @param opts.mode `B7` ③：`overwrite`（默认）或 `merge`（只补缺失、不覆盖现有）
  */
 export async function restoreBackup(
   store: UserDataStore,
   configStore: WebDavConfigStore,
   name: string,
-  opts: RestoreDeps & { password?: string | null } = {},
+  opts: RestoreDeps & { password?: string | null; mode?: RestoreMode } = {},
 ): Promise<RestoreResult> {
   if (!isBackupName(name)) throw new Error(`「${name}」不是备份文件（备份文件名以 backup 开头）`);
   const client = clientOf(configStore, opts.http);
@@ -203,10 +247,12 @@ export async function restoreBackup(
   //   （不是备份 zip / 口令不对 / 需要口令 / 手机端格式不同）
   const read = readBackupArchive(bytes, opts.password);
 
-  // ★★ 非累加：`overwrite = true` —— 累加型导入不适合「恢复」（删掉的东西回不来）
+  // ★★ 默认非累加：`overwrite = true` —— 累加型导入不适合「恢复」（删掉的东西回不来）。
+  //    `B7` ③ 用户选「合并」时改 `overwrite = false`：只补缺失，现有记录一律保留。
   //    并按 `included` 裁剪：没声明的字段一个都不碰（否则「只备份书签」的恢复会写空书架字段）
   const payload = filterSnapshotByIncluded(read.snapshot, read.included);
-  const counts = await importSnapshot(store, payload as never, { overwrite: true });
+  const overwrite = opts.mode !== 'merge';
+  const counts = await importSnapshot(store, payload as never, { overwrite });
 
   const warnings: string[] = [];
   let cookiesRestored = 0;

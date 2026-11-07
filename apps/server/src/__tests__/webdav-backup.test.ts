@@ -12,7 +12,16 @@ import { emptyShelfBook, openUserStore, type HttpResponse, type ShelfBook, type 
 import type { HttpRequestOptions } from '@yuedu/core';
 import { readZipEntry } from '@yuedu/facade';
 import { WebDavConfigStore } from '../webdav-sync';
-import { BACKUP_ENTRY_NAME, backupFileName, buildBackupZip, isBackupName, listBackups, restoreBackup, uploadBackup } from '../webdav-backup';
+import {
+  BACKUP_ENTRY_NAME,
+  backupFileName,
+  buildBackupZip,
+  isBackupName,
+  listBackups,
+  pruneBackups,
+  restoreBackup,
+  uploadBackup,
+} from '../webdav-backup';
 
 const CFG = {
   url: 'https://dav.example.com/dav',
@@ -26,11 +35,15 @@ function tmpFile(tag: string): string {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), `wdbk-${tag}-`)), 'webdav.json');
 }
 
-/** 打桩 WebDAV：根目录下放若干文件，支持 PUT/GET/PROPFIND */
-function stubRoot(files: Record<string, Uint8Array> = {}, opts: { failPut?: boolean } = {}) {
+/** 打桩 WebDAV：根目录下放若干文件，支持 PUT/GET/PROPFIND/DELETE */
+function stubRoot(
+  files: Record<string, Uint8Array> = {},
+  opts: { failPut?: boolean; failDelete?: string[]; mtimes?: Record<string, number> } = {},
+) {
   const store = new Map<string, Uint8Array>(Object.entries(files));
   const calls: Array<{ method?: string; url: string; body?: unknown }> = [];
   const root = 'https://dav.example.com/dav/legado/';
+  const defaultMtime = 1_790_000_000_000;
   const http = {
     request: async (url: string, o: HttpRequestOptions = {}): Promise<HttpResponse> => {
       const method = o.method ?? 'GET';
@@ -43,7 +56,7 @@ function stubRoot(files: Record<string, Uint8Array> = {}, opts: { failPut?: bool
           .map(
             ([name, b]) => `<d:response><d:href>/dav/legado/${encodeURIComponent(name)}</d:href><d:propstat><d:prop>
             <d:displayname>${name}</d:displayname><d:getcontentlength>${b.length}</d:getcontentlength>
-            <d:getlastmodified>${new Date(1_790_000_000_000).toUTCString()}</d:getlastmodified>
+            <d:getlastmodified>${new Date(opts.mtimes?.[name] ?? defaultMtime).toUTCString()}</d:getlastmodified>
             <d:getcontenttype>application/zip</d:getcontenttype><d:resourcetype/>
           </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`,
           )
@@ -65,6 +78,12 @@ function stubRoot(files: Record<string, Uint8Array> = {}, opts: { failPut?: bool
         const body = o.body instanceof Uint8Array ? o.body : new TextEncoder().encode(String(o.body ?? ''));
         store.set(name, body);
         return { status: 201, headers: {}, body: '', url };
+      }
+      if (method === 'DELETE') {
+        const name = decodeURIComponent(url.slice(root.length));
+        if (opts.failDelete?.includes(name)) return { status: 500, headers: {}, body: 'locked', url };
+        store.delete(name);
+        return { status: 204, headers: {}, body: '', url };
       }
       return { status: 405, headers: {}, body: '', url };
     },
@@ -214,4 +233,108 @@ test('#208 上传失败（网盘没空间）⇒ 把错误抛出来（不静默�
   const cfgStore = new WebDavConfigStore(tmpFile('fail'));
   cfgStore.put({ ...CFG });
   await assert.rejects(() => uploadBackup(store, cfgStore, { http: stubRoot({}, { failPut: true }).http }), /HTTP 500|no space|未知错误/);
+});
+
+/* ── `B7` ③ 恢复方式：合并 / 覆盖 ─────────────────────────────────── */
+
+test('B7 ③ 恢复 merge：只补缺失、不覆盖已有（与默认 overwrite 成对照）', async () => {
+  const src = await memStore([
+    book({ bookUrl: 'a', name: '甲', author: '乙', durChapterIndex: 7 }),
+    book({ bookUrl: 'b', name: '丙', author: '丁' }),
+  ]);
+  const { zip } = await buildBackupZip(src);
+
+  // 目标库：a 的进度落后（合并时**不该被覆盖**）、b 缺（合并时**该补上**）、c 本机独有
+  const dst = await memStore([
+    book({ bookUrl: 'a', name: '甲', author: '乙', durChapterIndex: 1 }),
+    book({ bookUrl: 'c', name: '戊', author: '己' }),
+  ]);
+  const cfgStore = new WebDavConfigStore(tmpFile('merge'));
+  cfgStore.put({ ...CFG });
+  const stub = stubRoot({ 'backup2026-10-06.zip': zip });
+
+  const r = await restoreBackup(dst, cfgStore, 'backup2026-10-06.zip', { http: stub.http, mode: 'merge' });
+  assert.equal(r.counts.books.added, 1, 'b 被补上');
+  assert.equal(r.counts.books.updated, 0, '★ 合并：a 不该被备份里的旧进度覆盖');
+  assert.equal(r.counts.books.kept, 1, 'a 原样保留');
+  assert.equal((await dst.getBook('a'))?.durChapterIndex, 1, '★ a 的本机进度没被动');
+  assert.ok(await dst.getBook('b'), 'b 补上了');
+  assert.ok(await dst.getBook('c'), 'c 不动');
+
+  // 对照：同一份备份 + 同样目标库 ⇒ 默认覆盖把 a 推回 7
+  const dst2 = await memStore([
+    book({ bookUrl: 'a', name: '甲', author: '乙', durChapterIndex: 1 }),
+    book({ bookUrl: 'c', name: '戊', author: '己' }),
+  ]);
+  const r2 = await restoreBackup(dst2, cfgStore, 'backup2026-10-06.zip', { http: stub.http });
+  assert.equal(r2.counts.books.updated, 1, '默认 overwrite：a 被覆盖');
+  assert.equal((await dst2.getBook('a'))?.durChapterIndex, 7);
+});
+
+/* ── `B7` ④ 备份轮转 ─────────────────────────────────────────────── */
+
+test('B7 ④ 轮转：默认只保留最新 1 份；非备份文件绝不被删', async () => {
+  const cfgStore = new WebDavConfigStore(tmpFile('prune1'));
+  cfgStore.put({ ...CFG });
+  const zip = new Uint8Array([1, 2, 3]);
+  const stub = stubRoot(
+    { 'backup2026-10-06.zip': zip, 'backup2026-10-05.zip': zip, 'backup2026-10-04.zip': zip, 'readme.txt': zip },
+    {
+      mtimes: {
+        'backup2026-10-06.zip': 1_790_100_000_000,
+        'backup2026-10-05.zip': 1_790_000_000_000,
+        'backup2026-10-04.zip': 1_789_900_000_000,
+        'readme.txt': 1_790_200_000_000,
+      },
+    },
+  );
+
+  const r = await pruneBackups(cfgStore, undefined, { http: stub.http });
+  assert.equal(r.keep, 1, '★ 默认 1：只保留最新');
+  assert.deepEqual(r.kept, ['backup2026-10-06.zip']);
+  assert.deepEqual(r.deleted, ['backup2026-10-05.zip', 'backup2026-10-04.zip']);
+  assert.equal(stub.store.has('backup2026-10-06.zip'), true);
+  assert.equal(stub.store.has('backup2026-10-05.zip'), false);
+  assert.equal(stub.store.has('readme.txt'), true, '★ 非 backup 前缀的文件不能被轮转删掉');
+});
+
+test('B7 ④ 轮转：保留份数夹紧到 1~10；单份删失败不阻断其余', async () => {
+  const cfgStore = new WebDavConfigStore(tmpFile('prune2'));
+  cfgStore.put({ ...CFG });
+  const zip = new Uint8Array([1]);
+  const files = {
+    'backup2026-10-06.zip': zip,
+    'backup2026-10-05.zip': zip,
+    'backup2026-10-04.zip': zip,
+    'backup2026-10-03.zip': zip,
+  };
+  const mtimes = {
+    'backup2026-10-06.zip': 1_790_100_000_000,
+    'backup2026-10-05.zip': 1_790_000_000_000,
+    'backup2026-10-04.zip': 1_789_900_000_000,
+    'backup2026-10-03.zip': 1_789_800_000_000,
+  };
+
+  // keep=2，第二老的那份删不掉 ⇒ 只删最老的那份，删失败的那份留着
+  const stub = stubRoot(files, { mtimes, failDelete: ['backup2026-10-04.zip'] });
+  const r = await pruneBackups(cfgStore, '2', { http: stub.http });
+  assert.equal(r.keep, 2, '字符串 "2" 也要能归一成 2');
+  assert.deepEqual(r.kept, ['backup2026-10-06.zip', 'backup2026-10-05.zip']);
+  assert.deepEqual(r.deleted, ['backup2026-10-03.zip'], '单份失败不阻断其余');
+  assert.equal(stub.store.has('backup2026-10-04.zip'), true, '删不掉就留着（下次备份再清）');
+
+  // 夹紧：0 / 负数 ⇒ 1；超过 10 ⇒ 10
+  assert.equal((await pruneBackups(cfgStore, 0, { http: stubRoot(files, { mtimes }).http })).keep, 1);
+  assert.equal((await pruneBackups(cfgStore, -3, { http: stubRoot(files, { mtimes }).http })).keep, 1);
+  assert.equal((await pruneBackups(cfgStore, 99, { http: stubRoot(files, { mtimes }).http })).keep, 10);
+  assert.equal((await pruneBackups(cfgStore, '随便什么', { http: stubRoot(files, { mtimes }).http })).keep, 1);
+  // 对照：份数足够大 ⇒ 一份都不删
+  const all = await pruneBackups(cfgStore, 10, { http: stubRoot(files, { mtimes }).http });
+  assert.deepEqual(all.deleted, []);
+  assert.equal(all.kept.length, 4);
+});
+
+test('B7 ④ 轮转：未配置 ⇒ 明确报错（与备份/恢复同一口径）', async () => {
+  const none = new WebDavConfigStore(tmpFile('prune-none'));
+  await assert.rejects(() => pruneBackups(none, 1, { http: stubRoot().http }), /还没配置/);
 });

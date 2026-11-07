@@ -35,11 +35,26 @@ import {
 } from '@yuedu/core';
 import { WebDavClient, WebDavError, type WebDavHttp } from '@yuedu/facade';
 
+/**
+ * `B7` ④ 云端备份保留份数：1~10，**默认 1（只保留最新）**。
+ * 上限 10 是产品约束：再多就不是「轮转」而是「归档」，且列表/MinIO 目录都会变重。
+ */
+export const DEFAULT_BACKUP_KEEP = 1;
+export const MAX_BACKUP_KEEP = 10;
+
+export function clampBackupKeep(n: unknown): number {
+  const v = Math.floor(Number(n));
+  if (!Number.isFinite(v)) return DEFAULT_BACKUP_KEEP;
+  return Math.min(MAX_BACKUP_KEEP, Math.max(1, v));
+}
+
 /** 落盘形态（配置 + 开关一起存，避免「配置在 A 文件、开关在 B 文件」的漂移） */
 interface WebDavStoreFile {
   config: WebDavConfig;
   /** 是否同步阅读进度（上游 `AppConfig.syncBookProgress`，默认 true） */
   syncProgress: boolean;
+  /** `B7` ④ 备份轮转保留份数（1~10，默认 1） */
+  backupKeep?: number;
 }
 
 export interface WebDavState {
@@ -48,6 +63,8 @@ export interface WebDavState {
   /** 对外配置（**密码已被抹掉**） */
   config: ReturnType<typeof publicWebDavConfig>;
   syncProgress: boolean;
+  /** `B7` ④ 云端备份保留份数（1~10） */
+  backupKeep: number;
 }
 
 /**
@@ -71,7 +88,11 @@ export class WebDavConfigStore {
       const o = raw as Record<string, unknown>;
       const v = validateWebDavConfig(o['config']);
       if (!v.ok) return null; // 手改坏的配置 ⇒ 当作「未配置」（对齐上游 getOrNull 的宽容）
-      return { config: v.config, syncProgress: o['syncProgress'] !== false };
+      return {
+        config: v.config,
+        syncProgress: o['syncProgress'] !== false,
+        backupKeep: clampBackupKeep(o['backupKeep']),
+      };
     } catch {
       return null;
     }
@@ -86,8 +107,17 @@ export class WebDavConfigStore {
     return this.data?.syncProgress !== false;
   }
 
-  put(config: WebDavConfig, syncProgress = true): void {
-    this.data = { config, syncProgress };
+  backupKeepCount(): number {
+    return clampBackupKeep(this.data?.backupKeep);
+  }
+
+  put(config: WebDavConfig, syncProgress = true, backupKeep?: number): void {
+    this.data = {
+      config,
+      syncProgress,
+      // 不传 ⇒ 沿用旧值（同步/测试等只改配置的调用不会把轮转设置冲成默认值）
+      backupKeep: clampBackupKeep(backupKeep ?? this.data?.backupKeep ?? DEFAULT_BACKUP_KEEP),
+    };
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf-8');
@@ -97,6 +127,12 @@ export class WebDavConfigStore {
   setSyncProgress(on: boolean): void {
     if (!this.data) return; // 没配置时开关无意义（界面也该禁用它）
     this.put(this.data.config, on);
+  }
+
+  /** 只改「备份保留份数」；界面上是独立入口，不必把账号密码一起重存 */
+  setBackupKeep(n: number): void {
+    if (!this.data) return;
+    this.put(this.data.config, this.syncProgressEnabled(), clampBackupKeep(n));
   }
 
   /** 删掉配置（连同开关） */
@@ -115,6 +151,7 @@ export class WebDavConfigStore {
       configured: cfg !== null,
       config: publicWebDavConfig(cfg ?? emptyWebDavConfig()),
       syncProgress: this.syncProgressEnabled(),
+      backupKeep: this.backupKeepCount(),
     };
   }
 }

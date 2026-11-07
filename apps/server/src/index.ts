@@ -268,11 +268,13 @@ import { Readable } from 'node:stream';
 // `#208` 源分享：配置持久化 + 上传 + 编口令（独立文件，见其文件头注释）
 import { DirectLinkUploadConfig, shareSource, testDirectLinkRule } from './share-direct-link';
 // `#208` WebDAV：配置持久化 + 阅读进度同步（独立文件；客户端在 @yuedu/facade）
-import { WebDavConfigStore, syncBookProgress } from './webdav-sync';
+import { WebDavConfigStore, clampBackupKeep, syncBookProgress } from './webdav-sync';
 // `#208` ④ 整库备份/恢复 + `#201` 快照组装的唯一实现（导出端点与备份共用，防漂移）
 import { buildSnapshot } from './user-snapshot';
-// `#208` ④ WebDAV 上的整库备份 / 恢复（zip + 非累加导入）
-import { listBackups, restoreBackup, uploadBackup } from './webdav-backup';
+// `#208` ④ WebDAV 上的整库备份 / 恢复（zip + 非累加导入）；`B7` ③④ 恢复方式 + 轮转
+import {
+  listBackups, pruneBackups, restoreBackup, uploadBackup, type RestoreMode,
+} from './webdav-backup';
 import {
   BACKUP_OPTIONS,
   BackupOptionError,
@@ -4928,17 +4930,25 @@ function mergeWebDavPassword(raw: unknown): unknown {
 }
 
 /**
- * 保存配置。body 三种形态都收：配置本体 / `{config}` / `{config, syncProgress}`。
+ * 保存配置。body 形态都收：配置本体 / `{config}` / `{config, syncProgress}` /
+ * `{backupKeep}`（`B7` ④ 可单独改保留份数）。
  * 空密码的合并见 `mergeWebDavPassword`。
  */
 app.put<{ Body: unknown }>('/api/webdav', async (req, reply) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
+  // `B7` ④：只改保留份数时允许 body 不带 config，沿用已存配置。
+  // ⚠️ 不能只判「有没有 config 键」：本端点历来也收**裸配置**（body 直接是 url/username/…），
+  // 那种形态要照旧走校验，否则老调用方会「保存成功但什么都没改」。
+  const hasConfigKeys = ['url', 'username', 'password', 'dir', 'authEncoding'].some((k) => body[k] !== undefined);
   const raw = (body['config'] !== undefined ? body['config'] : body) as unknown;
-  const merged = mergeWebDavPassword(raw);
+  const prev = webdavConfig.getConfig();
+  const onlyKeep = body['config'] === undefined && !hasConfigKeys && prev !== null;
+  const merged = onlyKeep ? prev : mergeWebDavPassword(raw);
   const v = validateWebDavConfig(merged);
   if (!v.ok) return reply.code(400).send({ error: 'WEBDAV_CONFIG_INVALID', message: v.error });
-  const syncProgress = body['syncProgress'] === undefined ? true : body['syncProgress'] !== false;
-  webdavConfig.put(v.config, syncProgress);
+  const syncProgress = body['syncProgress'] === undefined ? webdavConfig.syncProgressEnabled() : body['syncProgress'] !== false;
+  const keep = body['backupKeep'] === undefined ? undefined : clampBackupKeep(body['backupKeep']);
+  webdavConfig.put(v.config, syncProgress, keep);
   return webdavConfig.state();
 });
 
@@ -5020,13 +5030,21 @@ app.post<{ Querystring: { chapters?: string }; Body: { options?: string[]; passw
         ? [...defaultBackupOptions(), 'chapters']
         : undefined;
     try {
-      return await uploadBackup(store, webdavConfig, {
+      const result = await uploadBackup(store, webdavConfig, {
         options,
         password: body.password ?? '',
         // 敏感项数据来自 hub（内存态 + 落盘）；这里不读文件，避免与 `#616` 的加密层打架
         cookies: () => hub.exportSourceCookies(),
         sourceVariables: () => hub.exportSourceVariables(),
       });
+      // `B7` ④ 轮转：**只在成功写完一份新备份后**清旧的（删除不可逆，必须与写入绑定）。
+      // 清理失败不影响备份成功的结论，单独回 `rotationError` 让界面提示。
+      try {
+        const rotation = await pruneBackups(webdavConfig, webdavConfig.backupKeepCount());
+        return { ...result, rotation };
+      } catch (e) {
+        return { ...result, rotationError: e instanceof Error ? e.message : String(e) };
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       // `#621`：勾了敏感项但没口令 ⇒ 400（这是**参数问题**，不是网盘问题），
@@ -5051,9 +5069,10 @@ app.post<{ Querystring: { chapters?: string }; Body: { options?: string[]; passw
  * 它会把旧记录再插一遍，而**删掉的东西回不来**。
  *
  * `#621`：Body 可带 `password`（备份里含加密的 Cookie/源变量时必需）。
+ * `B7` ③：Body 可带 `mode: 'overwrite' | 'merge'`（默认 overwrite）。
  * 且恢复按备份声明的 `included` 裁剪 —— 备份里没带的内容**一个字段都不动**。
  */
-app.post<{ Body: { name?: string; password?: string }; Querystring: { confirm?: string } }>(
+app.post<{ Body: { name?: string; password?: string; mode?: string }; Querystring: { confirm?: string } }>(
   '/api/webdav/restore',
   async (req, reply) => {
     const store = await userStoreOr503(reply);
@@ -5065,9 +5084,11 @@ app.post<{ Body: { name?: string; password?: string }; Querystring: { confirm?: 
     }
     const name = (req.body?.name ?? '').trim();
     if (!name) return reply.code(400).send({ error: 'NAME_REQUIRED', message: '要指定备份文件名（先用 /api/webdav/backups 列出来）' });
+    const mode: RestoreMode = req.body?.mode === 'merge' ? 'merge' : 'overwrite';
     try {
       const r = await restoreBackup(store, webdavConfig, name, {
         password: req.body?.password ?? '',
+        mode,
         // 写回登录态：必须先设 Cookie 再落盘，否则重启就回到「没登录」
         setCookies: (id, cookie) => hub.setSourceCookies(id, cookie),
         setSourceVariable: (id, value) => hub.setSourceVariable(id, value),

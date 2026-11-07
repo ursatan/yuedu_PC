@@ -971,6 +971,18 @@ const wd = ref<WebDavPublicConfig>({
 const wdConfigured = ref(false);
 /** 「同步阅读进度」开关。⚠️ 它在 `WebDavState` 上、**不在** config 里（见服务端 `WebDavState`） */
 const wdSyncProgress = ref(true);
+/**
+ * `B7` ④ 云端备份保留份数（1~10，默认 1 = 只保留最新）。
+ * 与同步开关一样在 `WebDavState` 上；切换即保存，但清理发生在**下一次成功备份之后**
+ * （删除不可逆，不能靠改设置偷偷删文件）。
+ */
+const wdBackupKeep = ref(1);
+const wdKeepBusy = ref(false);
+/**
+ * `B7` ③ 恢复方式：覆盖（默认，还原如初）/ 合并（只补缺失、不覆盖现有）。
+ * 只在点「恢复…」时生效；不持久化，避免用户下次忘了自己上次选过「合并」。
+ */
+const wdRestoreMode = ref<'overwrite' | 'merge'>('overwrite');
 /** 是否已从服务端读过一次（没读过就不显示「还没配置」那种断言式文案） */
 const wdLoaded = ref(false);
 const wdBusy = ref('');
@@ -1013,6 +1025,7 @@ async function loadWebDav(): Promise<void> {
     wdConfigured.value = s.configured;
     wd.value = { ...s.config };
     wdSyncProgress.value = s.syncProgress;
+    wdBackupKeep.value = s.backupKeep ?? 1;
     wdLoaded.value = true;
   } catch (e) {
     wdSay('err', '读不到 WebDAV 配置：' + (e instanceof Error ? e.message : String(e)));
@@ -1023,10 +1036,11 @@ async function loadWebDav(): Promise<void> {
 async function saveWebDav(): Promise<void> {
   wdBusy.value = 'save';
   try {
-    const s = await putWebDav({ config: wd.value, syncProgress: wdSyncProgress.value });
+    const s = await putWebDav({ config: wd.value, syncProgress: wdSyncProgress.value, backupKeep: wdBackupKeep.value });
     wdConfigured.value = s.configured;
     wd.value = { ...s.config };
     wdSyncProgress.value = s.syncProgress;
+    wdBackupKeep.value = s.backupKeep ?? 1;
     wdSay(s.configured ? 'ok' : 'warn', s.configured
       ? '已保存。建议点「测试连接」确认真能连上（连不上的配置只会在同步时才暴露）。'
       : '已保存，但账号或密码还是空的 ⇒ 仍算「未配置」，同步会拒绝执行。');
@@ -1034,6 +1048,29 @@ async function saveWebDav(): Promise<void> {
     wdSay('err', '保存失败：' + (e instanceof Error ? e.message : String(e)));
   } finally {
     wdBusy.value = '';
+  }
+}
+
+/**
+ * `B7` ④ 保存保留份数。
+ * 只发 `{ backupKeep }`：服务端沿用已存配置，不会因为这次保存把账号密码重写。
+ * 提示里说清「下次备份成功后清理」——不在保存时偷偷删云端文件。
+ */
+async function saveBackupKeep(): Promise<void> {
+  if (!wdConfigured.value) {
+    wdBackupKeep.value = 1;
+    return;
+  }
+  wdKeepBusy.value = true;
+  try {
+    const s = await putWebDav({ backupKeep: wdBackupKeep.value });
+    wdBackupKeep.value = s.backupKeep;
+    wdSay('ok', `已设置云端备份保留 ${s.backupKeep} 份；下次备份成功后自动清理更早的文件。`);
+  } catch (e) {
+    wdSay('err', '保存保留份数失败：' + (e instanceof Error ? e.message : String(e)));
+    await loadWebDav(); // 回滚成服务端真实值，避免界面显示一个没生效的数字
+  } finally {
+    wdKeepBusy.value = false;
   }
 }
 
@@ -1063,6 +1100,7 @@ async function delWebDav(): Promise<void> {
     const s = await deleteWebDav();
     wdConfigured.value = s.configured;
     wd.value = { ...s.config };
+    wdBackupKeep.value = s.backupKeep ?? 1;
     backups.value = [];
     syncReport.value = null;
     wdSay('warn', '配置已删除（云端的备份文件仍在，可重新配置后再列出来）。');
@@ -1132,6 +1170,12 @@ async function doBackup(): Promise<void> {
     if (r.skippedSensitive?.length) {
       parts.push(`⚠️ ${r.skippedSensitive.map((s) => `${labelOf(s.id)}未备份 —— ${s.why}`).join('；')}`);
     }
+    if (r.rotation) {
+      parts.push(r.rotation.deleted.length
+        ? `轮转：保留最新 ${r.rotation.keep} 份，已清理 ${r.rotation.deleted.length} 份旧备份`
+        : `轮转：保留最新 ${r.rotation.keep} 份（没有更早的备份需要清理）`);
+    }
+    if (r.rotationError) parts.push(`⚠️ 旧备份清理失败（备份本身已成功）：${r.rotationError}`);
     wdSay('ok', parts.join(' · '));
   } catch (e) {
     wdSay('err', '备份失败：' + (e instanceof Error ? e.message : String(e)));
@@ -1144,13 +1188,16 @@ async function doRestore(name: string): Promise<void> {
   const hint = backupPassword.value
     ? ''
     : '\n\n（若这份备份带了加密的 Cookie/源变量，恢复会失败并提示需要口令 —— 在下面口令框里填上再试）';
+  const modeText = wdRestoreMode.value === 'merge'
+    ? `当前是「合并」：只补备份里缺失的内容；本机已有的同主键记录**一律不覆盖**，本机多出来的记录也不会删。\n（想看某台设备的完整旧状态，请先切回「覆盖」。）`
+    : `当前是「覆盖」：同主键记录用备份内容替换（走非累加管线 —— 累加型导入会把旧记录再插一遍，而且删掉的东西回不来）。\n备份里**没带**的内容一个字段都不会动；备份里没有的本机记录不删。`;
   const ok = window.confirm(
-    `从「${name}」恢复？\n\n⚠️ 这会用备份里的内容**覆盖现有数据**（走非累加管线 —— 累加型导入会把旧记录再插一遍，而且删掉的东西回不来）。\n备份里**没带**的内容一个字段都不会动。\n建议先点一次「备份到云端」留一份当前状态。${hint}\n\n确定继续？`,
+    `从「${name}」恢复？\n\n⚠️ ${modeText}\n建议先点一次「备份到云端」留一份当前状态。${hint}\n\n确定继续？`,
   );
   if (!ok) return;
   wdBusy.value = 'restore';
   try {
-    const r = await webDavRestore(name, backupPassword.value || undefined);
+    const r = await webDavRestore(name, backupPassword.value || undefined, wdRestoreMode.value);
     const c = r.counts;
     const line = (label: string, x: { added: number; updated: number; kept: number; skipped: number }) =>
       `${label} 新增${x.added}/更新${x.updated}/保留${x.kept}/跳过${x.skipped}`;
@@ -1161,7 +1208,7 @@ async function doRestore(name: string): Promise<void> {
     if (r.warnings?.length) tail.push(`⚠️ ${r.warnings.join('；')}`);
     wdSay(
       'ok',
-      `已从 ${r.fileName} 恢复 · ${line('书', c.books)} · ${line('目录', c.chapters)} · ${line('书签', c.bookmarks)} · ${line('划线', c.highlights)}${tail.length ? ' · ' + tail.join(' · ') : ''}`,
+      `已从 ${r.fileName} 恢复（${wdRestoreMode.value === 'merge' ? '合并' : '覆盖'}） · ${line('书', c.books)} · ${line('目录', c.chapters)} · ${line('书签', c.bookmarks)} · ${line('划线', c.highlights)}${tail.length ? ' · ' + tail.join(' · ') : ''}`,
     );
     await refreshAfterImport();
   } catch (e) {
@@ -1943,7 +1990,19 @@ watch(section, (s) => {
         <!-- 整库备份 / 恢复 -->
         <h3 data-wd-backup style="margin-top: 26px">云端备份 / 恢复</h3>
         <div class="sh-sub">
-          文件名为上游格式 <code>backup&lt;日期&gt;.zip</code> ⇒ <b>同一天重复备份会覆盖</b>（要留多份请手动改天或加设备名后缀）。
+          文件名为上游格式 <code>backup&lt;日期&gt;.zip</code> ⇒ 同一天重复备份会覆盖。
+          <b>每次备份成功后按「保留份数」自动清理更早的文件</b>（默认 1 = 只保留最新）。
+        </div>
+        <!-- `B7` ④ 保留份数：1~10，默认 1；改设置不立刻删云端文件，下一次成功备份后才轮转 -->
+        <div class="bk-rotate" data-bk-rotate>
+          <span class="bk-rotate-lab">保留份数</span>
+          <select
+            v-model.number="wdBackupKeep" class="ops-input" data-bk-keep
+            :disabled="!!wdBusy || wdKeepBusy || !wdConfigured" @change="saveBackupKeep"
+          >
+            <option v-for="n in 10" :key="n" :value="n">{{ n === 1 ? '1（默认 · 只保留最新）' : `${n} 份` }}</option>
+          </select>
+          <span class="hint">{{ wdKeepBusy ? '⟳ 保存中…' : '备份成功后清理更早的备份；1 = 只保留最新。' }}</span>
         </div>
         <!-- `#621` 备份内容勾选：清单来自服务端 `/api/backup/options`（唯一真相源） -->
         <div v-if="backupOptionList.length" class="bk-opts" data-bk-options>
@@ -1980,6 +2039,18 @@ watch(section, (s) => {
           读不到可勾选清单（{{ backupOptionsError }}）⇒ 本次将按<b>服务端默认内容</b>备份。
         </div>
 
+        <!-- `B7` ③ 恢复方式：默认覆盖（保持原有语义）；合并只补缺失，跨设备保守合并用 -->
+        <div class="bk-restore-mode" data-bk-restore-mode>
+          <span class="bk-rotate-lab">恢复方式</span>
+          <label class="rr-global">
+            <input v-model="wdRestoreMode" type="radio" value="overwrite" data-bk-mode-overwrite />
+            覆盖 <span class="hint">（默认，还原如初）</span>
+          </label>
+          <label class="rr-global">
+            <input v-model="wdRestoreMode" type="radio" value="merge" data-bk-mode-merge />
+            合并 <span class="hint">（只补缺失，不覆盖现有）</span>
+          </label>
+        </div>
         <div class="wd-actions">
           <button class="btn sm primary" data-wd-backup-do :disabled="!!wdBusy || !wdConfigured" @click="doBackup">
             {{ wdBusy === 'backup' ? '⟳ 备份中…' : '⬆ 备份到云端' }}
@@ -2721,6 +2792,10 @@ watch(section, (s) => {
 .bk-info span { font-size: 11px; color: var(--muted); }
 /* `#621` 备份内容勾选 */
 .bk-opts { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 10px 0 4px; background: var(--bg-0); }
+/* `B7` ③④ 备份轮转 / 恢复方式 */
+.bk-rotate, .bk-restore-mode { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 9px 0 2px; }
+.bk-rotate-lab { font-size: 12px; color: var(--muted); }
+.bk-rotate .hint, .bk-restore-mode .hint { font-size: 11px; color: var(--muted); }
 .bk-opts-head { font-size: 12px; color: var(--muted); margin-bottom: 8px; letter-spacing: .02em; }
 .bk-opt { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 12px; cursor: pointer; }
 .bk-opt input { margin: 0; flex-shrink: 0; position: relative; top: 1px; }

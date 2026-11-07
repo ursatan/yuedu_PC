@@ -351,3 +351,51 @@ test('#208 同步：downloadOnly 只拉不传', async () => {
   assert.equal(srv.calls.filter((c) => c.method === 'PUT').length, 0);
   assert.equal((await store.getBook('a'))?.durChapterIndex, 7);
 });
+
+/* ── `B7` ④ 备份保留份数（配置持久化的一部分） ─────────────────────── */
+
+test('B7 ④ 保留份数：默认 1、夹紧 1~10，restart 后仍在', () => {
+  const file = tmpFile('keep-clamp');
+  const s = new WebDavConfigStore(file);
+  assert.equal(s.state().backupKeep, 1, '★ 默认 1（只保留最新）');
+  assert.equal(s.backupKeepCount(), 1);
+
+  s.put({ ...CFG });
+  s.setBackupKeep(3);
+  const again = new WebDavConfigStore(file);
+  assert.equal(again.state().backupKeep, 3, '重启后仍在（落盘）');
+  assert.equal(again.state().configured, true);
+  // 对照：只改份数不该动配置本身
+  assert.equal(again.state().config.hasPassword, true);
+
+  again.setBackupKeep(0);
+  assert.equal(again.backupKeepCount(), 1, '0 ⇒ 夹到 1');
+  again.setBackupKeep(-5);
+  assert.equal(again.backupKeepCount(), 1, '负数 ⇒ 夹到 1');
+  again.setBackupKeep(99);
+  assert.equal(again.backupKeepCount(), 10, '超过 10 ⇒ 夹到 10');
+  again.setBackupKeep(2.9);
+  assert.equal(again.backupKeepCount(), 2, '小数向下取整');
+
+  // 对照：只改配置/开关时**沿用**旧份数（不冲成默认 1）
+  again.put({ ...CFG }, false);
+  assert.equal(again.state().backupKeep, 2);
+  assert.equal(again.state().syncProgress, false);
+});
+
+test('B7 ④ 保留份数：手改坏的值不会让功能崩掉（回落到默认 1）', () => {
+  const file = tmpFile('keep-bad');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ config: { ...CFG }, backupKeep: '不是数字' }),
+    'utf-8',
+  );
+  const s = new WebDavConfigStore(file);
+  assert.equal(s.state().configured, true, '配置本身仍然有效');
+  assert.equal(s.state().backupKeep, 1, '坏值回落默认 1，而不是崩溃/NaN');
+
+  // 对照：合法值照常读出来（证明上面的回落不是「永远读不到数字」的空转）
+  const good = tmpFile('keep-good');
+  fs.writeFileSync(good, JSON.stringify({ config: { ...CFG }, backupKeep: 4 }), 'utf-8');
+  assert.equal(new WebDavConfigStore(good).state().backupKeep, 4);
+});

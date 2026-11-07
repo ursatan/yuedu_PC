@@ -702,15 +702,19 @@ async function rawFetchOnce(
 ): Promise<Response> {
   const method = opts.method ?? 'GET';
   /**
-   * `#644` **只有 POST 才有请求体**。
+   * `#644` **GET / HEAD 不能有请求体**（其它方法照常带上）。
    *
    * 上游 `AnalyzeUrl.kt:302-320` 的 `when (method)`：**POST 分支**取 `body` 填 `fieldMap`，
    * `else`（GET / HEAD）分支**压根不看 `body`**，转而去拆 URL 的 query。
    * 我们此前把 `body` 原样递给 fetch ⇒ undici 直接抛
    * `Request with GET/HEAD method cannot have body.`，整条规则连带失败
    * （木里聚合 `公益密钥版` 实测：源在 URL 选项里同时写了 method 与 body）。
+   *
+   * ⚠️ 判据只能是「GET/HEAD 丢弃」，不能写成「只有 POST 保留」：
+   * WebDAV 的备份上传走 **PUT + zip 二进制体**（`WebDavClient.upload`），
+   * 写成「只有 POST」会让请求**静默变成空体**（`B7` 端到端探针实测：远端存下 0 字节 zip）。
    */
-  const body = method === 'POST' ? (opts.body as BodyInit | undefined) : undefined;
+  const body = method === 'GET' || method === 'HEAD' ? undefined : (opts.body as BodyInit | undefined);
   const init: RequestInit & { dispatcher?: unknown } = {
     method,
     /**

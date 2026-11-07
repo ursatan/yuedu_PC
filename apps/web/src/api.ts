@@ -1465,6 +1465,8 @@ export interface WebDavState {
   configured: boolean;
   config: WebDavPublicConfig;
   syncProgress: boolean;
+  /** `B7` ④ 云端备份保留份数（1~10，默认 1） */
+  backupKeep: number;
 }
 
 /* `#386` 引擎系统代理（设置页「服务与网络」） */
@@ -1498,7 +1500,9 @@ export async function getWebDav(): Promise<WebDavState> {
  * ★ 服务端的空密码保护：`password` 为空且**已有配置** ⇒ 沿用旧密码。
  *   所以界面回显密码为空时直接原样 PUT 也不会把密码冲掉（用户只改开关是安全的）。
  */
-export async function putWebDav(body: { config: Partial<WebDavPublicConfig>; syncProgress?: boolean }): Promise<WebDavState> {
+export async function putWebDav(
+  body: { config?: Partial<WebDavPublicConfig>; syncProgress?: boolean; backupKeep?: number },
+): Promise<WebDavState> {
   const r = await fetchOrExplain(`${BASE}/webdav`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
@@ -1580,6 +1584,10 @@ export interface WebDavBackupResult {
   entries?: Array<{ name: string; bytes: number; encrypted: boolean }>;
   /** `#621`：勾了但本机没数据的敏感项（要显示给用户，别让他以为登录态存进去了） */
   skippedSensitive?: Array<{ id: string; why: string }>;
+  /** `B7` ④ 轮转结果：保留/删除了哪些备份 */
+  rotation?: { keep: number; kept: string[]; deleted: string[] };
+  /** `B7` ④ 轮转失败（备份本身已成功） */
+  rotationError?: string;
 }
 
 /**
@@ -1650,11 +1658,18 @@ export interface WebDavRestoreResult {
   warnings?: string[];
 }
 
-export async function webDavRestore(name: string, password?: string): Promise<WebDavRestoreResult> {
+/**
+ * `B7` ③ `mode`：
+ *  - `overwrite`（默认，还原如初）：同主键用备份内容替换，备份里没有的本机记录保留；
+ *  - `merge`：只补备份里缺失的部分，现有同主键记录一律不覆盖（跨设备合并用）。
+ */
+export async function webDavRestore(
+  name: string, password?: string, mode: 'overwrite' | 'merge' = 'overwrite',
+): Promise<WebDavRestoreResult> {
   const r = await fetchOrExplain(`${BASE}/webdav/restore?confirm=1`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(password ? { name, password } : { name }),
+    body: JSON.stringify({ name, ...(password ? { password } : {}), mode }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
