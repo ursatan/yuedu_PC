@@ -15,7 +15,7 @@
  */
 import type { FastifyInstance, FastifyReply } from 'fastify';
 
-import { isTtsJsRule, segmentTtsText } from '@yuedu/core';
+import { hasTtsSecondaryVoice, isTtsJsRule, segmentTtsText } from '@yuedu/core';
 
 import type { TtsService } from './tts-service';
 import type { TtsStore } from './tts-store';
@@ -41,22 +41,41 @@ export function registerTtsRoutes(app: FastifyInstance, deps: TtsRouteDeps): voi
     const cfg = deps.store.read();
     return {
       enabled: cfg.enabled,
+      // `#821` 双音色（默认关）：前端据此显示开关与主/副槽选择
+      dualVoice: cfg.dualVoice,
+      activeVoice: cfg.activeVoice,
       defaultEngineId: cfg.defaultEngineId,
-      engines: cfg.engines.map((e) => ({ ...e, jsRule: isTtsJsRule(e.url) })),
+      engines: cfg.engines.map((e) => ({
+        ...e,
+        jsRule: isTtsJsRule(e.url),
+        hasSecondary: hasTtsSecondaryVoice(e),
+      })),
     };
   });
 
-  app.put<{ Body: { enabled?: unknown; defaultEngineId?: unknown } }>(
+  app.put<{ Body: { enabled?: unknown; defaultEngineId?: unknown; dualVoice?: unknown; activeVoice?: unknown } }>(
     '/api/tts/config',
     async (req, reply) => {
       const r = deps.store.setSettings(req.body ?? {});
       if (!r.ok) {
         const message = r.error === 'DEFAULT_ENGINE_NOT_FOUND'
           ? '默认引擎不存在（先保存引擎再选）'
-          : '配置不合法';
+          : r.error === 'VOICE_SLOT_INVALID'
+            ? '音色槽只能是 primary 或 secondary'
+            : '配置不合法';
         return sendError(reply, 400, r.error, message);
       }
-      return { ok: true, config: r.config };
+      return {
+        ok: true,
+        config: {
+          ...r.config,
+          engines: r.config.engines.map((e) => ({
+            ...e,
+            jsRule: isTtsJsRule(e.url),
+            hasSecondary: hasTtsSecondaryVoice(e),
+          })),
+        },
+      };
     },
   );
 
@@ -67,7 +86,12 @@ export function registerTtsRoutes(app: FastifyInstance, deps: TtsRouteDeps): voi
       return sendError(reply, 400, r.error, r.message);
     }
     console.log(`[yuedu] TTS 引擎已保存：${r.engine.name}（enabled=${r.engine.enabled}）`);
-    return { ok: true, engine: r.engine, jsRule: isTtsJsRule(r.engine.url) };
+    return {
+      ok: true,
+      engine: r.engine,
+      jsRule: isTtsJsRule(r.engine.url),
+      hasSecondary: hasTtsSecondaryVoice(r.engine),
+    };
   });
 
   app.delete<{ Querystring: { id?: string } }>('/api/tts/engines', async (req, reply) => {
@@ -97,6 +121,9 @@ export function registerTtsRoutes(app: FastifyInstance, deps: TtsRouteDeps): voi
     if (!out.ok) return sendError(reply, out.status, out.code, out.message, out.detail);
     return reply
       .header('content-type', out.contentType)
+      // `#821` 实际用的槽位（副槽缺失回退时 x-tts-fellback=1），便于实测/排查
+      .header('x-tts-voice-slot', out.voiceSlot)
+      .header('x-tts-fellback', out.fellBack ? '1' : '0')
       // 合成结果不缓存（同一段文字每次音色/签名都可能不同）
       .header('cache-control', 'no-store')
       .send(out.audio);

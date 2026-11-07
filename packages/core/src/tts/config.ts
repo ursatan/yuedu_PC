@@ -7,7 +7,7 @@
  *  · **不内置任何引擎** —— 发布包不提供任何源/引擎规则（产品定位），这里只认用户写入的配置。
  */
 import type {
-  TtsConfigError, TtsConfigFile, TtsEngineConfig, TtsValidation,
+  TtsConfigError, TtsConfigFile, TtsEngineConfig, TtsValidation, TtsVoiceSlot, TtsVoiceSlotConfig,
 } from './types';
 import { EMPTY_TTS_CONFIG, TTS_LIMITS } from './types';
 
@@ -134,6 +134,145 @@ function urlShapeOk(url: string): boolean {
   }
 }
 
+/** 副槽校验结果（`null` = 没配置副槽） */
+export type TtsVoiceSlotValidation =
+  | { ok: true; slot: TtsVoiceSlotConfig | null }
+  | { ok: false; error: TtsConfigError; message: string };
+
+/** 会影响请求/音色的副槽字段（只有 `name`/`remark` 不算「配了副音色」） */
+const VOICE2_REQUEST_FIELDS = [
+  'url', 'contentType', 'method', 'body', 'headers', 'header', 'jsLib', 'timeoutMs',
+] as const;
+
+/**
+ * 副音色槽归一 + 校验（字段与主槽同名同义）。
+ *
+ * ★ `url` 对副槽是**可选**：留空表示「沿用主槽地址、只改其它参数」。
+ * ★ 只填 `name`/`remark` 的副槽视为**没配置**（返回 null），避免界面显示一个发音相同的假副槽。
+ */
+export function normalizeTtsVoiceSlot(input: unknown): TtsVoiceSlotValidation {
+  if (input == null) return { ok: true, slot: null };
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, error: 'VOICE2_INVALID', message: '副音色配置必须是对象' };
+  }
+  const it = input as TtsVoiceSlotConfig;
+
+  const name = asString(it.name).trim();
+  if (name.length > TTS_LIMITS.name) {
+    return { ok: false, error: 'VOICE2_NAME_TOO_LONG', message: `副音色名称超过 ${TTS_LIMITS.name} 字` };
+  }
+
+  const url = asString(it.url).trim();
+  if (url.length > TTS_LIMITS.url) {
+    return { ok: false, error: 'VOICE2_URL_TOO_LONG', message: `副音色地址超过 ${TTS_LIMITS.url} 字` };
+  }
+  if (url && !urlShapeOk(url)) {
+    return { ok: false, error: 'VOICE2_URL_INVALID', message: '副音色地址必须是 http(s) 绝对地址（或 @js: / {{}} 模板）' };
+  }
+
+  const contentTypeRaw = asString(it.contentType).trim();
+  if (contentTypeRaw && !isAllowedConfiguredContentType(contentTypeRaw)) {
+    return { ok: false, error: 'VOICE2_CONTENT_TYPE_INVALID', message: `副音色 contentType「${contentTypeRaw}」不是音频类型` };
+  }
+
+  const methodRaw = asString(it.method).trim().toUpperCase();
+  if (methodRaw && methodRaw !== 'GET' && methodRaw !== 'POST') {
+    return { ok: false, error: 'VOICE2_METHOD_INVALID', message: '副音色 method 只能是 GET 或 POST' };
+  }
+
+  const body = asString(it.body);
+  if (body.length > TTS_LIMITS.body) {
+    return { ok: false, error: 'VOICE2_BODY_TOO_LONG', message: `副音色 body 超过 ${TTS_LIMITS.body} 字` };
+  }
+
+  const jsLib = asString(it.jsLib);
+  if (jsLib.length > TTS_LIMITS.jsLib) {
+    return { ok: false, error: 'VOICE2_JS_LIB_TOO_LONG', message: `副音色 jsLib 超过 ${TTS_LIMITS.jsLib} 字` };
+  }
+
+  const headers = normalizeHeaders(it.headers);
+  if (headers == null) {
+    return { ok: false, error: 'VOICE2_HEADER_INVALID', message: `副音色 headers 必须是对象，且不超过 ${TTS_LIMITS.headers} 条` };
+  }
+  const headerRaw = asString(it.header).trim();
+  if (headerRaw.length > TTS_LIMITS.headerRaw) {
+    return { ok: false, error: 'VOICE2_HEADER_TOO_LARGE', message: `副音色 header 超过 ${TTS_LIMITS.headerRaw} 字` };
+  }
+  if (headerRaw && Object.keys(parseTtsHeader(headerRaw)).length === 0) {
+    return { ok: false, error: 'VOICE2_HEADER_INVALID', message: '副音色 header 既不是 JSON 对象，也没有一行「Key: Value」' };
+  }
+
+  let timeoutMs: number | undefined;
+  if (it.timeoutMs != null) {
+    const n = Number(it.timeoutMs);
+    if (!Number.isFinite(n) || n < TTS_LIMITS.timeoutMin || n > TTS_LIMITS.timeoutMax) {
+      return { ok: false, error: 'VOICE2_TIMEOUT_INVALID', message: `副音色 timeoutMs 必须在 ${TTS_LIMITS.timeoutMin}~${TTS_LIMITS.timeoutMax} 之间` };
+    }
+    timeoutMs = Math.round(n);
+  }
+
+  const slot: TtsVoiceSlotConfig = {
+    ...(name ? { name } : {}),
+    ...(trimOrUndefined(url, TTS_LIMITS.url) ? { url } : {}),
+    ...(contentTypeRaw ? { contentType: contentTypeRaw } : {}),
+    ...(methodRaw ? { method: methodRaw as 'GET' | 'POST' } : {}),
+    ...(body ? { body } : {}),
+    ...(Object.keys(headers).length ? { headers } : {}),
+    ...(headerRaw ? { header: headerRaw } : {}),
+    ...(jsLib ? { jsLib } : {}),
+    ...(timeoutMs ? { timeoutMs } : {}),
+    ...(trimOrUndefined(it.remark, 200) ? { remark: trimOrUndefined(it.remark, 200) } : {}),
+  };
+  const configured = VOICE2_REQUEST_FIELDS.some((k) => {
+    const v = (slot as Record<string, unknown>)[k];
+    if (k === 'headers') return !!v && typeof v === 'object' && Object.keys(v as object).length > 0;
+    return v != null && v !== '';
+  });
+  return { ok: true, slot: configured ? slot : null };
+}
+
+/** 引擎是否**真的配了**副音色（供回退判定与 UI 标记） */
+export function hasTtsSecondaryVoice(engine: TtsEngineConfig | null | undefined): boolean {
+  const s = engine?.secondary;
+  if (!s) return false;
+  return VOICE2_REQUEST_FIELDS.some((k) => {
+    const v = (s as Record<string, unknown>)[k];
+    if (k === 'headers') return !!v && typeof v === 'object' && Object.keys(v as object).length > 0;
+    return v != null && v !== '';
+  });
+}
+
+/**
+ * 按全局配置选音色槽（`#821` 的唯一选槽入口：store/service/UI 都调这里）。
+ *
+ * 回退规则（用户拍板）：**副槽没配** ⇒ 走副槽时自动用主槽，`fellBack=true`。
+ * 单音色（`dualVoice=false`）永远返回主槽，且请求对象与原来**逐字节一致**（回归锁）。
+ */
+export function resolveTtsVoice(
+  engine: TtsEngineConfig,
+  cfg: Pick<TtsConfigFile, 'dualVoice' | 'activeVoice'>,
+): { engine: TtsEngineConfig; slot: TtsVoiceSlot; fellBack: boolean } {
+  if (!cfg.dualVoice || cfg.activeVoice !== 'secondary') {
+    return { engine, slot: 'primary', fellBack: false };
+  }
+  if (!hasTtsSecondaryVoice(engine)) {
+    return { engine, slot: 'primary', fellBack: true };
+  }
+  const { secondary, ...base } = engine;
+  return {
+    engine: {
+      ...base,
+      ...secondary,
+      // id/name/enabled 是「引擎级」字段，不能被槽位覆盖（否则界面与默认引擎会对不上）
+      id: engine.id,
+      name: engine.name,
+      enabled: engine.enabled,
+    },
+    slot: 'secondary',
+    fellBack: false,
+  };
+}
+
 /**
  * 单条引擎配置归一 + 校验。
  *
@@ -195,6 +334,10 @@ export function normalizeTtsEngine(input: unknown, existing?: TtsEngineConfig | 
     return fail('ID_INVALID', 'id 只能包含字母/数字/下划线/连字符，最长 64');
   }
 
+  // `#821` 副音色槽：校验失败直接带槽位前缀的错误码，不静默丢配置
+  const voice2 = normalizeTtsVoiceSlot(it.secondary);
+  if (!voice2.ok) return fail(voice2.error, voice2.message);
+
   const engine: TtsEngineConfig = {
     // 更新时以 existing.id 为准：允许调用方不带 id 只改内容
     id: existing?.id || idRaw || deriveTtsEngineId(name, url),
@@ -212,6 +355,7 @@ export function normalizeTtsEngine(input: unknown, existing?: TtsEngineConfig | 
     ...(trimOrUndefined(it.concurrentRate, 64) ? { concurrentRate: trimOrUndefined(it.concurrentRate, 64) } : {}),
     ...(timeoutMs ? { timeoutMs } : {}),
     ...(trimOrUndefined(it.remark, 200) ? { remark: trimOrUndefined(it.remark, 200) } : {}),
+    ...(voice2.slot ? { secondary: voice2.slot } : {}),
     ...(typeof it.updatedAt === 'number' && Number.isFinite(it.updatedAt) ? { updatedAt: it.updatedAt } : {}),
   };
   return { ok: true, engine };
@@ -238,14 +382,24 @@ export function normalizeTtsConfigFile(raw: unknown): TtsConfigFile {
   }
   const wantDefault = asString(it.defaultEngineId).trim();
   const defaultEngineId = wantDefault && seen.has(wantDefault) ? wantDefault : '';
-  return { enabled: it.enabled === true, defaultEngineId, engines };
+  return {
+    enabled: it.enabled === true,
+    // `#821` 双音色：只认严格 true；槽位只认 secondary，其余（含脏数据）一律回主槽
+    dualVoice: it.dualVoice === true,
+    activeVoice: it.activeVoice === 'secondary' ? 'secondary' : 'primary',
+    defaultEngineId,
+    engines,
+  };
 }
 
-/** 设置面（全局开关 / 默认引擎）的归一；两者都可单独更新 */
+/**
+ * 设置面（全局开关 / 默认引擎 / 双音色）的归一；各字段都可单独更新。
+ * `activeVoice` 是枚举，传错值直接拒绝（不静默改成 primary，否则用户会以为切换生效了）。
+ */
 export function normalizeTtsSettings(
   input: unknown,
   cur: TtsConfigFile,
-): { ok: true; config: TtsConfigFile } | { ok: false; error: 'DEFAULT_ENGINE_NOT_FOUND' } {
+): { ok: true; config: TtsConfigFile } | { ok: false; error: 'DEFAULT_ENGINE_NOT_FOUND' | 'VOICE_SLOT_INVALID' } {
   const it = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Partial<TtsConfigFile>;
   const nextDefault = it.defaultEngineId === undefined
     ? cur.defaultEngineId
@@ -253,12 +407,25 @@ export function normalizeTtsSettings(
   if (nextDefault && !cur.engines.some((e) => e.id === nextDefault)) {
     return { ok: false, error: 'DEFAULT_ENGINE_NOT_FOUND' };
   }
+  let nextActive: TtsVoiceSlot = cur.activeVoice;
+  if (it.activeVoice !== undefined) {
+    const v = asString(it.activeVoice).trim();
+    if (v !== 'primary' && v !== 'secondary') {
+      return { ok: false, error: 'VOICE_SLOT_INVALID' };
+    }
+    nextActive = v;
+  }
   return {
     ok: true,
     config: {
       enabled: it.enabled === undefined ? cur.enabled : it.enabled === true,
+      dualVoice: it.dualVoice === undefined ? cur.dualVoice : it.dualVoice === true,
+      activeVoice: nextActive,
       defaultEngineId: nextDefault,
-      engines: cur.engines.map((e) => ({ ...e })),
+      engines: cur.engines.map((e) => ({
+        ...e,
+        ...(e.secondary ? { secondary: { ...e.secondary } } : {}),
+      })),
     },
   };
 }

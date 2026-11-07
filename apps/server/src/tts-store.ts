@@ -59,13 +59,24 @@ export function createTtsStore(file: string): TtsStore {
   return {
     read() {
       const cur = load();
-      return { enabled: cur.enabled, defaultEngineId: cur.defaultEngineId, engines: cur.engines.map((e) => ({ ...e })) };
+      return {
+        enabled: cur.enabled,
+        dualVoice: cur.dualVoice,
+        activeVoice: cur.activeVoice,
+        defaultEngineId: cur.defaultEngineId,
+        engines: cur.engines.map((e) => ({
+          ...e,
+          ...(e.secondary ? { secondary: { ...e.secondary } } : {}),
+        })),
+      };
     },
     findEngine(id) {
       const key = String(id ?? '').trim();
       if (!key) return null;
       const found = load().engines.find((e) => e.id === key);
-      return found ? { ...found } : null;
+      return found
+        ? { ...found, ...(found.secondary ? { secondary: { ...found.secondary } } : {}) }
+        : null;
     },
     upsertEngine(input) {
       const cur = load();

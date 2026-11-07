@@ -19,10 +19,12 @@ import {
   buildTtsRequest,
   describeNetworkError,
   resolveTtsAudioType,
+  resolveTtsVoice,
   sniffAudioContentType,
   type HttpClient,
   type TtsEngineConfig,
   type TtsErrorCode,
+  type TtsVoiceSlot,
 } from '@yuedu/core';
 
 import { createTtsJsEvaluator } from './tts-js';
@@ -35,6 +37,10 @@ export interface TtsAudioResult {
   bytes: number;
   engineId: string;
   engineName: string;
+  /** `#821` 实际用的音色槽（副槽缺失时会回退 primary） */
+  voiceSlot: TtsVoiceSlot;
+  /** `#821` 请求了副槽但没配 ⇒ 已回退主槽（界面可提示） */
+  fellBack: boolean;
 }
 
 export interface TtsFailure {
@@ -111,12 +117,16 @@ export function createTtsService(deps: { store: TtsStore; http: HttpClient }): T
         return fail(503, 'TTS_ENGINE_DISABLED', `引擎「${engine.name}」未启用（需显式打开）`);
       }
 
-      const text = typeof input.text === 'string' ? input.text : '';
-      const timeoutMs = engine.timeoutMs ?? TTS_LIMITS.timeoutDefault;
+      // `#821` 选槽：单音色永远主槽（请求与 `#822` 逐字节一致）；副槽缺失自动回退
+      const voice = resolveTtsVoice(engine, cfg);
+      const active = voice.engine;
 
-      const built = await buildTtsRequest(engine, text, {
+      const text = typeof input.text === 'string' ? input.text : '';
+      const timeoutMs = active.timeoutMs ?? TTS_LIMITS.timeoutDefault;
+
+      const built = await buildTtsRequest(active, text, {
         speed: input.speed,
-        evalJs: createTtsJsEvaluator({ jsLib: engine.jsLib }),
+        evalJs: createTtsJsEvaluator({ jsLib: active.jsLib }),
       });
       if (!built.ok) {
         const status = BUILD_STATUS[built.code] ?? 400;
@@ -181,7 +191,7 @@ export function createTtsService(deps: { store: TtsStore; http: HttpClient }): T
       const resolved = resolveTtsAudioType({
         bytes,
         upstream: upstreamCT,
-        configured: engine.contentType,
+        configured: active.contentType,
       });
       return {
         ok: true,
@@ -190,6 +200,8 @@ export function createTtsService(deps: { store: TtsStore; http: HttpClient }): T
         bytes: size,
         engineId: engine.id,
         engineName: engine.name,
+        voiceSlot: voice.slot,
+        fellBack: voice.fellBack,
       };
     },
   };

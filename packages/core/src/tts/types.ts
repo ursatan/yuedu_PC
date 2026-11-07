@@ -13,8 +13,13 @@
  *  · 单引擎 `enabled` 也缺省 **false**：新建/导入的引擎默认不参与朗读，用户要自己选；
  *  · 不内置任何引擎（发布包不带任何源规则，也不带任何 TTS 引擎）。
  *
- * ## 双音色
- * **本轮不做**（用户拍板：等 A1 单音色稳定后再上、默认关）。见 `docs/live/backlog.md`。
+ * ## 双音色（`#821`）
+ * 一条引擎内两个音色槽：主槽 = 引擎顶层字段（与 Legado `HttpTTS` 同名），
+ * 副槽 = `secondary`（字段与主槽同名，未填写的字段继承主槽）。
+ *  · **默认关**：`TtsConfigFile.dualVoice` 缺省 false ⇒ 行为与单音色完全一致；
+ *  · 开启后由 `activeVoice` 决定用哪个槽（`primary` / `secondary`）；
+ *  · **副槽未配置**时，任何走副槽的路径都回退主槽（不报错、不静音）。
+ * 切换粒度本轮只做「全局主/副」；按角色（旁白/对话）自动分流见 backlog。
  */
 
 /** 各类上限（也是接口校验的唯一一份；路由/store 不重复写字面量） */
@@ -48,12 +53,39 @@ export const TTS_LIMITS = {
   audioBytes: 12 * 1024 * 1024,
 } as const;
 
+/** 音色槽：主槽（引擎顶层字段）/ 副槽（`secondary`） */
+export type TtsVoiceSlot = 'primary' | 'secondary';
+
+/**
+ * 副音色槽（`#821`）。
+ *
+ * 字段与主槽**同名同义**（`url` / `contentType` / `header` / `jsLib` / `method` / `body` /
+ * `headers` / `timeoutMs`）；未填写的字段在合成时继承主槽。
+ * `name` 只是界面上的槽位名（如「旁白」「对话」），不参与请求。
+ */
+export interface TtsVoiceSlotConfig {
+  /** 槽位显示名（可选，不参与请求） */
+  name?: string;
+  /** 请求地址模板；留空 ⇒ 沿用主槽 url */
+  url?: string;
+  contentType?: string;
+  method?: 'GET' | 'POST';
+  body?: string;
+  headers?: Record<string, string>;
+  header?: string;
+  jsLib?: string;
+  timeoutMs?: number;
+  /** 备注（界面展示；不参与请求） */
+  remark?: string;
+}
+
 /**
  * 一条 TTS 引擎配置。
  *
  * 兼容面：`name` / `url` / `contentType` / `header` / `jsLib` / `loginUrl` / `concurrentRate`
  * 与 Legado `HttpTTS` 的 JSON 同名同义（可直接粘贴上游引擎 JSON）；
  * `method` / `body` / `headers` / `timeoutMs` / `remark` 是本仓扩展（HTTP 层更可控）。
+ * `secondary` 是 `#821` 的副音色槽（默认不配置 ⇒ 单音色行为不变）。
  */
 export interface TtsEngineConfig {
   /** 稳定 id（`tts-<hash>`；同 name+url 稳定，便于 UI 持久选择） */
@@ -90,6 +122,8 @@ export interface TtsEngineConfig {
   timeoutMs?: number;
   /** 备注（界面展示；不参与请求） */
   remark?: string;
+  /** `#821` 副音色槽；缺省 ⇒ 视为没配副音色（走副槽时自动回退主槽） */
+  secondary?: TtsVoiceSlotConfig;
   updatedAt?: number;
 }
 
@@ -97,13 +131,27 @@ export interface TtsEngineConfig {
 export interface TtsConfigFile {
   /** **默认 false**：全局总开关 */
   enabled: boolean;
+  /**
+   * **默认 false**：双音色总开关。
+   * false ⇒ 永远只用主音色（行为与 `#822` 单音色完全一致）；
+   * true ⇒ 按 `activeVoice` 选槽，副槽缺失时自动回退主槽。
+   */
+  dualVoice: boolean;
+  /** 双音色开启时朗读用哪个槽（默认 `primary`；另有「按角色分流」见 backlog） */
+  activeVoice: TtsVoiceSlot;
   /** 用户选中的默认引擎 id（空 = 没选） */
   defaultEngineId: string;
   engines: TtsEngineConfig[];
 }
 
 /** 默认（= 什么都没配）——「默认关」的落点 */
-export const EMPTY_TTS_CONFIG: TtsConfigFile = { enabled: false, defaultEngineId: '', engines: [] };
+export const EMPTY_TTS_CONFIG: TtsConfigFile = {
+  enabled: false,
+  dualVoice: false,
+  activeVoice: 'primary',
+  defaultEngineId: '',
+  engines: [],
+};
 
 /** 失败码：**服务端与前端共用一份**（前端据 code 出文案，不靠 message 猜） */
 export type TtsErrorCode =
@@ -136,7 +184,21 @@ export type TtsConfigError =
   | 'HEADER_INVALID'
   | 'HEADER_TOO_LARGE'
   | 'TIMEOUT_INVALID'
-  | 'ID_INVALID';
+  | 'ID_INVALID'
+  // `#821` 副音色槽（消息里统一带「副音色」前缀，便于界面直接显示）
+  | 'VOICE2_INVALID'
+  | 'VOICE2_NAME_TOO_LONG'
+  | 'VOICE2_URL_TOO_LONG'
+  | 'VOICE2_URL_INVALID'
+  | 'VOICE2_CONTENT_TYPE_INVALID'
+  | 'VOICE2_METHOD_INVALID'
+  | 'VOICE2_BODY_TOO_LONG'
+  | 'VOICE2_JS_LIB_TOO_LONG'
+  | 'VOICE2_HEADER_INVALID'
+  | 'VOICE2_HEADER_TOO_LARGE'
+  | 'VOICE2_TIMEOUT_INVALID'
+  // `#821` 设置面：`activeVoice` 只接受 primary/secondary
+  | 'VOICE_SLOT_INVALID';
 
 /** 一条校验结果 */
 export type TtsValidation =
