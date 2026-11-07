@@ -34,7 +34,8 @@
 
 - **自动翻页**：`setTimeout` 链（不是 `setInterval`），到点后：
   - 非分页（滚动/漫画/PDF/HTML）⇒ 自动停；
-  - `paged.measuring` / `!paged.ready` / 卷曲动画在跑 ⇒ **顺延一档**（防止连翻丢页）；
+  - `paged.measuring` / `!paged.ready` ⇒ **顺延一档**（防止连翻丢页；翻页动画最长 0.33s，
+    小于最小档 4s，不需要为动画单独加闩锁，也不依赖并行分支的 `curlOn`）；
   - 本章末页 ⇒ `nextChapterPastEnd()`（续章）；全书最后一章末页 ⇒ `stopAutoPage('已到全书末尾，自动翻页停止')`；
   - 标签页隐藏 ⇒ 停（对齐上游 `onPause`）；
   - 关闭浮层 / 退出正文 / 切滚动模式 ⇒ 停；开「自动滚动」与开「自动翻页」互斥兜底。
@@ -54,8 +55,8 @@ ui = { opts: [4,8,12,20,30], autoPage:{present:true,on:false}, keepAwake:{presen
        wake:{pref:null,requests:0,released:0,active:0} }        ← 常亮默认关、档位恰好五档
 
 autoTurn = { start:{cur:1,total:7},
-             first:{ms:4016,page:{cur:2,total:7}},
-             second:{ms:4011,page:{cur:3,total:7}} }             ← 4 秒档连续两页均 ~4.0s
+             first:{ms:4012,page:{cur:2,total:7}},
+             second:{ms:4008,page:{cur:3,total:7}} }             ← 4 秒档连续两页均 ~4.0s
 
 mutexSpeechStopsAuto   = { speech:"playing", switchAfter:{on:false} }
 mutexAutoStopsSpeech   = { speechBefore:"playing", speechAfter:"idle", switchAfter:{on:true} }
@@ -65,11 +66,11 @@ stats = { manual:{before:1,after:18,delta:17},
           autoPage:{before:18,after:18,delta:0} }             ← 手动 17s 计入；自动翻页 17s 计入 0
 
 chapterContinue = { from:{idx:0}, atLastPage:{cur:7,total:7},
-                    switched:{ok:true,ms:4032}, now:{idx:1},
+                    switched:{ok:true,ms:4040}, now:{idx:1},
                     switchStillOn:{on:true}, label:{cur:1,total:4} }
                                                             ← 章末自动接下一章后继续翻
 
-lastChapter = { stopped:{ok:true,ms:4029}, switchAfter:{on:false},
+lastChapter = { stopped:{ok:true,ms:4027}, switchAfter:{on:false},
                 toast:"已到全书末尾，自动翻页停止" }         ← 读完全书自动停 + 提示
 
 keepAwakeSteps = [ default {pref:null, requests:0, active:0, sw:off},
@@ -91,3 +92,13 @@ scrollMode = { sw:{present:true,on:false,disabled:true},
 - `pnpm --filter @yuedu/web typecheck` 当前**唯一报错在 `ShelfView.vue:222`**（并行会话未提交的改动，
   `encodeItemKey(b.key)` 处 `b.key` 仍为 `string | undefined`），不在本轮文件内；本轮新增/修改文件本身无报错。
 - 临时 3399 实例 + 临时数据目录 `tmp/probe-b8` 已停用并清理；未重启用户的 3000。
+
+## 5. 提交拆分说明（重要）
+
+`git commit <pathspec>` 等价于 `--only`，按**工作区内容**提交该文件 —— 而 `ReaderOverlay.vue`
+此刻同时带着并行会话未提交的 `#849` 仿真翻页接线，所以 `#851` 的提交里混入了那部分接线。
+为不让该提交单独构建失败，紧接着用 `fd8de72` **只补入** `apps/web/src/utils/page-curl/`
+（并行会话的模块文件，一字未改）。本轮的 B8 代码与 `#849` 分支互不重叠：
+B8 没有改 `pageAnim === 2` 分支，也没有依赖 `curlOn`（已把该闩锁从 `tickAutoPage` 移除）。
+并行会话后续继续在其工作区维护该分支即可，不会被本轮回退。
+
