@@ -155,6 +155,11 @@ rem here => console + logs stay visible, no orphan process, and closing this
 rem window really does stop the server.
 set "YUEDU_RESTART_BY_SHELL=1"
 :run
+rem #830: re-assert UTF-8 on EVERY iteration. chcp is a console property, not an
+rem env var; a relaunch that goes through a fresh console / resetting host loses
+rem it, and then the log sink's raw UTF-8 bytes render as GBK mojibake.
+rem (run-node-cpu.ps1 also asserts SetConsoleOutputCP(65001) right before node.)
+chcp 65001 >nul
 if not "%YUEDU_CPU_LAUNCH%"=="1" goto :runplain
 rem #787: launched through the job-object helper so priority also covers
 rem the node children the server forks. Exit code still propagates.

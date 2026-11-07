@@ -16,6 +16,14 @@
 #
 # Exit code is the node process exit code (42 still means "restart me").
 # This script is intentionally dependency-free (only built-in Add-Type).
+#
+# #830: also owns the *console code page*. The server's log sink writes raw
+# UTF-8 bytes to fd 1/2; conhost decodes them with the console CP, so a cp936
+# console garbles every Chinese log line. start-server.bat sets 65001 once, but
+# that is a console state: a relaunch through a fresh console (or a host that
+# reset it) loses it. This helper re-asserts 65001 right before node starts and
+# prints "[cpu] console-cp=<before>-><after>", so both the first start and the
+# exit-42 restart iteration are provably identical.
 param(
   [Parameter(Mandatory = $true)][string]$Node,
   [Parameter(Mandatory = $true)][string]$NodeArgs,
@@ -90,6 +98,26 @@ public static class JobCtl {
   [DllImport("kernel32.dll", SetLastError = true)]
   public static extern bool CloseHandle(IntPtr h);
 
+  // ---- console code page (#830) ----------------------------------------
+  // The server's log sink writes raw UTF-8 bytes to fd 1/2 (log-sink.ts).
+  // conhost decodes those bytes with the *console* code page, so 936(GBK)
+  // => mojibake. start-server.bat sets 65001 once, but that is a console
+  // property: any relaunch path that starts a fresh console (or a host that
+  // reset it) loses it. Re-assert it HERE, immediately before spawning node,
+  // so the node process always inherits a UTF-8 console.
+  [DllImport("kernel32.dll")] public static extern uint GetConsoleOutputCP();
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern int SetConsoleOutputCP(uint cp);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern int SetConsoleCP(uint cp);
+
+  /** Returns "before->after" (or "no-console" when this host has no console). */
+  public static string ForceUtf8Console() {
+    uint before = GetConsoleOutputCP();
+    if (before == 0) return "no-console";
+    SetConsoleOutputCP(65001);
+    SetConsoleCP(65001);
+    return before.ToString() + "->" + GetConsoleOutputCP().ToString();
+  }
+
   // Keep the struct entirely inside C#: PowerShell cannot name the nested
   // type reliably, and the job handle must stay open for the process lifetime.
   public static IntPtr MakeJob(int prioClass) {
@@ -107,6 +135,13 @@ public static class JobCtl {
 # In-memory compile: this machine's Application Control policy blocks newly
 # written assemblies on disk, but Add-Type compiles inside the host process.
 Add-Type -TypeDefinition $src -ErrorAction Stop
+
+# #830: force UTF-8 on the console this script shares with node, BEFORE spawning
+# it (the log sink writes raw UTF-8 bytes; a cp936 console shows mojibake).
+# 'before->after' is printed in ASCII so the effective code page is self-evident
+# on both the first start and every restart iteration.
+$cpNote = [JobCtl]::ForceUtf8Console()
+Write-Host ("[cpu] console-cp={0}" -f $cpNote)
 
 $argv = $NodeArgs -split ' '
 $proc = Start-Process -FilePath $Node -ArgumentList $argv -NoNewWindow -PassThru
