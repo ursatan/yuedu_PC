@@ -47,7 +47,7 @@ const voice2 = reactive({
   name: props.engine?.secondary?.name ?? '',
   url: props.engine?.secondary?.url ?? '',
   contentType: props.engine?.secondary?.contentType ?? '',
-  method: props.engine?.secondary?.method ?? 'GET',
+  method: props.engine?.secondary?.method ?? '',
   body: props.engine?.secondary?.body ?? '',
   header: props.engine?.secondary?.header ?? '',
   jsLib: props.engine?.secondary?.jsLib ?? '',
@@ -97,7 +97,7 @@ function applyPaste(): void {
   voice2.name = e.secondary?.name ?? '';
   voice2.url = e.secondary?.url ?? '';
   voice2.contentType = e.secondary?.contentType ?? '';
-  voice2.method = e.secondary?.method ?? 'GET';
+  voice2.method = e.secondary?.method ?? '';
   voice2.body = e.secondary?.body ?? '';
   voice2.header = e.secondary?.header ?? '';
   voice2.jsLib = e.secondary?.jsLib ?? '';
@@ -114,7 +114,7 @@ function secondaryPayload(): TtsVoiceSlotConfig | undefined {
     ...(voice2.name.trim() ? { name: voice2.name.trim() } : {}),
     ...(voice2.url.trim() ? { url: voice2.url.trim() } : {}),
     ...(voice2.contentType.trim() ? { contentType: voice2.contentType.trim() } : {}),
-    ...(voice2.method === 'POST' ? { method: 'POST' as const } : {}),
+    ...(voice2.method ? { method: voice2.method as 'GET' | 'POST' } : {}),
     ...(voice2.body.trim() ? { body: voice2.body } : {}),
     ...(voice2.header.trim() ? { header: voice2.header } : {}),
     ...(keepVoice2Headers.value && Object.keys(keepVoice2Headers.value).length
@@ -299,7 +299,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
               <label class="tts-field">
                 <span>method</span>
                 <select v-model="voice2.method" class="tts-input">
-                  <option value="GET">GET（继承/默认）</option>
+                  <option value="">继承主音色（默认）</option>
+                  <option value="GET">GET</option>
                   <option value="POST">POST</option>
                 </select>
               </label>
@@ -318,7 +319,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
                 :placeholder="`留空继承主音色（${TTS_LIMITS.timeoutDefault}）`"
               />
             </label>
-            <label v-if="voice2.method === 'POST'" class="tts-field">
+            <label v-if="voice2.method === 'POST' || (voice2.method === '' && form.method === 'POST')" class="tts-field">
               <span>副音色 body</span>
               <textarea v-model="voice2.body" class="tts-input" rows="2" :maxlength="TTS_LIMITS.body" :placeholder="BODY_PLACEHOLDER"></textarea>
             </label>
