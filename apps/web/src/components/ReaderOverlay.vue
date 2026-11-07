@@ -468,7 +468,18 @@ async function jumpToParaPaged(idx: number, start = 0): Promise<void> {
  * 带着旧动画规格。一个动画窗口结束就清掉，class 随之回落到普通页。
  * ⚠️ 清掉时**不改任何页的 inline `transform`**（页码早就是终态）⇒ 不触发重排/测量。
  */
-const FLIP_MS: Record<number, number> = { 0: 240, 1: 260, 2: 320, 3: 300, 4: 0 };
+/**
+ * `#848` 翻页动画的方向轴：**「滚动」档位是纵向（从下往上）**，其余档位仍水平。
+ *
+ * 用户实机反馈：「滚动」档位现在跟「滑动」一样从右往左，应该是从下往上滚动。
+ * 页轨道本来就是「按页码差 ±100% 位移」，换轴只需换 `translateY` —— 零测量、零重排。
+ */
+const pagedVertical = computed(() => pageAnim.value === 3);
+function pageTransform(dx: number): string {
+  return `${pagedVertical.value ? 'translateY' : 'translateX'}(${dx * 100}%)`;
+}
+
+const FLIP_MS: Record<number, number> = { 0: 240, 1: 312, 2: 320, 3: 300, 4: 0 };
 const flip = ref<{ from: number; to: number; dir: -1 | 1 } | null>(null);
 let flipTimer = 0;
 function clearFlip(): void {
@@ -1671,9 +1682,9 @@ const comicPrevCh = ref<ComicChunk | null>(null);
 const comicNextCh = ref<ComicChunk | null>(null);
 const comicPrevLoading = ref(false);
 const comicNextLoading = ref(false);
-/** 拼接是否生效：只认**图片型**章节；`TEXT` / PDF 不参与 */
+/** 拼接是否生效：只认**图片型**章节；`TEXT` / PDF 不参与；**分页模式下不拼邻章**（`#848`） */
 const comicMergeOn = computed(
-  () => isComic.value && !isPdfChapter.value && showImages.value && !r.chapter?.html,
+  () => !isPaged.value && isComic.value && !isPdfChapter.value && showImages.value && !r.chapter?.html,
 );
 const comicChunks = computed<ComicChunk[]>(() => {
   if (!comicMergeOn.value) return [];
@@ -5656,7 +5667,7 @@ watch(
                 v-for="pg in pagedViews" :key="pg.page"
                 class="se-paged-page"
                 :class="[pg.role ? 'se-pg-' + pg.role : '', { 'se-paged-current': pg.dx === 0, 'se-paged-last': pg.page === pageCount && !!r.chapter.subContent }]"
-                :style="{ transform: 'translateX(' + pg.dx * 100 + '%)' }"
+                :style="{ transform: pageTransform(pg.dx) }"
                 :data-page="pg.page"
               >
                 <div class="rd-content" :class="'rd-theme-' + r.readerColorSetName" :style="r.readerStyleVars">
@@ -6922,7 +6933,7 @@ watch(
   from { transform: translateX(32px); opacity: 0.25; }
   to   { transform: none; opacity: 1; }
 }
-.rd-anim-slide { animation: rd-anim-slide 0.3s ease both; }
+.rd-anim-slide { animation: rd-anim-slide 0.36s ease both; }
 @keyframes rd-anim-slide {
   from { transform: translateX(64px); opacity: 0; }
   to   { transform: none; opacity: 1; }
@@ -7049,8 +7060,10 @@ watch(
  *   （`markFlip` 的 timer 清空，见脚本注释）⇒ 连续快速翻页时 class 会重排但不会累积；
  * · 降低动效偏好：`prefers-reduced-motion: reduce` ⇒ 统一降级为瞬切（本块末尾的媒体查询）。
  */
-/* 滑动 / 滚动：所有页同时位移（区别是缓动曲线 —— 滑动有加减速，滚动是匀速） */
-.se-paged-1 .se-paged-page { transition: transform 0.26s cubic-bezier(0.22, 0.61, 0.36, 1); }
+/* 滑动 / 滚动：所有页同时位移（区别是缓动曲线与**方向轴** —— 滑动有加减速、水平；
+   滚动匀速、**纵向从下往上**，见脚本 `pagedVertical`）。
+   `#848` 滑动时长在原来 0.26s 基础上 +20% ⇒ 0.312s（与 `FLIP_MS[1]` 必须同步）。 */
+.se-paged-1 .se-paged-page { transition: transform 0.312s cubic-bezier(0.22, 0.61, 0.36, 1); }
 .se-paged-3 .se-paged-page { transition: transform 0.3s linear; }
 
 /* 覆盖：**上游几何**（`withClip` + `withTranslation(distanceX-width)`）——

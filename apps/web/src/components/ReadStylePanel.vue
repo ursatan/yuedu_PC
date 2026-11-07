@@ -1427,6 +1427,9 @@ function onColorInput(k: string, e: Event): void {
   border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
   border-radius: 6px; padding: 4px 12px; font-size: 12px; cursor: pointer;
 }
+/* `#848` 禁用态（分页模式下「无限滚动」不可用）必须**看得出来**是灰的：
+   之前只有 `disabled` 属性、没有样式，用户以为它「还开着、并且还在加载」。 */
+.rsp-toggle:disabled { opacity: 0.45; cursor: not-allowed; }
 .rsp-toggle.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 700; }
 
 .rsp-color { display: flex; align-items: center; gap: 8px; }
