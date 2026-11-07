@@ -7,7 +7,8 @@
  *     打开后**还必须选默认引擎**才可用（列表里点「设为默认」）。
  *  ② **允许 `@js:` 但默认折叠**：带脚本的引擎在列表里只显示一行「展开脚本」，
  *     用户主动点开才看到 `url`/`jsLib` 原文。
- *  ③ **不做双音色**（挂账 `#821`），因此这里没有音色选择。
+ *  ③ **双音色（`#821`）**：总开关**默认关**；开启后可切「主音色 / 副音色」，
+ *     副音色未配置时服务端自动回退主音色。切换粒度本轮只做「全局主/副」。
  *
  * 配置字段与 Legado `HttpTTS` 同名，新增/编辑对话框支持整条 JSON 粘贴。
  */
@@ -37,6 +38,22 @@ const defaultHint = computed(() => {
   return `当前默认：${defaultEngine.value.name}`;
 });
 
+/**
+ * `#821` 双音色提示：只说**当前会怎样**，不预测用户看不懂的结果。
+ * 副槽缺失时明确写「自动回退主音色」—— 这是用户拍板的回退语义。
+ */
+const dualHint = computed(() => {
+  if (!cfg.value?.dualVoice) return '默认关。开启后可在主音色 / 副音色之间切换，关掉即回到单音色。';
+  const e = defaultEngine.value;
+  if (!e) return '双音色已开，但还没选默认引擎。';
+  if (!e.hasSecondary) return `「${e.name}」没有配副音色 ⇒ 选副音色时自动回退主音色（不会报错/静音）。`;
+  if (cfg.value.activeVoice === 'secondary') {
+    const label = e.secondary?.name?.trim() || '副音色';
+    return `当前用「${label}」朗读；切回主音色随时生效。`;
+  }
+  return '当前用主音色朗读；切到副音色随时生效。';
+});
+
 function errText(e: unknown): string {
   return e instanceof TtsApiError ? e.message : `请求失败：${e instanceof Error ? e.message : String(e)}`;
 }
@@ -62,6 +79,37 @@ async function setEnabled(v: boolean): Promise<void> {
     toast(v ? '在线朗读已打开（还需要选一条默认引擎）' : '在线朗读已关闭，朗读回到系统语音');
   } catch (e) {
     toast(`保存失败：${errText(e)}`, 'warn');
+  } finally {
+    busy.value = false;
+  }
+}
+
+/**
+ * `#821` 双音色总开关。
+ * ★ 关掉时**只改开关**，不动 `activeVoice` —— 用户下次打开还回到上次选的那个槽。
+ */
+async function setDualVoice(v: boolean): Promise<void> {
+  if (!cfg.value || busy.value) return;
+  busy.value = true;
+  try {
+    cfg.value = (await saveTtsSettings({ dualVoice: v })).config;
+    toast(v ? '双音色已开启：可在主音色 / 副音色之间切换' : '双音色已关闭：回到单音色（主音色）');
+  } catch (e) {
+    toast(`保存失败：${errText(e)}`, 'warn');
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 主 / 副音色切换（持久化到 `activeVoice`；副槽缺失由服务端回退） */
+async function setVoiceSlot(slot: 'primary' | 'secondary'): Promise<void> {
+  if (!cfg.value || busy.value || cfg.value.activeVoice === slot) return;
+  busy.value = true;
+  try {
+    cfg.value = (await saveTtsSettings({ activeVoice: slot })).config;
+    toast(slot === 'secondary' ? '已切换到副音色' : '已切换到主音色');
+  } catch (e) {
+    toast(`切换失败：${errText(e)}`, 'warn');
   } finally {
     busy.value = false;
   }
@@ -111,10 +159,16 @@ async function del(e: TtsEngineView): Promise<void> {
 }
 
 function hasScript(e: TtsEngineView): boolean {
-  return !!e.jsRule || !!e.jsLib;
+  return !!e.jsRule || !!e.jsLib || (!!e.secondary && (e.secondary.url?.includes('@js:') === true || !!e.secondary.jsLib));
 }
 function scriptText(e: TtsEngineView): string {
-  return [e.jsRule ? e.url : '', e.jsLib ?? ''].filter(Boolean).join('\n\n');
+  const parts = [
+    e.jsRule ? e.url : '',
+    e.jsLib ?? '',
+    e.secondary?.url && e.secondary.url.includes('@js:') ? e.secondary.url : '',
+    e.secondary?.jsLib ?? '',
+  ].filter(Boolean);
+  return parts.join('\n\n');
 }
 function isScriptOpen(id: string): boolean {
   return openScripts.value.includes(id);
@@ -181,6 +235,36 @@ function onSaved(): void {
       </select>
     </div>
 
+    <div class="tts-row">
+      <div class="tts-info">
+        <b>双音色</b>
+        <span>总开关默认关闭。开启后可切主/副音色；副音色没配时自动回退主音色。</span>
+      </div>
+      <div
+        class="switch" :class="{ on: cfg.dualVoice }" role="switch"
+        :aria-checked="cfg.dualVoice" data-tts-dual @click="setDualVoice(!cfg.dualVoice)"
+      ></div>
+    </div>
+
+    <div v-if="cfg.dualVoice" class="tts-row">
+      <div class="tts-info">
+        <b>当前音色</b>
+        <span>{{ dualHint }}</span>
+      </div>
+      <div class="tts-slots" role="radiogroup" aria-label="当前音色">
+        <button
+          class="btn mini" :class="{ primary: cfg.activeVoice === 'primary' }"
+          data-tts-slot="primary" :disabled="busy"
+          @click="setVoiceSlot('primary')"
+        >主音色</button>
+        <button
+          class="btn mini" :class="{ primary: cfg.activeVoice === 'secondary' }"
+          data-tts-slot="secondary" :disabled="busy"
+          @click="setVoiceSlot('secondary')"
+        >副音色{{ defaultEngine && !defaultEngine.hasSecondary ? '（回退）' : '' }}</button>
+      </div>
+    </div>
+
     <div class="tts-bar">
       <button class="btn sm" data-tts-add @click="openNew">＋ 新增引擎</button>
       <span class="tts-count">共 {{ engines.length }} 条</span>
@@ -198,6 +282,7 @@ function onSaved(): void {
         <span class="tag" :class="e.enabled ? 'green' : 'red'">{{ e.enabled ? '已启用' : '未启用' }}</span>
         <span v-if="e.jsRule" class="tag gold">@js</span>
         <span v-if="e.method === 'POST'" class="tag cy">POST</span>
+        <span v-if="e.hasSecondary" class="tag green">副音色</span>
       </div>
       <div class="tts-url" :title="e.url">{{ e.url }}</div>
       <div v-if="e.remark" class="tts-remark">{{ e.remark }}</div>
@@ -224,7 +309,8 @@ function onSaved(): void {
     </div>
 
     <p class="tts-hint tts-foot">
-      双音色本轮不做（用户拍板等 A1 单音色稳定后再上，见 backlog `#821`）。
+      双音色状态：已实现 · 默认关 · 观察中（连续 4 天无错后再默认启用，见 backlog `#821`）。
+      切换粒度本轮只做「全局主/副」；按角色（旁白/对话）自动分流留待后续。
     </p>
   </template>
 
@@ -254,6 +340,8 @@ function onSaved(): void {
   padding: 7px 12px; color: var(--text); font-size: 12px; outline: none;
 }
 .tts-select:focus { border-color: var(--acc-dim); }
+.tts-slots { display: flex; gap: 6px; flex-shrink: 0; }
+.tts-slots .btn.primary { border-color: var(--acc-dim); color: var(--text-0); background: var(--bg-3); }
 
 .tts-bar { display: flex; align-items: center; gap: 10px; margin: 12px 0 10px; flex-wrap: wrap; }
 .tts-count { font-size: 11.5px; color: var(--muted); }

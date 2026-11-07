@@ -6,10 +6,11 @@
  *  · 字段名与 Legado `HttpTTS` 同名（`name`/`url`/`contentType`/`header`/`jsLib`/`loginUrl`/`concurrentRate`），
  *    另加本仓扩展（`method`/`body`/`timeoutMs`/`remark`）；
  *  · 支持**整条粘贴**上游 JSON（数组/`{engines:[...]}` 外壳也认，只填第一条）；
- *  · `jsLib` 是脚本 ⇒ **默认折叠**（`<details>` 不展开），一进页面不摊开脚本文本。
+ *  · `jsLib` 是脚本 ⇒ **默认折叠**（`<details>` 不展开），一进页面不摊开脚本文本；
+ *  · `#821` 副音色槽：勾选「配置副音色」才展开，字段与主槽同名；不勾 = 单音色，保存不带 `secondary`。
  */
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
-import { TTS_LIMITS, type TtsEngineConfig } from '@yuedu/core/tts';
+import { TTS_LIMITS, type TtsEngineConfig, type TtsVoiceSlotConfig } from '@yuedu/core/tts';
 import { parseTtsEngineJson, saveTtsEngine, TtsApiError } from '../utils/tts';
 
 const props = defineProps<{ engine: Partial<TtsEngineConfig> | null }>();
@@ -35,6 +36,25 @@ const form = reactive({
 });
 /** 结构化请求头本仓扩展：表单不铺开编辑，编辑时原样保留，粘贴 JSON 时随之带入 */
 const keepHeaders = ref<Record<string, string> | undefined>(props.engine?.headers);
+
+/**
+ * `#821` 副音色槽（同一条引擎的第二个音色）。
+ * `configured=false` ⇒ 保存时**不带** `secondary`（= 单音色，行为与 `#822` 完全一致）。
+ * 字段与主槽同名；`url` 留空表示沿用主槽地址、只改其它参数。
+ */
+const voice2 = reactive({
+  configured: !!props.engine?.secondary,
+  name: props.engine?.secondary?.name ?? '',
+  url: props.engine?.secondary?.url ?? '',
+  contentType: props.engine?.secondary?.contentType ?? '',
+  method: props.engine?.secondary?.method ?? 'GET',
+  body: props.engine?.secondary?.body ?? '',
+  header: props.engine?.secondary?.header ?? '',
+  jsLib: props.engine?.secondary?.jsLib ?? '',
+  timeoutMs: props.engine?.secondary?.timeoutMs ? String(props.engine.secondary.timeoutMs) : '',
+  remark: props.engine?.secondary?.remark ?? '',
+});
+const keepVoice2Headers = ref<Record<string, string> | undefined>(props.engine?.secondary?.headers);
 
 /* 绑定名用常量拼进模板：`{{speakText}}` 直接写在 Vue 模板里会被当成插值 */
 const BIND_TEXT = '{{speakText}}';
@@ -72,7 +92,41 @@ function applyPaste(): void {
   form.remark = e.remark ?? '';
   form.enabled = e.enabled === true;
   keepHeaders.value = e.headers;
+  // `#821` 粘贴带 `secondary`（或别名 `voice2`）时一起填入；没有就清空 = 单音色
+  voice2.configured = !!e.secondary;
+  voice2.name = e.secondary?.name ?? '';
+  voice2.url = e.secondary?.url ?? '';
+  voice2.contentType = e.secondary?.contentType ?? '';
+  voice2.method = e.secondary?.method ?? 'GET';
+  voice2.body = e.secondary?.body ?? '';
+  voice2.header = e.secondary?.header ?? '';
+  voice2.jsLib = e.secondary?.jsLib ?? '';
+  voice2.timeoutMs = e.secondary?.timeoutMs ? String(e.secondary.timeoutMs) : '';
+  voice2.remark = e.secondary?.remark ?? '';
+  keepVoice2Headers.value = e.secondary?.headers;
   pasteMsg.value = `已填入${r.note ? `（${r.note}）` : ''}；请确认后再保存`;
+}
+
+/** 副音色表单 → 落盘对象；没勾选/没填任何请求字段 ⇒ undefined（= 单音色） */
+function secondaryPayload(): TtsVoiceSlotConfig | undefined {
+  if (!voice2.configured) return undefined;
+  const slot: TtsVoiceSlotConfig = {
+    ...(voice2.name.trim() ? { name: voice2.name.trim() } : {}),
+    ...(voice2.url.trim() ? { url: voice2.url.trim() } : {}),
+    ...(voice2.contentType.trim() ? { contentType: voice2.contentType.trim() } : {}),
+    ...(voice2.method === 'POST' ? { method: 'POST' as const } : {}),
+    ...(voice2.body.trim() ? { body: voice2.body } : {}),
+    ...(voice2.header.trim() ? { header: voice2.header } : {}),
+    ...(keepVoice2Headers.value && Object.keys(keepVoice2Headers.value).length
+      ? { headers: keepVoice2Headers.value }
+      : {}),
+    ...(voice2.jsLib.trim() ? { jsLib: voice2.jsLib } : {}),
+    ...(voice2.timeoutMs.trim() ? { timeoutMs: Number(voice2.timeoutMs) } : {}),
+    ...(voice2.remark.trim() ? { remark: voice2.remark.trim() } : {}),
+  };
+  const configured = !!slot.url || !!slot.contentType || !!slot.method || !!slot.body
+    || !!slot.header || !!slot.headers || !!slot.jsLib || slot.timeoutMs != null;
+  return configured ? slot : undefined;
 }
 
 async function submit(): Promise<void> {
@@ -87,6 +141,7 @@ async function submit(): Promise<void> {
   }
   busy.value = true;
   try {
+    const v2 = secondaryPayload();
     const payload: Partial<TtsEngineConfig> = {
       ...(form.id ? { id: form.id } : {}),
       name: form.name.trim(),
@@ -102,6 +157,7 @@ async function submit(): Promise<void> {
       ...(form.concurrentRate.trim() ? { concurrentRate: form.concurrentRate.trim() } : {}),
       ...(form.timeoutMs.trim() ? { timeoutMs: Number(form.timeoutMs) } : {}),
       ...(form.remark.trim() ? { remark: form.remark.trim() } : {}),
+      ...(v2 ? { secondary: v2 } : {}),
     };
     const r = await saveTtsEngine(payload);
     emit('saved', r.engine);
@@ -219,6 +275,79 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             原配置另有 {{ Object.keys(keepHeaders).length }} 条结构化请求头，保存时原样保留（不在表单里展开编辑）。
           </p>
         </details>
+
+        <!-- `#821` 副音色槽：勾选才展开；不勾 = 单音色，保存时不带 secondary -->
+        <div class="tts-adv tts-voice2">
+          <label class="tts-check">
+            <input v-model="voice2.configured" type="checkbox" data-tts-voice2-enabled />
+            配置副音色（同一条引擎的第二个音色；不勾选 = 单音色）
+          </label>
+          <template v-if="voice2.configured">
+            <p class="tts-hint">
+              字段与主音色同名；未填写的字段继承主音色。地址留空 = 沿用主音色地址、只改其它参数。
+              不配置副音色时，朗读切到副音色会自动回退主音色（不会报错/静音）。
+            </p>
+            <div class="tts-grid">
+              <label class="tts-field">
+                <span>槽位名</span>
+                <input v-model="voice2.name" class="tts-input" :maxlength="TTS_LIMITS.name" placeholder="如 旁白 / 对话" />
+              </label>
+              <label class="tts-field">
+                <span>contentType</span>
+                <input v-model="voice2.contentType" class="tts-input" placeholder="如 audio/mpeg（留空继承主音色）" />
+              </label>
+              <label class="tts-field">
+                <span>method</span>
+                <select v-model="voice2.method" class="tts-input">
+                  <option value="GET">GET（继承/默认）</option>
+                  <option value="POST">POST</option>
+                </select>
+              </label>
+            </div>
+            <label class="tts-field">
+              <span>副音色请求地址</span>
+              <textarea
+                v-model="voice2.url" class="tts-input tts-url" rows="2" :maxlength="TTS_LIMITS.url"
+                :placeholder="`留空 = 沿用主音色地址；支持 ${BIND_TEXT} / @js:`"
+              ></textarea>
+            </label>
+            <label class="tts-field">
+              <span>timeoutMs</span>
+              <input
+                v-model="voice2.timeoutMs" class="tts-input" inputmode="numeric"
+                :placeholder="`留空继承主音色（${TTS_LIMITS.timeoutDefault}）`"
+              />
+            </label>
+            <label v-if="voice2.method === 'POST'" class="tts-field">
+              <span>副音色 body</span>
+              <textarea v-model="voice2.body" class="tts-input" rows="2" :maxlength="TTS_LIMITS.body" :placeholder="BODY_PLACEHOLDER"></textarea>
+            </label>
+            <label class="tts-field">
+              <span>副音色 header</span>
+              <textarea
+                v-model="voice2.header" class="tts-input" rows="2" :maxlength="TTS_LIMITS.headerRaw"
+                placeholder="逐行 Key: Value，或 JSON 对象（留空继承主音色）"
+              ></textarea>
+            </label>
+            <details class="tts-adv">
+              <summary>副音色脚本 / 备注{{ voice2.jsLib.trim() ? ' · 含脚本' : '' }}</summary>
+              <label class="tts-field">
+                <span>副音色 jsLib</span>
+                <textarea
+                  v-model="voice2.jsLib" class="tts-input tts-code" rows="4" :maxlength="TTS_LIMITS.jsLib"
+                  placeholder="只在副音色槽生效的前导脚本（默认折叠）"
+                ></textarea>
+              </label>
+              <label class="tts-field">
+                <span>副音色备注</span>
+                <input v-model="voice2.remark" class="tts-input" :maxlength="200" placeholder="给自己看的说明，不参与请求" />
+              </label>
+              <p v-if="keepVoice2Headers && Object.keys(keepVoice2Headers).length" class="tts-hint">
+                副音色另有 {{ Object.keys(keepVoice2Headers).length }} 条结构化请求头，保存时原样保留。
+              </p>
+            </details>
+          </template>
+        </div>
 
         <label class="tts-check">
           <input v-model="form.enabled" type="checkbox" />

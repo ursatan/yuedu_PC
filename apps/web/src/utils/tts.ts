@@ -8,15 +8,21 @@
  *
  * 分段复用 `@yuedu/core/tts` 的 `segmentTtsText`（与内核同一份实现，避免第二份切分规则）。
  */
-import { segmentTtsText, type TtsEngineConfig } from '@yuedu/core/tts';
+import { segmentTtsText, type TtsEngineConfig, type TtsVoiceSlot } from '@yuedu/core/tts';
 
 /** 服务端 `/api/tts/config` 一条引擎（`jsRule` = 该引擎是否 `@js:` 形态，供 UI 默认折叠） */
 export interface TtsEngineView extends TtsEngineConfig {
   jsRule?: boolean;
+  /** `#821` 是否真的配了副音色（服务端按请求字段判定，name/remark 不算） */
+  hasSecondary?: boolean;
 }
 
 export interface TtsConfigView {
   enabled: boolean;
+  /** `#821` 双音色总开关（默认 false ⇒ 单音色行为不变） */
+  dualVoice: boolean;
+  /** 双音色开启时用哪个槽（副槽缺失会自动回退主槽） */
+  activeVoice: TtsVoiceSlot;
   defaultEngineId: string;
   engines: TtsEngineView[];
 }
@@ -124,14 +130,21 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const getTtsConfig = () => json<TtsConfigView>('/api/tts/config');
 
-export const saveTtsSettings = (patch: { enabled?: boolean; defaultEngineId?: string }) =>
+export const saveTtsSettings = (patch: {
+  enabled?: boolean;
+  defaultEngineId?: string;
+  /** `#821` 双音色开关（缺省 false；关掉后行为与单音色完全一致） */
+  dualVoice?: boolean;
+  /** `#821` 当前音色槽（副槽缺失时服务端自动回退主槽） */
+  activeVoice?: TtsVoiceSlot;
+}) =>
   json<{ ok: true; config: TtsConfigView }>('/api/tts/config', {
     method: 'PUT',
     body: JSON.stringify(patch),
   });
 
 export const saveTtsEngine = (engine: Partial<TtsEngineConfig>) =>
-  json<{ ok: true; engine: TtsEngineView; jsRule?: boolean }>('/api/tts/engines', {
+  json<{ ok: true; engine: TtsEngineView; jsRule?: boolean; hasSecondary?: boolean }>('/api/tts/engines', {
     method: 'PUT',
     body: JSON.stringify(engine),
   });
@@ -186,6 +199,11 @@ export function segmentForReadAloud(text: string): TtsReadSegment[] {
 const STRING_FIELDS = [
   'id', 'name', 'url', 'contentType', 'method', 'body', 'header', 'jsLib',
   'loginUrl', 'concurrentRate', 'remark',
+] as const;
+
+/** 副音色槽（`#821`）的字符串字段：与主槽同名，不含 `loginUrl`/`concurrentRate`（引擎级） */
+const VOICE2_STRING_FIELDS = [
+  'name', 'url', 'contentType', 'method', 'body', 'header', 'jsLib', 'remark',
 ] as const;
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -247,5 +265,28 @@ export function parseTtsEngineJson(
   }
   const timeout = Number(item.timeoutMs);
   if (Number.isFinite(timeout) && timeout > 0) out.timeoutMs = Math.round(timeout);
+
+  // `#821` 副音色槽：canonical `secondary`，兼容别名 `voice2`；字段与主槽同名
+  const voice2Raw = item.secondary ?? item.voice2;
+  if (voice2Raw != null) {
+    if (!isObject(voice2Raw)) {
+      return { ok: false, error: '副音色（secondary）必须是对象' };
+    }
+    const slot: Record<string, unknown> = {};
+    for (const key of VOICE2_STRING_FIELDS) {
+      const val = voice2Raw[key];
+      if (typeof val === 'string' && val.trim()) slot[key] = val;
+    }
+    if (isObject(voice2Raw.headers)) {
+      const headers: Record<string, string> = {};
+      for (const [k, val] of Object.entries(voice2Raw.headers)) {
+        if (val != null) headers[k] = String(val);
+      }
+      if (Object.keys(headers).length) slot.headers = headers;
+    }
+    const slotTimeout = Number(voice2Raw.timeoutMs);
+    if (Number.isFinite(slotTimeout) && slotTimeout > 0) slot.timeoutMs = Math.round(slotTimeout);
+    if (Object.keys(slot).length) out.secondary = slot;
+  }
   return { ok: true, engine: out as Partial<TtsEngineConfig>, note };
 }
