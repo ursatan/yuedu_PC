@@ -10,7 +10,7 @@
 
 | 问题 | 上游 Legado 结论 | 本仓现状 |
 | --- | --- | --- |
-| Q1 第 N 章首页再往前翻 | 落到**上一章的最后一页**；上一章未排版完成时**忽略本次翻页**；第 1 章首页 Snackbar「没有上一页」 | 工作区已有 `#826` 修法（上一章末页）；用户实机仍复现，需先排除旧构建与静默失败分支 |
+| Q1 第 N 章首页再往前翻 | 落到**上一章的最后一页**；上一章未排版完成时**忽略本次翻页**；第 1 章首页 Snackbar「没有上一页」 | 工作区已有 `#244 / #829` 修法（上一章末页）；用户实机仍复现，需先排除旧构建与静默失败分支 |
 | Q2 翻页动画 | 5 档：覆盖 / 滑动 / 仿真 / 滚动 / 无动画；引擎是自绘 `PageView` + Canvas 位图，触摸拖动驱动进度 | 工作区已有 `#830`：4 档是**四套几何**（纯 CSS `transform`）；仿真为 `perspective + rotateY` 近似，非真卷曲；尚无拖动进度 |
 | Q3 无限滚动 | 「滚动」档**本身就跨章**：边界触发 `moveToPrev/Next` 并用 `pageOffset ± pageHeight` 补偿，无像素阈值、无独立开关 | 滚动模式到章末即停，未做自动续章；本轮要加的是**开关 + 跨章拼接 + 锚点补偿** |
 | Q4 漫画 | 竖排条漫连续 + 横排分页 + 双击/双指缩放 + 预载 N 张 + 逐图重试 + 相邻三章平铺无缝跨章 | 已有竖排条漫（占位/重试/懒加载/SINGLE 吸附），缺缩放、预取、分页、跨章预载 |
@@ -79,26 +79,26 @@
 
 本仓工作区（未提交）已经存在与上游同语义的修法：
 
-- `apps\web\src\components\ReaderOverlay.vue:498-513` `prevChapterToEnd()`：
-  先 `await` 邻章加载，再重建分页，最后 `gotoPage(pageCount.value)`（内部夹到末页，见 532 行），并复位 `pendingTailFor`。注释明确是 `#826`「上一章末页」。
-- `apps\web\src\components\ReaderOverlay.vue:539-546` `onPagePrevClick()`：`turnPage(-1)` 返回 false 时回落 `prevChapterToEnd()`。
-- 翻页胶囊模板在 4809-4822 一带（`@click="onPagePrevClick"`，当前版本已不再因 `curPage <= 1` 禁用它）。
-- 键盘 ↑/← 也已回落 `prevChapterToEnd()`（`ReaderOverlay.vue:3674`）。
+- `apps\web\src\components\ReaderOverlay.vue:506-541` `prevChapterToEnd()`：
+  先 `await` 邻章加载，再 `paged.cancel()` + 重建分页，最后 `gotoPage(pageCount.value)`（内部夹到末页，见 540 行），并复位 `pendingTailFor`。函数注释明确写的是 `#244 / #829`「上一章末页」。
+- `apps\web\src\components\ReaderOverlay.vue:547-550` `onPagePrevClick()`：`turnPage(-1)` 返回 false 时回落 `prevChapterToEnd()`（注释特别说明不能用 `||`，否则两侧都会求值、一边翻页一边切章）。页内点击区（2237）也走同一入口。
+- 翻页胶囊模板在 `4830-4844`（左键 `@click="onPagePrevClick"`，已不再因 `curPage <= 1` 禁用；右键的禁用同时看 `chapterIdx >= totalCh - 1`）。注意 4825-4826 的注释还写着「第 1 页时左箭头就是灰的」，是修复前残留，落地时应一并改掉，避免误导。
+- 键盘 ↑/← 也已回落 `prevChapterToEnd()`（`ReaderOverlay.vue:3690`）。
 
 因此「第 5 章首页点上一页无反应」在**旧代码**里的根因是确定的：胶囊按钮按 `curPage` 判定 disabled，且点击只调 `turnPage(-1)`，没有跨章回落。若打上新构建仍复现，按这个顺序查：
 
 1. **构建是否真的是新代码**（`pnpm --filter web build` 有新 dist；桌面端跑的是旧 bundle / 未重启进程）。实机加载的是打包产物，不是 dev server。
-2. `prevChapterToEnd()` 的静默失败分支：`runPagedRebuild()` 返回 false 或 `pagedActive` 为 false 时整函数直接 return（`ReaderOverlay.vue:529-533`），用户侧表现为「点了没动静」。
-3. `pendingTailFor` 卡死：第 518 与 529 行两处 `if (pendingTailFor.value !== target) return` 没有复位，若在此之前章节被别的入口切走，`pendingTailFor` 会一直非空，后续所有上一页点击都在 500 行早退。
-4. 邻章加载 `await` 期间 `r.chapterIdx` 已变但 `paged` 未重建，`goToPageByIndex` 被夹成 0（末页没生效）。
+2. `prevChapterToEnd()` 的静默失败分支：`runPagedRebuild()` 两次都返回 false，或 `pagedActive` 为 false 时直接 `return`（`ReaderOverlay.vue:539`），`pendingTailFor` 已清但**没有任何用户反馈**，表现为「点了没动静」。
+3. `pendingTailFor` 在特定路径未复位：526 与 537 行两处 `if (pendingTailFor.value !== target …) return` 本身不复位，但 4394 行有 watcher（`r.chapter?.title` 变化时清空）兜底，所以「用户跳去别的章」不会卡死；仍可能卡的是「`pendingTailFor` 仍等于 target、但重建被更晚的一次取代且第二次 `runPagedRebuild()` 落到 539 行」——此时 538 行已清空，表现为静默无反馈（归到第 2 条）。排查时以「加载遮罩是否常驻」（4792）为判据。
+4. 邻章加载 `await` 期间 `r.chapterIdx` 已变但 `paged` 未重建，`gotoPage` 被夹成 0（末页没生效）。
 
 ### 1.5 可移植性 / 建议实现要点
 
 - **禁用条件只按「整本书第一页」**：`chapterIdx <= 0 && curPage <= 1` 才禁用；章首页必须可点，且点击必须跨章到末页。
 - **落点统一**：`lastPageOf(chapterIdx-1)`；不要用「上一章首页」。
 - **异步两段式**：先加载邻章正文 → 用离屏测量得到页数 → `goToPage(末页)`。测量前不要渲染「第 0 页」，否则会闪一下首页。
-- **加载期反馈**：本仓已有 `se-paged-wait` 遮罩（`pendingTailFor !== null` 时显示「正在加载上一章…」，`ReaderOverlay.vue:4771`），保留即可；建议加 300ms 延迟显示，避免快缓存时闪一下。
-- **首尾边界给提示**：现有 `prevChapterToEnd()` 在 `chapterIdx <= 0` 时已 toast「已是第一页」并做边缘闪光（`ReaderOverlay.vue:500-506`），与上游 `no_prev_page` 对齐，保持即可；不要因为改成跨章回落而丢掉这个提示。
+- **加载期反馈**：本仓已有 `se-paged-wait` 遮罩（`pendingTailFor !== null` 时显示「正在加载上一章…」，`ReaderOverlay.vue:4792`），保留即可；建议加 300ms 延迟显示，避免快缓存时闪一下。
+- **首尾边界给提示**：现有 `prevChapterToEnd()` 在 `chapterIdx <= 0` 时已 toast「已是第一页」并做边缘闪光（`ReaderOverlay.vue:508-514`），与上游 `no_prev_page` 对齐，保持即可；不要因为改成跨章回落而丢掉这个提示。
 - 滚动模式的上一章：不是「跳到上一章顶部」，而是滚到上一章**末页底部的等价位置**（见 Q3 的锚点补偿）。
 
 ---
@@ -111,7 +111,7 @@
 
 | 值 | 名称 | 几何模型 | Android 实现 | 关键文件 |
 | --- | --- | --- | --- | --- |
-| 0 | 覆盖 Cover | **新页固定不动，旧页滑走盖/被盖**：NEXT 时当前页 `translateX(-width)`，下一页在底层从右侧被揭开；PREV 时上一页从左侧滑入压在静止的当前页上 | Canvas 截图位图 + `withClip` + `withTranslation` + 30px 阴影渐层 | `CoverPageDelegate.kt:24-55`（NEXT 用 `withClip(width + offsetX, 0, width, height)` 只露新页，旧页 `withTranslation(distanceX - viewWidth)`） |
+| 0 | 覆盖 Cover | **NEXT：旧页滑走、新页固定在底层被揭开**（当前页 `translateX(-width)`，下一页按 `clip` 逐渐露出）；**PREV：上一页从左侧滑入，压在静止的当前页上** | Canvas 截图位图 + `withClip` + `withTranslation` + 30px 阴影渐层 | `CoverPageDelegate.kt:24-55`（NEXT 用 `withClip(width + offsetX, 0, width, height)` 只露新页，旧页 `withTranslation(distanceX - viewWidth)`） |
 | 1 | 滑动 Slide | **两页一起位移**：新页从右侧进入、旧页同时向左退出，两者保持同一偏移 | 两张位图以同一个 `distanceX` 绘制，彼此相差一个 `viewWidth` | `SlidePageDelegate.kt:34-57`：PREV 时 `cur` 在 `distanceX + width`、`prev` 在 `distanceX`；NEXT 相反 |
 | 2 | 仿真 Simulation | **卷曲翻书**：折角由两条二次贝塞尔曲线构成，露出书脊背面与阴影 | 自绘 `Path`：`clipPath` / `clipOutPath` / XOR 三段区域 + 正反面 `ColorMatrix` + 阴影渐层；逐帧重绘位图 | `SimulationPageDelegate.kt:303-310`（背面）、`363-367`+`400-404`（翻起页正/反）、`469-473`（阴影区）、`493-504`（折角 `quadTo`） |
 | 3 | 滚动 Scroll | **没有翻页感**：整页内容纵向连续位移，像长图 | `curPage.scroll(offset)`，`Scroller` + fling，按页高步进并保留一行重叠 | `ScrollPageDelegate.kt:26-120`、`ContentTextView.kt:204-241` |
@@ -134,7 +134,7 @@
 | `MoRead-Windows` | 只有滚动 / 翻页两档；翻页动画 = 260ms 淡入 + 26px 位移 | CSS opacity + translate | `ui\app.js:2783-2792` |
 | `AbyssReader` | **未实现**（滚动容器瞬时换章） | — | — |
 | `legado-lyrics-overlay` | **未实现**（只有普通滚动） | — | — |
-| 本仓 | **4 档四套几何（`#830`）**：0 覆盖=上层落点页滑入、旧页被 keyframes 按住；1 滑动=两页同轨位移；2 仿真=`perspective(1400px) rotateY(-70deg)` + 静态页边阴影；3 滚动=线性匀速；4 无动画=瞬切 | 纯 CSS `transform/opacity` + 角色类 `se-pg-in/se-pg-out`；翻页窗口内零测量、零重排 | `ReaderOverlay.vue:6031-6090`（样式与 keyframes）、`409-435`（角色派发与 `FLIP_MS`） |
+| 本仓 | **4 档四套几何（`#830`）**：0 覆盖=上层落点页滑入、旧页被 keyframes 按住；1 滑动=两页同轨位移；2 仿真=`perspective(1400px) rotateY(-70deg)` + 静态页边阴影；3 滚动=线性匀速；4 无动画=瞬切 | 纯 CSS `transform/opacity` + 角色类 `se-pg-in/se-pg-out`；翻页窗口内零测量、零重排 | `ReaderOverlay.vue:6033-6098`（样式与 keyframes）、`409-452`（角色派发、`FLIP_MS`、`gotoPage`） |
 
 ### 2.3 可移植性判断（Web / Electron）
 
@@ -154,16 +154,16 @@
 
 ### 2.4 本仓落地建议要点（在 `#830` 之上继续做，不写代码）
 
-> 现状已经不是「一套 translateX 换参数」：`ReaderOverlay.vue:6031-6090` 是四套几何，`409-435` 用 `se-pg-in/se-pg-out` 角色类派发。以下是**剩余差距**，不是重做。
+> 现状已经不是「一套 translateX 换参数」：`ReaderOverlay.vue:6033-6098` 是四套几何，`409-452` 用 `se-pg-in/se-pg-out` 角色类派发。以下是**剩余差距**，不是重做。
 
 1. **覆盖的方向要和上游对齐再决定**：上游 NEXT 是「旧页滑走、新页固定被揭开」（`CoverPageDelegate.kt:42-51`）；本仓是「新落点页滑入盖住旧页，旧页被 keyframes 按住」。两者观感相反。若目标是「像 Legado」，应改成旧页动、新页定；若产品更喜欢「新页盖过来」，保持现状但在文档里注明这是有意偏离。
-2. **仿真是近似**：本仓 `rotateY(-70deg)` 绕左缘旋转 + 静态阴影，上游是双贝塞尔折角 + 正反面贴图。UI 档位文案建议写「仿真（近似）」，避免与真机对比产生落差；不要升级为 canvas 逐帧网格（性能红线在 6041-6046）。
+2. **仿真是近似**：本仓 `rotateY(-70deg)` 绕左缘旋转 + 静态阴影，上游是双贝塞尔折角 + 正反面贴图。UI 档位文案建议写「仿真（近似）」，避免与真机对比产生落差；不要升级为 canvas 逐帧网格（性能红线在 6044-6049）。
 3. **拖动进度可选**：上游手指拖动直接决定进度（`HorizontalPageDelegate` 的 `touchX/startX`）。Web 侧若要补，`pointerdown/move/up` 只改 `transform`，松手用 rAF 补齐；未过 30% 回弹。不做也不影响主流程。
 4. **内容类型互斥**：`isComic`、`isHtml`/`webDoc`、`pdf`、`iframe` 一律瞬切；单页内容（`pageCount <= 1`）不播动画。
 5. **快速连翻的角色类**：`markFlip` 已在 `ms + 40` 后清 `flip`（429-435）。建议回归用例覆盖「240ms 内连点 3 次」，确认没有残留 `se-pg-in/se-pg-out` 影响下一次换章。
-6. **降低动效**：`prefers-reduced-motion` 已统一瞬切（6092-6095），保持。
+6. **降低动效**：`prefers-reduced-motion: reduce` 已统一瞬切（`6096-6099`），保持。
 7. **不要在动画窗口里测量/换切片**：现有 `gotoPage` 只改页码（444-452），这是正确路径，新增逻辑不要破坏它。
-8. **滚动档的语义**：`pageAnim=3` 在上游是「滚动视图模式」，不是翻页动画；本仓把它当动画档并列会与 Q3 的视图模式开关冲突，建议在设置文案上区分（动画档只保留 0/1/2/4，滚动归视图模式）。
+8. **滚动档的语义**：`pageAnim=3` 在上游是「滚动视图模式」，不是翻页动画。用户明确要的是「覆盖/滑动/仿真/滚动」四档，可保留四档，但需在文案上把它与 Q3 的视图模式「滚动」区分（例如动画档叫「滚动（逐页滚）」），不要出现两个同名开关互相打架；不建议直接删档。
 
 ---
 
@@ -177,7 +177,10 @@
   - `pageOffset < -textPage.height`（越过下一页）→ `moveToNext(true)` → 成功后 `pageOffset += height`。
   - 这两次补偿就是「**加载后 scrollTop 不跳**」的手法：用页高做瞬时等量抵消。
 - **向上也会自动加载上一章**：`moveToPrev` 在章首页会走 `moveToPrevChapter(toLast = true)`（见 Q1），落点是上一章末页，再叠加 `pageOffset` 补偿保持视觉位置。
-- 邻章未就绪时：`hasPrev()/hasNext()` 为真但 `moveToPrev/Next` 返回 false → `pageOffset` 复位 + `abortAnim()`（回弹），不等待、不转圈（`ContentTextView.kt:226-237`）。因此是否顺滑取决于邻章预排版，不是加载策略。
+- 邻章未就绪时（两档不同，别混为一谈）：
+  - **向上**：`moveToPrev` 在 `prevChapter.isCompleted == false` 时直接 `return false`（`TextPageFactory.kt:74-76`）→ `pageOffset` 复位 + `abortAnim()`（回弹），不等待、不转圈（`ContentTextView.kt:226-237`）。
+  - **向下**：只有 `nextChapter == null` 才 `return false`（`TextPageFactory.kt:51-52`）；对象存在即切章，未加载完会先显示标题/空页再异步填充。
+  - 因此**向上**是否顺滑取决于上一章是否已预排版，**向下**更宽松。
 - 全书首尾：`!hasPrev()` / `!hasNext()` 时把 `pageOffset` 夹回 0 或 `-pageHeight`，静默回弹（213-222）。
 - 自动翻页 `AutoPager` 在滚动档调用同一个 `curPage.scroll(...)`（`AutoPager.kt:100-104`），所以**自动翻页也会跨章**；到全书末尾 `fillPage` 失败才停。
 
@@ -222,11 +225,11 @@
 | 能力 | 实现 |
 | --- | --- |
 | 竖排条漫（默认） | `LinearLayoutManager.VERTICAL`，图片宽度铺满（`MangaVH.kt:127` `FIT_XY`），`item` 间距 20 |
-| 横排分页 | 菜单开 `enable_horizontal_scroll` 切 `LinearLayoutManager.HORIZONTAL`（`ReadMangaActivity.kt:775-790`）；可关页吸附；`FIT_CENTER` + 单页宽（`MangaVH.kt:137`） |
-| 双击缩放 | `WebtoonFrame.kt:25-30` `doubleTapZoom` → `ScaleGestureDetector.isQuickScaleEnabled`；双击在 1x/3x 间切换（`MangaVH.kt:109` 附近） |
-| 双指缩放 + 平移 | `ScaleGestureDetector` + `GestureDetector` fling；缩放后拖动平移，双击/双击恢复（`WebtoonFrame.kt:101-116`） |
+| 横排分页 | 菜单开 `enable_horizontal_scroll` 切 `LinearLayoutManager.HORIZONTAL`（`ReadMangaActivity.kt:626, 778`）；可关页吸附；`FIT_CENTER` + 单页宽（`MangaVH.kt:137`） |
+| 双击缩放 | `WebtoonFrame.kt:25-30` 打开 `ScaleGestureDetector.isQuickScaleEnabled`；双击在 1x↔3x 间 `zoom()`（`WebtoonRecyclerView.kt:261-268`，`MAX_SCALE_RATE = 3f` 在 389） |
+| 双指缩放 + 平移 | `ScaleGestureDetector` + `GestureDetector` fling；缩放后拖动平移，双击复位（`WebtoonRecyclerView.kt:128-215, 243-270`） |
 | 预加载 | `RecyclerViewPreloader` + `AppConfig.mangaPreDownloadNum`（默认 10，`AppConfig.kt:1017-1020`） |
-| 逐图反馈 | 每张图独立进度圈、失败「重试」按钮（`MangaVH.kt` / `MangaAdapter.kt:100-109`） |
+| 逐图反馈 | 每张图独立进度圈、失败「重试」按钮（`MangaAdapter.kt:88-109`） |
 | **跨章无缝** | `ReadManga.kt:268-294` `buildMangaContent()` 把「上一章 / 当前章 / 下一章」拼成一条扁平图片列表（含章节标题与 `ReaderLoading` 分隔项），滚动监听只提交章节索引（`ReadMangaActivity.kt:470-510` 一带）；`moveToNextChapter` 同时预载下一章的下一章（310-317）；竖排滚过边界即进入下一章，不需要点按钮 |
 | 其他 | 自动滚动 `ScrollTimer`、RTL（`rightToLeft`）、隐藏章节标题、墨水屏/灰度/色彩滤镜、长按存图、点按分区翻页（3×3：中列呼出菜单、左下上一页、右下下一页，`WebtoonFrame.kt:51-79`） |
 
@@ -246,8 +249,8 @@
 
 ### 4.3 本仓现状
 
-- 已有 `isComic` 漫画分支：`ReaderOverlay.vue` 的 `rd-comic` 容器，逐图 `<img>` + 占位 + 失败重试 + 懒加载；`SINGLE` 模式按图片吸附翻页；进度按图片序号记录。
-- 缺：缩放/平移/双击、分页模式、预取与并发控制、宽度适配档位（当前固定 100% 宽）、相邻章预载与无缝跨章、长图按高度切段。
+- 已有 `isComic` 漫画分支：`ReaderOverlay.vue:4684` 的 `rd-comic` 容器，逐图 `<img>` + 占位 + 失败重试 + 懒加载（4692-4704）；`imageStyle` 已按引擎归一为 `FULL / SINGLE / TEXT / DEFAULT`（166-167），`SINGLE` 用 `scroll-snap-type: y mandatory` 一屏一张（6306-6308）；进度按图片序号记录。
+- 缺：缩放/平移/双击、分页模式、预取与并发控制、宽度适配档位（`FULL` 之外没有「适应高度/原始尺寸」）、相邻章预载与无缝跨章、长图按高度切段。
 - 结论：**底子在**，不用重建，属于「补能力」。
 
 ### 4.4 图片链路痛点（`img.imh99.top` 8–10s）
@@ -315,16 +318,23 @@
 
 ### 本机项目
 - `F:\EdgeNovel\app\lib\paged_reader.dart:395-470, 540-560, 675-712`、`page_curl.dart`
-- `F:\reader\frontend\src\composables\useContinuousReading.ts:63-84, 267-294`、`views\ReaderView.vue:3004-3050`
-- `F:\MoRead-Windows\ui\app.js:2690-2792, 3140-3145`
-- `F:\qingye-reader\entry\src\main\ets\core\reader\{ReaderNeighborChapterLoader,ReaderChunkPagination}.ets`、`pages\ReadBook.ets:7065, 22106-22130`
+- `F:\reader\frontend\src\composables\useContinuousReading.ts:63-84, 267-294`、`views\ReaderView.vue:1672-1693, 3004-3050`
+- `F:\MoRead-Windows\ui\app.js:2725-2742, 2782-2794, 3138-3140`
+- `F:\qingye-reader\entry\src\main\ets\core\reader\{ReaderNeighborChapterLoader,ReaderChunkPagination}.ets`、`pages\ReadBook.ets:22106-22117`、`core\reader\ReaderComicPagedView.ets`
 - `F:\AbyssReader\src\composables\useChapterContent.ts:328-329`、`components\reader\ReaderContent.vue`
-- `F:\Legado-WP\Views\ReaderPage.xaml.cs:191-228, 409-520, 470-500`
+- `F:\Legado-WP\Views\ReaderPage.xaml.cs:447-461, 509-510, 555-558`
 - `F:\legado-lyrics-overlay\modules\web\src\views\BookChapter.vue:60-77, 165-210`
 
 ### 本仓
-- `apps\web\src\components\ReaderOverlay.vue:212-253, 498-546, 3590, 4626-4700, 4809-4822, 5915-6020`
+- `apps\web\src\components\ReaderOverlay.vue`
+  - 图片样式归一 / 漫画判定：`166-167`
+  - 翻页动画角色派发 + `gotoPage`：`409-452`
+  - `prevChapterToEnd` / `onPagePrevClick`：`485-550`（含 `pendingTailFor` 定义 485、函数体 506-541、共同入口 547-550）
+  - 页内点击区 / 键盘落点：`2237`、`3690`
+  - 换章 watcher（清 `pendingTailFor`）：`4394`
+  - 漫画容器与图片：`4684`、`4692-4704`；加载遮罩 `4792`；翻页胶囊 `4830-4844`（旧注释 `4823-4826`）
+  - `#830` 四档样式与 keyframes：`6033-6098`；`prefers-reduced-motion`：`6096-6098`；`rd-comic` 样式：`6306-6308`
 - `apps\web\src\utils\reader-view-mode.ts`（`pageAnim` 档位定义）
 - `packages\core\src\net\index.ts:197`（`maxPerHost = 2`）
-- `apps\server\src\proxy-timeout.ts:5-27`
-- `apps\server\src\index.ts:6813-6814`（`imageDeadline`）
+- `apps\server\src\proxy-timeout.ts:17`（图片头 10s）
+- `apps\server\src\index.ts:6813-6814`（`imageDeadline` 10s）
