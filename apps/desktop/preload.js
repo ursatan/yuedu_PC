@@ -65,6 +65,14 @@ contextBridge.exposeInMainWorld('yuedu', {
    */
   toggleFullscreen: () => ipcRenderer.invoke('yuedu:fullscreen'),
 
+  /* ---- B18 迷你窗（仅 Electron；Web 端用 Document PiP / 页内浮条） ---- */
+  /** 当前迷你态 + 尺寸；阅读页挂载时对齐一次 */
+  getMiniState: () => ipcRenderer.invoke('yuedu:mini-get'),
+  /** `mode` 省略 = 切换；true/false = 进入/退出。返回 `{ ok, mini, width, height }` */
+  toggleMini: (mode) => ipcRenderer.invoke('yuedu:mini-toggle', mode),
+  /** 主进程几何操作完成后广播（点 X 退出迷你等场景也要让界面跟着变） */
+  onMiniState: (cb) => subscribe('yuedu:mini-state', cb),
+
   /* ---- 桌面朗读歌词（仅 Electron；Web 端没有这组桥） ---- */
   /**
    * 把主窗口现有朗读状态上报给主进程（`index` / `innerPos` / 前后句 / 播放态）。

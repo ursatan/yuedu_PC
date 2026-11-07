@@ -48,6 +48,25 @@ export interface DesktopPrefs {
   lyricsShowNeighbors: boolean;
   lyricsX: number | null;
   lyricsY: number | null;
+  /* ---- B18 迷你窗几何（只记录迷你态；虚拟键盘不暴露给设置页） ---- */
+  miniX?: number | null;
+  miniY?: number | null;
+  miniW?: number | null;
+  miniH?: number | null;
+}
+
+/** B18 迷你窗运行态（由主进程回报；`mini` 本身**不持久化**，重启回常规窗） */
+export interface DesktopMiniState {
+  ok: boolean;
+  available?: boolean;
+  mini: boolean;
+  width: number | null;
+  height: number | null;
+  minWidth: number;
+  minHeight: number;
+  normalMinWidth: number;
+  normalMinHeight: number;
+  reason?: string;
 }
 
 export interface DesktopShortcutState {
@@ -71,6 +90,8 @@ export interface DesktopStatus {
   /** `#347` 导入链接协议（`yuedu://` / `legado://`）注册状态（逐 scheme 明细在 `schemes`） */
   protocolAssoc: { supported: boolean; registered: boolean | null; exePath?: string; reason?: string; schemes?: { scheme: string; hasUrlProtocol: boolean; command: string | null; registered: boolean }[] };
   singleInstance: { allowedMulti: boolean; lost: boolean };
+  /** B18 迷你窗运行态 */
+  mini: DesktopMiniState;
   paths: { exe: string; portableExe: string | null; userData: string | null; repoRoot: string };
   versions: { electron?: string; chrome?: string; node: string };
 }
@@ -135,6 +156,10 @@ interface YueduBridge {
   toggleWindow(visible: boolean): Promise<{ ok: boolean; visible: boolean }>;
   /** `D4` F11 全屏：切换主窗口全屏并回报生效值 */
   toggleFullscreen(): Promise<{ ok: boolean; fullscreen?: boolean; error?: string }>;
+  /* ---- B18 迷你窗 ---- */
+  getMiniState(): Promise<DesktopMiniState>;
+  toggleMini(mode?: boolean): Promise<DesktopMiniState>;
+  onMiniState(cb: (state: DesktopMiniState) => void): () => void;
   /* ---- 桌面朗读歌词（仅 Electron；浏览器里没有这组方法） ---- */
   lyricsState(state: DesktopLyricsState): void;
   onLyricsCommand(cb: (cmd: 'prev' | 'toggle' | 'next') => void): () => void;
@@ -174,6 +199,15 @@ export const setProtocolAssoc = (on: boolean): Promise<FileAssocOpResult> | null
 export const getProtocolAssoc = () => bridge()?.getProtocolAssoc() ?? null;
 export const setAutoLaunch = (on: boolean): Promise<AutoLaunchOpResult> | null => bridge()?.setAutoLaunch(on) ?? null;
 export const toggleMainWindow = (visible: boolean) => bridge()?.toggleWindow(visible) ?? null;
+
+/* ---- B18 迷你窗（仅 Electron；Web 端走 Document PiP / 页内浮条） ---- */
+export const getMiniState = (): Promise<DesktopMiniState> | null => bridge()?.getMiniState() ?? null;
+/** `mode` 省略 = 切换；true/false = 进入/退出 */
+export const toggleMiniMode = (mode?: boolean): Promise<DesktopMiniState> | null =>
+  bridge()?.toggleMini(mode) ?? null;
+/** 主进程几何操作后广播（点窗口 X 退出迷你也走这里）；浏览器里返回空退订 */
+export const onMiniStateChange = (cb: (state: DesktopMiniState) => void): (() => void) =>
+  bridge()?.onMiniState(cb) ?? (() => {});
 
 /**
  * `D4` F11 全屏切换。

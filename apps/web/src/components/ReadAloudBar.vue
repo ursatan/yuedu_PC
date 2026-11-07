@@ -58,6 +58,16 @@ const settingsOpen = ref(false);
  */
 const expanded = ref(false);
 
+/** B18：迷你态点气泡 = 直接播放/暂停（没有空间展开整条） */
+function onFabClick(): void {
+  if (compact.value) {
+    if (al.isPlaying) al.pause();
+    else al.play();
+    return;
+  }
+  expanded.value = true;
+}
+
 /**
  * 停止朗读**并彻底收起**（用户 2026-10-02：主动停止也该有「收手感」）。
  *
@@ -80,8 +90,16 @@ function stopAndCollapse(): void {
      （实测症状：入口点了、按钮文案已变「收起朗读」、FAB 出现了，但整条不展开
        —— 很像坏了，其实在等一个不会来的 watch）。
      显式 prop + emit 才可靠。 */
-const props = defineProps<{ open?: boolean }>();
+const props = defineProps<{ open?: boolean; compact?: boolean }>();
+/**
+ * B18：迷你态**只做显示层覆盖** —— 整条控制条强制折叠成圆形气泡，
+ * 不改用户的 `expanded`/`open` 偏好；退出迷你后原来展开的条会自己回来。
+ */
+const compact = computed(() => props.compact === true);
+/** 真正铺开的判据：用户要展开 **且** 不在迷你态 */
+const showBar = computed(() => expanded.value && !compact.value);
 watch(() => props.open, (v) => { if (v) expanded.value = true; }, { immediate: true });
+watch(compact, (v) => { if (v) settingsOpen.value = false; });
 /**
  * ★★ **刻意不做「收起 ⇒ emit update:open false」** —— 那是拆自己的招：
  * `v-if` 在 ReaderOverlay 里是 `(alOpen || al.active)`，一旦 emit false 就把**整个组件卸载**，
@@ -228,11 +246,13 @@ watch(() => al.usingHttpTts, checkEngine);
        出现条件：正在朗读（`al.active`）时**自动出现** —— 此时用户最需要那枚「暂停」；
        空闲时只有主动点工具条那个「🔊 朗读」入口才会挂载（见 ReaderOverlay 的 v-if）。 -->
   <button
-    v-if="!expanded"
-    class="al-fab" :class="{ playing: al.isPlaying }"
+    v-if="!showBar"
+    class="al-fab" :class="{ playing: al.isPlaying, compact }"
     data-al-fab
-    :title="al.isPlaying ? '正在朗读 — 点此暂停' : '朗读本章 — 点此展开控制条'"
-    @click="expanded = true"
+    :title="compact
+      ? (al.isPlaying ? '正在朗读 — 点此暂停（迷你窗：控制条已收成气泡）' : '点此继续/开始朗读（迷你窗：控制条已收成气泡）')
+      : (al.isPlaying ? '正在朗读 — 点此暂停' : '朗读本章 — 点此展开控制条')"
+    @click="onFabClick"
   >
     <span aria-hidden="true">{{ al.isPlaying ? '⏸' : '▶' }}</span>
     <i v-if="al.active && !al.isPlaying" class="al-fab-dot" aria-label="已暂停"></i>
@@ -425,6 +445,14 @@ watch(() => al.usingHttpTts, checkEngine);
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
 .al-fab:hover { border-color: var(--accent); }
+/* B18 迷你窗：气泡贴右下角且缩小（240×180 里 42px 圆钮太占正文） */
+.al-fab.compact {
+  right: 10px;
+  bottom: 10px;
+  width: 34px;
+  height: 34px;
+  font-size: 13px;
+}
 .al-fab.playing { background: var(--brand-soft); border-color: var(--accent); }
 .al-fab .al-fab-dot {
   position: absolute; top: -1px; right: -1px;

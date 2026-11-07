@@ -141,9 +141,13 @@ function makeElectronStub(ctx) {
     isFocused() { return this._focused; }
     focus() { this._focused = true; this.em.emit('focus'); }
     blur() { this._focused = false; this.em.emit('blur'); }
-    setAlwaysOnTop() {}
+    setAlwaysOnTop(v, level) { this._alwaysOnTop = { v: !!v, level: level || null }; }
     isFullScreen() { return this._fullscreen === true; }
     setFullScreen(v) { this._fullscreen = !!v; }
+    setMinimumSize(w, h) { this._minSize = { width: w, height: h }; }
+    isMaximized() { return this._maximized === true; }
+    maximize() { this._maximized = true; }
+    unmaximize() { this._maximized = false; }
     getBounds() { return { ...this._bounds }; }
     setBounds(b) {
       this._bounds = { ...b };
@@ -380,6 +384,8 @@ test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () =
     'yuedu:open-local-book', 'yuedu:file-assoc-set', 'yuedu:auto-launch-set', 'yuedu:toggle-window',
     // `D4` F11 全屏
     'yuedu:fullscreen',
+    // B18 迷你窗（查询 + 切换）
+    'yuedu:mini-get', 'yuedu:mini-toggle',
     // `#347` 导入链接协议（注册 + 只读查询）
     'yuedu:protocol-assoc-set', 'yuedu:protocol-assoc-get',
     // `#453` 内嵌真浏览器（开/挂/收/导航/执行/状态/关）+ `#456` cookie 读口
@@ -399,6 +405,37 @@ test('★ `D4` F11 全屏：每次按主窗口实时值取反，并如实回报'
   const r2 = await handlers.get('yuedu:fullscreen')(null);
   assert.deepEqual(r2, { ok: true, fullscreen: false });
   assert.equal(win.isFullScreen(), false, '第二次调用必须退出全屏');
+});
+
+test('★ B18 迷你窗：先进模式再变形（240×180 落盘）、退出恢复常规几何且不污染迷你几何', async () => {
+  const win = windows[0];
+  // 先给一个「常规窗」几何（默认 1280×860 在桩里是 0,0 起）
+  win.setBounds({ x: 100, y: 80, width: 1100, height: 700 });
+
+  const entered = await handlers.get('yuedu:mini-toggle')(null, true);
+  assert.equal(entered.ok, true);
+  assert.equal(entered.mini, true);
+  assert.deepEqual({ width: entered.width, height: entered.height }, { width: 240, height: 180 });
+  assert.deepEqual(win._minSize, { width: 240, height: 180 }, '迷你态下限必须切换到 240×180');
+  assert.equal(win._alwaysOnTop.v, true, '迷你窗必须置顶');
+
+  // 迷你态拖动 ⇒ 250ms 后只写 miniX/miniY/miniW/miniH
+  win.setBounds({ x: 640, y: 360, width: 300, height: 200 });
+  await new Promise((r) => setTimeout(r, 320));
+  const onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.deepEqual(
+    { x: onDisk.miniX, y: onDisk.miniY, w: onDisk.miniW, h: onDisk.miniH },
+    { x: 640, y: 360, w: 300, h: 200 },
+    '迷你几何必须落盘',
+  );
+
+  const exited = await handlers.get('yuedu:mini-toggle')(null, false);
+  assert.equal(exited.mini, false);
+  assert.deepEqual({ x: win.getBounds().x, y: win.getBounds().y, width: win.getBounds().width, height: win.getBounds().height }, {
+    x: 100, y: 80, width: 1100, height: 700,
+  }, '必须恢复进入迷你前的常规几何');
+  assert.deepEqual(win._minSize, { width: 420, height: 320 }, '退出后下限回常规');
+  assert.equal(win._alwaysOnTop.v, false, '退出后取消置顶');
 });
 
 /**

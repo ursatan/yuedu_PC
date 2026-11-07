@@ -154,7 +154,11 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 // `#849` 「仿真」档 = 真卷曲：几何/光栅器在 utils/page-curl（降级链也在那里）
 import PageCurl from '../utils/page-curl/PageCurl.vue';
 import { paintTextPage, paintBackOf, type CurlPageStyle } from '../utils/page-curl/texture';
-import { isDesktop } from '../desktop';
+// B18 迷你窗：桌面端走主进程单窗变形；Web 端走 Document PiP / 页内浮条
+import {
+  isDesktop, getMiniState, toggleMiniMode, onMiniStateChange,
+} from '../desktop';
+import ReaderMiniBar from './ReaderMiniBar.vue';
 const router = useRouter();
 
 // `#262`：进阅读页拉一次规则（loaded 守卫不重拉；导入/保存后 store 内部已更新）
@@ -4882,6 +4886,8 @@ function onReaderEsc(): void {
   if (ctxMenuOpen.value) { hideCtxMenu(); return; } // `#807`：右键菜单是最上面一层
   if (selMenuOpen.value) { hideSelMenu(); return; }
   if (sidePanel.value) { sidePanel.value = false; return; }
+  // B18：迷你窗的逃生口优先级高于「退正文层」—— Esc 先恢复常规窗，再按一次才走关闭语义
+  if (miniMode.value) { void exitMiniWindow(); return; }
   // `#370`：Esc 语义与「关闭」按钮一致 —— 退当前最上层（正文层→详情层；详情层→整关）
   closeTopLayer();
 }
@@ -4895,6 +4901,178 @@ watch(
   },
   { immediate: true },
 );
+/* ---------------- B18 迷你窗 ----------------
+ * 两种承载：
+ *  · **Electron**：主进程把主窗缩成 240×180 置顶小窗（单窗变形，不另开窗口）；
+ *    渲染层只镜像 `mini` 状态 —— 紧凑布局、禁用 D8 悬停、听书面板退化气泡、Esc 退出。
+ *  · **Web**：Document PiP 迷你条（需安全上下文 + 用户手势）；不支持时降级为页内浮条。
+ * ★ 迷你态**不写任何偏好**（用户决定：重启回常规窗，只记迷你几何），这里只做展示层覆盖。
+ */
+const miniMode = ref(false);
+const miniBusy = ref(false);
+let offMiniState: (() => void) | null = null;
+const miniButtonLabel = computed(() => (
+  miniMode.value ? '⤢ 退出' : isDesktop() ? '🪟 迷你' : '🪟 迷你条'
+));
+const miniButtonHint = computed(() => {
+  if (miniMode.value) return '退出迷你窗，恢复常规窗口（Esc 同效）';
+  if (isDesktop()) return '迷你窗：主窗缩成 240×180 置顶小窗（Esc 退出）';
+  return '迷你条：系统级小窗（Document PiP，需 Chrome/Edge 桌面版 + 安全上下文）；不可用时改为页面内浮条';
+});
+
+function applyMiniState(on: boolean): void {
+  miniMode.value = !!on;
+  if (on) {
+    // 迷你窗没有悬停显隐（鼠标移出就找不到出口），进入即常显标题栏
+    revealHead();
+    moreOpen.value = false;
+    toolSettingsOpen.value = false;
+  } else if (r.chapter) {
+    scheduleHeadHide();
+  }
+}
+
+onMounted(() => {
+  if (!isDesktop()) return;
+  const p = getMiniState();
+  if (p) void p.then((s) => { if (s?.ok) applyMiniState(s.mini); }).catch(() => { /* 桥不可用不打断阅读 */ });
+  offMiniState = onMiniStateChange((s) => { if (s?.ok) applyMiniState(s.mini); });
+});
+onBeforeUnmount(() => {
+  if (offMiniState) { offMiniState(); offMiniState = null; }
+  closeWebMini();
+});
+
+async function toggleMiniWindow(): Promise<void> {
+  if (!isDesktop()) {
+    await toggleWebMini();
+    return;
+  }
+  if (miniBusy.value) return;
+  miniBusy.value = true;
+  try {
+    const p = toggleMiniMode(!miniMode.value);
+    if (!p) { toast('迷你窗只在桌面端可用', 'warn', 6000); return; }
+    const s = await p;
+    if (s?.ok) {
+      applyMiniState(s.mini);
+      if (s.mini) toast('已进入迷你窗：Esc 或「⤢ 退出」恢复', 'info', 6000);
+    } else {
+      toast(`迷你窗切换失败：${s?.reason || '未知原因'}`, 'warn', 8000);
+    }
+  } catch (e) {
+    toast(`迷你窗切换失败：${e instanceof Error ? e.message : String(e)}`, 'warn', 8000);
+  } finally {
+    miniBusy.value = false;
+  }
+}
+
+async function exitMiniWindow(): Promise<void> {
+  if (!isDesktop() || !miniMode.value) return;
+  try {
+    const p = toggleMiniMode(false);
+    if (p) { const s = await p; if (s?.ok) applyMiniState(s.mini); }
+  } catch { /* 退出失败就留在迷你态，至少不丢当前阅读位置 */ }
+}
+
+/** 迷你态的「关闭」= 先恢复常规窗，再走原有「退当前层」语义（否则会留一个 240×180 的详情页/首页） */
+async function closeFromButton(): Promise<void> {
+  if (miniMode.value) await exitMiniWindow();
+  closeTopLayer();
+}
+
+/* ---------------- Web：Document PiP 迷你条 ---------------- */
+/** PiP 窗口（`null` = 未开）；关闭由浏览器的 pagehide 统一回收 */
+let pipWin: Window | null = null;
+const webMiniOpen = ref(false);
+const webMiniWrap = ref<HTMLElement | null>(null);
+const webMiniHome = ref<HTMLElement | null>(null);
+
+function documentPipApi(): { requestWindow?: (opts: { width: number; height: number }) => Promise<Window> } | null {
+  const dpp = (window as unknown as { documentPictureInPicture?: unknown }).documentPictureInPicture;
+  return dpp && typeof dpp === 'object' ? dpp as { requestWindow?: (opts: { width: number; height: number }) => Promise<Window> } : null;
+}
+
+/** 迷你条的样式是 scoped CSS ⇒ PiP 文档是空白页，必须把主文档的 style/link 复制过去 */
+function copyStylesIntoPip(win: Window): void {
+  const doc = win.document;
+  for (const node of Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))) {
+    if (node.tagName === 'STYLE') {
+      doc.head.appendChild(doc.importNode(node, true));
+    } else {
+      const link = doc.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = (node as HTMLLinkElement).href;
+      doc.head.appendChild(link);
+    }
+  }
+  const base = doc.createElement('style');
+  base.textContent = `
+    body{margin:0;background:#111;color:#eee;overflow:hidden;}
+    body.rd-pip-body{display:block;}
+    body.rd-pip-body .rd-web-mini{position:static;width:100vw;height:100vh;right:auto;bottom:auto;}
+    body.rd-pip-body .rd-mini-bar{height:100vh;border-radius:0;border:none;}
+  `;
+  doc.head.appendChild(base);
+  doc.body.className = 'rd-pip-body';
+}
+
+function restoreWebMiniNode(): void {
+  const node = webMiniWrap.value;
+  const home = webMiniHome.value;
+  if (node && home && node.parentElement !== home) home.appendChild(node);
+}
+
+function closeWebMini(): void {
+  const w = pipWin;
+  pipWin = null;
+  if (w && !w.closed) { try { w.close(); } catch { /* 浏览器已回收 */ } }
+  restoreWebMiniNode();
+  webMiniOpen.value = false;
+}
+
+/**
+ * 打开/关闭网页迷你条。
+ * ★ `requestWindow` 必须**同步**在点击手势里调用（中间不能有 await）——
+ *   浏览器要求用户激活；因此先请求窗口，再渲染/搬运节点。
+ */
+async function toggleWebMini(): Promise<void> {
+  if (webMiniOpen.value) { closeWebMini(); return; }
+  const api = documentPipApi();
+  if (!window.isSecureContext || !api?.requestWindow) {
+    // 降级：页内浮条仍可用（Firefox/Safari / 非安全上下文都走这里）
+    webMiniOpen.value = true;
+    toast('当前浏览器不支持系统级迷你窗（Document PiP），已在页面内显示迷你条；Chrome/Edge 桌面版可用系统小窗', 'warn', 12000);
+    return;
+  }
+  let win: Window;
+  try {
+    win = await api.requestWindow({ width: 420, height: 180 });
+  } catch (e) {
+    webMiniOpen.value = true;
+    toast(`系统迷你窗打开失败（${e instanceof Error ? e.message : String(e)}），已改为页面内迷你条`, 'warn', 12000);
+    return;
+  }
+  pipWin = win;
+  webMiniOpen.value = true;
+  await nextTick();
+  const node = webMiniWrap.value;
+  if (!node) { closeWebMini(); return; }
+  try {
+    copyStylesIntoPip(win);
+    win.document.body.appendChild(node);
+    win.addEventListener('pagehide', () => {
+      // 用户点浏览器自带的关闭 ⇒ 把节点搬回主文档，再清状态
+      restoreWebMiniNode();
+      pipWin = null;
+      webMiniOpen.value = false;
+    }, { once: true });
+  } catch (e) {
+    closeWebMini();
+    toast(`迷你条初始化失败：${e instanceof Error ? e.message : String(e)}`, 'warn', 10000);
+  }
+}
+
 /* ---------------- `#221` 页眉 / 页脚 ----------------
  * 三段信息位（左/中/右）各一个模板，取值靠 `ReaderInfoValues`；
  * 语义逐条对齐上游 `ReadTipConfig.kt` + `ReaderInfoTemplate.kt`（契约里有出处注释）。
@@ -4961,13 +5139,15 @@ function onHeadZoneLeave(): void {
 /** 移出热区后 3s 收起；「更多」/按钮设置/加入书架还开着时先不收（否则用户点开菜单整条消失） */
 function scheduleHeadHide(): void {
   clearHeadHideTimer();
+  // B18：迷你窗下禁用悬停隐藏（否则 240×180 的小窗里标题栏一收，用户找不到退出/关闭）
+  if (miniMode.value) return;
   if (!headAutoHide.value || !r.chapter) return;
   // 触屏没有 hover：收起后用户没有「移入」这个动作，会点不到按钮 ⇒ 不启用
   if (window.matchMedia && !window.matchMedia('(hover: hover)').matches) return;
   headHideTimer = window.setTimeout(() => {
     headHideTimer = 0;
     if (!headAutoHide.value || !r.chapter) return;
-    if (headHovering.value) return; // 手还在顶部：这次定时作废，等 mouseleave 再排
+    if (miniMode.value || headHovering.value) return; // 迷你态 / 手还在顶部：这次定时作废
     if (moreOpen.value || toolSettingsOpen.value || addShelfOpen.value) return;
     headHidden.value = true;
   }, HEAD_HIDE_DELAY);
@@ -4980,7 +5160,8 @@ function toggleHeadAutoHide(): void {
 }
 /** 真正应用「收起」：子浮层开着 / 详情态 / 关闭开关时都不收 */
 const headCollapsed = computed(() =>
-  headAutoHide.value
+  !miniMode.value // B18：迷你窗标题栏常显（它是唯一的退出/关闭入口）
+  && headAutoHide.value
   && !!r.chapter
   && headHidden.value
   && !moreOpen.value
@@ -5659,7 +5840,10 @@ watch(
 
 <template>
   <!-- `#459`：去掉「点遮罩关闭」—— 只能由「关闭」按钮 / Esc（且只退当前层）关闭 -->
-  <div class="se-mask" v-if="r.open" :class="{ maxed: maximized, 'rd-view': !!r.chapter, 'se-mask-detail': !r.chapter || readerFromDetail }">
+  <div
+    class="se-mask" v-if="r.open"
+    :class="{ maxed: maximized, 'rd-view': !!r.chapter, 'se-mask-detail': !r.chapter || readerFromDetail, 'rd-mini': miniMode }"
+  >
     <!-- ★ `#270` 样式作用域隔离（用户 2026-10-04）：详情态与阅读态共用这个浮层面板，
          而阅读底色/背景图/栏位色是**内联**铺在 .se-panel 上 ⇒ 改阅读样式详情页跟着变。
          现在只在**阅读态**（r.chapter 非空）挂载；详情态回落到 CSS 的 background: var(--bg-1)
@@ -5771,6 +5955,14 @@ watch(
           class="btn mini" :title="maximized ? '还原窗口大小' : '最大化：铺满整个界面（正文宽度不变）'"
           @click="toggleMax()"
         >{{ maximized ? '⧉ 还原' : '⛶ 最大化' }}</button>
+        <!-- B18 迷你窗：桌面端 = 主窗缩成 240×180 置顶小窗；Web 端 = Document PiP 迷你条（不支持则页内浮条）。
+             `rd-mini-keep` 是迷你态标题栏里唯一保留的两枚按钮（退出 / 关闭）。 -->
+        <button
+          v-if="r.chapter && !r.rssArticle"
+          class="btn mini rd-mini-keep" data-mini-toggle
+          :title="miniButtonHint" :disabled="miniBusy"
+          @click="toggleMiniWindow()"
+        >{{ miniButtonLabel }}</button>
         <!-- ★ `#229`：按钮与菜单包在 `position:relative` 的容器里 ——
              菜单 `right:0` 的基准就是**这枚按钮** ⇒ 右缘精确对齐。
              （挂在面板下时基准是**满宽面板**，`right:12px` 会贴到窗口最右边 —— 用户 2026-10-03 报的偏移） -->
@@ -5819,7 +6011,7 @@ watch(
         </span>
         <!-- `#370`：关闭 = 退当前最上层（正文层开着 → 回详情页；详情页 → 整关回发现页）。
              「网页即正文」会话（`r.webDoc`，openWeb 合成详情）无详情层可退 → 直接整关。 -->
-        <button class="btn mini" @click="closeTopLayer">关闭</button>
+        <button class="btn mini rd-mini-keep" @click="closeFromButton()">关闭</button>
       </div>
       </div>
       <!-- 按钮显隐设置（`#221`）：**只渲染正文页自己的按钮**（`#227`）——
@@ -6896,9 +7088,16 @@ watch(
     <ReadAloudBar
       v-if="(alOpen || al.active) && !isMedia && !isComic"
       :open="alOpen"
+      :compact="miniMode"
       @update:open="alOpen = $event"
       @follow="followReadAloud"
     />
+      <!-- B18 Web 迷你条：页内浮条是被搬进 Document PiP 的同一棵 DOM（Vue 照常更新） -->
+      <div ref="webMiniHome" class="rd-web-mini-home">
+        <div v-if="webMiniOpen" ref="webMiniWrap" class="rd-web-mini">
+          <ReaderMiniBar @close="closeWebMini" />
+        </div>
+      </div>
       <!-- #490 退出「读过正文但没进书架」的书：问一句要不要加入书架 -->
     <div v-if="askShelf" class="rd-ask-mask" @click.self="onAskShelfNo">
       <div class="rd-ask" role="dialog" aria-modal="true">
@@ -8406,4 +8605,42 @@ watch(
 /* ⚠️ `#222`/`#229` 遗留下来的两处「满宽」痕迹必须清掉（否则面板会被拉满、滚动条跑到窗口边）：
      · `.se-mask.rd-view { padding-left/right: 0 }` —— 去掉，浮层四周恢复 16px 边距；
      · 模板上 `.se-panel` 的 `rd-reading` class 已一并移除。 */
+
+/* ------------------------------------------------------------------ *
+ * B18 迷你窗紧凑布局（仅在桌面迷你态挂 `.rd-mini`；Web Document PiP 不吃这套）
+ *
+ * 240×180 里只保留「退出 / 关闭」两枚按钮，其余标题栏控件全部隐藏 ——
+ * 否则标题栏会被挤到换行，正文高度只剩几十像素。
+ * ★ 不做响应式断点判定：迷你态由主进程显式下发，窗口宽度只是结果，不当判据。
+ * ------------------------------------------------------------------ */
+.se-mask.rd-mini { padding: 0 !important; }
+.se-mask.rd-mini .se-panel {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  border-radius: 0;
+  border: none;
+}
+.se-mask.rd-mini .se-head {
+  gap: 4px;
+  padding-left: 6px;
+  padding-right: 6px;
+  /* 标题/工具都被隐藏后只剩「退出 / 关闭」⇒ 靠右排，避免贴左上角 */
+  justify-content: flex-end;
+}
+/* 直接子节点里只放行 `.rd-mini-keep`（退出迷你 / 关闭）；标题、缓存 chip、工具栏按钮全部让位 */
+.se-mask.rd-mini .se-head > *:not(.rd-mini-keep) { display: none !important; }
+.se-mask.rd-mini .se-body { padding-left: 10px; padding-right: 10px; }
+
+/* Web 迷你条：页内降级时固定在右下角；被搬进 PiP 后由注入样式改成满窗 */
+.rd-web-mini-home { display: contents; }
+.rd-web-mini {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 70;
+  width: 380px;
+  max-width: calc(100vw - 24px);
+}
 </style>
