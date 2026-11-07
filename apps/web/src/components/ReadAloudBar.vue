@@ -22,7 +22,17 @@ import {
   useReadAloudStore,
   type SpeechVoice,
 } from '../stores/read-aloud';
-import { SPEECH_RATE_MAX, TIMER_MAX_MIN, timerLabel, speechRateLabel } from '../utils/read-aloud-core';
+import {
+  DEFAULT_VOICE_SCOPE,
+  SPEECH_RATE_MAX,
+  TIMER_MAX_MIN,
+  filterVoicesByScope,
+  isVoiceFilteredOut,
+  normalizeVoiceScope,
+  timerLabel,
+  speechRateLabel,
+  type VoiceLangScope,
+} from '../utils/read-aloud-core';
 import { toast } from '../toast';
 
 const emit = defineEmits<{
@@ -104,6 +114,35 @@ onBeforeUnmount(() => {
   const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
   synth?.removeEventListener('voiceschanged', loadVoices);
 });
+
+/* ---- 音色语言筛选（`#847`）----
+ * Chromium 的 `getVoices()` 会把系统里**所有语言**的音色都列出来（Windows 常见几十条）。
+ * 默认只显示中文（`zh-*` / `cmn-*` / `yue-*`），可切「全部语言」。
+ * 筛选档位单独落 localStorage（`yuedu-read-aloud-voice-scope`）；已选音色仍由朗读偏好保存。
+ * ★ 已选音色被筛掉时，下拉里额外保留一条「已选 · 当前筛选外」并给出提示，
+ *   绝不能把 `:value` 落到空选项上（那会被误读成「用户没选音色」）。
+ */
+const VOICE_SCOPE_KEY = 'yuedu-read-aloud-voice-scope';
+function readVoiceScope(): VoiceLangScope {
+  try {
+    return normalizeVoiceScope(localStorage.getItem(VOICE_SCOPE_KEY));
+  } catch {
+    return DEFAULT_VOICE_SCOPE;
+  }
+}
+const voiceScope = ref<VoiceLangScope>(readVoiceScope());
+function onVoiceScopeChange(e: Event): void {
+  voiceScope.value = normalizeVoiceScope((e.target as HTMLSelectElement).value);
+  try {
+    localStorage.setItem(VOICE_SCOPE_KEY, voiceScope.value);
+  } catch {
+    /* 存不下只影响下次默认，不影响本次筛选 */
+  }
+}
+const filteredVoices = computed(() => filterVoicesByScope(voices.value, voiceScope.value));
+const selectedVoice = computed(() => voices.value.find((v) => v.id === al.prefs.voiceId) ?? null);
+const selectedHidden = computed(() =>
+  isVoiceFilteredOut(voices.value, al.prefs.voiceId, voiceScope.value));
 
 /* ---- 跟随朗读位置（上游 `followReadAloud` 的 Web 版）----
    Web 阅读器是**连续滚动**、没有「页」，所以跟随 = 滚动到当前句所在段（`utils/chapter-text` 同一坐标系）。 */
@@ -259,14 +298,32 @@ watch(() => al.usingHttpTts, checkEngine);
       </div>
       <template v-else>
         <label class="al-set-row">
+          <span class="al-set-label">语言</span>
+          <select class="al-select" data-al-voice-scope :value="voiceScope" @change="onVoiceScopeChange">
+            <option value="zh">仅中文</option>
+            <option value="all">全部语言</option>
+          </select>
+          <span class="al-set-unit">默认仅中文；切换后记住</span>
+        </label>
+        <label class="al-set-row">
           <span class="al-set-label">音色</span>
           <select class="al-select" data-al-voice :value="al.prefs.voiceId ?? ''" @change="onVoiceChange">
+            <!-- ★ 已选但被筛掉：保留一条可见项，避免下拉落到「系统默认」被误读成未选 -->
+            <option v-if="selectedHidden && selectedVoice" :value="selectedVoice.id">
+              {{ selectedVoice.name }}（{{ selectedVoice.lang }}）· 已选，当前筛选外
+            </option>
             <option value="">系统默认</option>
-            <option v-for="v in voices" :key="v.id" :value="v.id">{{ v.name }}（{{ v.lang }}）</option>
+            <option v-for="v in filteredVoices" :key="v.id" :value="v.id">{{ v.name }}（{{ v.lang }}）</option>
           </select>
         </label>
         <p v-if="!voices.length" class="al-set-tip">
           还没取到音色。Windows / macOS / Android 一般自带；若持续为空，说明系统未安装中文语音包。
+        </p>
+        <p v-else-if="!filteredVoices.length" class="al-set-tip" data-al-voice-empty-scope>
+          当前筛选下没有音色；切到「全部语言」查看（已选音色不会被清掉）。
+        </p>
+        <p v-if="selectedHidden && selectedVoice" class="al-set-tip" data-al-voice-hidden>
+          已选音色「{{ selectedVoice.name }}」不在当前筛选（{{ selectedVoice.lang }}）；切到「全部语言」可重新选它。
         </p>
       </template>
       <p v-if="al.usingHttpTts && al.engineLabel === '未选择'" class="al-set-tip">

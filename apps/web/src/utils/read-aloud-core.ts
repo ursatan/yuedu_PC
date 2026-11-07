@@ -40,6 +40,44 @@ export const DEFAULT_GAP_MS = 200;
 export const GAP_MAX_MS = 800;
 
 /**
+ * `#847` 音色语言筛选。
+ * 默认只显示中文音色（`zh-*` / `cmn-*` / `yue-*`），可切「全部语言」；筛选档位持久化。
+ * 已选音色被筛掉时**不能被当成「未选」**：界面会额外保留一条「已选 · 当前筛选外」。
+ */
+export type VoiceLangScope = 'zh' | 'all';
+export const DEFAULT_VOICE_SCOPE: VoiceLangScope = 'zh';
+const CHINESE_LANG_RE = /^(?:zh|cmn|yue)(?:$|[-_])/i;
+
+/** BCP-47 语言码是否中文（含普通话 `cmn`、粤语 `yue`） */
+export function isChineseVoiceLang(lang: string): boolean {
+  return CHINESE_LANG_RE.test(String(lang ?? '').trim());
+}
+
+/** localStorage / 外部输入 → 合法筛选档位（非法值回落默认「仅中文」） */
+export function normalizeVoiceScope(v: unknown): VoiceLangScope {
+  return v === 'all' ? 'all' : DEFAULT_VOICE_SCOPE;
+}
+
+/** 按档位筛音色；`all` 原样返回 */
+export function filterVoicesByScope<T extends { lang: string }>(
+  voices: T[],
+  scope: VoiceLangScope,
+): T[] {
+  return scope === 'all' ? voices : voices.filter((v) => isChineseVoiceLang(v.lang));
+}
+
+/** 当前选中的音色是否「存在、但被当前筛选挡住了」 */
+export function isVoiceFilteredOut<T extends { id: string; lang: string }>(
+  voices: T[],
+  voiceId: string | null,
+  scope: VoiceLangScope,
+): boolean {
+  if (!voiceId) return false;
+  if (!voices.some((v) => v.id === voiceId)) return false; // 音色列表还没加载/ID 失效 ≠ 被筛掉
+  return !filterVoicesByScope(voices, scope).some((v) => v.id === voiceId);
+}
+
+/**
  * 上游 `AppPattern.notReadAloudRegex`（`AppPattern.kt:60`）：
  * **整串**只由空白 / 控制 / 标点 / 分隔 / 符号组成 ⇒ 不值得朗读（跳过它）。
  */
