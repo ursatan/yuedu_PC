@@ -3704,7 +3704,10 @@ function onContentContextMenu(e: MouseEvent): void {
   const content = t?.closest?.('.rd-content') as HTMLElement | null;
   if (!content) return;
   // 图片/iframe/PDF/画布保留浏览器系统菜单（漫画「另存为」、PDF 文本选择等）
-  if (t?.closest?.('img, iframe, canvas, .rd-pdf')) return;
+  // ★ 漫画整块（`.rd-comic`，含图片间隙与章节分隔条）也保留系统菜单：这里的阅读菜单
+  //   只有「加书签 / 朗读本段（禁用）/ 切换分页」——「切换分页」对图片章是**死动作**
+  //   （`pagedActive` 不含 `isComic`），与 `onPageAreaClick` 里排除 `.rd-comic` 同一口径。
+  if (t?.closest?.('img, iframe, canvas, .rd-pdf, .rd-comic')) return;
   /**
    * `#815` **有选区 ⇒ 不接管**：不调 `preventDefault()`，系统菜单照样弹出（「复制」用它）。
    * 选区类动作（复制 / 搜全书 / 选中加书签 / 高亮 / 笔记…）一律归划词菜单，
