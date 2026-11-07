@@ -952,8 +952,10 @@ watch(
   () => {
     // `#833` 无限滚动「交接」：这次换章是滚动接续造成的 ⇒ **不归零滚动位置**，
     // 而是落到拼接章内的等效偏移（否则用户在下一章中段会被拨回章首）。
+    // `#841` 漫画三章拼接同理：滚进邻章时也是交接，锚点补偿由 `comicAdopt` 自己做。
     const adopt = infAdoptTarget.value;
-    const adoptHere = !!adopt && adopt.idx === r.chapterIdx;
+    const comicAdopt = comicAdoptTarget.value;
+    const adoptHere = (!!adopt && adopt.idx === r.chapterIdx) || (!!comicAdopt && comicAdopt.idx === r.chapterIdx);
     if (!adoptHere) infResetState();
     if (!adoptHere) {
       if (scrollEl.value) scrollEl.value.scrollTop = 0;
@@ -965,11 +967,17 @@ watch(
     curPage.value = 1;
     paged.reset();
     if (pagedActive.value) schedulePagedRebuild(0);
-    // `#834` 换章 ⇒ 旧索引含义全变：取消在飞的漫画图请求并清空状态（含预取宽高）
-    comicQueue.reset();
-    comicStatus.value = {};
-    comicDims.value = {};
-    comicUrl.value = {};
+    // `#834` 换章 ⇒ 旧索引含义全变：取消在飞的漫画图请求并清空状态（含预取宽高）。
+    // `#841` 但「三章拼接的滚动交接」是接续 ⇒ 状态 key 带章号、窗口内继续复用，不能清。
+    if (!(!!comicAdopt && comicAdopt.idx === r.chapterIdx)) {
+      comicQueue.reset();
+      comicStatus.value = {};
+      comicDims.value = {};
+      comicUrl.value = {};
+      resetComicMerge();
+    }
+    comicLastSt = pageBodyEl.value?.scrollTop ?? 0;
+    comicLastDir = 0;
     hideSelMenu();
     hideHlMenu(); // `#256`：换章 ⇒ 动作栏指的那条高亮可能已经不在本章了
     selText.value = '';
@@ -977,8 +985,13 @@ watch(
       updateProgress();
       // 交接后新章可能本身不足一屏（或正好在章末）⇒ 立即补一次边界判定
       if (infiniteActive.value) infOnScroll();
-      // `#834` 新章的 `.rd-imgwrap` 已渲染 ⇒ 重新挂预取观察器
+      // `#834` 新章的 `.rd-imgwrap` 已渲染 ⇒ 重新挂预取观察器（含三章拼接段）
       setupComicObserver();
+      // `#841` 换章后补齐两侧邻章（显式翻章才需要；交接那边自己补）
+      if (!(!!comicAdopt && comicAdopt.idx === r.chapterIdx)) {
+        void loadComicNeighbor(-1);
+        void loadComicNeighbor(1);
+      }
     });
   },
 );
@@ -1570,29 +1583,65 @@ const refreshContentHint = computed(() => '重新加载当前章正文（不动�
  * ⚠️ 这里不触碰分页测量：漫画/PDF 本就 `pagedActive` 恒假（`kind=image`）。
  */
 const COMIC_PREFETCH_MARGIN = '200% 0px 200% 0px';
-const comicStatus = ref<Record<number, ComicImgStatus>>({});
-const comicDims = ref<Record<number, ComicImgDim>>({});
-const comicUrl = ref<Record<number, string>>({});
+/**
+ * `#841` 相邻三章无缝列表：**只保留 ±1 章**（当前 + 前 + 后）。
+ * 超出这个窗口的章，DOM、状态表、已解码位图全部释放（见 `releaseComicFarChapters`），
+ * 防止「一直翻下去」把内存吃满。
+ */
+const COMIC_CHAPTER_SPAN = 1;
+
+/** 队列 key = `章下标:图下标` —— 三章共用同一个队列，**不是**三倍并发 */
+const comicKey = (chIdx: number, i: number): string => `${chIdx}:${i}`;
+
+const comicStatus = ref<Record<string, ComicImgStatus>>({});
+const comicDims = ref<Record<string, ComicImgDim>>({});
+const comicUrl = ref<Record<string, string>>({});
 
 const comicQueue = new ComicImageQueue({
   maxInflight: 3,
   retryDelaysMs: [600, 1800],
   timeoutMs: 12_000,
   onUpdate: (u) => {
-    const i = Number(u.key);
-    if (!Number.isFinite(i) || i < 0) return;
-    // 直接按下标写响应式对象（Vue 3 对新增键也是可追踪的）——不整表复制，减少无谓重渲染
-    if (u.status === 'idle') delete comicStatus.value[i];
-    else comicStatus.value[i] = u.status;
-    if (u.dim) comicDims.value[i] = u.dim;
-    if (u.status === 'ok' && u.url) comicUrl.value[i] = u.url;
+    const [chText, iText] = u.key.split(':');
+    const ch = Number(chText);
+    const i = Number(iText);
+    if (!Number.isFinite(ch) || !Number.isFinite(i) || i < 0) return;
+    const k = comicKey(ch, i);
+    if (u.status === 'idle') delete comicStatus.value[k];
+    else comicStatus.value[k] = u.status;
+    if (u.dim) comicDims.value[k] = u.dim;
+    if (u.status === 'ok' && u.url) comicUrl.value[k] = u.url;
   },
 });
 
-const comicStatusOf = (i: number): ComicImgStatus => comicStatus.value[i] ?? 'idle';
+/** 本章/相邻章的图片清单（标题做分隔条，不阻断滚动） */
+interface ComicChunk {
+  chIdx: number;
+  title: string;
+  images: string[];
+}
+const comicPrevCh = ref<ComicChunk | null>(null);
+const comicNextCh = ref<ComicChunk | null>(null);
+const comicPrevLoading = ref(false);
+const comicNextLoading = ref(false);
+/** 拼接是否生效：只认**图片型**章节；`TEXT` / PDF 不参与 */
+const comicMergeOn = computed(
+  () => isComic.value && !isPdfChapter.value && showImages.value && !r.chapter?.html,
+);
+const comicChunks = computed<ComicChunk[]>(() => {
+  if (!comicMergeOn.value) return [];
+  const out: ComicChunk[] = [];
+  if (comicPrevCh.value) out.push(comicPrevCh.value);
+  out.push({ chIdx: r.chapterIdx, title: r.displayTitle, images: r.chapter?.paragraphs ?? [] });
+  if (comicNextCh.value) out.push(comicNextCh.value);
+  return out;
+});
+
+const comicStatusOf = (chIdx: number, i: number): ComicImgStatus => comicStatus.value[comicKey(chIdx, i)] ?? 'idle';
+const comicUrlOf = (chIdx: number, i: number): string => comicUrl.value[comicKey(chIdx, i)] ?? '';
 /** 已知尺寸 ⇒ 用真实宽高比占位；未知 ⇒ 走 CSS 默认 2/3 */
-function comicWrapStyle(i: number): Record<string, string> | undefined {
-  const dim = comicDims.value[i];
+function comicWrapStyle(chIdx: number, i: number): Record<string, string> | undefined {
+  const dim = comicDims.value[comicKey(chIdx, i)];
   return dim ? { aspectRatio: `${dim.w} / ${dim.h}` } : undefined;
 }
 
@@ -1612,15 +1661,104 @@ function comicCandidates(p: string): string[] {
   if (proxy.includes('/api/proxy')) list.push(`${proxy}&retry=1&_r=1`);
   return list;
 }
-function requestComicImage(i: number, p: string): void {
-  comicQueue.request(String(i), comicCandidates(p));
+function requestComicImage(chIdx: number, i: number, p: string): void {
+  comicQueue.request(comicKey(chIdx, i), comicCandidates(p));
 }
-function retryComicImg(i: number, p: string): void {
-  comicQueue.retry(String(i), comicCandidates(p));
+function retryComicImg(chIdx: number, i: number, p: string): void {
+  comicQueue.retry(comicKey(chIdx, i), comicCandidates(p));
 }
 /** DOM `<img>` 在 `ok` 之后仍报错（缓存被挤掉等）⇒ 落 `err`，由用户点「重新加载」 */
-function onComicDomError(i: number): void {
-  comicQueue.markError(String(i));
+function onComicDomError(chIdx: number, i: number): void {
+  comicQueue.markError(comicKey(chIdx, i));
+}
+
+/** 最近的非卷章节下标（拼接/交接跳过卷标题行，与 `chOffset` 同一口径） */
+function comicNeighborIdx(dir: -1 | 1): number | null {
+  const chs = r.detail?.chapters ?? [];
+  let i = r.chapterIdx + dir;
+  while (i >= 0 && i < chs.length && chs[i]?.isVolume) i += dir;
+  return i >= 0 && i < chs.length ? i : null;
+}
+
+/**
+ * `#841` **释放 ±1 章之外的一切**（DOM 由 `comicChunks` 重建自动移除；这里清状态表，
+ * 已解码位图随 `<img>` 卸载交给 GC，避免一直翻章内存无界增长）。
+ */
+function releaseComicFarChapters(): void {
+  const cur = r.chapterIdx;
+  const keep = new Set([cur - COMIC_CHAPTER_SPAN, cur, cur + COMIC_CHAPTER_SPAN]);
+  for (const chunk of [comicPrevCh.value, comicNextCh.value]) {
+    if (chunk && !keep.has(chunk.chIdx)) {
+      if (comicPrevCh.value?.chIdx === chunk.chIdx) comicPrevCh.value = null;
+      if (comicNextCh.value?.chIdx === chunk.chIdx) comicNextCh.value = null;
+    }
+  }
+  for (const map of [comicStatus.value, comicDims.value, comicUrl.value]) {
+    for (const k of Object.keys(map)) {
+      const ch = Number(k.split(':')[0]);
+      if (!keep.has(ch)) delete map[k];
+    }
+  }
+}
+
+/** 章节分隔条相对视口顶部的偏移（用于「前插上一章」后一次性补偿） */
+function comicChTopRel(ch: number): number | null {
+  const body = pageBodyEl.value;
+  const el = body?.querySelector<HTMLElement>(`[data-ccch="${ch}"]`);
+  if (!body || !el) return null;
+  return el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+}
+/**
+ * 取相邻章做无缝拼接（**单飞**，与文本无限滚动的 `infLoad` 同语义：不切当前章）。
+ * 只在图片型章节生效；取到的段落必须像图片地址（PDF 页标记 / 空 ⇒ 丢弃）。
+ * ⚠️ 前插上一章会让当前章整体下移 ⇒ 这里**只补偿一次** `scrollTop`（不在 scroll 回调里）。
+ */
+async function loadComicNeighbor(dir: -1 | 1): Promise<void> {
+  if (!comicMergeOn.value) return;
+  const loading = dir === -1 ? comicPrevLoading : comicNextLoading;
+  if (loading.value) return;
+  const idx = comicNeighborIdx(dir);
+  if (idx === null) return;
+  const have = dir === -1 ? comicPrevCh.value : comicNextCh.value;
+  if (have && have.chIdx === idx) return;
+  const curAtStart = r.chapterIdx;
+  const beforeTop = dir === -1 ? comicChTopRel(curAtStart) : null;
+  loading.value = true;
+  try {
+    const sec = await r.loadNeighborChapter(idx);
+    if (!comicMergeOn.value || r.chapterIdx !== curAtStart) return;
+    const images = (sec.paragraphs ?? []).filter((p) => typeof p === 'string' && p && !p.includes('/pdf-page?'));
+    if (!images.length) return;
+    const chunk: ComicChunk = { chIdx: sec.idx, title: sec.title, images };
+    if (dir === -1) comicPrevCh.value = chunk;
+    else comicNextCh.value = chunk;
+    releaseComicFarChapters();
+    await nextTick();
+    if (dir === -1 && beforeTop !== null) {
+      const body = pageBodyEl.value;
+      const afterTop = comicChTopRel(curAtStart);
+      if (body && afterTop !== null) {
+        const delta = afterTop - beforeTop;
+        if (Math.abs(delta) >= 1) body.scrollTop += delta;
+        comicLastSt = body.scrollTop;
+      }
+    }
+    setupComicObserver();
+  } catch {
+    /* 邻章取不到 ⇒ 不阻断当前章；下次滚动会再试（有单飞去重） */
+  } finally {
+    loading.value = false;
+  }
+}
+
+/** 换章/退出/切模式：清拼接窗口与缩放（显式翻章复位 1x） */
+function resetComicMerge(): void {
+  comicPrevCh.value = null;
+  comicNextCh.value = null;
+  comicZoom.value = 1;
+  comicPointers.clear();
+  comicDrag = null;
+  comicPinch = null;
 }
 
 let comicObserver: IntersectionObserver | null = null;
@@ -1630,32 +1768,247 @@ function teardownComicObserver(): void {
 }
 /**
  * 重新挂预取观察器。
- * · 观察目标是模板里的 `.rd-imgwrap[data-ci]`（换章后会整批重建 ⇒ 必须重新 observe）；
+ * · 观察目标是模板里的 `.rd-imgwrap[data-cch][data-ci]`（拼接段一起观察 ⇒ 上下交界都能预取）；
  * · `root` 用真正滚动容器 `.se-body`，`rootMargin` 用百分比（相对容器高度）；
- * · 没有 `IntersectionObserver` 的极端环境 ⇒ 退化为「全部请求」，队列仍限并发。
+ * · 没有 `IntersectionObserver` 的极端环境 ⇒ 退化为「全部请求」，队列仍限并发（仍是同一个队列）。
  */
 function setupComicObserver(): void {
   teardownComicObserver();
-  if (!isComic.value || isPdfChapter.value || !showImages.value) return;
+  if (!comicMergeOn.value) return;
   const root = pageBodyEl.value;
-  const paras = r.chapter?.paragraphs ?? [];
-  if (!root || !paras.length) return;
-  const wraps = Array.from(root.querySelectorAll<HTMLElement>('.rd-imgwrap[data-ci]'));
+  if (!root) return;
+  const byCh = new Map<number, string[]>();
+  for (const c of comicChunks.value) byCh.set(c.chIdx, c.images);
+  const wraps = Array.from(root.querySelectorAll<HTMLElement>('.rd-comic .rd-imgwrap[data-cch]'));
   if (!wraps.length) return;
   if (typeof IntersectionObserver === 'undefined') {
-    paras.forEach((p, i) => requestComicImage(i, p));
+    for (const c of comicChunks.value) c.images.forEach((p, i) => requestComicImage(c.chIdx, i, p));
     return;
   }
   comicObserver = new IntersectionObserver((entries) => {
-    const cur = r.chapter?.paragraphs ?? [];
     for (const en of entries) {
       if (!en.isIntersecting) continue;
-      const i = Number((en.target as HTMLElement).dataset['ci'] ?? '-1');
-      const p = cur[i];
-      if (i >= 0 && typeof p === 'string' && p) requestComicImage(i, p);
+      const t = en.target as HTMLElement;
+      const ch = Number(t.dataset['cch'] ?? '-1');
+      const i = Number(t.dataset['ci'] ?? '-1');
+      const list = byCh.get(ch);
+      const p = list?.[i];
+      if (ch >= 0 && i >= 0 && typeof p === 'string' && p) requestComicImage(ch, i, p);
     }
   }, { root, rootMargin: COMIC_PREFETCH_MARGIN, threshold: 0 });
   for (const w of wraps) comicObserver.observe(w);
+}
+
+/* ==================== `#841` 相邻三章无缝拼接：滚动交接 + 一次性补偿 ==================== */
+
+/** 交接目标（供 `watch(r.chapter)` 识别「这是滚动接续，不是用户翻章」） */
+const comicAdoptTarget = ref<{ idx: number } | null>(null);
+const comicAdopting = ref(false);
+let comicLastSt = 0;
+let comicLastDir = 0;
+
+/** 视口顶部锚定的那张图（换 DOM 前量一次；换完按同一张图落位） */
+function comicAnchor(): { ch: number; i: number; topRel: number } | null {
+  const body = pageBodyEl.value;
+  if (!body) return null;
+  const br = body.getBoundingClientRect();
+  for (const w of body.querySelectorAll<HTMLElement>('.rd-comic .rd-imgwrap[data-cch]')) {
+    const rr = w.getBoundingClientRect();
+    if (rr.bottom > br.top + 1) {
+      return { ch: Number(w.dataset['cch']), i: Number(w.dataset['ci']), topRel: rr.top - br.top };
+    }
+  }
+  return null;
+}
+
+/**
+ * 交接：滚进邻章 ⇒ 把邻章变成当前章（**不重置滚动位置**，按锚点补偿一次）。
+ * 与文本无限滚动 `infAdopt` 同型：锚点在换 DOM 前量；换章 + 重建 + 落位在同一微任务链。
+ */
+async function comicAdopt(dir: -1 | 1): Promise<void> {
+  if (comicAdopting.value || comicZoom.value > 1) return;
+  const body = pageBodyEl.value;
+  if (!body) return;
+  const chunk = dir === 1 ? comicNextCh.value : comicPrevCh.value;
+  if (!chunk) return;
+  const ch = (r.detail?.chapters ?? [])[chunk.chIdx];
+  if (!ch) return;
+  const oldChunk: ComicChunk = {
+    chIdx: r.chapterIdx,
+    title: r.displayTitle,
+    images: [...(r.chapter?.paragraphs ?? [])],
+  };
+  const anchor = comicAnchor();
+  const stAtTrigger = body.scrollTop;
+  comicAdopting.value = true;
+  comicAdoptTarget.value = { idx: chunk.chIdx };
+  try {
+    await r.openChapter(ch, { cache: 'read' });
+    const userDelta = (pageBodyEl.value?.scrollTop ?? stAtTrigger) - stAtTrigger;
+    if (dir === 1) {
+      comicPrevCh.value = oldChunk;
+      comicNextCh.value = null;
+    } else {
+      comicNextCh.value = oldChunk;
+      comicPrevCh.value = null;
+    }
+    await nextTick();
+    const b2 = pageBodyEl.value;
+    if (b2) {
+      let target: HTMLElement | null = null;
+      if (anchor) {
+        target = b2.querySelector<HTMLElement>(
+          `.rd-comic .rd-imgwrap[data-cch="${anchor.ch}"][data-ci="${anchor.i}"]`,
+        );
+      }
+      if (!target) target = b2.querySelector<HTMLElement>('.rd-comic .rd-imgwrap[data-cch]');
+      if (target) {
+        const brect = b2.getBoundingClientRect();
+        const topRel = target.getBoundingClientRect().top - brect.top;
+        const want = anchor ? anchor.topRel - userDelta : 0;
+        const dy = topRel - want;
+        if (Math.abs(dy) >= 2) b2.scrollTop += dy;
+      }
+    }
+  } catch {
+    /* 取章失败 ⇒ 留在原章（下次滚动重试） */
+  } finally {
+    comicAdopting.value = false;
+    comicAdoptTarget.value = null;
+    comicLastSt = pageBodyEl.value?.scrollTop ?? 0;
+    releaseComicFarChapters();
+    void nextTick(() => {
+      setupComicObserver();
+      void loadComicNeighbor(dir);
+    });
+  }
+}
+
+/** 滚动方向闸门：向下只判下一章、向上只判上一章（防交界处来回拉锯） */
+function comicMaybeAdopt(): void {
+  if (!comicMergeOn.value || comicAdopting.value || comicZoom.value > 1) return;
+  const body = pageBodyEl.value;
+  if (!body) return;
+  const rect = body.getBoundingClientRect();
+  const band = Math.min(120, rect.height * 0.25);
+  if (comicLastDir >= 0 && comicNextCh.value) {
+    const el = body.querySelector<HTMLElement>(`[data-ccch="${comicNextCh.value.chIdx}"]`);
+    if (el && el.getBoundingClientRect().top <= rect.top + band) {
+      void comicAdopt(1);
+      return;
+    }
+  }
+  if (comicLastDir <= 0 && comicPrevCh.value) {
+    // 上拉的边界 = **当前章自己的分隔条**（它的 bottom 就是「上一章内容占到视口多少」）。
+    // ⚠️ 别用上一章的分隔条：那是上一章的**开头**，永远在文档最上面，滚到顶都判不出来。
+    const el = body.querySelector<HTMLElement>(`[data-ccch="${r.chapterIdx}"]`);
+    if (el && el.getBoundingClientRect().bottom >= rect.top + rect.height * 0.4) void comicAdopt(-1);
+  }
+}
+
+/** 与 `infOnScroll` 同一拍（`onPageScroll` 的 rAF 里调用） */
+function comicOnScroll(): void {
+  if (!comicMergeOn.value) return;
+  const body = pageBodyEl.value;
+  if (!body) return;
+  const st = body.scrollTop;
+  const d = st - comicLastSt;
+  if (d > 1) comicLastDir = 1;
+  else if (d < -1) comicLastDir = -1;
+  comicLastSt = st;
+  comicMaybeAdopt();
+}
+
+/* ==================== `#841` 双击 / 双指缩放（1x ↔ 3x）+ 拖拽平移 ==================== */
+
+const COMIC_ZOOM_MAX = 3;
+const comicZoom = ref(1);
+const comicPointers = new Map<number, { x: number; y: number }>();
+let comicDrag: { x: number; y: number; l: number; t: number } | null = null;
+let comicPinch: { d0: number; z0: number } | null = null;
+
+/**
+ * 设置缩放。`anchor=true` 时（双击/按钮）按视口顶部那张图一次性回位；
+ * `anchor=false`（双指连续捏合）不做回位，避免每个 move 都写 `scrollTop`。
+ */
+async function setComicZoom(z: number, anchor = true): Promise<void> {
+  const next = Math.min(COMIC_ZOOM_MAX, Math.max(1, z));
+  if (Math.abs(next - comicZoom.value) < 0.02) return;
+  const before = anchor ? comicAnchor() : null;
+  comicZoom.value = next;
+  if (!anchor || !before) return;
+  await nextTick();
+  const body = pageBodyEl.value;
+  if (!body) return;
+  const target = body.querySelector<HTMLElement>(
+    `.rd-comic .rd-imgwrap[data-cch="${before.ch}"][data-ci="${before.i}"]`,
+  );
+  if (!target) return;
+  const brect = body.getBoundingClientRect();
+  const dy = (target.getBoundingClientRect().top - brect.top) - before.topRel;
+  if (Math.abs(dy) >= 2) body.scrollTop += dy;
+}
+
+function onComicDblClick(e: MouseEvent): void {
+  if (!comicMergeOn.value) return;
+  e.preventDefault();
+  e.stopPropagation();
+  void setComicZoom(comicZoom.value > 1 ? 1 : COMIC_ZOOM_MAX);
+}
+
+function onComicPointerDown(e: PointerEvent): void {
+  if (!comicMergeOn.value || comicZoom.value <= 1) return;
+  comicPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const el = e.currentTarget as HTMLElement;
+  if (comicPointers.size === 2) {
+    const [a, b] = [...comicPointers.values()];
+    comicPinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: comicZoom.value };
+    comicDrag = null;
+  } else if (comicPointers.size === 1) {
+    comicDrag = { x: e.clientX, y: e.clientY, l: el.scrollLeft, t: pageBodyEl.value?.scrollTop ?? 0 };
+  }
+  try {
+    el.setPointerCapture(e.pointerId);
+  } catch {
+    /* 指针已释放 */
+  }
+  e.preventDefault();
+}
+
+function onComicPointerMove(e: PointerEvent): void {
+  if (comicZoom.value <= 1) return;
+  if (comicPointers.has(e.pointerId)) comicPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (comicPinch && comicPointers.size >= 2) {
+    const [a, b] = [...comicPointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    void setComicZoom(comicPinch.z0 * (d / comicPinch.d0), false);
+    e.preventDefault();
+    return;
+  }
+  if (!comicDrag) return;
+  const el = e.currentTarget as HTMLElement;
+  const dx = e.clientX - comicDrag.x;
+  const dy = e.clientY - comicDrag.y;
+  el.scrollLeft = comicDrag.l - dx;
+  const body = pageBodyEl.value;
+  if (body) body.scrollTop = comicDrag.t - dy;
+  e.preventDefault();
+}
+
+function onComicPointerUp(e: PointerEvent): void {
+  comicPointers.delete(e.pointerId);
+  if (comicPointers.size < 2) comicPinch = null;
+  if (comicPointers.size === 0) {
+    comicDrag = null;
+    return;
+  }
+  const [p] = [...comicPointers.values()];
+  comicDrag = {
+    x: p.x,
+    y: p.y,
+    l: (e.currentTarget as HTMLElement).scrollLeft,
+    t: pageBodyEl.value?.scrollTop ?? 0,
+  };
 }
 
 onMounted(() => { void nextTick(setupComicObserver); });
@@ -1670,10 +2023,17 @@ watch(() => r.open, (open) => {
     comicStatus.value = {};
     comicDims.value = {};
     comicUrl.value = {};
+    resetComicMerge();
   } else {
-    void nextTick(setupComicObserver);
+    void nextTick(() => {
+      setupComicObserver();
+      void loadComicNeighbor(-1);
+      void loadComicNeighbor(1);
+    });
   }
 });
+// `#841` 切图片展示模式（FULL/SINGLE/TEXT）也复位缩放（对齐「切模式复位 1x」）
+watch(comicStyle, () => { comicZoom.value = 1; });
 
 /**
  * **4-2 半透明浮动进度条**。
@@ -2577,15 +2937,23 @@ function updateProgress(): void {
   if (isComic.value) {
     // `#834` 按**占位容器**计数，不能按 `.rd-comic img` —— 只有预取完成的图才挂 `<img>`，
     // 按 img 数会把「读到第几张」算小（未加载的图全被漏掉）。
-    const wraps = Array.from(el.querySelectorAll<HTMLElement>('.rd-comic .rd-imgwrap'));
-    if (!wraps.length) { curImg.value = 1; readRatio.value = 1; return; }
+    // `#841` 三章拼接后容器里同时有前/后章 ⇒ **只按当前章**统计（data-cch），
+    // 视口落在下一章算本章读完、落在上一章算本章未开始。
     const top = el.getBoundingClientRect().top + 8;
-    let idx = wraps.length;
-    for (let i = 0; i < wraps.length; i += 1) {
-      if (wraps[i]!.getBoundingClientRect().bottom > top) { idx = i + 1; break; }
+    const all = Array.from(el.querySelectorAll<HTMLElement>('.rd-comic .rd-imgwrap[data-cch]'));
+    const count = comicImgCount.value;
+    if (!all.length || !count) { curImg.value = 1; readRatio.value = 1; return; }
+    const cur = r.chapterIdx;
+    let idx = count;
+    const vis = all.find((w) => w.getBoundingClientRect().bottom > top);
+    if (vis) {
+      const ch = Number(vis.dataset['cch']);
+      if (ch < cur) idx = 1;
+      else if (ch > cur) idx = count;
+      else idx = Number(vis.dataset['ci']) + 1;
     }
-    curImg.value = idx;
-    readRatio.value = idx / wraps.length;
+    curImg.value = Math.min(count, Math.max(1, idx));
+    readRatio.value = curImg.value / count;
     return;
   }
   const content = el.querySelector<HTMLElement>('.rd-content');
@@ -2635,6 +3003,8 @@ function onPageScroll(): void {
       updateProgress();
       // `#833` 无限滚动：与进度更新同一帧（一帧至多一次几何判定）
       infOnScroll();
+      // `#841` 漫画三章拼接：同一拍做方向判定 + 交界交接
+      comicOnScroll();
     });
     return;
   }
@@ -5088,6 +5458,7 @@ watch(
           'se-paged': pagedActive,
           'se-html': isHtmlChapter,
           'se-inf-scroll': infiniteActive,
+          'se-comic-merge': comicMergeOn,
           [`se-paged-${pageAnim}`]: pagedActive,
           'se-flip-fwd': pagedActive && flip?.dir === 1,
           'se-flip-back': pagedActive && flip?.dir === -1,
@@ -5111,7 +5482,8 @@ watch(
                `#835`：无限滚动开启时这个 h3 的**位置是错的** —— 它排在「上一章拼接段」之前，
                而当前章正文排在拼接段之后 ⇒ 滚到 4-5 章交界处时本章标题在上一章顶上（用户看到
                「向上滚标题消失」）。改到正文分支里、紧跟当前章 `.rd-content` 之前渲染。 -->
-          <h3 v-if="!pagedActive && !infiniteActive" class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ r.displayTitle }}</h3>
+          <!-- `#841` 漫画三章拼接时标题由拼接列表自己渲染（每章一条分隔条）⇒ 这里不再重复 -->
+          <h3 v-if="!pagedActive && !infiniteActive && !comicMergeOn" class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ r.displayTitle }}</h3>
           <!-- `#352`：**html 存在时正文分支优先**（`&& !r.chapter.html`）—— 引擎对「正文里提得到
                媒体直链、但页面没自带播放器」的源会 html + media 并存下发（嗅探语义），
                源规则的展示结果必须原样渲染，媒体只浮现嗅探按钮（见 html 分支的 .rd-sniff）。 -->
@@ -5145,29 +5517,49 @@ watch(
           <div v-else-if="isPdfChapter" class="rd-content rd-pdf" :key="'pdf-' + r.chapterIdx">
             <PdfPages :file-url="pdfFileUrl" :pages="pdfPageNumbers" />
           </div>
-          <div v-else-if="isComic" class="rd-content rd-comic" :class="{ single: comicStyle === 'SINGLE' }">
+          <!-- `#841` 相邻三章拼成**同一条**扁平图片列表（当前 + 前章 + 后章），章节标题只作分隔条、
+               不阻断滚动；`TEXT` / `PDF` 不参与（前者走 `v-else` 文本、后者在上面单独分支）。
+               三章共用**同一个** `ComicImageQueue`（key = `章:图`，在飞 ≤3），不是三倍并发。
+               双击 1x ↔ 3x、双指捏合 ≤3x；3x 下指针拖拽平移（`.zoomed` 见样式段）。 -->
+          <div
+            v-else-if="isComic" class="rd-content rd-comic"
+            :class="{ single: comicStyle === 'SINGLE', zoomed: comicZoom > 1 }"
+            :style="[r.readerStyleVars, comicZoom > 1 ? { '--rd-comic-zoom': String(comicZoom) } : {}]"
+            @dblclick="onComicDblClick"
+            @pointerdown="onComicPointerDown"
+            @pointermove="onComicPointerMove"
+            @pointerup="onComicPointerUp"
+            @pointercancel="onComicPointerUp"
+          >
             <template v-if="showImages">
-              <!-- `#834` 每张图包一层占位：`IntersectionObserver` 观察它（`data-ci`）决定是否进
-                   预取窗口；宽高比优先用预取拿到的**真实值**（`comicDims`），未知时走 CSS 默认 2/3。
+              <!-- `#834` 每张图包一层占位：`IntersectionObserver` 观察它（`data-cch`+`data-ci`）决定
+                   是否进预取窗口；宽高比优先用预取拿到的**真实值**（`comicDims`），未知时走 CSS 默认 2/3。
                    加载指示分「排队中 / 加载中」两档（并发上限 3），失败给「↻ 重新加载」。
                    DOM `<img>` 只在 `ok` 时挂载 ⇒ 预取已完成、命中 HTTP 缓存，入画不改变版面。 -->
-              <div
-                v-for="(p, i) in r.chapter.paragraphs" :key="p + '#' + i"
-                class="rd-imgwrap" :class="comicStatusOf(i)" :style="comicWrapStyle(i)" :data-ci="i"
-              >
-                <img
-                  v-if="comicStatusOf(i) === 'ok'"
-                  :src="comicUrl[i]" decoding="async" alt=""
-                  @error="onComicDomError(i)"
-                />
-                <div v-if="comicStatusOf(i) === 'err'" class="rd-imgfail">
-                  <span>第 {{ i + 1 }} 张加载失败</span>
-                  <button class="btn mini" @click.stop="retryComicImg(i, p)">↻ 重新加载</button>
+              <template v-for="cv in comicChunks" :key="'cc' + cv.chIdx">
+                <h3
+                  v-if="cv.title" class="rd-chapter rd-book-title rd-comic-divider" :data-ccch="cv.chIdx"
+                  :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)"
+                >{{ cv.title }}</h3>
+                <div
+                  v-for="(p, i) in cv.images" :key="cv.chIdx + ':' + i"
+                  class="rd-imgwrap" :class="comicStatusOf(cv.chIdx, i)" :style="comicWrapStyle(cv.chIdx, i)"
+                  :data-cch="cv.chIdx" :data-ci="i"
+                >
+                  <img
+                    v-if="comicStatusOf(cv.chIdx, i) === 'ok'"
+                    :src="comicUrlOf(cv.chIdx, i)" decoding="async" alt=""
+                    @error="onComicDomError(cv.chIdx, i)"
+                  />
+                  <div v-if="comicStatusOf(cv.chIdx, i) === 'err'" class="rd-imgfail">
+                    <span>第 {{ i + 1 }} 张加载失败</span>
+                    <button class="btn mini" @click.stop="retryComicImg(cv.chIdx, i, p)">↻ 重新加载</button>
+                  </div>
+                  <div v-else-if="comicStatusOf(cv.chIdx, i) === 'loading' || comicStatusOf(cv.chIdx, i) === 'queued'" class="rd-imgload">
+                    <span class="rd-spin"></span>第 {{ i + 1 }}/{{ cv.images.length }} 张{{ comicStatusOf(cv.chIdx, i) === 'queued' ? '排队中…' : '加载中…' }}
+                  </div>
                 </div>
-                <div v-else-if="comicStatusOf(i) === 'loading' || comicStatusOf(i) === 'queued'" class="rd-imgload">
-                  <span class="rd-spin"></span>第 {{ i + 1 }}/{{ r.chapter.paragraphs?.length ?? 0 }} 张{{ comicStatusOf(i) === 'queued' ? '排队中…' : '加载中…' }}
-                </div>
-              </div>
+              </template>
             </template>
             <!-- imageStyle=TEXT：不加载图片，仅按文本占位（对齐 Legado imgStyleText） -->
             <p v-else v-for="(p, i) in r.chapter.paragraphs" :key="'t' + i" class="rd-imgtext">[图] {{ p }}</p>
@@ -6161,6 +6553,9 @@ watch(
 /* `#833` 无限滚动：关闭浏览器原生滚动锚定 —— 我们自己按「当前章 offsetTop 差值」补偿，
    两套锚定同时生效会互相抵消/过冲（`reader` 的同一条经验）。 */
 .se-body.se-inf-scroll { overflow-anchor: none; }
+/* `#841` 漫画三章拼接同样关原生滚动锚定：拼接/释放章会增删视口上方内容，
+   浏览器锚定会先替我们改一次 `scrollTop`，再叠加我们自己的补偿 = 过冲（实测 ~1481px）。 */
+.se-body.se-comic-merge { overflow-anchor: none; }
 /* 拼接章之间的边界：细横线 + 呼吸感，明确「这是另一章」而不是正文缺段 */
 .rd-inf-sec { border-top: 1px solid var(--line, rgba(128,128,128,0.18)); margin-top: 10px; padding-top: 10px; }
 .rd-inf-sec.rd-inf-prev { margin-bottom: 10px; }
@@ -6875,6 +7270,13 @@ watch(
 .rd-comic.single .rd-imgwrap { min-height: 92vh; scroll-snap-align: start; }
 .rd-imgtext { opacity: .7; word-break: break-all; }
 .rd-comic img { width: 100%; height: auto; display: block; background: #111; min-height: 60px; vertical-align: top; }
+/* `#841` 三章拼接的章节分隔条：父级 line-height:0 ⇒ 这里补回来 */
+.rd-comic .rd-comic-divider { line-height: 1.5; margin: 14px 0 10px; }
+/* `#841` 3x 缩放：占位容器按倍数放大（横向溢出交给 `.rd-comic` 自己滚），
+   纵向仍由 `.se-body` 照常滚 —— 不改任何 scrollTop 语义，拖拽平移在 pointer 回调里做。 */
+.rd-comic.zoomed { overflow-x: auto; overflow-y: hidden; touch-action: none; cursor: grab; }
+.rd-comic.zoomed .rd-imgwrap { flex: 0 0 auto; width: calc(100% * var(--rd-comic-zoom, 1)); }
+.rd-comic.zoomed .rd-imgwrap img { width: 100%; }
 /* 正文区颜色改由内联 `readerStyleVars` 提供（见 `#145` 的 CSS 注释），此处不再有 .rd-dark / .rd-sepia */
 /* ⚠️ `#164`：这里**曾**有一条 `.rd-content p { margin: 0 0 14px; text-indent: 2em }`。
    它与上面的同选择器规则**权重相同且在后**，把 `--rd-ps` / `--rd-indent` 整个压掉
