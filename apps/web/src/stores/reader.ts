@@ -59,7 +59,8 @@ import {
 } from '../utils/server-sync';
 // `#224` 视图模式（滚动 / 分页）：落 localStorage，白名单校验见模块内注释
 import {
-  loadReaderViewMode, normalizeReaderViewMode, saveReaderViewMode, type ReaderViewMode,
+  loadInfiniteScroll, loadReaderViewMode, normalizeReaderViewMode, saveInfiniteScroll,
+  saveReaderViewMode, type ReaderViewMode,
 } from '../utils/reader-view-mode';
 import {
   // `#163` 界面主题：判槽 / 墨水屏派生 / CSS 变量换算 / 封面参数（纯函数，见 styles/ui-theme.ts）
@@ -2512,7 +2513,7 @@ export const useReaderStore = defineStore('reader', () => {
    *
    * 两处各拼一份 `book`（含手动规则集、本书开关、`isImage`）就是漂移的开始，所以抽出来。
    */
-  function replaceContext(title: string): {
+  function replaceContext(title: string, ci = chapterIdx.value): {
     book: {
       name: string; origin: string; useReplaceRule: boolean | null; isImage: boolean;
       manualRuleIds: number[] | null; manualMode: boolean;
@@ -2541,7 +2542,6 @@ export const useReaderStore = defineStore('reader', () => {
      * 本仓不给的键读出来是 `undefined`（脚本会抛错 ⇒ 该规则被跳过并留痕，**不会静默出错**）。
      * 实测用户库 21 条 `@js:` 规则**没有一条**读 `chapter` / `book`，故先做到这一步。
      */
-    const ci = chapterIdx.value;
     const rec = ci >= 0 ? detail.value?.chapters?.[ci] : undefined;
     const jsCtx = {
       chapter: {
@@ -2789,6 +2789,107 @@ export const useReaderStore = defineStore('reader', () => {
   /** `#207`：批量缓存的实现已迁到 `stores/downloads.ts`（**整本下载中心**）——
    *  阅读器的「⬇ 缓存」与书架的「⬇ 下载整本」现在是同一个任务，进度在下载管理里可见。
    *  这里**不再有第二份 `cacheChapters`**：两份实现必然漂移（本仓已因这个返工过）。 */
+
+  /* ---------------- `#833` 无限滚动：相邻章正文（**不切换当前章**） ---------------- */
+
+  /** 给无限滚动拼接用的相邻章（已净化、纯文本；HTML/媒体章走「打开本章」而不是拼接） */
+  type NeighborChapter = {
+    idx: number;
+    title: string;
+    paragraphs: string[];
+    subContent: string;
+  };
+
+  /**
+   * 相邻章正文的**单飞**表（键 = 书源 + 章 payload）。
+   *
+   * ★ 快速来回滚动会在同一帧附近反复触发哨兵 ⇒ 同一章必须只发一次请求；
+   *   失败时删除条目，下一次触发才会重新尝试（而不是永久卡在「加载中」）。
+   */
+  const neighborJobs = new Map<string, Promise<NeighborChapter>>();
+
+  /**
+   * `#833` 取**相邻章**正文（不碰 `chapter` / `chapterIdx` / `contentLoading`）。
+   *
+   * 与 `openChapter` 分开的理由和 `fetchAndCacheChapter` 相同：无限滚动是**预取**，
+   * 若复用 `openChapter`，用户在章末刚滚一下就会把正文切走（目录高亮、页眉、进度全跳）。
+   *
+   * 顺序：内存预载 → IndexedDB 缓存（`uiMarks` 字段存在才算命中，同 `openChapter` 的旧缓存自愈）
+   * → 网络（失败重试一次，与 `openChapter` 的 700ms 退避一致）。
+   *
+   * 净化**不写 `effectiveReplaceIds`**：那是「当前章起效规则」的展示数据源，
+   * 预取邻章不该改写用户正在看的这一章的结论。
+   */
+  async function loadNeighborChapter(idx: number): Promise<NeighborChapter> {
+    const chs = detail.value?.chapters ?? [];
+    const ch = chs[idx];
+    if (!ch || ch.isVolume) throw new Error('没有可读的相邻章节');
+    const key = chapterKey(sourceId.value, ch.payload);
+    const pending = neighborJobs.get(key);
+    if (pending) return pending;
+    const job = (async (): Promise<NeighborChapter> => {
+      const usable = (x: unknown): boolean => {
+        const o = x as { paragraphs?: string[]; html?: string; media?: { url?: string } } | null;
+        return !!o && !!(o.paragraphs?.length || o.html || o.media?.url);
+      };
+      let raw = preloadBuf.get(key);
+      if (!usable(raw)) {
+        try {
+          const hit = await getCachedChapter(sourceId.value, ch.payload);
+          // `uiMarks` 缺字段 = 旧版本缓存（与 `openChapter` 的判据同一口径）
+          if (usable(hit) && hit!.uiMarks !== undefined) raw = hit ?? undefined;
+        } catch {
+          /* 缓存读失败 ⇒ 走网络 */
+        }
+      }
+      if (!usable(raw)) {
+        let lastErr: unknown = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await fetchAndCacheChapter(ch);
+            raw = preloadBuf.get(key);
+            lastErr = null;
+            break;
+          } catch (e) {
+            lastErr = e;
+            if (attempt === 0) await new Promise((res) => setTimeout(res, 700));
+          }
+        }
+        if (lastErr) throw new Error(String(lastErr instanceof Error ? lastErr.message : lastErr));
+      }
+      if (!usable(raw)) throw new Error('相邻章正文为空');
+      if (raw!.html || raw!.media?.url) {
+        const err = new Error('该章不是纯文本正文');
+        (err as Error & { code?: string }).code = 'INF_NOT_TEXT';
+        throw err;
+      }
+      const { book, g, jsCtx } = replaceContext(raw!.title ?? ch.title, idx);
+      const t = replaceRules.applyTitle(raw!.title ?? ch.title, book, g, jsCtx);
+      const c = replaceRules.applyContent(raw!.paragraphs ?? [], book, g, jsCtx);
+      let title = t.title || ch.title;
+      let paragraphs = c.paragraphs;
+      /**
+       * `#833` 拼接段要**先做与当前章同一套简繁转换**：否则交接时 `displayParagraphs`
+       * 从原文切到转换结果，520 段的累计行高差会把阅读位置推走（实测 ~250px）。
+       */
+      const convType = prefs.value.chineseConverterType;
+      if (isChineseConvertOn(convType)) {
+        const [ct, cp] = await Promise.all([convertChinese(title, convType), convertChineseBatch(paragraphs, convType)]);
+        title = ct;
+        paragraphs = cp;
+      }
+      return {
+        idx,
+        title,
+        paragraphs,
+        subContent: raw!.subContent ?? '',
+      };
+    })().finally(() => {
+      neighborJobs.delete(key);
+    });
+    neighborJobs.set(key, job);
+    return job;
+  }
 
   /**
    * 上下章：跳过卷标题行（卷没有正文页，对齐 Legado 阅读器行为）。
@@ -3289,6 +3390,20 @@ export const useReaderStore = defineStore('reader', () => {
     saveReaderViewMode(next);
   }
 
+  /**
+   * `#833` **滚动模式「无限滚动」开关**（默认关）。
+   *
+   * 与 `viewMode` 同一层语义：本地偏好、不进契约、关浮层再开也保留。
+   * 真正干活的是 `ReaderOverlay`（哨兵 + 拼接 + 锚点补偿），这里只持有开关状态。
+   */
+  const infiniteScroll = ref<boolean>(loadInfiniteScroll());
+
+  function setInfiniteScroll(on: boolean): void {
+    if (infiniteScroll.value === on) return;
+    infiniteScroll.value = on;
+    saveInfiniteScroll(on);
+  }
+
   /* ---------------- 阅读样式：全局默认 vs 每本覆盖（`#164`） ----------------
    * 两件事**必须分开**（用户 2026-09-30 明确要求）：
    *  · **设置页 → 改全局默认**（`patchReadStyle`）：所有「没单独设过」的书都跟着变；
@@ -3434,7 +3549,7 @@ export const useReaderStore = defineStore('reader', () => {
     precacheCount, setPrecacheCount, precacheState, prefetchWindow,
     // `loadDetail` 必须导出：详情浮层的「↻ 刷新」按钮（③-2）要重新拉一次详情/目录
     openDetail, readFirst, readFirstDirect, directRead, openFromDiscover, openShelfBook, openWeb, loadDetail, detailFromCache,
-    openChapter, chOffset, switchBookSource, close, reset,
+    openChapter, chOffset, loadNeighborChapter, switchBookSource, close, reset,
     // `#207`：离线缓存 / 整本下载 → 统一由 `stores/downloads.ts` 承载（见文件内注释）
     countCached, clearCached,
     // `#516` 详情页「清理本书缓存」
@@ -3452,5 +3567,7 @@ export const useReaderStore = defineStore('reader', () => {
     setFont, setThemeMode, patchPrefs,
     // `#224`：视图模式（滚动 / 分页）
     viewMode, setViewMode,
+    // `#833`：滚动模式「无限滚动」开关（默认关）
+    infiniteScroll, setInfiniteScroll,
   };
 });

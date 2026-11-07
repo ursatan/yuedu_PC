@@ -110,3 +110,35 @@ export function normalizePageAnim(raw: unknown): number {
   const n = Number(raw);
   return PAGE_ANIM_OPTIONS.some((o) => o.value === n) ? n : 3;
 }
+
+/**
+ * `#833` **滚动模式「无限滚动」开关**的持久化。
+ *
+ * ## 为什么默认**关**
+ * 开启后滚到章末会自动加载下一章（并且向上会加载上一章），这是**用户可见的行为改变**。
+ * 既有用户的预期是「章末即停」⇒ 不能默认替他们决定（与 `#224` 视图模式默认滚动的保守口径一致）。
+ *
+ * ## 为什么和 `viewMode` 放同一个文件
+ * 两者都是「这台机器上我习惯怎么读」的本地偏好（上游没有对应实体），与 `discover-view-mode`
+ * 同类；放同一处可以共用 localStorage 读出失败时的兜底判断，避免第二个文件漂移。
+ */
+export const INFINITE_SCROLL_KEY = 'yuedu-reader-infinite-scroll:v1';
+
+/** 读持久化开关（无值 / 读抛错 ⇒ 关） */
+export function loadInfiniteScroll(): boolean {
+  try {
+    return localStorage.getItem(INFINITE_SCROLL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** 写回开关；返回值同 `saveReaderViewMode`：失败不抛、只让调用方留痕 */
+export function saveInfiniteScroll(on: boolean): boolean {
+  try {
+    localStorage.setItem(INFINITE_SCROLL_KEY, on ? '1' : '0');
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -899,6 +899,24 @@ function onColorInput(k: string, e: Event): void {
         分页模式下：<b>点正文左侧/右侧</b>翻页，<b>← / →</b> 同效，翻到末页自动接下一章。
         页眉/页脚模板里的 <code>{页码}</code> <code>{总页数}</code> 会显示真实页码。
       </div>
+      <!--
+        `#833` **无限滚动**（只在滚动模式下生效；默认关）。
+        ★ 与视图模式同一处（用户口径）——两者都属于「怎么往下看」。
+        ★ 分页模式下仍显示但置灰：隐藏会让人以为设置不存在，切回滚动又突然出现。
+      -->
+      <div v-if="activeDef.viewMode" class="rsp-row rsp-infinite" data-infinite-row>
+        <span class="rsp-lab" title="滚动到章末附近自动加载下一章并接续；向上滚到章首也会加载上一章并保持阅读位置。默认关。">无限滚动</span>
+        <button
+          type="button" class="rsp-toggle" :class="{ on: reader.infiniteScroll }"
+          :disabled="blocked || reader.viewMode !== 'scroll'"
+          :title="reader.viewMode !== 'scroll' ? '只在「滚动」视图下生效' : (reader.infiniteScroll ? '已开启：跨章连续滚动' : '已关闭：章末即停（默认）')"
+          data-infinite-toggle @click="reader.setInfiniteScroll(!reader.infiniteScroll)"
+        >{{ reader.infiniteScroll ? '开' : '关' }}</button>
+      </div>
+      <div v-if="activeDef.viewMode && reader.viewMode === 'scroll' && reader.infiniteScroll" class="rsp-hint" data-infinite-hint>
+        已开启：向下滚到章末会自动接下一章；向上滚到章首也会加载上一章（阅读位置不会跳）。
+        加载失败会就地给出重试入口。
+      </div>
 
       <!--
         `#224` **样式预设**：单击应用 / **双击进编辑器**。

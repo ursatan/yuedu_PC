@@ -599,6 +599,317 @@ function setBodyEl(el: unknown): void {
   // `#811`：详情页不再挂分页几何 ⇒ 只有「真的在阅读」才排队重量
   if (changed && e && pagedActive.value) schedulePagedRebuild(0);
 }
+/* ==================== `#833` 滚动模式「无限滚动」 ==================== */
+
+/** 触底阈值（px）：距底不足这么多就开始接下一章（≈半屏，够预取又不至于无谓请求） */
+const INF_BOTTOM_PX = 480;
+/** 顶部「armed」阈值（px）：先离开顶部再回来才允许向上加载，避免停在顶部无限连拉 */
+const INF_ARM_TOP_PX = 12;
+/** 失败后的冷却（ms）：就地显示重试按钮，冷却期内滚动不再自动重试 */
+const INF_RETRY_COOLDOWN = 20000;
+
+/** 拼接用的相邻章（已净化、纯文本；HTML/媒体章不拼接，给「打开本章」入口） */
+interface InfSection {
+  idx: number;
+  title: string;
+  paragraphs: string[];
+  subContent: string;
+}
+
+/** 当前章**之前 / 之后**已拼上来的章节（各最多一章，交接后重新加载下一章） */
+const infPrev = ref<InfSection | null>(null);
+const infNext = ref<InfSection | null>(null);
+const infPrevLoading = ref(false);
+const infNextLoading = ref(false);
+const infPrevErr = ref('');
+const infNextErr = ref('');
+/** 到全书首尾（没有可读的相邻章）——就地提示，不反复触发 */
+const infPrevEdge = ref(false);
+const infNextEdge = ref(false);
+let infPrevRetryAt = 0;
+let infNextRetryAt = 0;
+/** 用户先离开顶部、再回到顶部才允许向上加载（`reader` 的 armed 机制） */
+let infArmedUp = false;
+/** 代次：换章 / 关开关 / 切视图 ⇒ 在途相邻章结果作废 */
+let infGen = 0;
+/** 交接中（把拼接章变成「当前章」），期间不再触发新一轮加载 */
+const infAdopting = ref(false);
+/**
+ * 交接标记：`chapter` watcher 看到它时**不清零滚动位置**（换章是交接造成的，不是用户手动切章）。
+ * 具体落点由 `infAdopt` 在**新正文渲染完之后**按段落锚点校正（见 `measureAnchor`），
+ * 所以这里只留一个「正在交接」的身份，不再存偏移量。
+ */
+const infAdoptTarget = ref<{ idx: number } | null>(null);
+
+/** 无限滚动只在「滚动视图 + 纯文本正文」下生效；分页 / 漫画 / 网页 / PDF / 媒体都不参与 */
+const infiniteActive = computed(
+  () => r.viewMode === 'scroll' && r.infiniteScroll && !!r.chapter
+    && !isPaged.value && !isComic.value && !isPdfChapter.value && !isHtmlChapter.value && !isMedia.value,
+);
+
+/** 相邻可读章（跳过卷标题行）；没有则 `null` */
+function infNeighborIdx(dir: -1 | 1): number | null {
+  const chs = r.detail?.chapters ?? [];
+  let i = r.chapterIdx + dir;
+  while (i >= 0 && i < chs.length && chs[i]?.isVolume) i += dir;
+  return i >= 0 && i < chs.length ? i : null;
+}
+
+/** 清空拼接状态（换章 / 切视图 / 关开关 / 卸载） */
+function infResetState(): void {
+  infGen++;
+  infPrev.value = null;
+  infNext.value = null;
+  infPrevLoading.value = false;
+  infNextLoading.value = false;
+  infPrevErr.value = '';
+  infNextErr.value = '';
+  infPrevEdge.value = false;
+  infNextEdge.value = false;
+  infPrevRetryAt = 0;
+  infNextRetryAt = 0;
+  infArmedUp = false;
+  infAdoptTarget.value = null;
+  infAdopting.value = false;
+}
+
+/**
+ * 加载一章相邻正文并拼到当前章前/后。
+ *
+ * 向上（dir = -1）插入会**前插**，必须先记录「保留的当前章」在视口里的 top，
+ * 插入完成后按差值拨 `scrollTop`（等价上游 `pageOffset ± pageHeight` 的补偿）——
+ * 否则内容会整体下移，看起来像「跳走」。
+ */
+async function infLoad(dir: -1 | 1): Promise<void> {
+  if (!infiniteActive.value) return;
+  const slot = dir === 1 ? infNext : infPrev;
+  const loading = dir === 1 ? infNextLoading : infPrevLoading;
+  const err = dir === 1 ? infNextErr : infPrevErr;
+  const edge = dir === 1 ? infNextEdge : infPrevEdge;
+  const retryAt = dir === 1 ? infNextRetryAt : infPrevRetryAt;
+  if (slot.value || loading.value) return;
+  if (edge.value) return;
+  if (err.value && Date.now() < retryAt) return;
+  const target = infNeighborIdx(dir);
+  if (target === null) {
+    edge.value = true;
+    return;
+  }
+  const gen = infGen;
+  const body = pageBodyEl.value;
+  const cur = body?.querySelector<HTMLElement>('[data-inf-current]');
+  const beforeTop = cur ? cur.getBoundingClientRect().top : 0;
+  loading.value = true;
+  err.value = '';
+  try {
+    const sec = await r.loadNeighborChapter(target);
+    if (gen !== infGen || !infiniteActive.value) return;
+    slot.value = sec;
+    await nextTick();
+    if (gen !== infGen) return;
+    if (dir === -1) {
+      const body2 = pageBodyEl.value;
+      const cur2 = body2?.querySelector<HTMLElement>('[data-inf-current]');
+      if (body2 && cur2) {
+        const delta = cur2.getBoundingClientRect().top - beforeTop;
+        if (delta) body2.scrollTop += delta;
+        // 二次校正：顶部占位条消失 / 原生锚定在下一帧才稳定 ⇒ 再按同一锚点补一次（目标位移 0）
+        await new Promise<void>((res) => requestAnimationFrame(() => res()));
+        const cur3 = body2.querySelector<HTMLElement>('[data-inf-current]');
+        if (cur3) {
+          const d2 = cur3.getBoundingClientRect().top - beforeTop;
+          if (Math.abs(d2) >= 2) body2.scrollTop += d2;
+        }
+      }
+    }
+  } catch (e) {
+    if (gen !== infGen) return;
+    const code = (e as Error & { code?: string }).code;
+    if (dir === 1) infNextRetryAt = Date.now() + INF_RETRY_COOLDOWN;
+    else infPrevRetryAt = Date.now() + INF_RETRY_COOLDOWN;
+    err.value = code === 'INF_NOT_TEXT'
+      ? '该章不是纯文本正文（网页 / 媒体），无法拼接'
+      : '加载失败：' + String(e instanceof Error ? e.message : e);
+  } finally {
+    if (gen === infGen) loading.value = false;
+  }
+}
+
+/** 就地重试（清冷却 + 清错误，再走同一加载路径） */
+function infRetry(dir: -1 | 1): void {
+  if (dir === 1) { infNextErr.value = ''; infNextRetryAt = 0; } else { infPrevErr.value = ''; infPrevRetryAt = 0; }
+  void infLoad(dir);
+}
+
+/**
+ * 把**已经拼上来**的相邻章交接成「当前章」（更新目录高亮 / 进度 / 页眉）。
+ *
+ * 为什么要交接而不是永久靠拼接：`chapter` 是阅读器唯一真相源（进度、朗读、高亮、目录全读它）。
+ * 交接用 `scrollTop` 落点保持视觉位置；朗读进行中**不交接**（否则会打断当前句）。
+ */
+async function infAdopt(dir: -1 | 1): Promise<void> {
+  if (infAdopting.value || infAdoptTarget.value) return;
+  if (al.active) return; // 朗读中不切章
+  const sec = dir === 1 ? infNext.value : infPrev.value;
+  if (!sec) return;
+  const ch = (r.detail?.chapters ?? [])[sec.idx];
+  if (!ch) return;
+  // 交接落点用**段落锚点**而非 section 顶部：拼接段把章标题放在 section 内，交接后标题
+  // 回到 `.se-body` 的 h3 上，按 section 顶部对齐会差一个标题高度（实测 ~60px）。
+  // ★ 锚点要在**真正换掉 DOM 的那一刻**量（不是刚触发交接时）：换章是异步的，
+  //   用户在等待期间还可能继续滚动，用旧位置对齐会把画面拉回旧处。
+  const measureAnchor = (): { offset: number; anchorIdx: number; anchorTopRel: number } => {
+    const body = pageBodyEl.value;
+    const secEl = body?.querySelector<HTMLElement>('[data-inf-idx="' + sec.idx + '"]');
+    if (!body || !secEl) return { offset: -1, anchorIdx: -1, anchorTopRel: 0 };
+    const bodyRect = body.getBoundingClientRect();
+    const secTop = secEl.getBoundingClientRect().top - bodyRect.top + body.scrollTop;
+    const viewTop = bodyRect.top + 1;
+    let anchorIdx = -1;
+    let anchorTopRel = 0;
+    for (const p of Array.from(secEl.querySelectorAll<HTMLElement>('p[data-inf-p]'))) {
+      const pr = p.getBoundingClientRect();
+      if (pr.bottom > viewTop) {
+        anchorIdx = Number(p.dataset.infP ?? -1);
+        anchorTopRel = pr.top - bodyRect.top;
+        break;
+      }
+    }
+    return { offset: Math.max(0, body.scrollTop - secTop), anchorIdx, anchorTopRel };
+  };
+  // 交接也是一次「换章」：作废所有在途相邻章结果，并清掉首尾判定（新章要重新判定）
+  infGen++;
+  const gen = infGen;
+  // `#833` 简繁转换是异步的：交接后 `displayParagraphs` 会从原文切到转换结果，
+  // 必须等这一轮转换落地再量锚点（否则按旧行高校正，转换完又把位置推走 ~250px）。
+  const convBefore = r.convertedChapter;
+  /**
+   * ★ 交接时**把旧章留在另一侧**（旧章正文已经在内存里，不用再拉一次）：
+   *  · 向上交接（dir=-1）⇒ 旧章变成新的「下一章」，用户刚读到的那段下面仍有正文托底，
+   *    锚点段才可能被摆回视口原位（否则章末不足一屏，`maxScroll` 会把落点夹住，实测差 ~250px）；
+   *  · 向下交接（dir=1）⇒ 旧章变成新的「上一章」，往回滚不用重新加载。
+   */
+  const oldSec: InfSection | null = r.chapter
+    ? {
+      idx: r.chapterIdx,
+      title: r.displayTitle ?? r.chapter.title ?? '',
+      paragraphs: [...r.displayParagraphs],
+      subContent: r.chapter.subContent ?? '',
+    }
+    : null;
+  // 向下交接后用户是往下读的，先撤掉「向上已武装」，避免立刻把刚离开的章又拼回头上；
+  // 向上交接保留武装（用户接下来很可能继续往上读）。
+  if (dir === 1) infArmedUp = false;
+  infAdopting.value = true;
+  infAdoptTarget.value = { idx: sec.idx };
+  /**
+   * ★ **先不清拼接段**，等新章正文真正渲染完再清。
+   *
+   * 为什么：拼接段（上一章，可达数万像素）在换章首帧就被移除的话，`scrollHeight` 会瞬间塌陷，
+   * 浏览器把 `scrollTop` 夹回新的 `maxScroll` ⇒ 画面先跳到别处、几百毫秒后才被锚点校正拉回
+   * （探针实测：夹到 10166，约 280ms 后才回到 29615）。保留它到新正文就位再撤，整个过程
+   * `scrollTop` 始终有效，不会出现「先跳走再回来」。
+   */
+  let slotsCleared = false;
+  const clearSlots = (): void => {
+    if (slotsCleared) return;
+    slotsCleared = true;
+    infPrev.value = null;
+    infNext.value = null;
+    infPrevErr.value = '';
+    infNextErr.value = '';
+    infPrevLoading.value = false;
+    infNextLoading.value = false;
+    infPrevEdge.value = false;
+    infNextEdge.value = false;
+    infPrevRetryAt = 0;
+    infNextRetryAt = 0;
+  };
+  try {
+    await r.openChapter(ch, { cache: 'read' });
+    if (gen !== infGen) { clearSlots(); return; }
+    await nextTick();
+    if (gen !== infGen) { clearSlots(); return; }
+    if (r.prefs?.chineseConverterType) {
+      const deadline = performance.now() + 800;
+      while (r.convertedChapter === convBefore && performance.now() < deadline) {
+        await new Promise<void>((res) => requestAnimationFrame(() => res()));
+      }
+      await nextTick();
+      if (gen !== infGen) { clearSlots(); return; }
+    }
+    if (r.chapterIdx !== sec.idx) {
+      // 开章失败：清掉落点并如实提示（不留「滚到底什么都不发生」的死角）
+      clearSlots();
+      infAdoptTarget.value = null;
+      toast('相邻章加载失败，请重试', 'warn');
+      return;
+    }
+    // ── 交接落点 ──
+    // 量锚点（在撤拼接段前一刻，用户此刻看到的段）
+    const m = measureAnchor();
+    // 撤掉被交接的那一侧，**立即把旧章补到另一侧**（同一轮渲染，不会闪空档）
+    clearSlots();
+    if (oldSec && oldSec.idx !== sec.idx) {
+      if (dir === -1) infNext.value = oldSec;
+      else infPrev.value = oldSec;
+    }
+    await nextTick();
+    if (gen !== infGen) return;
+    if (m.anchorIdx < 0) {
+      if (bodyEl.value && m.offset >= 0) bodyEl.value.scrollTop = m.offset;
+      return;
+    }
+    // 段落锚点校正：把「交接前视口顶部那段」放回同一屏幕位置。
+    // ★ 连做最多 3 轮：换章 / 简繁转换 / 图片落位各可能触发一次 reflow，量一次不够。
+    for (let pass = 0; pass < 3; pass += 1) {
+      await new Promise<void>((res) => requestAnimationFrame(() => requestAnimationFrame(() => res())));
+      const b2 = pageBodyEl.value;
+      if (!b2) break;
+      const pEl = b2.querySelector<HTMLElement>(`.rd-content[data-inf-current] p[data-p="${m.anchorIdx}"]`);
+      if (!pEl) break;
+      const dy = (pEl.getBoundingClientRect().top - b2.getBoundingClientRect().top) - m.anchorTopRel;
+      if (Math.abs(dy) < 2) break;
+      b2.scrollTop += dy;
+    }
+  } finally {
+    infAdopting.value = false;
+    infAdoptTarget.value = null;
+    // 交接完成后再判一次边界：新章可能很短（一屏内）⇒ 接着预取它的邻章
+    if (gen === infGen && infiniteActive.value) void nextTick(infOnScroll);
+  }
+}
+
+/** 用「下一章占多数 / 上一章占多数」判断是否该交接；只做视口几何，不做测量 */
+function infMaybeAdopt(): void {
+  if (!infiniteActive.value || infAdopting.value || infAdoptTarget.value) return;
+  if (al.active) return;
+  const body = pageBodyEl.value;
+  if (!body) return;
+  const rect = body.getBoundingClientRect();
+  const band = Math.min(120, rect.height * 0.25);
+  if (infNext.value) {
+    const el = body.querySelector<HTMLElement>('[data-inf-idx="' + infNext.value.idx + '"]');
+    // 下一章已经占到视口顶部 1/4 ⇒ 用户确实读进来了，交接
+    if (el && el.getBoundingClientRect().top <= rect.top + band) void infAdopt(1);
+  } else if (infPrev.value) {
+    const el = body.querySelector<HTMLElement>('[data-inf-idx="' + infPrev.value.idx + '"]');
+    // 上一章已经占到视口 40% 以上 ⇒ 交接（不要求 scrollTop 归零，短章也能正确触发）
+    if (el && el.getBoundingClientRect().bottom >= rect.top + rect.height * 0.4) void infAdopt(-1);
+  }
+}
+
+/** 滚动回调里的无限滚动判定（只在滚动模式、且没有在途交接时跑） */
+function infOnScroll(): void {
+  if (!infiniteActive.value || infAdopting.value || infAdoptTarget.value) return;
+  const body = pageBodyEl.value;
+  if (!body) return;
+  if (body.scrollTop > INF_ARM_TOP_PX) infArmedUp = true;
+  infMaybeAdopt();
+  if (!infPrev.value && infArmedUp && body.scrollTop <= INF_ARM_TOP_PX) void infLoad(-1);
+  if (!infNext.value && body.scrollHeight - body.scrollTop - body.clientHeight <= INF_BOTTOM_PX) void infLoad(1);
+}
+
 /**
  * ★ `#230` **滚动容器 = `.se-scroll`（「页眉 + 正文 + 页脚」这一段）**。
  *
@@ -616,9 +927,16 @@ const scrollEl = ref<HTMLElement | null>(null);
 watch(
   () => r.chapter,
   () => {
-    if (scrollEl.value) scrollEl.value.scrollTop = 0;
-    // ★ `#251`：真正的滚动容器是正文格，换章必须把它也拨回顶部
-    if (pageBodyEl.value) pageBodyEl.value.scrollTop = 0;
+    // `#833` 无限滚动「交接」：这次换章是滚动接续造成的 ⇒ **不归零滚动位置**，
+    // 而是落到拼接章内的等效偏移（否则用户在下一章中段会被拨回章首）。
+    const adopt = infAdoptTarget.value;
+    const adoptHere = !!adopt && adopt.idx === r.chapterIdx;
+    if (!adoptHere) infResetState();
+    if (!adoptHere) {
+      if (scrollEl.value) scrollEl.value.scrollTop = 0;
+      // ★ `#251`：真正的滚动容器是正文格，换章必须把它也拨回顶部
+      if (pageBodyEl.value) pageBodyEl.value.scrollTop = 0;
+    }
     // `#825` 换章 ⇒ 回到第 1 页并重建（新章的段落/标题全变了）。
     // ★ `reset()` 先 abort 在途重建：它属于**旧章**，绝不能把旧章的页覆盖到新章上。
     curPage.value = 1;
@@ -629,7 +947,11 @@ watch(
     hideSelMenu();
     hideHlMenu(); // `#256`：换章 ⇒ 动作栏指的那条高亮可能已经不在本章了
     selText.value = '';
-    void nextTick(updateProgress);
+    void nextTick(() => {
+      updateProgress();
+      // 交接后新章可能本身不足一屏（或正好在章末）⇒ 立即补一次边界判定
+      if (infiniteActive.value) infOnScroll();
+    });
   },
 );
 // 媒体模式：音频/视频/文件类书源，章节即一个媒体直链
@@ -2194,7 +2516,12 @@ function onPageScroll(): void {
   if (!pagedActive.value) {
     scrolledDown.value = el.scrollTop > 40;
     if (progressRaf) return;
-    progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
+    progressRaf = requestAnimationFrame(() => {
+      progressRaf = 0;
+      updateProgress();
+      // `#833` 无限滚动：与进度更新同一帧（一帧至多一次几何判定）
+      infOnScroll();
+    });
     return;
   }
   // `#825` 分页模式**没有滚动**（`.se-body` 是 `overflow:hidden`，翻页只换切片）
@@ -4332,6 +4659,7 @@ onBeforeUnmount(() => {
   releaseBodyScrollLock();
   if (tipClockTimer) window.clearInterval(tipClockTimer);
   clearFlip(); // `#830` 卸载时清掉翻页动画的 timer
+  infResetState(); // `#833` 卸载：作废拼接章与在途预取（避免落到已关闭的浮层）
   pageRO?.disconnect();
   pageRO = null;
   window.removeEventListener('keydown', onKey);
@@ -4372,10 +4700,23 @@ watch(
     paged.cancel();
     pendingTailFor.value = null; // `#829` 切模式清掉在途落点
     clearFlip(); // `#830` 视图模式切换：结束任何在途翻页动画角色
+    infResetState(); // `#833` 切视图 ⇒ 作废拼接章与在途预取
     curPage.value = 1;
     if (pageBodyEl.value) pageBodyEl.value.scrollTop = 0;
     if (mode === 'paged' && pagedActive.value) schedulePagedRebuild(0, true);
-    else void nextTick(updateProgress);
+    else void nextTick(() => { updateProgress(); infOnScroll(); });
+  },
+);
+
+/**
+ * `#833` 开关切换：关 ⇒ 立刻回到「章末即停」的既有行为（清拼接章，不改变滚动位置）；
+ * 开 ⇒ 立即按当前视口判定一次（用户可能正停在章末，不应等下一次滚动才接续）。
+ */
+watch(
+  () => r.infiniteScroll,
+  () => {
+    infResetState();
+    if (infiniteActive.value) void nextTick(infOnScroll);
   },
 );
 
@@ -4632,6 +4973,7 @@ watch(
         :class="{
           'se-paged': pagedActive,
           'se-html': isHtmlChapter,
+          'se-inf-scroll': infiniteActive,
           [`se-paged-${pageAnim}`]: pagedActive,
           'se-flip-fwd': pagedActive && flip?.dir === 1,
           'se-flip-back': pagedActive && flip?.dir === -1,
@@ -4796,8 +5138,41 @@ watch(
             </div>
             <div v-if="!pagedReady || pendingTailFor !== null" class="se-paged-wait">{{ pendingTailFor !== null ? '正在加载上一章…' : '排版中…' }}</div>
           </div>
-          <!-- 正文（`#145`）：颜色与排版全部来自 prefs ⇒ 只绑 vars，不在 CSS 里写死主题色 -->
-          <div v-else class="rd-content" :class="['rd-theme-' + r.readerColorSetName, pageAnimClass]" :key="'ch-' + r.chapterIdx" :style="r.readerStyleVars">
+          <!--
+            正文（`#145`）：颜色与排版全部来自 prefs ⇒ 只绑 vars，不在 CSS 里写死主题色。
+
+            `#833` 无限滚动：当前章前后各**拼接**一章相邻正文（`<section class="rd-content rd-inf-sec">`）。
+            · 加载到「章末附近 / 章首附近」才拉，不是一次性把全书铺开；
+            · 向上插入前会按「当前章 offsetTop 差值」补偿 `scrollTop`（见 `infLoad`）；
+            · 用户读进拼接章后由 `infAdopt` 交接成当前章（目录/进度/页眉随之更新）。
+          -->
+          <template v-else>
+            <!-- 上一章：加载中 / 失败重试 / 全书开头 -->
+            <div v-if="infiniteActive && (infPrevLoading || infPrevErr || infPrevEdge)" class="rd-inf-edge rd-inf-top" data-inf-top>
+              <template v-if="infPrevLoading"><span class="rd-inf-dot" aria-hidden="true"></span>正在加载上一章…</template>
+              <template v-else-if="infPrevErr">
+                <span>{{ infPrevErr }}</span>
+                <button type="button" class="rd-inf-retry" data-inf-retry-prev @click="infRetry(-1)">重试</button>
+              </template>
+              <template v-else>已经是全书开头</template>
+            </div>
+            <section
+              v-if="infiniteActive && infPrev"
+              class="rd-content rd-inf-sec rd-inf-prev" :class="'rd-theme-' + r.readerColorSetName"
+              :data-inf-idx="infPrev.idx" :key="'infp-' + infPrev.idx" :style="r.readerStyleVars"
+            >
+              <h3 class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ infPrev.title }}</h3>
+              <p v-for="(text, i) in infPrev.paragraphs" :key="i" class="rd-inf-para" :data-inf-p="i">{{ text }}</p>
+              <details v-if="infPrev.subContent" class="rd-sub">
+                <summary>附加内容</summary>
+                <pre class="rd-sub-body">{{ infPrev.subContent }}</pre>
+              </details>
+            </section>
+
+            <div
+              class="rd-content" data-inf-current :class="['rd-theme-' + r.readerColorSetName, pageAnimClass]"
+              :key="'ch-' + r.chapterIdx" :style="r.readerStyleVars"
+            >
             <!-- `#146`：正文按「普通/高亮」交替分段渲染（`data-p` 是选区 → 偏移的寻址依据）；
                  该段没有高亮时走 `plain`，输出纯文本、不多包 span -->
             <!-- `#583`：段落里的源按钮（段评气泡）放在 `<p>` **末尾**——没有文本节点，不影响划词偏移；
@@ -4821,7 +5196,30 @@ watch(
               <summary>附加内容</summary>
               <pre class="rd-sub-body">{{ r.chapter.subContent }}</pre>
             </details>
-          </div>
+            </div>
+
+            <!-- 下一章：加载中 / 失败重试 / 全书结尾 -->
+            <div v-if="infiniteActive && (infNextLoading || infNextErr || infNextEdge)" class="rd-inf-edge rd-inf-bottom" data-inf-bottom>
+              <template v-if="infNextLoading"><span class="rd-inf-dot" aria-hidden="true"></span>正在加载下一章…</template>
+              <template v-else-if="infNextErr">
+                <span>{{ infNextErr }}</span>
+                <button type="button" class="rd-inf-retry" data-inf-retry-next @click="infRetry(1)">重试</button>
+              </template>
+              <template v-else>已经是最后一章</template>
+            </div>
+            <section
+              v-if="infiniteActive && infNext"
+              class="rd-content rd-inf-sec rd-inf-next" :class="'rd-theme-' + r.readerColorSetName"
+              :data-inf-idx="infNext.idx" :key="'infn-' + infNext.idx" :style="r.readerStyleVars"
+            >
+              <h3 class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ infNext.title }}</h3>
+              <p v-for="(text, i) in infNext.paragraphs" :key="i" class="rd-inf-para" :data-inf-p="i">{{ text }}</p>
+              <details v-if="infNext.subContent" class="rd-sub">
+                <summary>附加内容</summary>
+                <pre class="rd-sub-body">{{ infNext.subContent }}</pre>
+              </details>
+            </section>
+          </template>
 
           
 
@@ -5632,6 +6030,30 @@ watch(
    的 16）一致 —— 否则页眉文字与正文文字的左右边缘差 4px，视觉上「页眉没跟正文对齐」。
    `flex:1; min-height:0` 不能少（下方追加的朗读浮条会被顶出浮层外，`#203` 踩过）。 */
 .se-body { padding: 14px 16px; overflow: auto; flex: 1; min-height: 0; }
+/* `#833` 无限滚动：关闭浏览器原生滚动锚定 —— 我们自己按「当前章 offsetTop 差值」补偿，
+   两套锚定同时生效会互相抵消/过冲（`reader` 的同一条经验）。 */
+.se-body.se-inf-scroll { overflow-anchor: none; }
+/* 拼接章之间的边界：细横线 + 呼吸感，明确「这是另一章」而不是正文缺段 */
+.rd-inf-sec { border-top: 1px solid var(--line, rgba(128,128,128,0.18)); margin-top: 10px; padding-top: 10px; }
+.rd-inf-sec.rd-inf-prev { margin-bottom: 10px; }
+/* 拼接段必须沿用正文 `<p>` 的既有段距：任何不同的 margin 都会在交接时累积成位置漂移 */
+/* 首/尾提示条（加载中 / 重试 / 全书首尾）：只占一行，不遮挡正文 */
+.rd-inf-edge {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 8px 0; font-size: 12px; color: var(--muted);
+}
+.rd-inf-top { border-bottom: 1px dashed var(--line, rgba(128,128,128,0.18)); margin-bottom: 8px; }
+.rd-inf-bottom { border-top: 1px dashed var(--line, rgba(128,128,128,0.18)); margin-top: 8px; }
+.rd-inf-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--accent, #4a8cff);
+  animation: rd-inf-pulse 0.9s ease-in-out infinite;
+}
+@keyframes rd-inf-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1.1); } }
+.rd-inf-retry {
+  border: 1px solid var(--line, rgba(128,128,128,0.3)); background: transparent;
+  color: var(--fg, inherit); border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer;
+}
+@media (prefers-reduced-motion: reduce) { .rd-inf-dot { animation: none; opacity: 0.8; } }
 .rd-title { font-weight: 700; font-size: 17px; }
 .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 /* 简介的样式已移入 RichIntro（需要 pre-wrap 与 iframe 两种形态）；本类不再使用 */
