@@ -102,6 +102,10 @@ import {
 } from '../utils/reader-toolbar';
 // `#814` 自动滚动速度档位：与「设置 → 阅读」共用同一个 ref（见该文件顶部）
 import { autoScrollSpeed, setAutoScrollSpeed, AUTO_SCROLL_MIN_SPEED, AUTO_SCROLL_MAX_SPEED } from '../utils/auto-scroll';
+// B8 自动翻页档位（4/8/12/20/30 秒；开关是会话态）
+import { AUTO_PAGE_SECONDS, autoPageInterval, setAutoPageInterval } from '../utils/auto-page';
+// B8 屏幕常亮（Screen Wake Lock；默认关，只在阅读浮层打开期间生效）
+import { keepAwakePref, keepAwakeHeld, keepAwakeSupported, setKeepAwakePref, setReaderAwake } from '../utils/keep-awake';
 // 高亮样式（上游 `HighlightStyle.kt`；`#256` 起是「独立一套配置」——与阅读样式的全局下划线无关）
 import {
   HIGHLIGHT_STYLE_EMPTY,
@@ -146,7 +150,11 @@ const player = usePlayerStore();
 const rr = useReplaceRulesStore();
 // `#262` 高亮规则：渲染期匹配（按 pattern 自动高亮）+ 管理对话框
 const hr = useHighlightRulesStore();
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, ref, shallowRef, watch } from 'vue';
+// `#849` 「仿真」档 = 真卷曲：几何/光栅器在 utils/page-curl（降级链也在那里）
+import PageCurl from '../utils/page-curl/PageCurl.vue';
+import { paintTextPage, paintBackOf, type CurlPageStyle } from '../utils/page-curl/texture';
+import { isDesktop } from '../desktop';
 const router = useRouter();
 
 // `#262`：进阅读页拉一次规则（loaded 守卫不重拉；导入/保存后 store 内部已更新）
@@ -522,11 +530,257 @@ function turnPage(dir: -1 | 1): boolean {
   const target = curPage.value + dir;
   if (target < 1) return false;
   if (target > pageCount.value) return false;
+  // `#849` 「仿真」档 = 真卷曲（其余四档、漫画、PDF、滚动、朗读一律走原来的几何）
+  if (pageAnim.value === 2 && !reducedMotionNow()) {
+    if (curlOn.value) {
+      // 上一次还没翻完：只排队一次（连点不丢最后一下，也不会叠加纹理）
+      curlPendingDir = dir;
+      return true;
+    }
+    if (startPageCurl(dir, target)) return true;
+    // 容器/页表还拿不到 ⇒ 退回原来的近似动画，不改变既有行为
+  }
   // `#830` 先派发角色再改页码：同一帧里页面既拿到 `se-pg-in/out`，也拿到新的 `dx`
   markFlip(curPage.value, target, dir);
   gotoPage(target);
   return true;
 }
+
+/* ════════════════════════════════════════════════════════════════════════
+ * `#849` 「仿真」档 = **真卷曲**（几何/光栅器在 `utils/page-curl`）
+ *
+ * 三条纪律：
+ * ① **翻页完成后才改 `curPage`**：卷曲期间 DOM 停在旧页（canvas 在上面画「纸面 + 底板」），
+ *    动画结束的同一 tick 里撤覆盖层 + `gotoPage(target)` ⇒ Vue 只 flush 一次，不闪；
+ * ② **卷曲过程中零测量、零重排**：纹理用现成的 `PageChunk` 切片重绘，页表**不重建**；
+ *    只在起手那一帧读一次容器矩形与 `getComputedStyle`（纯读、不写样式 ⇒ 不触发重排）；
+ * ③ 降级链留在 `PageCurl` 内部（WebGL → Canvas2D → CSS 透视 → 无动画）；
+ *    系统开了「减少动效」时直接走原来的瞬切（不启动卷曲）。
+ *
+ * ⚠️ 组件**常驻挂载**（首次翻页后不再卸载）：WebGL 引擎的构造/着色器编译只在第一次付代价，
+ * 每翻一页重建一次会把主线程卡出十几毫秒的抖动。
+ * ════════════════════════════════════════════════════════════════════════ */
+const curlOn = ref(false);
+/** 组件是否已挂载（首次翻页前为 false；之后一直留着，靠 `visibility` 隐藏） */
+const curlMounted = ref(false);
+const curlProgress = ref(0);
+const curlDir = ref<1 | -1>(1);
+const curlWidth = ref(0);
+const curlHeight = ref(0);
+const curlDpr = ref(1);
+const curlFront = shallowRef<HTMLCanvasElement | null>(null);
+const curlBack = shallowRef<HTMLCanvasElement | null>(null);
+const curlNext = shallowRef<HTMLCanvasElement | null>(null);
+/** 网格密度：Web 锁 20×10、桌面 32×16 */
+const curlGrid = computed<[number, number]>(() => (isDesktop() ? [32, 16] : [20, 10]));
+
+/** 卷曲时长（与原「仿真」档的 0.32s 同步，见 `FLIP_MS[2]`） */
+const CURL_MS = 320;
+/** 纹理缓存上限：当前页 + 前后各一页 */
+const CURL_CACHE_MAX = 3;
+interface CurlTex { sig: string; front: HTMLCanvasElement }
+const curlCache = new Map<number, CurlTex>();
+let curlRaf = 0;
+let curlStartAt = 0;
+let curlTargetPage = 0;
+let curlToken = 0;
+/** 卷曲期间的「下一次翻页」：最多排队一次 */
+let curlPendingDir: -1 | 1 | 0 = 0;
+let curlWarmTimer = 0;
+
+function reducedMotionNow(): boolean {
+  return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function num(v: string | undefined, dflt: number): number {
+  const n = Number.parseFloat(String(v ?? ''));
+  return Number.isFinite(n) ? n : dflt;
+}
+
+/** 从**真实渲染的那一页**取排版参数（与 `.rd-content` 完全同一份，不另写一套默认值） */
+function curlStyleOf(view: HTMLElement): { style: CurlPageStyle; sig: string } | null {
+  const pageEl = view.querySelector<HTMLElement>('.se-paged-page');
+  const content = pageEl?.querySelector<HTMLElement>('.rd-content');
+  if (!pageEl || !content) return null;
+  const cs = getComputedStyle(content);
+  const pEl = content.querySelector<HTMLElement>('p:not(.rd-p-cont)')
+    ?? content.querySelector<HTMLElement>('p');
+  const pcs = pEl ? getComputedStyle(pEl) : null;
+  const titleEl = content.querySelector<HTMLElement>('.rd-book-title');
+  const tcs = titleEl ? getComputedStyle(titleEl) : null;
+  const bg = getComputedStyle(pageEl).backgroundColor;
+  const vars = r.readerStyleVars as Record<string, string>;
+  const fontSize = num(cs.fontSize, 20);
+  // 缩进/段距按 CSS 变量算：页上第一个 `<p>` 可能是续片（`rd-p-cont` ⇒ text-indent: 0），
+  // 直接读它的 `text-indent` 会把整页缩进写成 0。
+  const indentEm = Number.parseFloat(vars['--rd-indent'] ?? '');
+  const style: CurlPageStyle = {
+    background: bg && bg !== 'rgba(0, 0, 0, 0)' ? bg : undefined,
+    color: cs.color,
+    fontFamily: cs.fontFamily,
+    fontWeight: cs.fontWeight,
+    fontSize,
+    lineHeight: num(cs.lineHeight, fontSize + 12),
+    letterSpacing: cs.letterSpacing === 'normal' ? 0 : num(cs.letterSpacing, 0),
+    paddingLeft: num(cs.paddingLeft, 16),
+    paddingRight: num(cs.paddingRight, 16),
+    paddingTop: num(cs.paddingTop, 6),
+    paddingBottom: num(cs.paddingBottom, 6),
+    paragraphSpacing: num(vars['--rd-ps'], pcs ? num(pcs.marginBottom, 2) : 2),
+    indent: Number.isFinite(indentEm) ? fontSize * indentEm : (pcs ? num(pcs.textIndent, fontSize * 2) : fontSize * 2),
+    paintTitle: !!tcs && tcs.display !== 'none',
+  };
+  if (tcs && tcs.display !== 'none') {
+    style.titleSize = num(tcs.fontSize, fontSize + 7);
+    style.titleColor = tcs.color;
+    style.titleFontFamily = tcs.fontFamily;
+    style.titleWeight = tcs.fontWeight;
+    style.titleLineHeight = num(tcs.lineHeight, (style.titleSize ?? fontSize) * 1.25);
+    style.titleAlign = tcs.textAlign === 'center' ? 'center' : tcs.textAlign === 'right' ? 'right' : 'left';
+    style.titleMarginTop = num(tcs.marginTop, 0);
+    style.titleMarginBottom = num(tcs.marginBottom, 0);
+  }
+  return { style, sig: JSON.stringify(style) };
+}
+
+/** 章节 + 尺寸 + 排版量的复合签名：换章/改字号/换窗口尺寸后旧纹理全部作废 */
+function curlSig(base: string, geo: { w: number; h: number; dpr: number }): string {
+  return `${r.sourceId ?? ''}|${r.chapterIdx}|${pagedPages.value.length}|${geo.w}x${geo.h}@${geo.dpr}|${base}`;
+}
+
+function curlTextureOf(
+  pageNo: number,
+  geo: { w: number; h: number; dpr: number },
+  style: CurlPageStyle,
+  sig: string,
+): HTMLCanvasElement | null {
+  const hit = curlCache.get(pageNo);
+  if (hit && hit.sig === sig) return hit.front;
+  const chunks = pagedPages.value[pageNo - 1];
+  if (!chunks || chunks.length === 0) return null;
+  const hasTitle = chunks.some((c) => c.para < 0);
+  const tex = paintTextPage({
+    width: geo.w,
+    height: geo.h,
+    dpr: geo.dpr,
+    paragraphs: r.displayParagraphs ?? [],
+    chunks,
+    title: hasTitle ? r.displayTitle || '' : null,
+    style,
+  });
+  curlCache.set(pageNo, { sig, front: tex });
+  while (curlCache.size > CURL_CACHE_MAX) {
+    const first = curlCache.keys().next();
+    if (first.done) break;
+    curlCache.delete(first.value);
+  }
+  return tex;
+}
+
+/** 起手翻页：建两张纹理 + 一张纸背，交给 `PageCurl` 逐帧驱动 */
+function startPageCurl(dir: -1 | 1, target: number): boolean {
+  const view = pageBodyEl.value?.querySelector<HTMLElement>('.se-paged-view');
+  if (!view) return false;
+  const st = curlStyleOf(view);
+  if (!st) return false;
+  const rect = view.getBoundingClientRect();
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  if (w < 40 || h < 40) return false;
+  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  const geo = { w, h, dpr };
+  const sig = curlSig(st.sig, geo);
+  // 正面 = 被翻走的那一页；底板 = 翻完后露出的那一页（回翻时两者互换）
+  const sheetPage = dir === 1 ? curPage.value : target;
+  const underPage = dir === 1 ? target : curPage.value;
+  const front = curlTextureOf(sheetPage, geo, st.style, sig);
+  const next = curlTextureOf(underPage, geo, st.style, sig);
+  if (!front || !next) return false;
+
+  curlWidth.value = w;
+  curlHeight.value = h;
+  curlDpr.value = dpr;
+  curlFront.value = front;
+  curlBack.value = paintBackOf(front, { background: st.style.background });
+  curlNext.value = next;
+  curlDir.value = dir;
+  curlTargetPage = target;
+  curlProgress.value = dir === 1 ? 0 : 1;
+  curlMounted.value = true;
+  curlOn.value = true;
+
+  const token = ++curlToken;
+  curlStartAt = performance.now();
+  if (curlRaf) cancelAnimationFrame(curlRaf);
+  const tick = (now: number): void => {
+    if (token !== curlToken) return;
+    const t = Math.min(1, Math.max(0, (now - curlStartAt) / CURL_MS));
+    const e = t * t * (3 - 2 * t); // smoothstep：起手不急、收尾不撞
+    curlProgress.value = dir === 1 ? e : 1 - e;
+    if (t >= 1) { finishPageCurl(token); return; }
+    curlRaf = requestAnimationFrame(tick);
+  };
+  curlRaf = requestAnimationFrame(tick);
+  return true;
+}
+
+/** 卷曲收尾：**先撤覆盖层再改页码**，同一 tick 完成 ⇒ 不闪、不重排 */
+function finishPageCurl(token: number): void {
+  if (token !== curlToken) return;
+  if (curlRaf) { cancelAnimationFrame(curlRaf); curlRaf = 0; }
+  const target = curlTargetPage;
+  curlOn.value = false;
+  gotoPage(target);
+  const pend = curlPendingDir;
+  curlPendingDir = 0;
+  if (pend) {
+    const t = curPage.value + pend;
+    if (t >= 1 && t <= pageCount.value) { startPageCurl(pend, t); return; }
+  }
+  scheduleCurlWarm();
+}
+
+function abortCurl(): void {
+  curlToken += 1;
+  if (curlRaf) { cancelAnimationFrame(curlRaf); curlRaf = 0; }
+  curlOn.value = false;
+  curlPendingDir = 0;
+}
+
+/**
+ * 预热相邻页纹理（`setTimeout` 而非 `requestIdleCallback`：后者在后台标签页可能几秒不跑）。
+ * 只画缓存，不动 DOM、不碰页表。
+ */
+function scheduleCurlWarm(): void {
+  if (curlWarmTimer) window.clearTimeout(curlWarmTimer);
+  curlWarmTimer = window.setTimeout(() => {
+    curlWarmTimer = 0;
+    if (!pagedActive.value || pageAnim.value !== 2 || curlOn.value) return;
+    const view = pageBodyEl.value?.querySelector<HTMLElement>('.se-paged-view');
+    if (!view) return;
+    const st = curlStyleOf(view);
+    if (!st) return;
+    const rect = view.getBoundingClientRect();
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    if (w < 40 || h < 40) return;
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const geo = { w, h, dpr };
+    const sig = curlSig(st.sig, geo);
+    for (const p of [curPage.value + 1, curPage.value - 1]) {
+      if (p >= 1 && p <= pageCount.value) curlTextureOf(p, geo, st.style, sig);
+    }
+  }, 220);
+}
+
+// 换章 / 换档 / 退出分页：卷曲在途就立刻作废（否则旧页的 canvas 会盖住新章节）
+watch(
+  () => [r.chapterIdx, r.sourceId, pageAnim.value, pagedActive.value],
+  () => {
+    curlCache.clear();
+    if (curlOn.value) abortCurl();
+  },
+);
 
 /** 末页再往后 ⇒ 接下一章（滚动模式里 `fillViewport` 已有等价逻辑，分页是同一条边界） */
 async function nextChapterPastEnd(): Promise<void> {
@@ -4834,21 +5088,128 @@ function toggleAutoScroll(): void {
   autoScrollRaf = requestAnimationFrame(tickAutoScroll);
 }
 // 切到分页 / 离开正文 ⇒ 自动停（用户「切分页自动停」的验收点）
-watch(isPaged, (paged) => { if (paged) stopAutoScroll(); });
+// ★ B8：切到滚动 ⇒ 自动翻页也停（两种「自动往下看」各自只在自己的模式里生效）
+watch(isPaged, (paged) => {
+  if (paged) stopAutoScroll();
+  else stopAutoPage();
+});
 /**
  * `#814` 朗读一开始就停。
  * 旧版只在「开自动滚动」时检查 `al.isPlaying`（拒启）—— 反过来的顺序（先开滚动、再点朗读）
  * 不会停，而「朗读中」是用户列的必停入口之一。
  */
-watch(() => al.isPlaying, (playing) => { if (playing) stopAutoScroll(); });
+watch(() => al.isPlaying, (playing) => {
+  if (!playing) return;
+  stopAutoScroll();
+  stopAutoPage(); // B8：开朗读 ⇒ 自动翻页停（对齐上游「互斥」）
+});
 onBeforeUnmount(stopAutoScroll);
+
+/* ════════════════════════════════════════════════════════════════════════
+ * B8 **自动翻页**（分页模式）
+ *
+ * ## 上游口径（`F:\legado`，GPL-3.0：只参考机制，独立实现）
+ * · `AutoPager.kt:155-165`：定时到点就 `fillPage(NEXT)`；返回 `false` ⇒ `stop()`（**读到底自动停**）。
+ * · `TextPageFactory.kt:46-64`：`moveToNext` 在章末走 `ReadBook.moveToNextChapter` ⇒
+ *   **自动续下一章**，不是停在章末。
+ * · `ReadBookActivity.kt:2063-2073`：开自动翻页**先 `ReadAloud.stop(this)`** ⇒ 与朗读互斥；
+ *   同时 `screenTimeOut = -1L`（顺带屏幕常亮）。
+ * · `ReadBookActivity.kt:745`：Activity `onPause` ⇒ `autoPageStop()`（离开前台即停）。
+ *
+ * ## 本仓实现（有意偏离）
+ * · 只在**分页模式**（`pagedActive`）生效：滚动模式已有「自动滚动」（匀速下滑），
+ *   不必再做一份「定时滚动」；漫画/PDF/HTML 也不参与分页 ⇒ 一并不可用。
+ * · 档位 4/8/12/20/30 秒（用户拍板）；上游是 1~60 秒滑块。
+ * · 章末续下一章、**最后一章末页自动停**（并给出提示，上游是静默停）。
+ * · 计时期间**不计入阅读时长**（`statsCountable` 里排除）——上游无对应统计，本仓口径。
+ * · 屏幕常亮是**独立开关**（默认关），不随自动翻页强制打开（上游会强制常亮，这里有意偏离：
+ *   用户明确要求常亮默认关，且不应该被别的开关偷偷打开）。
+ * ════════════════════════════════════════════════════════════════════════ */
+const autoPageOn = ref(false);
+let autoPageTimer = 0;
+
+function clearAutoPageTimer(): void {
+  if (autoPageTimer) { window.clearTimeout(autoPageTimer); autoPageTimer = 0; }
+}
+
+function stopAutoPage(notice = ''): void {
+  clearAutoPageTimer();
+  if (!autoPageOn.value) return;
+  autoPageOn.value = false;
+  if (notice) toast(notice, 'info');
+}
+
+function scheduleAutoPage(): void {
+  clearAutoPageTimer();
+  if (!autoPageOn.value) return;
+  autoPageTimer = window.setTimeout(tickAutoPage, autoPageInterval.value * 1000);
+}
+
+/**
+ * 到点翻一页。
+ * · 本章末页 ⇒ 接下一章（对齐上游 `moveToNext`）；已经是全书最后一章 ⇒ 停。
+ * · 页表重建中 ⇒ **顺延一档**，不叠加一次翻页（防止连翻丢页）。
+ * · 标签页隐藏 ⇒ 停（对齐上游 `onPause → autoPageStop`）。
+ */
+function tickAutoPage(): void {
+  autoPageTimer = 0;
+  if (!autoPageOn.value) return;
+  if (!pagedActive.value) { stopAutoPage(); return; }
+  if (typeof document !== 'undefined' && document.hidden) { stopAutoPage(); return; }
+  if (paged.measuring.value || !paged.ready.value) {
+    scheduleAutoPage();
+    return;
+  }
+  if (curPage.value >= pageCount.value) {
+    const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
+    if (!r.chapter || r.chapterIdx >= lastIdx) {
+      stopAutoPage('已到全书末尾，自动翻页停止');
+      return;
+    }
+    void nextChapterPastEnd();
+    scheduleAutoPage();
+    return;
+  }
+  turnPage(1);
+  scheduleAutoPage();
+}
+
+function toggleAutoPage(): void {
+  if (autoPageOn.value) { stopAutoPage(); return; }
+  if (!pagedActive.value) {
+    toast(isPaged.value ? '当前章节不支持分页（漫画/PDF/HTML），自动翻页不可用' : '自动翻页只在分页模式下可用', 'warn');
+    return;
+  }
+  // ★ 与朗读**强制互斥**（对齐上游 `autoPage(): ReadAloud.stop()`）：
+  //   连暂停态也一并停 —— 「暂停」仍占着句子表与浮条，开自动翻页时不该两套状态并行。
+  if (al.active) { al.stop(); alOpen.value = false; }
+  // 自动滚动不可能与自动翻页同时开（模式互斥），这里再兜一次，防止切模式瞬间的残留
+  if (autoScrollOn.value) stopAutoScroll();
+  autoPageOn.value = true;
+  scheduleAutoPage();
+}
+
+onBeforeUnmount(() => { clearAutoPageTimer(); });
+
+/* ── B8 屏幕常亮 ───────────────────────────────────────────────────────
+ * 只在阅读浮层打开、且用户开了常亮时持有；关浮层立即释放（不把整站变成永不熄屏）。
+ * 系统/浏览器回收锁（切后台）后由 `keep-awake.ts` 在回到前台时重取。 */
+function onKeepAwakeToggle(): void {
+  setKeepAwakePref(!keepAwakePref.value);
+}
+watch(
+  () => [r.open, keepAwakePref.value] as const,
+  ([open, on]) => setReaderAwake(!!open && on === true),
+  { immediate: true },
+);
 
 /* ===================================================================================
  * B1 阅读统计 · **本地日桶**埋点（用户 2026-11-06 拍板）
  *
  * 口径（与看板文案一致）：
  *  · 只统计「正文已就绪」的时长 —— 目录 / 详情 / 加载中不算；
- *  · **自动滚动、朗读（听书）不计**（用户决策）；标签页隐藏（`document.hidden`）不计；
+ *  · **自动滚动、自动翻页、朗读（听书）不计**（用户决策；B8 明确「自动阅读不计入」）；
+ *    标签页隐藏（`document.hidden`）不计；
  *  · 受 `prefs.enableReadRecord` 门控：关掉「记录阅读时长」就连本地日桶一起停，
  *    不能出现「设置里关了、统计里还在涨」的自相矛盾；
  *  · 只写 localStorage，**不进服务端**；历史总额仍来自服务端旧 `read-records`。
@@ -4862,6 +5223,7 @@ const statsCountable = computed(() => !!r.chapter
   && r.prefs.enableReadRecord !== false
   && !al.isPlaying
   && !autoScrollOn.value
+  && !autoPageOn.value
   && !statsDocHidden.value);
 let statsMarkMs = 0;
 function settleReadStats(activeNow: boolean): void {
@@ -5012,6 +5374,7 @@ watch(() => r.open, (v) => {
     return;
   }
   releaseBodyScrollLock();
+  stopAutoPage(); // B8：关掉阅读浮层 ⇒ 自动翻页一并停
   moreOpen.value = false;
   toolSettingsOpen.value = false;
   // `#256`：高亮那三个浮层同属「跨关开保留」的 ref 状态 ⇒ 一起收（否则重开时凭空冒出来）
@@ -5028,6 +5391,7 @@ watch(() => r.chapter, (ch) => {
   hideHlMenu();
   hideCtxMenu(); // `#807`：退出正文 ⇒ 右键菜单一并收掉
   stopAutoScroll(); // `#808`：退出正文 ⇒ 自动滚动一并停
+  stopAutoPage();   // B8：退出正文 ⇒ 自动翻页一并停
   hlStyleOpen.value = false;
   hlNoteOpen.value = false;
 });
@@ -5707,6 +6071,20 @@ watch(
                 </div>
               </div>
             </div>
+            <!--
+              `#849` 「仿真」档的卷曲覆盖层。
+              · 卷曲期间 DOM **停在旧页**（页码在动画结束后才变，见 `finishPageCurl`）；
+              · 组件常驻挂载（首次翻页后不再卸载），静置时用 `visibility:hidden` 隐藏；
+              · `progress` 由 rAF 驱动，纹理是 `PageChunk` 切片重绘（不复制 DOM）。
+            -->
+            <div v-if="curlMounted" class="se-paged-curl" :class="{ 'se-paged-curl--on': curlOn }" aria-hidden="true">
+              <PageCurl
+                :front="curlFront" :back="curlBack" :next="curlNext"
+                :progress="curlProgress" :direction="curlDir"
+                :width="curlWidth" :height="curlHeight" :padding="0" :dpr="curlDpr"
+                :grid="curlGrid"
+              />
+            </div>
             <div v-if="!pagedReady || pendingTailFor !== null" class="se-paged-wait">{{ pendingTailFor !== null ? '正在加载上一章…' : '排版中…' }}</div>
           </div>
           <!--
@@ -6170,6 +6548,60 @@ watch(
                    而「视图模式」就在本 Tab 上方 ⇒ 这里点名怎么切回去，用户一眼能自救。 -->
               <div v-if="isPaged" class="rd-style-autoscroll-note" data-style-autoscroll="paged-hint">
                 当前是<b>分页</b>模式 —— 自动滚动只在滚动模式生效（切上面「视图模式 → 滚动」即可开启）。
+              </div>
+            </div>
+
+            <!-- B8 自动翻页（分页模式）。口径见文件里「B8 自动翻页」那一节的上游对照注释。 -->
+            <div class="rd-style-autoscroll" data-style-autopage>
+              <div class="rd-style-autoscroll-head">
+                自动翻页 <span class="rd-toolset-hint" style="margin: 0">仅分页模式；到末页自动接下一章；读完全书自动停；与朗读互斥</span>
+              </div>
+              <label class="rd-toolset-row">
+                <span>开启（每 {{ autoPageInterval }} 秒翻一页）</span>
+                <button
+                  class="rd-switch" :class="{ on: autoPageOn }" role="switch"
+                  :aria-checked="autoPageOn" data-style-autopage="on"
+                  :disabled="!pagedActive"
+                  :title="!pagedActive ? '当前不可用：自动翻页只在分页正文里生效' : (autoPageOn ? '点击停止' : '点击开始定时翻页')"
+                  @click="toggleAutoPage()"
+                ><span class="rd-knob"></span></button>
+              </label>
+              <div class="rd-toolset-row rd-ap-row">
+                <span>间隔</span>
+                <div class="rd-ap-opts" role="radiogroup" data-style-autopage="interval">
+                  <button
+                    v-for="s in AUTO_PAGE_SECONDS" :key="s"
+                    type="button" class="rd-ap-opt" :class="{ on: autoPageInterval === s }"
+                    :aria-pressed="autoPageInterval === s"
+                    :data-sec="s" @click="setAutoPageInterval(s)"
+                  >{{ s }} 秒</button>
+                </div>
+              </div>
+              <div v-if="!pagedActive" class="rd-style-autoscroll-note" data-style-autopage="paged-hint">
+                <template v-if="isPaged">当前这一章<b>不支持分页</b>（漫画/PDF/HTML）—— 自动翻页仅在文字分页正文生效。</template>
+                <template v-else>当前是<b>滚动</b>模式 —— 自动翻页只在分页模式生效（切上面「视图模式 → 分页」即可）。</template>
+              </div>
+            </div>
+
+            <!-- B8 屏幕常亮（默认关；独立开关，不随自动翻页强制打开 —— 有意偏离上游）。 -->
+            <div class="rd-style-autoscroll" data-style-keepawake>
+              <div class="rd-style-autoscroll-head">
+                屏幕常亮 <span class="rd-toolset-hint" style="margin: 0">默认关；只在阅读界面打开期间生效</span>
+              </div>
+              <label class="rd-toolset-row">
+                <span>开启（阅读时不让系统自动熄屏）</span>
+                <button
+                  class="rd-switch" :class="{ on: keepAwakePref }" role="switch"
+                  :aria-checked="keepAwakePref" data-style-keepawake="on"
+                  :title="keepAwakePref ? '点击关闭' : '点击开启（Screen Wake Lock）'"
+                  @click="onKeepAwakeToggle()"
+                ><span class="rd-knob"></span></button>
+              </label>
+              <div v-if="!keepAwakeSupported" class="rd-style-autoscroll-note" data-style-keepawake="unsupported">
+                当前环境不支持屏幕常亮（需要支持 <b>Screen Wake Lock</b> 的浏览器，并以 <b>https</b> 或 <b>localhost</b> 打开）。
+              </div>
+              <div v-else-if="keepAwakePref" class="rd-style-autoscroll-note" data-style-keepawake="held">
+                {{ keepAwakeHeld ? '已生效：阅读期间屏幕不会自动熄灭。' : '已开启：回到本页（可见状态）后自动生效。' }}
               </div>
             </div>
           </template>
@@ -7033,6 +7465,17 @@ watch(
   pointer-events: none;
 }
 
+/* `#849` 仿真档卷曲覆盖层：铺满分页视口、不吃指针事件（点击继续由 `.se-body` 处理）。
+   静置时 `visibility:hidden`（只藏不卸 ⇒ WebGL 引擎与着色器不再重复创建）。 */
+.se-paged-curl {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  visibility: hidden;
+}
+.se-paged-curl--on { visibility: visible; }
+
 /* ★ 分页必须**容器定高**（`height` 而非只有 `max-height`）：
  *   没有它，`.se-body` 拿不到确定高度，测出来的「一页多高」就是错的。
  *   链条: `.se-panel`(92vh) → `.se-scroll`(flex:1;min-height:0) → `.se-body`(flex:1) → `.se-paged-view`(100%) */
@@ -7756,6 +8199,17 @@ watch(
 }
 /* `#808` `D9`：自动滚动的速度滑块（宽度固定，避免长文案把行撑歪） */
 .rd-autoscroll-range { width: 128px; flex: none; accent-color: var(--brand); cursor: pointer; }
+/* B8 自动翻页：档位按钮组（4/8/12/20/30 秒）—— 行内换行也不撑破卡片 */
+.rd-ap-row { align-items: center; }
+.rd-ap-opts { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.rd-ap-opt {
+  padding: 4px 9px; font-size: 12px; line-height: 1.2; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--bg-3); color: var(--text-1);
+  cursor: pointer;
+}
+.rd-ap-opt:hover { border-color: var(--brand); color: var(--text-0); }
+.rd-ap-opt.on { border-color: var(--brand); background: var(--brand); color: var(--bg-0); }
+.rd-switch:disabled { opacity: .45; cursor: not-allowed; }
 
 /* ============ `#230` 滚动容器 = 「页眉 + 正文 + 页脚」（`.se-scroll`）============
  * 用户 2026-10-03 的原话（两件事一起要求）：
