@@ -33,6 +33,13 @@ export const SPEECH_RATE_MAX = 45;
 export const TIMER_MAX_MIN = 180;
 
 /**
+ * `#842` 句间停顿（毫秒）：默认 200ms（听感自然的中间值），上限 800，0 = 紧接。
+ * 只影响两段朗读之间的留白，不改变音频内容；用户设置落 localStorage。
+ */
+export const DEFAULT_GAP_MS = 200;
+export const GAP_MAX_MS = 800;
+
+/**
  * 上游 `AppPattern.notReadAloudRegex`（`AppPattern.kt:60`）：
  * **整串**只由空白 / 控制 / 标点 / 分隔 / 符号组成 ⇒ 不值得朗读（跳过它）。
  */
@@ -55,6 +62,11 @@ function clampInt(v: number, min: number, max: number): number {
 /** 把语速值收进滑条范围（0~45） */
 export function clampSpeechRate(v: number): number {
   return clampInt(v, 0, SPEECH_RATE_MAX);
+}
+
+/** 把句间停顿收进 0~800ms（非法值回落 0） */
+export function clampGapMs(v: number): number {
+  return clampInt(v, 0, GAP_MAX_MS);
 }
 
 /**

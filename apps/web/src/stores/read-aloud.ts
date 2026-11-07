@@ -24,10 +24,13 @@ import { defineStore } from 'pinia';
 import { useReaderStore } from './reader';
 import { bodyPosToPara, buildChapterText } from '../utils/chapter-text';
 import {
+  DEFAULT_GAP_MS,
   DEFAULT_SPEECH_RATE,
+  GAP_MAX_MS,
   SPEECH_RATE_MAX,
   TIMER_MAX_MIN,
   chapterStopReached,
+  clampGapMs,
   clampSpeechRate,
   isNotReadAloud,
   locateSentence,
@@ -61,6 +64,11 @@ export interface SpeechEngine {
     onEnd: () => void;
     onError: (message: string) => void;
   }): void;
+  /**
+   * `#842` 预取下一段音频（可选）。只有 HTTP TTS 引擎实现；系统语音没有预取概念。
+   * 预取失败不能让朗读中断 ⇒ 由引擎内部吞掉，真正 `speak()` 时回退到串行请求。
+   */
+  prefetch?(text: string): void;
   cancel(): void;
 }
 
@@ -75,6 +83,8 @@ interface Prefs {
   timerMinutes: number;
   chapterStop: number;
   followPosition: boolean;
+  /** `#842` 两段之间的留白（ms；0 = 紧接） */
+  gapMs: number;
 }
 
 const DEFAULT_PREFS: Prefs = {
@@ -84,6 +94,7 @@ const DEFAULT_PREFS: Prefs = {
   timerMinutes: 0,
   chapterStop: 0,
   followPosition: true,
+  gapMs: DEFAULT_GAP_MS,
 };
 
 /** localStorage 是**外部输入**（控制台手改 / 旧版本残留）⇒ 逐字段白名单校验，非法就回落默认 */
@@ -99,6 +110,7 @@ function readPrefs(): Prefs {
       timerMinutes: num(raw.timerMinutes, 0, TIMER_MAX_MIN, 0),
       chapterStop: num(raw.chapterStop, 0, 999, 0),
       followPosition: typeof raw.followPosition === 'boolean' ? raw.followPosition : DEFAULT_PREFS.followPosition,
+      gapMs: clampGapMs(num(raw.gapMs, 0, GAP_MAX_MS, DEFAULT_PREFS.gapMs)),
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -245,6 +257,12 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   let engine: SpeechEngine = createWebSpeechEngine();
   let keepAlive: ReturnType<typeof setInterval> | null = null;
   let ticker: ReturnType<typeof setInterval> | null = null;
+  /**
+   * `#842` 句间停顿定时器。
+   * 暂停/停止/跳句/换章/切引擎必须清掉 —— 否则定时器会在用户已经离开后
+   * 再执行一次 `advance()`，表现为「暂停了又自己念下一句」。
+   */
+  let gapTimer: ReturnType<typeof setTimeout> | null = null;
 
   const isPlaying = computed(() => state.value === 'playing');
   const isPaused = computed(() => state.value === 'paused');
@@ -318,6 +336,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   ): void {
     const pos = active.value ? currentPos.value : 0;
     const wasPlaying = state.value === 'playing';
+    clearGapTimer();
     engine.cancel();
     engine = next;
     backend.value = kind;
@@ -381,7 +400,24 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     if (ticker) { clearInterval(ticker); ticker = null; }
   }
 
+  /** 清掉句间停顿时钟（停/暂停/跳句/换章/切引擎都调） */
+  function clearGapTimer(): void {
+    if (gapTimer) { clearTimeout(gapTimer); gapTimer = null; }
+  }
+
+  /** `onEnd` 后的推进：先留 `gapMs` 的静默，再念下一段（0 = 紧接） */
+  function scheduleAdvance(): void {
+    clearGapTimer();
+    const ms = prefs.value.gapMs;
+    if (ms <= 0) { advance(); return; }
+    gapTimer = setTimeout(() => {
+      gapTimer = null;
+      advance();
+    }, ms);
+  }
+
   function finish(reason?: string): void {
+    clearGapTimer();
     engine.cancel();
     clearTimers();
     state.value = 'idle';
@@ -411,6 +447,8 @@ export const useReadAloudStore = defineStore('readAloud', () => {
    */
   function speakCurrent(): void {
     if (state.value !== 'playing') return;
+    // 任何「正在起播」都必须先取消待执行的句间停顿（否则会多推进一句）
+    clearGapTimer();
     const list = sentences.value;
     if (!list.length) {
       void nextChapter(true);
@@ -456,13 +494,21 @@ export const useReadAloudStore = defineStore('readAloud', () => {
         // 收敛到句长内：charIndex 超界时（少数引擎会报句末）不该把高亮甩到下一段
         innerPos.value = Math.max(0, Math.min(base + charIndex, cur.text.length));
       },
-      onEnd: () => { innerPos.value = 0; advance(); },
+      onEnd: () => { innerPos.value = 0; scheduleAdvance(); },
       onError: (msg) => {
         // 不静默：「念不出来」必须让用户看见（铁律 3）
         error.value = `朗读出错：${msg}`;
         pause();
       },
     });
+    /**
+     * `#842` 起播成功后立刻预取**下一段**。
+     * 旧行为是等 `ended` 之后才请求下一段 ⇒ 间隙里白等一个完整网络往返。
+     * 这里提前把下一段拉回来；`onEnd` 后 `speak()` 命中引擎缓存，间隙只剩句间停顿。
+     * 预取失败由引擎吞掉，下一次 `speak()` 仍走原来的串行请求（不中断朗读）。
+     */
+    const nextIdx = nextSpeakableIndex(list, i + 1);
+    if (nextIdx >= 0) engine.prefetch?.(list[nextIdx]!.text);
   }
 
   /** 当前句从 `innerPos` 起的剩余文本（越界收敛到空串，绝不抛错） */
@@ -547,6 +593,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   /** 暂停（记住位置；`resume()` 从这里继续） */
   function pause(): void {
     if (state.value !== 'playing') return;
+    clearGapTimer();
     engine.cancel();
     clearTimers();
     state.value = 'paused';
@@ -638,9 +685,15 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     chaptersDone.value = 0;
     savePrefs();
   }
+  /** `#842` 句间停顿：0~800ms，0 = 紧接 */
+  function setGapMs(v: number): void {
+    prefs.value.gapMs = clampGapMs(v);
+    savePrefs();
+  }
 
   /** 换书/关浮层时复位（不清偏好） */
   function reset(): void {
+    clearGapTimer();
     engine.cancel();
     clearTimers();
     state.value = 'idle';
@@ -657,6 +710,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     () => {
       if (!active.value) return;
       const wasPlaying = state.value === 'playing';
+      clearGapTimer();
       if (wasPlaying) engine.cancel();
       rebuild();
       const first = nextSpeakableIndex(sentences.value, 0);
@@ -682,7 +736,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     currentText, currentPos, currentParagraph, rateLabel, timerMinutes, chaptersDone,
     usingHttpTts, engineLabel,
     play, pause, resume, stop, prevParagraph, nextParagraph, nextChapter, prevChapter,
-    setRate, setFollowSystem, setVoice, setFollowPosition, setTimer, setChapterStop, reset,
+    setRate, setFollowSystem, setVoice, setFollowPosition, setTimer, setChapterStop, setGapMs, reset,
     refreshSentences: rebuild, refreshTtsBackend,
     __setEngine,
   };

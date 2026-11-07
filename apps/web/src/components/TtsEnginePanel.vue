@@ -12,12 +12,30 @@
  *
  * 配置字段与 Legado `HttpTTS` 同名，新增/编辑对话框支持整条 JSON 粘贴。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { getTtsConfig, removeTtsEngine, saveTtsEngine, saveTtsSettings, TtsApiError } from '../utils/tts';
 import type { TtsConfigView, TtsEngineView } from '../utils/tts';
 import type { TtsEngineConfig } from '@yuedu/core/tts';
+import { DEFAULT_GAP_MS, GAP_MAX_MS } from '../utils/read-aloud-core';
+import { useReadAloudStore } from '../stores/read-aloud';
 import { toast } from '../toast';
 import TtsEngineDialog from './TtsEngineDialog.vue';
+
+/**
+ * `#842` 句间停顿是**朗读偏好**（localStorage），不是服务端 TTS 配置 ⇒ 读写都走朗读 store。
+ * 这样设置页改完立刻对阅读页生效，也不需要把偏好塞进 user 端点。
+ */
+const al = useReadAloudStore();
+const gapText = ref(String(al.prefs.gapMs));
+watch(() => al.prefs.gapMs, (v) => { gapText.value = String(v); });
+
+function commitGap(): void {
+  const n = Math.round(Number(gapText.value));
+  if (!Number.isFinite(n)) { gapText.value = String(al.prefs.gapMs); return; }
+  al.setGapMs(n); // store 内部 clamp 到 0~800
+  gapText.value = String(al.prefs.gapMs);
+  toast(`句间停顿：${al.prefs.gapMs} ms${al.prefs.gapMs ? '' : '（紧接）'}`);
+}
 
 const cfg = ref<TtsConfigView | null>(null);
 const loading = ref(true);
@@ -265,6 +283,21 @@ function onSaved(): void {
       </div>
     </div>
 
+    <div class="tts-row">
+      <div class="tts-info">
+        <b>句间停顿</b>
+        <span>两段朗读之间留白 0~{{ GAP_MAX_MS }} ms，0 = 紧接；默认 {{ DEFAULT_GAP_MS }} ms。只影响停顿，不改音频内容。</span>
+      </div>
+      <div class="tts-gap">
+        <input
+          class="tts-select" data-tts-gap type="number"
+          min="0" :max="GAP_MAX_MS" step="10"
+          v-model="gapText" @change="commitGap" @keyup.enter="commitGap"
+        />
+        <span class="tts-unit">ms</span>
+      </div>
+    </div>
+
     <div class="tts-bar">
       <button class="btn sm" data-tts-add @click="openNew">＋ 新增引擎</button>
       <span class="tts-count">共 {{ engines.length }} 条</span>
@@ -342,6 +375,9 @@ function onSaved(): void {
 .tts-select:focus { border-color: var(--acc-dim); }
 .tts-slots { display: flex; gap: 6px; flex-shrink: 0; }
 .tts-slots .btn.primary { border-color: var(--acc-dim); color: var(--text-0); background: var(--bg-3); }
+.tts-gap { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.tts-gap .tts-select { width: 96px; }
+.tts-unit { color: var(--text-2); font-size: 12px; }
 
 .tts-bar { display: flex; align-items: center; gap: 10px; margin: 12px 0 10px; flex-wrap: wrap; }
 .tts-count { font-size: 11.5px; color: var(--muted); }
