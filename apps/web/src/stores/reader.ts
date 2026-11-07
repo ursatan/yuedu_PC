@@ -2790,13 +2790,18 @@ export const useReaderStore = defineStore('reader', () => {
    *  阅读器的「⬇ 缓存」与书架的「⬇ 下载整本」现在是同一个任务，进度在下载管理里可见。
    *  这里**不再有第二份 `cacheChapters`**：两份实现必然漂移（本仓已因这个返工过）。 */
 
-  /** 上下章：跳过卷标题行（卷没有正文页，对齐 Legado 阅读器行为） */
-  function chOffset(delta: number) {
+  /**
+   * 上下章：跳过卷标题行（卷没有正文页，对齐 Legado 阅读器行为）。
+   *
+   * ★ `#829` 返回本次开章的 Promise：分页「上一章末页」要等正文真正到位才能量页；
+   *   失败也会 resolve（错误写 `detailErr`），调用方自己判。越界 / 无可读章 ⇒ `undefined`。
+   */
+  function chOffset(delta: number): Promise<void> | undefined {
     const chs = detail.value?.chapters ?? [];
     let next = chapterIdx.value + delta;
     while (next >= 0 && next < chs.length && chs[next]?.isVolume) next += delta > 0 ? 1 : -1;
-    if (next < 0 || next >= chs.length) return;
-    void openChapter(chs[next]!);
+    if (next < 0 || next >= chs.length) return undefined;
+    return openChapter(chs[next]!);
   }
 
   /** 第一个非卷章节（自动开始阅读用） */

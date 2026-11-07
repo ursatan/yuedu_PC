@@ -358,10 +358,10 @@ function schedulePagedRebuild(delay = 120, force = false): void {
 }
 
 /** 真正跑一次重建：记住锚点段 ⇒ 重建后回到它所在的页（改字号/拖窗口时不会跳回第 1 页） */
-async function runPagedRebuild(force = false): Promise<void> {
-  if (!pagedActive.value) { paged.reset(); return; }
+async function runPagedRebuild(force = false): Promise<boolean> {
+  if (!pagedActive.value) { paged.reset(); return false; }
   const input = buildPagedInput();
-  if (!input) return;
+  if (!input) return false;
   const pageAtStart = curPage.value;
   const anchor = paged.firstChunkOfPage(pageAtStart);
   const ok = await paged.rebuild(input, force);
@@ -370,7 +370,7 @@ async function runPagedRebuild(force = false): Promise<void> {
     rebuildWhileBusy = false;
     if (pagedActive.value) schedulePagedRebuild(0);
   }
-  if (!ok) return; // 被取消（切模式/换章）—— 旧结果绝不覆盖新章
+  if (!ok) return false; // 被取消（切模式/换章）—— 旧结果绝不覆盖新章
   const n = pageCount.value;
   // ★ 用户在**测量期间自己翻了页** ⇒ 尊重用户当前页码（只夹范围），绝不按旧锚点把人家拉回去。
   //   `#811` 实测症状就是「翻一两页就回到第 1 页」：一轮晚到的重建按「开始量时」的锚点收尾。
@@ -383,6 +383,7 @@ async function runPagedRebuild(force = false): Promise<void> {
     curPage.value = Math.min(Math.max(1, curPage.value), n);
   }
   void nextTick(updateProgress);
+  return true;
 }
 
 /** 闪一下某一段（跳转反馈；分页下只闪当前页里能看见的那一片） */
@@ -462,26 +463,82 @@ function turnPage(dir: -1 | 1): boolean {
 /** 末页再往后 ⇒ 接下一章（滚动模式里 `fillViewport` 已有等价逻辑，分页是同一条边界） */
 async function nextChapterPastEnd(): Promise<void> {
   const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
-  if (r.chapter && r.chapterIdx < lastIdx) r.chOffset(1);
+  if (r.chapter && r.chapterIdx < lastIdx) void r.chOffset(1);
 }
 
 /**
- * `#244` **首页往前 ⇒ 进上一章的末页**。
+ * 在途「切上一章并落末页」的目标章下标（`null` = 没有在途）。
  *
- * ## 为什么不能只 `chOffset(-1)`
- * 换章后页码会被重置为 **1**（新章从头读）⇒「往前翻」的结果落在上一章的**第一页**，
- * 等于往前跳了一整章 —— 用户会以为翻页失灵。
+ * ★ 为什么必须排队：`chOffset(-1)` 只是把 `chapterIdx` 改掉并**异步**取正文。
+ * 若立刻量页，量的是**旧章**（`chapter` 还没换）⇒ `gotoPage(pageCount)` 拿到旧页数；
+ * 等新正文到位后页码又被重置成 1 —— 用户看到的就是「点上一页没反应 / 跳到上一章第一页」。
+ * 所以记住目标章，等 `openChapter` 的 Promise 落地后再量、再落末页；期间显示加载态。
+ */
+const pendingTailFor = ref<number | null>(null);
+
+/**
+ * `#244` / `#829` **首页往前 ⇒ 进上一章的末页**。
  *
- * ## `#825` 的写法：**等这一次重建跑完**再跳末页
- * 新章的页数只有量完才知道。先 `await runPagedRebuild(true)`（它会取消在途的那次重建），
- * 拿到 `pageCount` 再 `gotoPage(pageCount)` —— 比旧版「`gotoPage(MAX_SAFE_INTEGER)` 靠夹取」
- * 更直白，也不会在「旧章末页」上停一帧。
+ * ## 上游语义（`F:\legado` 已核对）
+ * · `TextPageFactory.moveToPrev()`：`pageIndex <= 0` 且 `hasPrevChapter()` ⇒
+ *   `ReadBook.moveToPrevChapter(toLast = true)`，其中 `durChapterPos = prevTextChapter.lastReadLength`
+ *   ⇒ 落点是**上一章的最后一页**（不是上一章首页）。
+ * · 第 1 章首页再往前 ⇒ `moveToPrevChapter` 因 `durChapterIndex == 0` 返回 false，
+ *   界面由 `PageDelegate.hasPrev()` 弹 Snackbar「没有上一页」⇒ **明确提示，不静默**。
+ *   本仓对应「左边闪一下 + toast 已是第一页」。
+ * · 上一章还没排完版时上游直接 `return false`（`prevChapter.isCompleted == false`）；
+ *   本仓按用户要求改成「显示加载态 + 排队，加载完自动落末页」，不吞掉这次翻页。
+ *
+ * ## 根因（本轮修复）
+ * ① 翻页胶囊的「‹」写了 `:disabled="curPage <= 1"` ⇒ 第 N 章首页时按钮直接变灰，
+ *    `@click` 根本不会触发（不是章边界判断写错，而是**按钮把章边界也当成页边界**禁掉了）。
+ * ② 即便触发，旧实现 `chOffset(-1) → nextTick → 量页` 量的是**尚未换掉的旧章**，
+ *    新章正文异步到达后又被重置为第 1 页 ⇒ 净效果仍是「没反应」。
  */
 async function prevChapterToEnd(): Promise<void> {
-  r.chOffset(-1);
+  if (!r.chapter) return;
+  if (r.chapterIdx <= 0 || pendingTailFor.value !== null) {
+    if (r.chapterIdx <= 0) {
+      edgeFlash.value = -1;
+      window.setTimeout(() => { edgeFlash.value = 0; }, 260);
+      toast('已是第一页', 'info');
+    }
+    return;
+  }
+  const p = r.chOffset(-1); // `openChapter` 会**同步**改 `chapterIdx`，正文异步到达
+  const target = r.chapterIdx;
+  if (!p) {
+    edgeFlash.value = -1;
+    window.setTimeout(() => { edgeFlash.value = 0; }, 260);
+    toast('已是第一页', 'info');
+    return;
+  }
+  pendingTailFor.value = target; // 加载态 + 防重入（重复点不会叠请求）
+  await p;                       // 成功 / 失败都会 resolve（失败写 `detailErr`）
+  if (pendingTailFor.value !== target) return; // 期间切了模式 / 换了章
+  if (r.chapterIdx !== target || r.detailErr) {
+    pendingTailFor.value = null;
+    toast(r.detailErr ? '上一章加载失败，请重试' : '上一章不可读', 'warn');
+    return;
+  }
   await nextTick();
-  await runPagedRebuild(true);
-  gotoPage(pageCount.value);
+  // 正文已到位：先把可能还在量的「旧章布局」作废，再按新章量（命中签名会秒过）
+  paged.cancel();
+  let built = await runPagedRebuild();
+  if (!built) built = await runPagedRebuild(); // 被更晚的一次重建取代 ⇒ 再收一次，避免把旧页数当末页
+  if (pendingTailFor.value !== target || r.chapterIdx !== target) return;
+  pendingTailFor.value = null;
+  if (!built || !pagedActive.value) return;
+  gotoPage(pageCount.value); // 落点 = 上一章最后一页（页数此时必须是新章的）
+}
+
+/**
+ * 「上一页」按钮 / 点正文左侧的**共同**入口（与 `onPageNextClick` 对称）。
+ * ★ 不能是 `turnPage(-1) || prevChapterToEnd()`：`||` 两侧都会求值，会「翻页的同时切章」。
+ */
+function onPagePrevClick(): void {
+  if (turnPage(-1)) return;
+  void prevChapterToEnd();
 }
 
 /**
@@ -2168,8 +2225,8 @@ function onPageAreaClick(e: MouseEvent): void {
     const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
     if (dir === 1 && curPage.value >= pageCount.value && r.chapter && r.chapterIdx < lastIdx) {
       void nextChapterPastEnd();
-    } else if (dir === -1 && curPage.value <= 1 && r.chapter && r.chapterIdx > 0) {
-      prevChapterToEnd();
+    } else if (dir === -1 && curPage.value <= 1 && r.chapter) {
+      void prevChapterToEnd(); // 含「第 1 章首页」：函数内闪一下 + toast 已是第一页
     } else {
       edgeFlash.value = dir;
       setTimeout(() => { edgeFlash.value = 0; }, 260);
@@ -3614,7 +3671,7 @@ function onKey(e: KeyboardEvent) {
       case 'PageUp':
         e.preventDefault();
         // ★ `#244`：到首页再往前 ⇒ 进**上一章末页**（与点正文左侧一致，见 `prevChapterToEnd`）
-        if (!turnPage(-1) && r.chapterIdx > 0) prevChapterToEnd();
+        if (!turnPage(-1)) void prevChapterToEnd();
         return;
       case 'ArrowRight':
       case 'ArrowDown':
@@ -4234,6 +4291,8 @@ onMounted(() => {
   // ★ 注册在 `onMounted`（而不是 setup 顶部）：`pagedActive` 依赖下面才声明的 `isHtmlChapter`，
   //   在 setup 阶段求值会撞 TDZ。
   watch(pagedActive, (on) => {
+    // `#829` 切模式时清掉在途的「上一章末页」落点（否则它会卡住后续的上一页按钮）
+    pendingTailFor.value = null;
     if (on) {
       curPage.value = 1;
       schedulePagedRebuild(0, true);
@@ -4246,6 +4305,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   // ★ `#144`：离开阅读 = 结算时长并停表
   r.endReadSession();
+  pendingTailFor.value = null; // `#829` 卸载时清掉在途落点
   // `#432`：组件卸载也要解锁背景滚动（否则整站从此滚不动）
   releaseBodyScrollLock();
   if (tipClockTimer) window.clearInterval(tipClockTimer);
@@ -4288,6 +4348,7 @@ watch(
     // `#825`：切走就先取消在途重建（否则旧布局会在切回滚动之后才落地）；
     //        切进来立刻重建（`schedulePagedRebuild(0, true)`）。
     paged.cancel();
+    pendingTailFor.value = null; // `#829` 切模式清掉在途落点
     curPage.value = 1;
     if (pageBodyEl.value) pageBodyEl.value.scrollTop = 0;
     if (mode === 'paged' && pagedActive.value) schedulePagedRebuild(0, true);
@@ -4311,6 +4372,8 @@ watch(
     () => r.chapter?.title,
   ],
   () => {
+    // `#829` 用户经目录/书签跳到别的章 ⇒ 放弃在途的「上一章末页」落点（否则会一直卡着防重入）
+    if (pendingTailFor.value !== null && pendingTailFor.value !== r.chapterIdx) pendingTailFor.value = null;
     if (pagedActive.value) schedulePagedRebuild(120);
   },
 );
@@ -4705,7 +4768,7 @@ watch(
                 </div>
               </div>
             </div>
-            <div v-if="!pagedReady" class="se-paged-wait">排版中…</div>
+            <div v-if="!pagedReady || pendingTailFor !== null" class="se-paged-wait">{{ pendingTailFor !== null ? '正在加载上一章…' : '排版中…' }}</div>
           </div>
           <!-- 正文（`#145`）：颜色与排版全部来自 prefs ⇒ 只绑 vars，不在 CSS 里写死主题色 -->
           <div v-else class="rd-content" :class="['rd-theme-' + r.readerColorSetName, pageAnimClass]" :key="'ch-' + r.chapterIdx" :style="r.readerStyleVars">
@@ -4745,8 +4808,9 @@ watch(
           -->
           <div v-if="pagedActive && !isComic" class="se-paged-nav" data-page-nav>
             <button
-              class="se-paged-arrow" :disabled="curPage <= 1" data-page-prev
-              title="上一页（←）" @click="turnPage(-1)"
+              class="se-paged-arrow" data-page-prev
+              :title="curPage <= 1 && r.chapterIdx > 0 ? '上一页（←）：首页再往前 = 上一章末页' : '上一页（←）'"
+              @click="onPagePrevClick"
             >‹</button>
             <span class="se-paged-num" data-page-label>{{ curPage }} / {{ pageCount }}</span>
             <button
