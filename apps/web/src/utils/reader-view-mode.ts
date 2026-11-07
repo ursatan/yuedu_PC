@@ -98,14 +98,14 @@ export interface PageAnimOption {
  * ⚠️ **不要改这些数字** —— `pageAnim` 是上游既有字段，将来导出给 App 时要对得上。
  */
 export const PAGE_ANIM_OPTIONS: readonly PageAnimOption[] = [
-  { value: 0, label: '覆盖', pagedOnly: false, hint: '新一页从右侧盖过来（像翻日历）' },
-  { value: 1, label: '滑动', pagedOnly: false, hint: '整页横向平移，最接近「滑动翻页」的直觉' },
-  { value: 2, label: '仿真', pagedOnly: false, hint: '带 3D 透视的翻页效果' },
-  { value: 3, label: '滚动', pagedOnly: true, hint: '不做翻页动画，直接切换（分页模式下的「无动画」选项）' },
-  { value: 4, label: '无动画', pagedOnly: false, hint: '明确关闭一切动画' },
+  { value: 0, label: '覆盖', pagedOnly: false, hint: '新一页从侧边滑入盖住旧页（旧页不动）' },
+  { value: 1, label: '滑动', pagedOnly: false, hint: '新旧两页一起水平位移（有加减速）' },
+  { value: 2, label: '仿真', pagedOnly: false, hint: '透视旋转 + 页边阴影的翻书近似（非真卷曲）' },
+  { value: 3, label: '滚动', pagedOnly: true, hint: '匀速连续位移，没有「翻页」的停顿感' },
+  { value: 4, label: '无动画', pagedOnly: false, hint: '直接切页，不做任何动画' },
 ] as const;
 
-/** 归一一个「来路不明的 pageAnim 值」⇒ 合法档位（坏值回落「滚动」= 不动画） */
+/** 归一一个「来路不明的 pageAnim 值」⇒ 合法档位（坏值回落 3 = 匀速位移，不是「不动画」） */
 export function normalizePageAnim(raw: unknown): number {
   const n = Number(raw);
   return PAGE_ANIM_OPTIONS.some((o) => o.value === n) ? n : 3;

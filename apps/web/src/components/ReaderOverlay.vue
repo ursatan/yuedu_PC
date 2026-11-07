@@ -406,25 +406,32 @@ async function jumpToParaPaged(idx: number): Promise<void> {
 }
 
 /**
- * `#224` 翻页瞬间的一次性动画开关。
+ * `#830` 翻页动画的「角色派发」。
  *
- * `scroll-behavior: smooth` 负责**位移**，但「覆盖」「仿真」两档还需要一点
- * 位移之外的观感（压暗 / 3D 偏转）。CSS animation 只能播一次 ⇒ 用
- * 「加 class → 下一帧去掉」的办法重触发（`.turning` 已在 CSS 里定义）。
+ * 四种档位是**四套几何**（见样式块 `.se-paged-*`），几何要按「哪一页在动」区分：
+ *   · `se-pg-in`  = 这一翻的**落点页**（新当前页）
+ *   · `se-pg-out` = 这一翻的**起点页**（旧当前页）
+ * 角色只在**一次翻页的动画窗口内**存在（`flip` 清空后回到普通页），
+ * 这样样式表能给不同的页挂不同的 transition / animation，而不是「一套 transform 换参数」。
  *
- * ⚠️ 必须用 `requestAnimationFrame` 而不是直接同步去 class ——
- *   同一帧内「加→删」浏览器会当成没变，动画不会重播。
+ * ## 为什么用 timer 清 `flip`
+ * 角色 class 不会自己消失（Vue 不重渲染就不会变）；留着会让**下一次换章的预渲染页**
+ * 带着旧动画规格。一个动画窗口结束就清掉，class 随之回落到普通页。
+ * ⚠️ 清掉时**不改任何页的 inline `transform`**（页码早就是终态）⇒ 不触发重排/测量。
  */
-const turning = ref(false);
-let turningTimer = 0;
-function flashTurn(): void {
-  if (!pagedActive.value || pageAnim.value === 3 || pageAnim.value === 4) return;
-  turning.value = false;
-  void nextTick(() => {
-    turning.value = true;
-    if (turningTimer) clearTimeout(turningTimer);
-    turningTimer = window.setTimeout(() => { turning.value = false; turningTimer = 0; }, 300);
-  });
+const FLIP_MS: Record<number, number> = { 0: 240, 1: 260, 2: 320, 3: 300, 4: 0 };
+const flip = ref<{ from: number; to: number; dir: -1 | 1 } | null>(null);
+let flipTimer = 0;
+function clearFlip(): void {
+  if (flipTimer) { window.clearTimeout(flipTimer); flipTimer = 0; }
+  flip.value = null;
+}
+function markFlip(from: number, to: number, dir: -1 | 1): void {
+  const ms = FLIP_MS[pageAnim.value] ?? 0;
+  if (ms <= 0) { clearFlip(); return; }
+  flip.value = { from, to, dir };
+  if (flipTimer) window.clearTimeout(flipTimer);
+  flipTimer = window.setTimeout(() => { flip.value = null; flipTimer = 0; }, ms + 40);
 }
 
 /**
@@ -440,7 +447,6 @@ function gotoPage(p: number): void {
   if (n === curPage.value) return;
   curPage.value = n;
   scrolledDown.value = n > 1; // 页眉自动隐藏的判据：翻过页就收起（滚动模式下才有「滚下去」）
-  flashTurn();
   // 翻页后同步一次阅读进度（否则进度条要等下一次滚动才动）
   void nextTick(updateProgress);
 }
@@ -456,6 +462,8 @@ function turnPage(dir: -1 | 1): boolean {
   const target = curPage.value + dir;
   if (target < 1) return false;
   if (target > pageCount.value) return false;
+  // `#830` 先派发角色再改页码：同一帧里页面既拿到 `se-pg-in/out`，也拿到新的 `dx`
+  markFlip(curPage.value, target, dir);
   gotoPage(target);
   return true;
 }
@@ -3118,7 +3126,7 @@ function buildChunkView(c: PageChunk): RenderChunk {
  * ★ `computed` 依赖 `curPage` ⇒ **翻页时只重建这 3 页的切片**，不碰其它页、不做测量。
  */
 const pagedViews = computed(() => {
-  const out: Array<{ page: number; dx: number; chunks: RenderChunk[] }> = [];
+  const out: Array<{ page: number; dx: number; role: '' | 'in' | 'out'; chunks: RenderChunk[] }> = [];
   if (!pagedActive.value) return out;
   const list = pagedPages.value;
   const total = list.length;
@@ -3126,8 +3134,16 @@ const pagedViews = computed(() => {
   const cur = Math.min(Math.max(1, curPage.value), total);
   const from = Math.max(0, cur - 2);
   const to = Math.min(total - 1, cur);
+  // `#830` 动画角色：只给「这一翻的起点页 / 落点页」挂 class（见 `markFlip` 的注释）
+  const f = flip.value;
   for (let k = from; k <= to; k += 1) {
-    out.push({ page: k + 1, dx: k + 1 - cur, chunks: list[k]!.map(buildChunkView) });
+    const page = k + 1;
+    let role: '' | 'in' | 'out' = '';
+    if (f) {
+      if (page === f.to) role = 'in';
+      else if (page === f.from) role = 'out';
+    }
+    out.push({ page, dx: page - cur, role, chunks: list[k]!.map(buildChunkView) });
   }
   return out;
 });
@@ -4293,6 +4309,7 @@ onMounted(() => {
   watch(pagedActive, (on) => {
     // `#829` 切模式时清掉在途的「上一章末页」落点（否则它会卡住后续的上一页按钮）
     pendingTailFor.value = null;
+    clearFlip(); // `#830` 切模式也清掉翻页动画角色
     if (on) {
       curPage.value = 1;
       schedulePagedRebuild(0, true);
@@ -4309,7 +4326,7 @@ onBeforeUnmount(() => {
   // `#432`：组件卸载也要解锁背景滚动（否则整站从此滚不动）
   releaseBodyScrollLock();
   if (tipClockTimer) window.clearInterval(tipClockTimer);
-  if (turningTimer) window.clearTimeout(turningTimer);
+  clearFlip(); // `#830` 卸载时清掉翻页动画的 timer
   pageRO?.disconnect();
   pageRO = null;
   window.removeEventListener('keydown', onKey);
@@ -4349,6 +4366,7 @@ watch(
     //        切进来立刻重建（`schedulePagedRebuild(0, true)`）。
     paged.cancel();
     pendingTailFor.value = null; // `#829` 切模式清掉在途落点
+    clearFlip(); // `#830` 视图模式切换：结束任何在途翻页动画角色
     curPage.value = 1;
     if (pageBodyEl.value) pageBodyEl.value.scrollTop = 0;
     if (mode === 'paged' && pagedActive.value) schedulePagedRebuild(0, true);
@@ -4374,6 +4392,8 @@ watch(
   () => {
     // `#829` 用户经目录/书签跳到别的章 ⇒ 放弃在途的「上一章末页」落点（否则会一直卡着防重入）
     if (pendingTailFor.value !== null && pendingTailFor.value !== r.chapterIdx) pendingTailFor.value = null;
+    // `#830` 换章 / 排版变化 ⇒ 清掉翻页动画角色（新页不继承旧动画规格）
+    clearFlip();
     if (pagedActive.value) schedulePagedRebuild(120);
   },
 );
@@ -4607,8 +4627,9 @@ watch(
         :class="{
           'se-paged': pagedActive,
           'se-html': isHtmlChapter,
-          turning,
-          [`se-paged-${pageAnim}`]: pagedActive && pageAnim !== 3,
+          [`se-paged-${pageAnim}`]: pagedActive,
+          'se-flip-fwd': pagedActive && flip?.dir === 1,
+          'se-flip-back': pagedActive && flip?.dir === -1,
         }"
         @click="pagedActive ? onPageAreaClick($event) : undefined"
         @contextmenu="onContentContextMenu($event)"
@@ -4727,7 +4748,7 @@ watch(
               <div
                 v-for="pg in pagedViews" :key="pg.page"
                 class="se-paged-page"
-                :class="{ turning, 'se-paged-current': pg.dx === 0, 'se-paged-last': pg.page === pageCount && !!r.chapter.subContent }"
+                :class="[pg.role ? 'se-pg-' + pg.role : '', { 'se-paged-current': pg.dx === 0, 'se-paged-last': pg.page === pageCount && !!r.chapter.subContent }]"
                 :style="{ transform: 'translateX(' + pg.dx * 100 + '%)' }"
                 :data-page="pg.page"
               >
@@ -5952,9 +5973,28 @@ watch(
   overflow: hidden;
   backface-visibility: hidden;
   will-change: transform;
+  /* `#830` 覆盖 / 仿真动画期间两页会**重叠** ⇒ 每页必须有**不透明底**，
+     否则旧页文字会透到新页上（滑动模式不重叠，但统一底色不改变观感）。
+     底色取 `--rd-bar-bg`（store `readerBackdropVars` 注入 = 当前阅读底色）。 */
+  background: var(--rd-bar-bg, var(--bg-1));
+}
+/* `#830` 背景图（若配置了）在每页上复刻一层：页面是不透明底 ⇒ 不复刻就会把面板那层
+   背景图挡住。⚠️ 逐页 copy 的锚点与面板那层可能有几像素差异（已知近似，见 rounds 文档）。 */
+.se-paged-page::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: var(--rd-bg-img, none);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: var(--rd-bg-img-alpha, 1);
+  pointer-events: none;
 }
 /* 每页 = 一个完整的正文格：padding 与滚动模式同一组变量（`--rd-pt/pr/pb/pl`） */
 .se-paged-page > .rd-content {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   box-sizing: border-box;
@@ -5990,21 +6030,81 @@ watch(
   max-height: 92vh;
 }
 
-/* ---- 五档翻页动画（`PageAnim.kt:9-17`）----
- * 位移型 = 3 页同时 `translateX`，由 `transform` 过渡完成（合成器，不重排）。
- * 诚实说明：这是**近似**，不是上游 `PageView` 那套自绘逐帧翻页（那需要位图/Canvas）。
+/* ---- `#830` 四档翻页动画（`PageAnim.kt:9-17`）----
+ * ★★ 四种是**四套几何模型**，不是「一套 translateX 换参数」：
+ *   0 覆盖 = **旧页滑走、新页固定被揭开**（上游 `withClip` + `withTranslation` 的几何）
+ *            · 前进：旧页 0 → -100% 滑走（带 30px 页边阴影），新页在下不动
+ *            · 后退：新页 -100% → 0 滑回来盖住，旧页被 keyframes「按住」直到盖满
+ *   1 滑动 = 新旧两页**一起**水平位移（同一条轨道同步平移）
+ *   2 仿真 = 旧页绕书脊（左缘）旋转翻走 / 新页旋转落回（透视 + 页边阴影）
+ *            ⚠️ **近似**：真卷曲需要 shader / Canvas 逐帧网格变形，代价过高；
+ *            这里用「透视旋转 + 静态页边阴影」表达翻书感（见 rounds 文档的说明）
+ *   3 滚动 = 线性匀速连续位移（无缓动、无阴影、无离散「翻页」观感）
+ *   4 无动画 = 瞬切
+ *
+ * ## 性能红线（本块是唯一实现，别把几何搬回 JS）
+ * · 动画期间**零测量、零重排**：`gotoPage` 只改页码，几何全交给合成器；
+ * · 可动画属性只有 `transform` / `opacity`；页边阴影用**静态 `box-shadow`**（不逐帧改）；
+ * · 页面按 `se-pg-in` / `se-pg-out` 角色挂不同规则，角色只在一次翻页的窗口内存在
+ *   （`markFlip` 的 timer 清空，见脚本注释）⇒ 连续快速翻页时 class 会重排但不会累积；
+ * · 降低动效偏好：`prefers-reduced-motion: reduce` ⇒ 统一降级为瞬切（本块末尾的媒体查询）。
  */
-.se-paged-1 .se-paged-page { transition: transform 0.26s cubic-bezier(0.22, 0.61, 0.36, 1); } /* 滑动 */
-.se-paged-0 .se-paged-page { transition: transform 0.22s ease-out; }                          /* 覆盖 */
-.se-paged-2 .se-paged-page { transition: transform 0.3s ease-out; }                           /* 仿真 */
-.se-paged-3 .se-paged-page,
-.se-paged-4 .se-paged-page { transition: none; }                                              /* 瞬切 */
-/* 「仿真」「覆盖」的近似：翻页瞬间整页一次亮度变化（`turning` 由 `flashTurn` 加 300ms） */
-.se-paged-2 .se-paged-page.turning { animation: rd-turn-dim 0.3s ease-out; }
-.se-paged-0 .se-paged-page.turning { animation: rd-turn-dim 0.22s ease-out; }
-@keyframes rd-turn-dim {
-  from { filter: brightness(0.9); }
-  to   { filter: none; }
+/* 滑动 / 滚动：所有页同时位移（区别是缓动曲线 —— 滑动有加减速，滚动是匀速） */
+.se-paged-1 .se-paged-page { transition: transform 0.26s cubic-bezier(0.22, 0.61, 0.36, 1); }
+.se-paged-3 .se-paged-page { transition: transform 0.3s linear; }
+
+/* 覆盖：**上游几何**（`withClip` + `withTranslation(distanceX-width)`）——
+ *  旧页滑走、新页固定被「揭开」；移动页抬到上层，页边挂 ~30px 阴影。
+ *  前进：旧页 0 → -100%（被揭开的是新页）；后退：新页 -100% → 0 盖回去（旧页在下按住）。
+ *  ⚠️ 与「新页盖上去」的直觉相反 —— 以上游为准（Q2 调研结论）。 */
+.se-paged-0.se-flip-fwd .se-paged-page.se-pg-out {
+  z-index: 2;
+  box-shadow: 30px 0 30px rgba(0, 0, 0, 0.28);
+  transition: transform 0.24s ease-out;
+}
+.se-paged-0.se-flip-fwd .se-paged-page.se-pg-in { transition: none; }
+.se-paged-0.se-flip-back .se-paged-page.se-pg-in {
+  z-index: 2;
+  box-shadow: 30px 0 30px rgba(0, 0, 0, 0.28);
+  transition: transform 0.24s ease-out;
+}
+.se-paged-0.se-flip-back .se-paged-page.se-pg-out { animation: rd-cover-hold 0.24s linear both; }
+@keyframes rd-cover-hold {
+  from, to { transform: translateX(0); }
+}
+
+/* 仿真：绕书脊旋转；旋转页抬到上层，静止页在下不动 */
+.se-paged-2.se-flip-fwd .se-paged-page.se-pg-out {
+  z-index: 2;
+  transform-origin: left center;
+  box-shadow: -16px 0 30px rgba(0, 0, 0, 0.35);
+  animation: rd-sim-out 0.32s cubic-bezier(0.3, 0, 0.4, 1) both;
+}
+.se-paged-2.se-flip-fwd .se-paged-page.se-pg-in { transition: none; }
+.se-paged-2.se-flip-back .se-paged-page.se-pg-in {
+  z-index: 2;
+  transform-origin: left center;
+  box-shadow: 12px 0 30px rgba(0, 0, 0, 0.35);
+  animation: rd-sim-in 0.32s cubic-bezier(0.2, 0.5, 0.4, 1) both;
+}
+.se-paged-2.se-flip-back .se-paged-page.se-pg-out { animation: rd-cover-hold 0.32s linear both; }
+@keyframes rd-sim-out {
+  from { transform: perspective(1400px) rotateY(0deg); opacity: 1; }
+  to   { transform: perspective(1400px) rotateY(-70deg); opacity: 0.92; }
+}
+@keyframes rd-sim-in {
+  from { transform: perspective(1400px) rotateY(-70deg); opacity: 0.92; }
+  to   { transform: perspective(1400px) rotateY(0deg); opacity: 1; }
+}
+
+/* 无动画：明确关掉一切过渡（含角色规则，避免被上面的选择器意外命中） */
+.se-paged-4 .se-paged-page,
+.se-paged-4 .se-paged-page.se-pg-in,
+.se-paged-4 .se-paged-page.se-pg-out { transition: none; animation: none; }
+
+/* `#830` 降低动效偏好 ⇒ 瞬切（用户要求「自动降级为滚动或无动画」） */
+@media (prefers-reduced-motion: reduce) {
+  .se-paged-page { transition: none !important; animation: none !important; }
 }
 
 /* 翻到首/末页仍要翻时的**边界提示**（点不到内容了，给一下视觉反馈） */
