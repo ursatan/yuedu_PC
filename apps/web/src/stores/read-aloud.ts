@@ -105,9 +105,54 @@ function readPrefs(): Prefs {
   }
 }
 
+/**
+ * Web Speech 的错误码 → 人话（`#835`：不再把 `interrupted` / `synthesis-failed`
+ * 这类英文原名直接怼到界面上）。
+ * `interrupted` / `canceled` 是**我们自己 cancel() 的副产物** ⇒ 返回空串表示内部消化。
+ */
+function describeSpeechError(code: string): string {
+  const c = String(code ?? '').trim().toLowerCase();
+  if (!c || c === 'interrupted' || c === 'canceled' || c === 'cancelled') return '';
+  switch (c) {
+    case 'not-allowed':
+      return '浏览器拦截了语音播放（请先点一下页面再试）';
+    case 'audio-busy':
+      return '音频设备忙，稍后再试';
+    case 'audio-hardware':
+      return '没有可用的音频输出设备';
+    case 'network':
+      return '系统语音合成网络错误';
+    case 'synthesis-failed':
+      return '系统语音合成失败（可换一个音色或改用在线引擎）';
+    case 'language-unavailable':
+      return '系统缺少该语言的语音包';
+    case 'voice-unavailable':
+      return '系统缺少这个音色（换一个音色再试）';
+    case 'text-too-long':
+      return '这一段太长，系统语音念不了';
+    case 'invalid-argument':
+      return '系统语音参数无效';
+    default:
+      return `系统语音出错（${c}）`;
+  }
+}
+
 /** 生产引擎：`window.speechSynthesis` 的薄包装 */
 export function createWebSpeechEngine(): SpeechEngine {
   const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+  /**
+   * ★★ `#835` **代际号**：每次 `speak()` / `cancel()` 都递增。
+   *
+   * 为什么必须有：`speechSynthesis.cancel()` 会**异步**触发上一条 utterance 的
+   * `onerror('interrupted')`；而朗读状态机在「上句/下句/右键朗读本段/章末换章」里
+   * 都是「先 cancel 再 speak」。旧 utterance 的错误回调晚到 ⇒ 被当成**新播放**出错：
+   * `onError` 把刚起播的声音 pause 掉，界面显示「朗读出错：interrupted」。
+   * 用户实机四条路径（右键朗读本段 / 上句 / 下句 / 章末自动换章）全是这个时序。
+   *
+   * 规则：**回调只认自己这一代**。旧代的 onstart/onend/onboundary/onerror 一律丢弃，
+   * 这类「被自己打断」的错误根本不该到达状态机。
+   */
+  let gen = 0;
   return {
     available: () => !!synth && typeof SpeechSynthesisUtterance !== 'undefined',
     voices: () => {
@@ -115,6 +160,7 @@ export function createWebSpeechEngine(): SpeechEngine {
       return synth.getVoices().map((v) => ({ id: v.voiceURI || v.name, name: v.name, lang: v.lang }));
     },
     speak(text, o) {
+      const my = ++gen;
       if (!synth) {
         o.onError('当前浏览器没有语音合成能力');
         return;
@@ -127,16 +173,25 @@ export function createWebSpeechEngine(): SpeechEngine {
         const hit = synth.getVoices().find((v) => (v.voiceURI || v.name) === o.voiceId);
         if (hit) u.voice = hit;
       }
-      u.onstart = o.onStart;
-      u.onend = o.onEnd;
-      u.onerror = (e) => o.onError(String((e as SpeechSynthesisErrorEvent)?.error ?? 'speech error'));
+      u.onstart = () => { if (my === gen) o.onStart(); };
+      u.onend = () => { if (my === gen) o.onEnd(); };
+      u.onerror = (e) => {
+        if (my !== gen) return; // 旧代（已被 cancel/新 speak 顶掉）⇒ 内部消化
+        const friendly = describeSpeechError(String((e as SpeechSynthesisErrorEvent)?.error ?? 'speech error'));
+        if (!friendly) return; // `interrupted` / `canceled`：自己打断自己，不报给用户
+        o.onError(friendly);
+      };
       // Chromium 支持词级 boundary（其余浏览器可能只给 word/sentence 或不给）⇒ 有就用，没有就降级
       u.onboundary = (e) => {
+        if (my !== gen) return;
         if (typeof e.charIndex === 'number') o.onBoundary(e.charIndex);
       };
       synth.speak(u);
     },
-    cancel: () => synth?.cancel(),
+    cancel: () => {
+      gen += 1; // 让在途 utterance 的所有回调失效（错误不再上浮）
+      synth?.cancel();
+    },
   };
 }
 
