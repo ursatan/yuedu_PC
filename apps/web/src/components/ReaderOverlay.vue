@@ -479,7 +479,7 @@ function pageTransform(dx: number): string {
   return `${pagedVertical.value ? 'translateY' : 'translateX'}(${dx * 100}%)`;
 }
 
-const FLIP_MS: Record<number, number> = { 0: 240, 1: 312, 2: 320, 3: 300, 4: 0 };
+const FLIP_MS: Record<number, number> = { 0: 240, 1: 330, 2: 320, 3: 300, 4: 0 };
 const flip = ref<{ from: number; to: number; dir: -1 | 1 } | null>(null);
 let flipTimer = 0;
 function clearFlip(): void {
@@ -7062,8 +7062,9 @@ watch(
  */
 /* 滑动 / 滚动：所有页同时位移（区别是缓动曲线与**方向轴** —— 滑动有加减速、水平；
    滚动匀速、**纵向从下往上**，见脚本 `pagedVertical`）。
-   `#848` 滑动时长在原来 0.26s 基础上 +20% ⇒ 0.312s（与 `FLIP_MS[1]` 必须同步）。 */
-.se-paged-1 .se-paged-page { transition: transform 0.312s cubic-bezier(0.22, 0.61, 0.36, 1); }
+   `#848` 滑动时长在原来 0.26s 基础上 +20% 后取整为 **0.33s**（用户要求不留三位小数）；
+   与 `FLIP_MS[1]` 必须同步。 */
+.se-paged-1 .se-paged-page { transition: transform 0.33s cubic-bezier(0.22, 0.61, 0.36, 1); }
 .se-paged-3 .se-paged-page { transition: transform 0.3s linear; }
 
 /* 覆盖：**上游几何**（`withClip` + `withTranslation(distanceX-width)`）——

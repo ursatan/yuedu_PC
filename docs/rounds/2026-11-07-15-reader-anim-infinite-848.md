@@ -6,12 +6,15 @@
 ## 1. 「滑动」档位时长 +20%
 
 - 原 0.26s（`FLIP_MS[1]` 与 `.se-paged-1 .se-paged-page` 两处必须同步）。
-- 现 **0.312s**（0.26 × 1.2）；滚动模式里同一档位的进场动画 `.rd-anim-slide` 0.3s → **0.36s**。
+- 现 **0.33s**（0.26 × 1.2 = 0.312，按用户要求取整到两位小数）；滚动模式里同一档位的进场动画
+  `.rd-anim-slide` 0.3s → **0.36s**（本身已是两位小数，保留）。
 
-实测（`tmp/probe846-anim.mjs`，`getComputedStyle`）：
+实测（`tmp/check849.mjs`，加载真构建 CSS 后 `getComputedStyle`）：
 
 ```
-animSlide.before.dur = "0.312s"   timing = cubic-bezier(0.22, 0.61, 0.36, 1)
+{ "dur":"0.33s", "timing":"cubic-bezier(0.22, 0.61, 0.36, 1)",
+  "rule":".se-paged-1 .se-paged-page[data-v-...] { transition: transform 0.33s ... }" }
+
 animSlide.before.pages = [ {1:translateX(0%)}, {2:translateX(100%)} ]   ← 仍然是水平
 scrollInfinite.slideAnimDur = "0.36s"
 ```
