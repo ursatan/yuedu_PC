@@ -24,6 +24,8 @@ import { createBatchRunner, batchProcessEnabled, b2ProcessEnabled, type BatchRun
 import type { BatchLoginResult } from './batch-protocol';
 // `D5` 导入分片执行 + 失败聚合（纯逻辑在 import-job.ts，便于单测）
 import { runImportInChunks, type ImportRowsBatch } from './import-job';
+// `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
+import { createSourceSubsStore } from './source-subscriptions';
 // `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
 import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
@@ -335,6 +337,8 @@ function legacySourceDirs(): string[] {
 }
 /** 运行期数据目录（cookies / 用户源覆盖层 / kv）：可用 YUEDU_DATA_DIR 覆盖 */
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
+/** `B21` 源订阅地址簿（独立 JSON；内容不缓存） */
+const sourceSubsStore = createSourceSubsStore(DATA_DIR);
 // 登录窗口的浏览器 profile 根目录（每个源一个持久子目录：关窗/重启服务都不丢登录态）
 setBrowserProfileRoot(path.join(DATA_DIR, 'browser-profiles'));
 /**
@@ -3340,6 +3344,23 @@ app.get<{ Params: { jobId: string } }>('/api/sources/import/:jobId', async (req,
     ...(job.result ? { result: job.result } : {}),
     ...(job.error ? { error: job.error } : {}),
   };
+});
+
+/**
+ * `B21` 源订阅地址簿：GET 列表 / PUT 整体替换。
+ *
+ * ★ 「更新」**不在服务端做静默拉取/写入**：前端拿这里的 url 打开「导入源」，
+ * 走同一套抓取 → 预览 → 勾选 → 确认。这样可更新和可新增条目都会出现在预览里，
+ * 用户不确认就什么都不写。
+ */
+app.get('/api/source-subscriptions', async () => ({ items: sourceSubsStore.list() }));
+
+app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, reply) => {
+  try {
+    return { items: sourceSubsStore.replace(req.body?.items ?? []) };
+  } catch (e) {
+    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+  }
 });
 
 /** `#647` **按 id 保存源**（抽成函数，供两条路由共用）—— 同 `removeSourceById` 的理由：

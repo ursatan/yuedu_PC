@@ -1272,6 +1272,37 @@ export async function importCommit(
   return p.result;
 }
 
+// ---- `B21` 源订阅：远程源列表地址簿（更新永远走导入源的强制预览） ----
+export type SourceSubFormat = 'auto' | ImportFormat;
+
+export interface SourceSubscription {
+  id: string;
+  name: string;
+  url: string;
+  format: SourceSubFormat;
+  createdAt: number;
+  /** 最近一次确认预览/导入的时间；0 = 从未 */
+  updatedAt: number;
+}
+
+export async function getSourceSubscriptions(): Promise<SourceSubscription[]> {
+  const r = await fetchOrExplain(`${BASE}/source-subscriptions`, { method: 'GET' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return (j.items ?? []) as SourceSubscription[];
+}
+
+export async function putSourceSubscriptions(items: SourceSubscription[]): Promise<SourceSubscription[]> {
+  const r = await fetchOrExplain(`${BASE}/source-subscriptions`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ items }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return (j.items ?? []) as SourceSubscription[];
+}
+
 /** `#266` 净化规则导入预览（服务端只负责「text 直传 / URL 抓取」+ 调 core 的解析纯函数） */
 export interface ReplaceRuleImportPreview {
   parsedTotal: number;

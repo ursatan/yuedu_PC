@@ -15,8 +15,11 @@ import {
   setSourceState, verifySource, type SourceInfo, type ValidateSummary,
   // `B6` 书源体检：启动/轮询/中止（逐条落结果，中止保留已完成条目）
   startHealthCheck as apiStartHealthCheck, getHealthJob, cancelHealthJob, type HealthJob,
+  // `B21` 源订阅：地址簿 + 用订阅 URL 打开「导入源」强制预览
+  getSourceSubscriptions, putSourceSubscriptions, type SourceSubscription,
 } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
+import SourceSubscriptionsDialog from '../components/SourceSubscriptionsDialog.vue';
 // `#208` ⑤ UI 集成：分享口令（源 → 口令）与口令导入（口令 → 源）
 import SharePassphraseDialog from '../components/SharePassphraseDialog.vue';
 import PassphraseImportDialog from '../components/PassphraseImportDialog.vue';
@@ -411,6 +414,36 @@ async function runBatch(cmd: BatchCmd) {
 /** 导入源对话框（粘贴文本 / 上传文件·拖拽 / URL 抓取 + 预览 + 去重处理） */
 const importOpen = ref(false);
 const importMsg = ref('');
+/**
+ * `B21` 源订阅：
+ *  - `subsOpen` = 地址簿浮层；
+ *  - `importInitial` = 从订阅点「更新（预览）」带来的 URL/格式（`subId` 用于确认后回写时间）。
+ * ★ 更新永远复用 `ImportSourcesDialog`，不另造一套预览/确认。
+ */
+const subsOpen = ref(false);
+const importInitial = ref<{ url: string; format: SourceSubscription['format']; subId: string } | null>(null);
+
+function openSubRefresh(sub: SourceSubscription): void {
+  subsOpen.value = false;
+  importInitial.value = { url: sub.url, format: sub.format, subId: sub.id };
+  importOpen.value = true;
+}
+
+function closeImport(): void {
+  importOpen.value = false;
+  importInitial.value = null;
+}
+
+/** 确认导入后回写「最近确认更新」；失败只提示，不影响导入结果 */
+async function markSubUpdated(id: string): Promise<void> {
+  try {
+    const items = await getSourceSubscriptions();
+    if (!items.some((s) => s.id === id)) return;
+    await putSourceSubscriptions(items.map((s) => (s.id === id ? { ...s, updatedAt: Date.now() } : s)));
+  } catch (e) {
+    importMsg.value += `（订阅时间未回写：${e instanceof Error ? e.message : e}）`;
+  }
+}
 
 /**
  * `#208` 口令导入对话框（口令文本 → 本地解码 → 服务端抓取 → 预览 → 导入）。
@@ -442,9 +475,12 @@ onMounted(() => {
 
 /** 导入完成 → 提示 + 刷新源列表（「导入源」与「口令导入」共用一套收尾） */
 async function onImported(r: { inserted: number; updated: number; skipped: number; failed: number }) {
+  const subId = importInitial.value?.subId;
   importOpen.value = false;
+  importInitial.value = null;
   ppOpen.value = false;
   importMsg.value = `导入完成 · 新增 ${r.inserted} · 覆盖 ${r.updated} · 跳过 ${r.skipped}${r.failed ? ` · 失败 ${r.failed}` : ''}`;
+  if (subId) void markSubUpdated(subId);
   await st.loadMeta(true);
 }
 
@@ -526,6 +562,8 @@ function startEdit(s: SourceInfo) {
         <!-- `#208` ⑤ 口令导入：与「导入源」并列的**第二个入口**（只吃口令，不吃文件/URL）。
              放在「导入源」旁边是因为它也是「把外面的源拿进来」，只是载体不同。 -->
         <button class="btn sm" data-pp-open @click="ppOpen = true">🔗 口令导入</button>
+        <!-- `B21` 源订阅：远程源列表地址簿；更新走「导入源」的强制预览（不静默覆盖） -->
+        <button class="btn sm" data-subs-open @click="subsOpen = true">📡 源订阅</button>
         <!-- `#268` 新建源入口：在「导入源」按钮后面（选引擎 ⇒ 跳规则工坊加载新建源编辑界面） -->
         <el-dropdown trigger="click" @command="(k: string) => router.push(`/workshop?new=${k}`)">
           <button class="btn sm">新建源 ▾</button>
@@ -676,7 +714,18 @@ function startEdit(s: SourceInfo) {
     </div>
 
     <!-- 源表格：复选框 + 开关 + 操作（无 全/无 列头按钮） -->
-    <ImportSourcesDialog v-if="importOpen" @close="importOpen = false" @imported="onImported" />
+    <ImportSourcesDialog
+      v-if="importOpen"
+      :initial-url="importInitial?.url"
+      :initial-format="importInitial?.format"
+      @close="closeImport" @imported="onImported"
+    />
+
+    <!-- `B21` 源订阅地址簿：点「更新（预览）」后用它关掉自己、打开「导入源」 -->
+    <SourceSubscriptionsDialog
+      v-if="subsOpen"
+      @close="subsOpen = false" @refresh="openSubRefresh"
+    />
 
     <!-- `#269` 恢复已删除：独立浮层对话框（与「导入源」同一套样式，不是内嵌式） -->
     <RestoreRemovedDialog v-if="restoreOpen" @close="restoreOpen = false" @restored="onRestored" />
