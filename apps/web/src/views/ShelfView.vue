@@ -95,6 +95,134 @@ const pendingLocalFiles = ref<File[]>([]);
 const localImportResult = ref<{ ok: string[]; bad: string[] } | null>(null);
 
 /**
+ * `B26` 书架拖入导入。支持格式与服务端解析器一致（zip 走包内逐本导入）。
+ * 整个书架页与「导入本地书」浮层都可作为投放目标；格式不支持的**逐条拒绝并说明**。
+ */
+const LOCAL_BOOK_EXTS = ['.txt', '.epub', '.umd', '.pdf', '.mobi', '.azw3', '.zip'] as const;
+const LOCAL_BOOK_ACCEPT = '.txt,.epub,.umd,.pdf,.mobi,.azw3,.zip,text/plain,application/epub+zip,application/pdf,application/zip';
+const LOCAL_BOOK_FMT = 'txt / epub / umd / pdf / mobi / azw3 / zip';
+/** 拖拽中的文件是否可导入（只看扩展名；真正解析在服务端） */
+function isLocalBookFile(f: File): boolean {
+  const name = f.name.toLowerCase();
+  return LOCAL_BOOK_EXTS.some((ext) => name.endsWith(ext));
+}
+/** 本轮被拒绝的文件名（对话框里逐条说明，不静默丢） */
+const rejectedLocalFiles = ref<string[]>([]);
+/** 本轮按 fileSig 去重时忽略的个数 */
+const skippedDupFiles = ref(0);
+/** 书架页面拖拽高亮（用计数抵消 dragenter/dragleave 在子元素间的抖动） */
+const shelfDragDepth = ref(0);
+const shelfDragActive = computed(() => shelfDragDepth.value > 0);
+/** 「导入本地书」浮层内投放区高亮 */
+const dialogDragging = ref(false);
+
+function eventHasFiles(e: DragEvent): boolean {
+  return Array.from(e.dataTransfer?.types ?? []).includes('Files');
+}
+
+/**
+ * 把一批文件并入待导入列表：支持的多选追加、重复的忽略、不支持的留下可读原因。
+ * 返回本批实际加入的个数（=0 表示全是拒绝/重复）。
+ */
+function addLocalFiles(files: readonly File[]): number {
+  const supported = files.filter(isLocalBookFile);
+  rejectedLocalFiles.value = files.filter((f) => !isLocalBookFile(f)).map((f) => f.name);
+  const seen = new Set(pendingLocalFiles.value.map(fileSig));
+  let added = 0;
+  let dup = 0;
+  for (const f of supported) {
+    const sig = fileSig(f);
+    if (seen.has(sig)) {
+      dup += 1;
+      continue;
+    }
+    seen.add(sig);
+    pendingLocalFiles.value.push(f);
+    added += 1;
+  }
+  skippedDupFiles.value = dup;
+  if (rejectedLocalFiles.value.length) {
+    const shown = rejectedLocalFiles.value.slice(0, 3).join('、');
+    const more = rejectedLocalFiles.value.length > 3 ? `…等 ${rejectedLocalFiles.value.length} 个` : '';
+    toast(`不支持 ${rejectedLocalFiles.value.length} 个文件（仅支持 ${LOCAL_BOOK_FMT}）：${shown}${more}`, 'warn', 10000);
+  }
+  if (dup) toast(`已忽略 ${dup} 个重复文件（同名 + 同大小 + 同修改时间）`, 'warn', 6000);
+  return added;
+}
+
+/** 拖到书架页：只接管「文件」拖拽，普通文字/链接拖拽不干扰书架 */
+function onShelfDragEnter(e: DragEvent): void {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  shelfDragDepth.value += 1;
+}
+function onShelfDragOver(e: DragEvent): void {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+}
+function onShelfDragLeave(e: DragEvent): void {
+  if (!eventHasFiles(e)) return;
+  shelfDragDepth.value = Math.max(0, shelfDragDepth.value - 1);
+}
+function onShelfDrop(e: DragEvent): void {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  shelfDragDepth.value = 0;
+  const files = Array.from(e.dataTransfer?.files ?? []);
+  if (!files.length) return;
+  if (importingLocal.value) {
+    toast('正在导入上一批文件，请稍候再拖入', 'warn');
+    return;
+  }
+  // 拖入是「直接触发导入本地书」：清空上一轮结果，但**保留**用户已挑好的文件
+  localImportResult.value = null;
+  const added = addLocalFiles(files);
+  if (pendingLocalFiles.value.length) importOpen.value = true;
+  if (!added && !pendingLocalFiles.value.length) {
+    // 全被拒绝时也把浮层打开，让用户看到逐条原因与支持格式
+    importOpen.value = true;
+  }
+}
+
+/** 浮层内投放区：stop 冒泡，避免同时触发整页的拖拽高亮 */
+function onDialogDragEnter(e: DragEvent): void {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  dialogDragging.value = true;
+}
+function onDialogDragOver(e: DragEvent): void {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+}
+function onDialogDragLeave(e: DragEvent): void {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  dialogDragging.value = false;
+}
+function onDialogDrop(e: DragEvent): void {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  dialogDragging.value = false;
+  const files = Array.from(e.dataTransfer?.files ?? []);
+  if (files.length) addLocalFiles(files);
+}
+
+/**
+ * 「重复书」提示：同名文件的主键与服务端一致（`localBookUrlOf`），
+ * 已存在 ⇒ 导入是**更新**（阅读进度/书签保留），而不是新增一本。
+ */
+function existingLocalBook(f: File): ShelfBook | undefined {
+  const url = localBookUrlOf(f.name);
+  return reader.bookShelf.find((b) => (b.key ? encodeItemKey(b.key) === url : false));
+}
+
+/**
  * `bookUrl`（服务端主键）由前端算 —— 算法在 `utils/local-book-key.ts`（全仓唯一那份）。
  * 与 `contractToShelfBook()` 读回时的算法**完全对称** —— 这是「本地书也能记住读到第几章」的前提。
  */
@@ -114,6 +242,8 @@ function fmtBytes(n: number): string {
 function openLocalImport(): void {
   pendingLocalFiles.value = [];
   localImportResult.value = null;
+  rejectedLocalFiles.value = [];
+  skippedDupFiles.value = 0;
   importOpen.value = true;
 }
 
@@ -127,14 +257,8 @@ function onLocalBookPicked(e: Event): void {
   const files = Array.from(el.files ?? []);
   el.value = ''; // 允许重复选同一批文件
   if (!files.length) return;
-  // 追加而不覆盖：分几次挑也能累积（按 fileSig 去重）
-  const seen = new Set(pendingLocalFiles.value.map(fileSig));
-  for (const f of files) {
-    const sig = fileSig(f);
-    if (seen.has(sig)) continue;
-    seen.add(sig);
-    pendingLocalFiles.value.push(f);
-  }
+  // 追加而不覆盖：分几次挑也能累积（按 fileSig 去重，不支持的走同一套可读拒绝）
+  addLocalFiles(files);
 }
 
 function removePendingFile(i: number): void {
@@ -553,12 +677,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 </script>
 
 <template>
-  <div class="bs-layout">
+  <div
+    class="bs-layout"
+    @dragenter="onShelfDragEnter"
+    @dragover="onShelfDragOver"
+    @dragleave="onShelfDragLeave"
+    @drop="onShelfDrop"
+  >
+    <!-- `B26` 拖拽高亮：整页投放目标；pointer-events:none 不挡落点 -->
+    <div v-if="shelfDragActive" class="bs-drop-mask">
+      <div class="bs-drop-card">
+        <div class="bs-drop-icon">📥</div>
+        <div class="bs-drop-title">松开导入本地书</div>
+        <div class="bs-drop-sub">支持 {{ LOCAL_BOOK_FMT }}；可一次拖入多个文件，.zip 会逐本导入</div>
+      </div>
+    </div>
+
     <!-- 空态 -->
     <div v-if="!bookCount" class="empty-state card">
       <div class="empty-icon">📚</div>
       <h2>你的书架空空如也</h2>
-      <p>从 <b>书院发现</b> 或 <b>全局搜索</b> 找到书籍后，进入详情页点击「加入书架」即可开始积累你的藏书；也可以直接导入本机的 <b>txt / epub</b>。</p>
+      <p>从 <b>书院发现</b> 或 <b>全局搜索</b> 找到书籍后，进入详情页点击「加入书架」即可开始积累你的藏书；也可以直接导入本机的 <b>txt / epub</b>，或<b>把文件拖进书架</b>。</p>
       <div class="empty-btns">
         <button class="empty-btn primary" @click="router.push('/discovery/books')">前往书院发现 →</button>
         <button class="empty-btn" @click="router.push('/search')">去搜索书籍 →</button>
@@ -807,21 +946,42 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
     <AddToShelfDialog
       v-if="importOpen"
       title="导入本地书" confirm-text="导入"
-      :book-title="pendingLocalFiles.length ? `已选 ${pendingLocalFiles.length} 个文件` : '支持 txt / epub / umd / pdf / mobi / azw3；也可选 .zip 压缩包批量导入'"
+      :book-title="pendingLocalFiles.length ? `已选 ${pendingLocalFiles.length} 个文件` : '点击选择或把文件拖到这里'"
       @confirm="onImportConfirm" @close="importOpen = false"
     >
       <template #extra>
         <input
-          ref="localFileInput" type="file" accept=".txt,.epub,.umd,.pdf,.mobi,.azw3,.zip,text/plain,application/epub+zip,application/pdf,application/zip" multiple
+          ref="localFileInput" type="file" :accept="LOCAL_BOOK_ACCEPT" multiple
           style="display: none" @change="onLocalBookPicked"
         />
+        <!-- `B26`：点击与拖入都支持；拖拽经过时高亮，与「导入源 → 上传文件」同一手感 -->
+        <div
+          class="imp-drop" :class="{ over: dialogDragging }"
+          role="button" tabindex="0"
+          @click="pickLocalBooks"
+          @keydown.enter.prevent="pickLocalBooks"
+          @keydown.space.prevent="pickLocalBooks"
+          @dragenter="onDialogDragEnter" @dragover="onDialogDragOver"
+          @dragleave="onDialogDragLeave" @drop="onDialogDrop"
+        >
+          <div class="imp-drop-main">{{ dialogDragging ? '松开即可加入待导入列表' : '📄 点击选择文件，或把本地文件拖到这里' }}</div>
+          <div class="imp-drop-sub">支持 {{ LOCAL_BOOK_FMT }}；可多选、可多次追加</div>
+        </div>
         <div class="imp-head">
-          <button class="imp-pick" type="button" @click="pickLocalBooks">📄 选择本地书籍</button>
+          <span v-if="pendingLocalFiles.length" class="imp-count">已选 {{ pendingLocalFiles.length }} 个文件</span>
           <button v-if="pendingLocalFiles.length" class="imp-clear" type="button" @click="clearPendingFiles">清空</button>
         </div>
+        <p v-if="rejectedLocalFiles.length" class="imp-warn">
+          已拒绝 {{ rejectedLocalFiles.length }} 个不支持的文件：{{ rejectedLocalFiles.join('、') }}（仅支持 {{ LOCAL_BOOK_FMT }}）
+        </p>
+        <p v-if="skippedDupFiles" class="imp-warn">
+          已忽略 {{ skippedDupFiles }} 个重复文件（同名 + 同大小 + 同修改时间）
+        </p>
         <div v-if="pendingLocalFiles.length" class="imp-list">
           <div v-for="(f, i) in pendingLocalFiles" :key="fileSig(f)" class="imp-item">
             <span class="imp-name" :title="f.name">{{ f.name }}</span>
+            <span v-if="existingLocalBook(f)" class="imp-badge" title="书架已有同名书：导入会更新章节并保留阅读进度">将更新</span>
+            <span v-else-if="/\.zip$/i.test(f.name)" class="imp-badge zip">压缩包</span>
             <span class="imp-size">{{ fmtBytes(f.size) }}</span>
             <button class="imp-del" type="button" title="移除这个文件" @click="removePendingFile(i)">✕</button>
           </div>
@@ -853,7 +1013,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 </template>
 
 <style scoped>
-.bs-layout { display: grid; grid-template-columns: 230px 1fr; gap: 16px; align-items: start; }
+.bs-layout { display: grid; grid-template-columns: 230px 1fr; gap: 16px; align-items: start; position: relative; }
+
+/* `B26` 书架拖入：整页高亮层（pointer-events:none，不挡 drop 落点） */
+.bs-drop-mask {
+  position: absolute; inset: -8px; z-index: 30; pointer-events: none;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 14px; border: 2px dashed var(--acc-dim);
+  background: color-mix(in srgb, var(--acc) 10%, transparent);
+  backdrop-filter: blur(1px);
+}
+.bs-drop-card { text-align: center; padding: 22px 30px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--line2); box-shadow: 0 12px 40px rgba(0, 0, 0, .35); }
+.bs-drop-icon { font-size: 34px; margin-bottom: 6px; }
+.bs-drop-title { font-size: 15px; font-weight: 700; }
+.bs-drop-sub { margin-top: 6px; font-size: 12px; color: var(--muted); line-height: 1.6; }
 
 /* `#234` 文本编码下拉 */
 .imp-charset { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
@@ -897,13 +1070,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
 /* `#214`「导入本地书」对话框（AddToShelfDialog 的 extra 插槽内容）里的文件选择器。
    插槽内容编译在**本组件**的作用域 ⇒ 这些 scoped 样式能命中。 */
-.imp-head { display: flex; align-items: center; gap: 8px; }
-.imp-pick {
-  flex: 1; padding: 8px 12px; border-radius: 8px; cursor: pointer;
-  border: 1px dashed var(--border-strong); background: transparent;
-  color: var(--text-1); font-size: 12.5px; font-family: var(--font);
+.imp-drop {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  padding: 15px 12px; border-radius: 8px; cursor: pointer; text-align: center;
+  border: 1px dashed var(--border-strong); background: transparent; color: var(--text-1);
+  transition: border-color .15s, background .15s;
 }
-.imp-pick:hover { border-color: var(--acc-dim); color: var(--text-0); }
+.imp-drop:hover { border-color: var(--acc-dim); color: var(--text-0); }
+.imp-drop.over { border-color: var(--acc); background: color-mix(in srgb, var(--acc) 12%, transparent); color: var(--text-0); }
+.imp-drop-main { font-size: 12.5px; }
+.imp-drop-sub { font-size: 11px; color: var(--muted); }
+.imp-head { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.imp-count { flex: 1; font-size: 11.5px; color: var(--muted); }
+.imp-warn { margin: 6px 0 0; font-size: 11px; color: #ff8a8a; line-height: 1.6; }
+.imp-badge {
+  flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10px;
+  color: var(--acc); border: 1px solid var(--acc-dim); background: color-mix(in srgb, var(--acc) 10%, transparent);
+}
+.imp-badge.zip { color: var(--muted); border-color: var(--line2); background: transparent; }
 .imp-clear {
   flex: none; padding: 6px 10px; border-radius: 8px; cursor: pointer;
   border: 1px solid var(--line); background: var(--bg-3); color: var(--text-1);
