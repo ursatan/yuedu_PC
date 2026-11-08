@@ -670,7 +670,7 @@ test('退出时不再拦截关闭（否则点「退出」只会把窗口又收�
  */
 const lyricsWinOf = () => windows.find((w) => /lyrics\.html$/.test(String(w.url)));
 
-test('★ 桌面歌词：默认关；开着但主窗有焦点也不建窗；失焦才显示，回焦即隐藏', async () => {
+test('★ 桌面歌词：默认关；开着 + 朗读中即显示（与主窗焦点无关）', async () => {
   const win = windows[0];
   const emitState = (patch = {}) => {
     const state = { active: true, playing: true, paused: false, index: 2, innerPos: 3, prev: '上一句', current: '当前句子', next: '下一句', ...patch };
@@ -678,19 +678,16 @@ test('★ 桌面歌词：默认关；开着但主窗有焦点也不建窗；失�
   };
   win.focus();
   emitState();
-  // 默认偏好是关的 ⇒ 朗读中 + 失焦也不该冒出置顶窗
+  // 默认偏好是关的 ⇒ 朗读中也不该冒出置顶窗
   assert.equal(JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8')).lyricsEnabled, false, '默认必须是关');
   assert.equal(lyricsWinOf(), undefined, '开关关着时不许建歌词窗');
 
   const r = await handlers.get('yuedu:desktop-prefs-set')(null, { lyricsEnabled: true });
   assert.equal(r.prefs.lyricsEnabled, true);
-  assert.equal(lyricsWinOf(), undefined, '主窗有焦点时（即使朗读中）不该建/显示歌词窗');
-
-  // 主窗口失焦 ⇒ 建窗并显示（showInactive：不抢前台焦点）
-  win.blur();
+  // 用户 2026-11-08：歌词窗是朗读控制条的一种形态 ⇒ 朗读中就显示，**不再要求主窗失焦**
   const lw = lyricsWinOf();
-  assert.ok(lw, '失焦后应创建歌词窗');
-  assert.equal(lw.isVisible(), true, '失焦 + 朗读中 ⇒ 显示');
+  assert.ok(lw, '开着 + 朗读中 ⇒ 建窗（主窗有焦点也一样）');
+  assert.equal(lw.isVisible(), true, '主窗有焦点也显示');
   assert.equal(lw.opts.transparent, true);
   assert.equal(lw.opts.frame, false);
   assert.equal(lw.opts.alwaysOnTop, true);
@@ -699,13 +696,15 @@ test('★ 桌面歌词：默认关；开着但主窗有焦点也不建窗；失�
   assert.equal(lw.opts.webPreferences.backgroundThrottling, false, '后台歌词进度不能变慢');
   assert.equal(lw.opts.webPreferences.contextIsolation, true);
   assert.match(String(lw.opts.webPreferences.preload), /lyrics-preload\.js$/);
-  // 默认位置：主屏（1280×800）底部居中、留 72px
-  assert.deepEqual(lw.getBounds(), { x: 280, y: 548, width: 720, height: 180 });
+  // 默认位置：主屏（1280×800）底部居中、留 72px；高度 = 三行文字 + 上下 padding（22px ⇒ 88）
+  assert.deepEqual(lw.getBounds(), { x: 280, y: 640, width: 720, height: 88 });
 
-  // 回焦 ⇒ 隐藏（不是销毁，位置与 DOM 留着）
+  // 主窗焦点变化不再影响显示（不是「失焦才出现」那套了）
+  win.blur();
+  assert.equal(lw.isVisible(), true, '失焦仍然显示');
   win.focus();
-  assert.equal(lw.isVisible(), false, '主窗回焦必须隐藏');
-  assert.equal(lw.isDestroyed(), false, '隐藏不销毁，回来更快');
+  assert.equal(lw.isVisible(), true, '回焦也仍然显示');
+  assert.equal(lw.isDestroyed(), false, '没有来回销毁重建');
 });
 
 test('★ 桌面歌词：暂停即隐藏、恢复即回来；锁屏/休眠隐藏、解锁后才回来', () => {
@@ -778,7 +777,8 @@ test('★ 桌面歌词：拖动位置落盘；「重置位置」回默认且不�
   // 重置 ⇒ 回到底部居中；这次 setBounds 属于程序性移动，不能把 null 又写回成坐标
   const r = await handlers.get('yuedu:desktop-prefs-set')(null, { lyricsX: null, lyricsY: null });
   assert.equal(r.prefs.lyricsX, null);
-  assert.deepEqual(lw.getBounds(), { x: 280, y: 548, width: 720, height: 180 });
+  // 高度跟着字号（22px ⇒ 88），不再固定 180 ⇒ 底边留 72 时 y = 800 - 88 - 72
+  assert.deepEqual(lw.getBounds(), { x: 280, y: 640, width: 720, height: 88 });
   await new Promise((r) => setTimeout(r, 320));
   onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
   assert.equal(onDisk.lyricsX, null, '程序性 setBounds 不许被当成用户拖动');
