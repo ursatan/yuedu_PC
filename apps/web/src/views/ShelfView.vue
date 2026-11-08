@@ -406,19 +406,23 @@ const sortHint = computed(() =>
 const filteredBooks = computed(() => {
   const id = activeGroupId.value;
   const all = reader.bookShelf;
+  /**
+   * 用户 2026-11-08 的口径：**「全部分组」只显示未分组的书** ——
+   * 已归属分组的书统统在各分组里看，避免「全部」把某个分组的内容也混进来。
+   * 因此 SHELF_ALL 与 SHELF_UNGROUPED 的筛选条件相同，差别只在标题文案。
+   */
   const list =
-    id === SHELF_ALL
-      ? all
-      : id === SHELF_UNGROUPED
-        ? all.filter((b) => isUngrouped(b.group, reader.groups))
-        : all.filter((b) => isInGroup(b.group, id));
+    id === SHELF_ALL || id === SHELF_UNGROUPED
+      ? all.filter((b) => isUngrouped(b.group, reader.groups))
+      : all.filter((b) => isInGroup(b.group, id));
   // ⚠️ sortBooks 只排序、不复制元素（书架的移除按引用相等判断，见 shelf-groups.ts 注释）
   return sortBooks(list, effectiveSort.value, reader.progressPercentOf);
 });
 
 /** 左栏条目：全部分组 / 未分组 / 各（可见）分组 */
 const groupRows = computed(() => [
-  { id: SHELF_ALL, name: '全部分组', icon: '≡', count: bookCount.value, hint: '' },
+  // 「全部分组」现在 = 未分组书籍（见 filteredBooks 的注释），计数必须跟着口径走
+  { id: SHELF_ALL, name: '全部分组', icon: '≡', count: reader.ungroupedCount, hint: '' },
   { id: SHELF_UNGROUPED, name: '未分组', icon: '○', count: reader.ungroupedCount, hint: '' },
   ...reader.groupsVisible.map((g) => ({
     id: g.groupId,
@@ -808,7 +812,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <div class="bm-body">
           <div v-if="!filteredBooks.length" class="content-empty">
             <div class="ce-icon">🗂️</div>
-            <p v-if="activeGroupId === SHELF_UNGROUPED">没有未分组的书籍 —— 都归好组了。</p>
+            <p v-if="activeGroupId === SHELF_UNGROUPED || activeGroupId === SHELF_ALL">没有未分组的书籍 —— 都归好组了，从左侧选一个分组查看。</p>
             <p v-else-if="activeGroupId > 0">该分组下暂无书籍：在书卡的「分组」里把书放进来吧。</p>
             <p v-else>书架还没有书。</p>
           </div>
@@ -1016,8 +1020,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 /* 页面整体锁成「正好一屏高」：高度取 `92vh` 与主区可用高度（`omni-content` 高 100vh-52px、上下 padding 40px）
    的较小值 ⇒ 左/右栏都到 92vh（大屏）且永远不会把 `.omni-content` 再撑出第二条滚动条。
    左右栏各自独立滚动，页面本身不滚（同设置页 `#793` 的口径）。 */
+/* 左栏宽度与发现页左栏（`DiscoverView .disc-page` 的 245px）逐值对齐（用户 2026-11-08）。 */
 .bs-layout {
-  display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 16px;
+  display: grid; grid-template-columns: 245px minmax(0, 1fr); gap: 16px;
   align-items: stretch; position: relative;
   height: min(92vh, calc(100vh - 92px)); overflow: hidden;
 }
@@ -1115,10 +1120,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .imp-del:hover { color: var(--red); border-color: var(--red); }
 .imp-hint { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.6; }
 .bs-sep { height: 1px; background: var(--border); margin: 10px 4px; }
+/* ★ `both-edges`：只留 `stable` 时滚动条槽只占右侧 15px，分组行会「左贴边、右留白」
+   （用户 2026-11-08 实测）。`stable both-edges` 让左右各留同一条槽，行内容自然居中。 */
 .bs-body {
   display: flex; flex-direction: column; gap: 2px;
   flex: 1; min-height: 0; overflow-y: auto;
-  overscroll-behavior: contain; scrollbar-gutter: stable;
+  overscroll-behavior: contain; scrollbar-gutter: stable both-edges;
 }
 .bs-row {
   display: flex; align-items: center; gap: 9px;
@@ -1157,7 +1164,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 }
 .content-empty { text-align: center; padding: 50px 0; color: var(--muted); font-size: 13px; }
 .ce-icon { font-size: 40px; margin-bottom: 8px; }
-.book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 16px; }
+/* 与发现页内容卡片（`DiscoverView` 的 `.poster-grid` / `.cinema-grid`：minmax(128px) + gap 14）
+   逐值对齐；封面比例两页同为 `2/3`（见 `.book-card .poster` 的 aspect-ratio）。 */
+.book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 14px; }
 .book-card { min-width: 0; }
 /* ★ `#186` 用 `background-color` 长写（理由同 DashboardView：简写会重置 background-size） */
 .book-card .poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform 0.2s; background-color: var(--bg-3); }

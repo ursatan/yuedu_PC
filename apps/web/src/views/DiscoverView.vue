@@ -426,6 +426,16 @@ const activeCatLabel = computed(() => {
   return v.label.trim() || '全部';
 });
 const restGroups = computed(() => b.value.filters.slice(1));
+/**
+ * 分类条区域是否真有东西（分隔线只在真渲染了分类区时画，避免空分区留一条悬空线）：
+ * `CategoryScroller`、它的空态占位、以及其余筛选 chips（`restGroups`）任一存在即算。
+ */
+const showCatZone = computed(
+  () =>
+    (scrollerCats.value.length > 0 && !soleUnnamedCat.value) ||
+    (!b.value.loading && !!b.value.sourceId && hasToolbar.value && scrollerCats.value.length === 0) ||
+    restGroups.value.length > 0,
+);
 /** legado 源有「分类代码」（exploreKinds）语义：分类只来自规则，无「全部」回退 */
 const isLegado = computed(() => kind.value === 'legado');
 
@@ -1099,8 +1109,8 @@ watch(
       </div>
     </div>
 
-    <!-- 右栏 -->
-    <div class="right-col">
+    <!-- 右栏（`card` = 圆角外边框，与书架右栏 `.bs-main` 同一口径；内边距也逐值对齐 14/16） -->
+    <div class="right-col card">
       <div class="right-head">
         <h3>{{ (st.sources.find((s) => s.id === b.sourceId)?.name) || '选择左侧源开始' }}</h3>
         <!-- 登录按钮：放在源名称标签后、分类条上方（仅当该源配了 loginUrl/loginUi） -->
@@ -1130,6 +1140,9 @@ watch(
         />
       </div>
 
+      <!-- 分区线：标题区 → 组件区（用户 2026-11-08；与书架 `.bs-sep` 同一视觉口径） -->
+      <div class="right-sep"></div>
+
       <!-- ① 功能组件区：交互控件（select/toggle/text/button）+ 纯标题型分组标题提升成的分组选择器。
            分工见 CatToolbar 头注：组件区负责「切换」，分类条负责「显示当前分组的子分类」。 -->
       <CatToolbar
@@ -1144,6 +1157,8 @@ watch(
         @pick-group="pickGroup"
         @recompute="disc.reloadCategories(kind)"
       />
+      <!-- 分区线：组件区 → 分类条（没渲染组件区时不留悬空线） -->
+      <div v-if="hasToolbar" class="right-sep"></div>
 
       <!-- ② 分类条：只显示当前分组的 url 型子分类（分组见 catGroups 注释）。
            `#307`：只有一个**无名**分类（= RSS 源没配 sortUrl 的整源场景）时不渲染 —— 对齐上游
@@ -1173,6 +1188,8 @@ watch(
           @click="o.header || disc.selectExplore(kind, g.key, o.value)"
         >{{ o.name }}</div>
       </div>
+      <!-- 分区线：分类条 → 内容区（工具条视作内容区的表头，跟着内容区一起固定） -->
+      <div v-if="showCatZone" class="right-sep"></div>
 
       <!-- 工具条：当前分类 + 计数 + 视图切换 + 刷新 -->
       <div class="toolbar meta-bar" v-if="b.sourceId">
@@ -1348,13 +1365,20 @@ watch(
 <style scoped>
 .disc-page {
   display: grid; grid-template-columns: 245px 1fr; gap: 16px;
-  /* 固定高度：左栏/右栏分类区不动，仅内容区滚（覆盖 omni-content 的整体滚动） */
-  height: calc(100vh - 52px - 40px);
+  /* ★ `minmax(0,1fr)` 必须有：只写 height 时隐式行仍是 `auto`，源列表会把行撑到内容高度
+     （用户 2026-11-08 实测左栏一度高到 2.9 万 px），左右栏再也不会按 92vh 收口。 */
+  grid-template-rows: minmax(0, 1fr);
+  /* 固定高度：左栏/右栏分类区不动，仅内容区滚（覆盖 omni-content 的整体滚动）。
+     ★ 用与书架 `.bs-layout` **同一个式子**（`min(92vh, 100vh-92px)`）——
+     用户 2026-11-08：之前这里是 `100vh-92px` 硬值、左栏又被 `100vh-110px` 再压 20px，
+     与书架左栏对不齐；现在两页左栏同高。 */
+  height: min(92vh, calc(100vh - 92px));
   overflow: hidden;
 }
 
-/* 左栏 */
-.left-panel { padding: 14px 12px; max-height: calc(100vh - 110px); display: flex; flex-direction: column; }
+/* 左栏：与书架左栏同高（撑满 `.disc-page`），组/源多时只在这段滚
+   （`min-height:0` + `overflow:hidden`：flex 子项默认 `min-height:auto` 会把面板撑破） */
+.left-panel { padding: 14px 12px; max-height: 100%; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .lp-title { font-size: 14px; font-weight: 700; padding: 0 4px; margin-bottom: 10px; }
 /* `#156`：RSS 没有引擎时的如实说明（见模板里的 .rss-note 注释） */
 .rss-note {
@@ -1411,12 +1435,19 @@ watch(
 .host { font-size: 11px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cnt { font-size: 10px; color: var(--muted); background: var(--bg-3); border-radius: 999px; padding: 2px 7px; flex-shrink: 0; }
 
-/* 右栏 */
-.right-col { min-width: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
+/* 右栏：圆角外边框 + 14/16 内边距（与书架右栏 `.bs-main` 同口径，卡片尺寸才能逐值对齐） */
+.right-col {
+  min-width: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;
+  padding: 14px 16px;
+}
+/* 分区线：标题区 → 组件区 → 分类条 → 内容区（高/色与书架 `.bs-sep` 一致） */
+.right-sep { flex: none; height: 1px; background: var(--border); margin: 10px 0; }
+/* 分类条自身不带边框（用户 2026-11-08）——只在本页覆盖，不动 SearchView 的同一组件 */
+:deep(.cat-scroller .cs-track) { border: 0; }
 .content-scroll { flex: 1; min-height: 0; overflow: auto; }
 /* `#404` RSS 启动页 iframe：填满内容区（自身的滚动交给 iframe 内部） */
 .rss-start-frame { width: 100%; height: 100%; min-height: 480px; border: 0; display: block; background: #fff; }
-.right-head { display: flex; align-items: center; gap: 10px; padding: 0 2px 10px; }
+.right-head { display: flex; align-items: center; gap: 10px; padding: 0 2px; }
 .right-head h3 { margin: 0; font-size: 16px; font-weight: 700; flex: 1; min-width: 0; }
 /* 登录按钮：源名称标签后、分类条上方 */
 .login-btn { flex: 0 0 auto; }
@@ -1521,7 +1552,12 @@ watch(
 .wide-grid .poster-wrap .poster { aspect-ratio: 16 / 10; }
 
 @media (max-width: 1100px) {
-  .disc-page { grid-template-columns: 1fr; }
-  .left-panel { max-height: 300px; }
+  /* 窄窗口改上下两段：左栏限高、右栏吃掉剩余高度并继续独立滚（整页仍不滚）。
+     ★ 左栏行必须写**确定值**（`min(300px, 40vh)`，与书架窄窗口同档）——
+     写 `auto` 时轨道按源列表的 max-content 撑高（max-height 只裁盒子不裁轨道），
+     右栏会被顶到视口外、内容区高度变 0。 */
+  .disc-page { grid-template-columns: 1fr; grid-template-rows: min(300px, 40vh) minmax(0, 1fr); }
+  .left-panel { max-height: 100%; }
+  .right-col { height: auto; min-height: 0; }
 }
 </style>
