@@ -20,6 +20,7 @@ import type {
   BookGroup,
   BookHighlight,
   Bookmark,
+  BookTombstone,
   CacheEntry,
   DictRule,
   ImportResult,
@@ -187,6 +188,21 @@ export function putBooksBatch(books: Partial<ShelfBook>[]): Promise<{ count?: nu
 
 export function deleteBook(bookUrl: string): Promise<unknown> {
   return req('DELETE', `/books${qBookUrl(bookUrl)}`);
+}
+
+/**
+ * 拉取**删除墓碑**（跨端一致删除；不传 `since` = 全量）。
+ *
+ * 为什么必须显式拉：`pull({ mergeLocal: true })` 的历史语义是「本地独有的立即补推」，
+ * 它无法区分「本地新增还没推」和「另一端删了但本地缓存还在」——墓碑就是这个区分。
+ * 形状不符照常抛（不静默退化成空数组，否则删除语义会静默失效）。
+ */
+export async function listDeletedBooks(since?: number): Promise<BookTombstone[]> {
+  const r = await req<{ deleted?: unknown }>('GET', `/books/deleted${q({ since })}`);
+  if (!Array.isArray(r?.deleted)) {
+    throw new Error(`/api/user/books/deleted 响应缺少数组字段 \`deleted\`（实得 ${typeof r?.deleted}）`);
+  }
+  return r.deleted as BookTombstone[];
 }
 
 /** 只写阅读进度（高频小写，避免整条重写） */

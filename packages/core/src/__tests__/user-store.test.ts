@@ -187,6 +187,43 @@ async function conformance(store: UserDataStore, opts: ConformanceOpts): Promise
   assert.equal(await store.countBooks(), 3);
   assert.equal(await store.deleteBook(otherDup.bookUrl), false, '重复删应返回 false');
 
+  /* ---- 删除墓碑：跨端一致删除（用户 2026-11-08） ----
+   * 「服务端没有这条」无法区分「没推过」与「被删了」⇒ 删除必须留下带时间戳的墓碑，
+   * 另一端的陈旧副本（durChapterTime < deletedAt）再 PUT 上来时要被**拒绝**，否则已删的书/历史会复活。 */
+  const tombUrl = 'https://tomb.test/book/1';
+  const delAt = T0 + 10_000;
+  await store.upsertBook(makeBook({ bookUrl: tombUrl, name: '墓碑书', author: '墓碑作者', durChapterTime: T0 }));
+  assert.equal(await store.deleteBook(tombUrl, delAt), true);
+  assert.equal(await store.getBook(tombUrl), null);
+  const tombAfterDelete = await store.listBookTombstones();
+  assert.equal(
+    tombAfterDelete.find((t) => t.bookUrl === tombUrl)?.deletedAt,
+    delAt,
+    '删除必须留下带删除时刻的墓碑',
+  );
+  assert.equal(
+    (await store.listBookTombstones(delAt)).some((t) => t.bookUrl === tombUrl),
+    false,
+    'since 过滤：大于该时刻的墓碑才返回（删除时刻本身算「已包含」）',
+  );
+  // 陈旧副本复活写入 ⇒ 拒绝
+  await store.upsertBook(makeBook({ bookUrl: tombUrl, name: '墓碑书', author: '墓碑作者', durChapterTime: T0 + 5_000 }));
+  assert.equal(await store.getBook(tombUrl), null, 'durChapterTime < deletedAt 的 upsert 必须被墓碑拒绝');
+  assert.ok(
+    (await store.listBookTombstones()).some((t) => t.bookUrl === tombUrl),
+    '被拒绝的写入不得把墓碑清掉（否则下一次又能复活）',
+  );
+  // 用户确实在删除之后重新加入/重新播放 ⇒ 允许并清墓碑
+  await store.upsertBook(makeBook({ bookUrl: tombUrl, name: '墓碑书', author: '墓碑作者', durChapterTime: T0 + 20_000 }));
+  assert.ok(await store.getBook(tombUrl), '比墓碑更新的写入应被接受（重新加入书架/重新起播）');
+  assert.equal(
+    (await store.listBookTombstones()).some((t) => t.bookUrl === tombUrl),
+    false,
+    '较新的写入应清掉墓碑',
+  );
+  // 复位：这行不能留在 books 里（文件后半段有「全部书的排序」断言）
+  await store.deleteBook(tombUrl);
+
   /* ---- D3：group / type 是位掩码筛选 ---- */
   await store.upsertBook(makeBook({ bookUrl: 'https://v.test/1', name: '影片', author: 'A', type: BookType.video, group: 0b100 }));
   await store.upsertBook(makeBook({ bookUrl: 'https://v.test/2', name: '影片2', author: 'B', type: BookType.video | BookType.audio, group: 0b1000 }));

@@ -1463,6 +1463,19 @@ app.get<{ Querystring: { group?: string; type?: string; search?: string; sort?: 
   },
 );
 
+/**
+ * **删除墓碑**（跨端一致删除，用户 2026-11-08）。
+ *
+ * 前端在启动对齐时先拉这份，把「比墓碑更旧的」本地/服务端条目一并剔除 ——
+ * 否则另一端陈旧缓存会把已删行重新 PUT 回来（`pull({ mergeLocal: true })` 的历史行为）。
+ * 详见 `@yuedu/core` 契约层的 `BookTombstone` 注释。
+ */
+app.get<{ Querystring: { since?: string } }>('/api/user/books/deleted', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  return { deleted: await store.listBookTombstones(qNum(req.query.since)) };
+});
+
 app.get<{ Querystring: { bookUrl?: string } }>('/api/user/books/one', async (req, reply) => {
   const store = await userStoreOr503(reply);
   if (!store) return;

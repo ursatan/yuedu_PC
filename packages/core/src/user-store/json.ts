@@ -42,6 +42,7 @@ import type {
   BatchResult,
   BookListQuery,
   BookshelfSort,
+  BookTombstone,
   ProgressPatch,
   UserDataStore,
   UserStoreOptions,
@@ -67,6 +68,8 @@ interface UserDataDoc {
   readRecords: ReadRecord[];
   caches: CacheEntry[];
   prefs: GlobalReaderPrefs;
+  /** 书架/观影历史的**删除墓碑**（跨端一致删除，见 `types.ts` 的 `BookTombstone`） */
+  bookTombstones: BookTombstone[];
 }
 
 function emptyDoc(): UserDataDoc {
@@ -83,6 +86,7 @@ function emptyDoc(): UserDataDoc {
     readRecords: [],
     caches: [],
     prefs: emptyGlobalReaderPrefs(),
+    bookTombstones: [],
   };
 }
 
@@ -112,7 +116,13 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
     const raw = readFileSync(file, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<UserDataDoc>;
     // ⚠️ 必须走 fillGlobalReaderPrefs：旧落库的 JSON 没有 `#163` 的嵌套键（见契约里该函数的说明）
-    doc = { ...emptyDoc(), ...parsed, prefs: fillGlobalReaderPrefs(parsed.prefs) };
+    doc = {
+      ...emptyDoc(),
+      ...parsed,
+      prefs: fillGlobalReaderPrefs(parsed.prefs),
+      // 旧文件没有墓碑字段（2026-11-08 新增）⇒ 必须补数组，否则 `findIndex` 会抛 TypeError
+      bookTombstones: Array.isArray(parsed.bookTombstones) ? parsed.bookTombstones : [],
+    };
   } catch {
     // 首次运行 / 文件损坏 → 空文档（不删旧文件，便于人工抢救）
     doc = emptyDoc();
@@ -146,6 +156,13 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
   };
 
   const writeBookOne = (book: ShelfBook): void => {
+    // 删除优先（LWW）：墓碑比这一行「更新」⇒ 这是陈旧副本的复活写入，直接忽略。
+    // 行更晚 ⇒ 用户确实在删除之后重新加入/重新播放 ⇒ 清墓碑、正常写入。
+    const ti = doc.bookTombstones.findIndex((t) => t.bookUrl === book.bookUrl);
+    if (ti >= 0) {
+      if (book.durChapterTime < doc.bookTombstones[ti]!.deletedAt) return;
+      doc.bookTombstones.splice(ti, 1);
+    }
     dropDuplicateTitles(book);
     const i = doc.books.findIndex((b) => b.bookUrl === book.bookUrl);
     if (i >= 0) doc.books[i] = { ...book };
@@ -204,13 +221,31 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
       return { written: books.length, yields: 0 };
     },
 
-    async deleteBook(bookUrl: string): Promise<boolean> {
+    async deleteBook(bookUrl: string, deletedAt: number = Date.now()): Promise<boolean> {
       const before = doc.books.length;
       doc.books = doc.books.filter((b) => b.bookUrl !== bookUrl);
       // 外键 CASCADE 的等价物：手写实现必须自己删目录
       doc.chapters = doc.chapters.filter((c) => c.bookUrl !== bookUrl);
+      // 墓碑：**即使这一行本来就不存在也要留**（保存端可能只是还没收到这条，
+      // 「服务端没有」无法区分「没推过」与「被删了」，只有墓碑能表达后者）。
+      // 重复删除取**较大**的 deletedAt：时间不能倒退，否则陈旧副本又能通过 LWW 比较。
+      const i = doc.bookTombstones.findIndex((t) => t.bookUrl === bookUrl);
+      if (i >= 0) doc.bookTombstones[i]!.deletedAt = Math.max(doc.bookTombstones[i]!.deletedAt, deletedAt);
+      else doc.bookTombstones.push({ bookUrl, deletedAt });
       touch();
       return doc.books.length < before;
+    },
+
+    async clearBookTombstone(bookUrl: string): Promise<boolean> {
+      const before = doc.bookTombstones.length;
+      doc.bookTombstones = doc.bookTombstones.filter((t) => t.bookUrl !== bookUrl);
+      touch();
+      return doc.bookTombstones.length < before;
+    },
+
+    async listBookTombstones(since?: number): Promise<BookTombstone[]> {
+      const list = since === undefined ? doc.bookTombstones : doc.bookTombstones.filter((t) => t.deletedAt > since);
+      return list.map((t) => ({ ...t }));
     },
 
     async saveProgress(bookUrl: string, patch: ProgressPatch): Promise<boolean> {

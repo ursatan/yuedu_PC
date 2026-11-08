@@ -52,6 +52,7 @@ import {
   type BatchResult,
   type BookListQuery,
   type BookshelfSort,
+  type BookTombstone,
   type ProgressPatch,
   type UserDataStore,
   type UserStoreOptions,
@@ -160,6 +161,14 @@ CREATE TABLE IF NOT EXISTS books (
 -- 若不做此排除，第二本空书就会撞唯一约束。
 CREATE UNIQUE INDEX IF NOT EXISTS idx_books_name_author
   ON books(name, author) WHERE NOT (name = '' AND author = '');
+
+-- 书架/观影历史的**删除墓碑**（跨端一致删除）。见 types.ts 的 BookTombstone 注释。
+-- 为什么要单独一张表（而不是 books 加 deleted 列）：墓碑**必须能在行已不存在时继续存在**
+-- （「服务端没有」无法区分「没推过」与「被删了」），而 books 的行会被真正删掉。
+CREATE TABLE IF NOT EXISTS book_tombstones (
+  bookUrl   TEXT PRIMARY KEY,
+  deletedAt INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS chapters (
   url             TEXT NOT NULL DEFAULT '',
@@ -322,6 +331,13 @@ ${BOOK_DO_UPDATE}`,
   deleteSameNameAuthor: 'DELETE FROM books WHERE name = :name AND author = :author AND bookUrl <> :bookUrl',
   getBook: 'SELECT * FROM books WHERE bookUrl = ?',
   deleteBook: 'DELETE FROM books WHERE bookUrl = ?',
+  // 墓碑：删除优先（LWW）判据的来源。重复删除取**较大** deletedAt（时间不许倒退）。
+  getBookTombstone: 'SELECT deletedAt FROM book_tombstones WHERE bookUrl = ?',
+  upsertTombstone: `INSERT INTO book_tombstones (bookUrl, deletedAt) VALUES (:bookUrl, :deletedAt)
+ON CONFLICT(bookUrl) DO UPDATE SET deletedAt = MAX(book_tombstones.deletedAt, excluded.deletedAt)`,
+  deleteTombstone: 'DELETE FROM book_tombstones WHERE bookUrl = ?',
+  listTombstones: 'SELECT bookUrl, deletedAt FROM book_tombstones ORDER BY deletedAt DESC',
+  listTombstonesSince: 'SELECT bookUrl, deletedAt FROM book_tombstones WHERE deletedAt > ? ORDER BY deletedAt DESC',
   countBooks: 'SELECT COUNT(*) AS c FROM books',
   // `#208`：`syncTime = COALESCE(:syncTime, syncTime)` —— 不传就**保持原值**。
   // 写成 `:syncTime` 会让「每次读一章」把同步时间悄悄刷成现在 ⇒ 远端更新的进度被误判为「已同步过」而跳过。
@@ -790,6 +806,13 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
 
   /** 写一本书：先按 D1 删掉同名同作者的「另一本」，再 upsert（UPSERT 不触发级联） */
   const writeBookOne = (bk: ShelfBook): void => {
+    // 删除优先（LWW）：墓碑比这一行「更新」⇒ 陈旧副本的复活写入，忽略。
+    // 行更晚 ⇒ 用户确实在删除之后重新加入/重新播放 ⇒ 清墓碑、正常写入。
+    const tomb = one(SQL.getBookTombstone, bk.bookUrl)?.['deletedAt'];
+    if (tomb !== undefined && tomb !== null) {
+      if (n(bk.durChapterTime) < n(tomb)) return;
+      stmt(SQL.deleteTombstone).run(bk.bookUrl);
+    }
     if (bk.name !== '' || bk.author !== '') {
       stmt(SQL.deleteSameNameAuthor).run({ name: bk.name, author: bk.author, bookUrl: bk.bookUrl });
     }
@@ -915,8 +938,22 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
       return writeBatched(books, writeBookOne);
     },
 
-    async deleteBook(bookUrl: string): Promise<boolean> {
-      return n(stmt(SQL.deleteBook).run(bookUrl).changes) > 0;
+    async deleteBook(bookUrl: string, deletedAt: number = Date.now()): Promise<boolean> {
+      return tx(() => {
+        const removed = n(stmt(SQL.deleteBook).run(bookUrl).changes) > 0;
+        // 墓碑**即使删不到行也要留**：见 types.ts `BookTombstone` 的说明（「没有」不等于「没被删」）
+        stmt(SQL.upsertTombstone).run({ bookUrl, deletedAt });
+        return removed;
+      });
+    },
+
+    async clearBookTombstone(bookUrl: string): Promise<boolean> {
+      return n(stmt(SQL.deleteTombstone).run(bookUrl).changes) > 0;
+    },
+
+    async listBookTombstones(since?: number): Promise<BookTombstone[]> {
+      const rows = since === undefined ? all(SQL.listTombstones) : all(SQL.listTombstonesSince, since);
+      return rows.map((r) => ({ bookUrl: s(r['bookUrl']), deletedAt: n(r['deletedAt']) }));
     },
 
     async saveProgress(bookUrl: string, patch: ProgressPatch): Promise<boolean> {

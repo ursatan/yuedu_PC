@@ -140,10 +140,12 @@ export async function importSnapshot(
         continue;
       }
       if (!cur.has(b.bookUrl)) {
+        await store.clearBookTombstone(b.bookUrl);
         await store.upsertBook(b);
         cur.add(b.bookUrl);
         res.books.added++;
       } else if (overwrite) {
+        await store.clearBookTombstone(b.bookUrl);
         await store.upsertBook(b);
         res.books.updated++;
       } else {

@@ -356,6 +356,26 @@ export interface ShelfBook {
   durationSec?: number;
 }
 
+/**
+ * 书架/观影历史的**删除墓碑**（跨端一致删除的权威凭据）。
+ *
+ * ## 为什么放在契约层
+ * 前端（`apps/web`）只需要这个**形状**来过滤本地陈旧副本，而 `user-store/types.ts` 连着
+ * `node:sqlite` 的运行时依赖 —— 前端只能 import `@yuedu/core/contract`。
+ *
+ * ## 语义（删除优先 / LWW）
+ * 一端删除后，服务端留下一枚 `(bookUrl, deletedAt)`。另一端启动同步时：
+ *  · 本地/远端条目若 `durChapterTime < deletedAt` ⇒ 视为**陈旧副本**，删掉且不再上传；
+ *  · 若条目的 `durChapterTime >= deletedAt` ⇒ 用户确实在删除之后重新加入/重新播放，墓碑失效。
+ * 「服务端没有这条」不能表达「这条被删了」（没推过的新行也是「没有」），所以必须显式记墓碑。
+ */
+export interface BookTombstone {
+  /** 已删除书的契约主键（`ShelfBook.bookUrl`，即前端 `encodeItemKey(key)` 后的形态） */
+  bookUrl: string;
+  /** 删除时刻（毫秒，服务端时钟） */
+  deletedAt: number;
+}
+
 /** `Book.ReadConfig` 的默认值（`Book.get() config` 惰性初始化时用 `ReadConfig(useGlobalAudioSkip = true)`，`Book.kt:198-204`） */
 export function emptyBookReadConfig(): BookReadConfig {
   return {

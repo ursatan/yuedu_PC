@@ -24,6 +24,7 @@ import {
   deleteHighlight as deleteHighlightRemote,
   listBookmarks as listBookmarksRemote,
   listBooks as listBooksRemote,
+  listDeletedBooks as listDeletedBooksRemote,
   listGroups as listGroupsRemote,
   listHighlights as listHighlightsRemote,
   listChapters as listChaptersRemote,
@@ -1090,13 +1091,31 @@ export const useReaderStore = defineStore('reader', () => {
    *
    * ⚠️ **必须在任何用户写入之前完成**（`main.ts` 在 `mount` 前 await 它）：
    * 否则「服务端非空 ⇒ 以服务端为准」这一步会把用户刚加的书覆盖掉。
+   *
+   * ★ **删除墓碑**（用户 2026-11-08，跨端一致删除）：对齐前先拉墓碑，把「比墓碑更旧」的
+   * 本地条目剔除 —— `pull({ mergeLocal: true })` 的合并语义只做加法，它**无法区分**
+   * 「本地新增还没推」与「另一端删了但本地缓存还在」。不先剔除，本地陈旧副本会被
+   * **立即 PUT 回服务端** ⇒ 已删的历史/书复活。服务端侧也会拒绝这类写入（双保险）。
    */
   async function hydrateShelf(): Promise<SyncSource> {
     const local = shelf.value.slice();
+    const tombstones = await loadShelfTombstones();
+    const tombstoned = (b: ShelfBook): boolean => {
+      const d = tombstones.get(encodeItemKey(shelfKeyOf(b)));
+      return d !== undefined && (b.updatedAt ?? 0) < d;
+    };
+    // ① 先清本地陈旧副本（即使后面 pull 失败/离线，这一步也要生效）
+    const alive = tombstones.size ? shelf.value.filter((b) => !tombstoned(b)) : shelf.value;
+    if (alive.length !== shelf.value.length) {
+      shelf.value = alive;
+      writeLocal(SHELF_KEY, shelf.value);
+    }
     // `#191`：合并语义（服务端 + 本地独有）⇒ 离线新增/一端新增未同步都不会被另一端覆盖
     const r = await pullEntity(SHELF_PLAN, shelf.value, { mergeLocal: true });
     if (r.items) {
-      shelf.value = r.items.map((it) => mergeLocalExtras(it, local));
+      // ② 服务端返回的条目也过一遍墓碑（服务端已拒绝陈旧 upsert，这里是兜底）
+      const items = tombstones.size ? r.items.filter((b) => !tombstoned(b)) : r.items;
+      shelf.value = items.map((it) => mergeLocalExtras(it, local));
       writeLocal(SHELF_KEY, shelf.value);
       // `#141`：服务端的 notShelf 行（别的设备记的观影历史）回填本地历史列表。
       // 只补本地没有的 key（本地已有的以本地为准——它可能有更细的 lastEpisode）。
@@ -1119,10 +1138,37 @@ export const useReaderStore = defineStore('reader', () => {
         saveWatch();
       }
     }
+    // ③ 观影历史是**独立**的 localStorage 键（不随书架覆盖）⇒ 必须同样剔除已删条目
+    if (tombstones.size) {
+      const before = watchHistory.value.length;
+      watchHistory.value = watchHistory.value.filter((w) => {
+        const d = tombstones.get(encodeItemKey(w.key ?? itemKey(w.sourceId, w.payload)));
+        return d === undefined || (w.updatedAt ?? 0) >= d;
+      });
+      if (watchHistory.value.length !== before) saveWatch();
+    }
     if (r.source !== 'server') {
       console.info(`[reader] 书架对齐来源：${r.source}（共 ${shelf.value.length} 本）`);
     }
     return r.source;
+  }
+
+  /**
+   * 拉服务端的**删除墓碑**（`bookUrl → deletedAt`）。
+   *
+   * 失败时返回空表并**留痕**，理由与 `pull` 的离线分支相同：
+   * 服务端没起是日常（用户关窗即停），此时本地照常可用；空表等于「本次不做墓碑过滤」，
+   * 而服务端侧的拒绝写入仍能挡住复活（只是本地陈旧副本要等下一次启动才被清掉）。
+   * ⚠️ 失败必须留痕（`console.warn`）—— 静默失败会让「删除不同步」看起来像「删了又出现」。
+   */
+  async function loadShelfTombstones(): Promise<Map<string, number>> {
+    try {
+      const list = await listDeletedBooksRemote();
+      return new Map(list.map((t) => [t.bookUrl, t.deletedAt]));
+    } catch (e) {
+      console.warn(`[reader] 拉取删除墓碑失败（本次不做过期副本清理）：${String((e as Error)?.message ?? e)}`);
+      return new Map();
+    }
   }
 
   /**

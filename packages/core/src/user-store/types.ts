@@ -24,6 +24,7 @@ import type {
   BookGroup,
   BookHighlight,
   Bookmark,
+  BookTombstone,
   CacheEntry,
   GlobalReaderPrefs,
   HighlightRule,
@@ -118,6 +119,15 @@ export interface BatchResult {
 }
 
 /**
+ * 书架/观影历史的**删除墓碑**（跨端一致删除的权威凭据）。
+ *
+ * 形状与语义定义在契约层（`contract/user-data.ts`）—— 前端也要用它过滤本地陈旧副本，
+ * 而本文件连着 `node:sqlite` 的运行时依赖，浏览器侧不能 import 这里。
+ * 这里只做**转发导出**，保持 `@yuedu/core/user-store` 的既有 import 路径可用。
+ */
+export type { BookTombstone } from '../contract/user-data';
+
+/**
  * 用户数据存储。
  *
  * **所有方法都是 async**：即使 SQLite 是同步 API，也统一成 Promise 以便
@@ -138,14 +148,41 @@ export interface UserDataStore {
    *
    * ⚠️ **D1 语义**：若已存在**另一本**同 `(name, author)` 的书，会先删除它
    * （连带其目录，外键级联），再写入当前这本 —— 对齐 Legado `save()` + REPLACE。
+   *
+   * ⚠️ **删除优先**：若该书有墓碑且 `book.durChapterTime < deletedAt` ⇒ **忽略本次写入**
+   * （另一端陈旧缓存的复活）。行时间更晚则视为用户重新加入/重新播放，清墓碑后正常写入。
    */
   upsertBook(book: ShelfBook): Promise<void>;
   /** 批量写入（分批 + 让出事件循环） */
   upsertBooks(books: ShelfBook[]): Promise<BatchResult>;
-  /** 删除书（目录随外键 CASCADE 一并删除） */
-  deleteBook(bookUrl: string): Promise<boolean>;
-  /** 轻量写阅读进度（只更新 6 个进度字段，不整本重写） */
+  /**
+   * 删除书（目录随外键 CASCADE 一并删除），并留下**墓碑**（{@link BookTombstone}）。
+   *
+   * 墓碑是跨端一致删除的凭据：另一端的同步会据此把本地陈旧副本也删掉，
+   * 且任何 `durChapterTime` 早于 `deletedAt` 的 upsert 都会被拒绝（见 {@link upsertBook}）。
+   */
+  deleteBook(bookUrl: string, deletedAt?: number): Promise<boolean>;
+  /**
+   * 轻量写阅读进度（只更新 6 个进度字段，不整本重写）
+   */
   saveProgress(bookUrl: string, patch: ProgressPatch): Promise<boolean>;
+
+  // ---------------- 删除墓碑（跨端一致删除） ----------------
+  /**
+   * 列出墓碑（`deletedAt` 大于 `since` 的全部返回；不传 = 全量）。
+   *
+   * 全量是默认路径：墓碑只有「主键 + 毫秒」两个字段，量级等于用户删过的书条数，
+   * 而增量拉取需要持久化「上次同步到哪一毫秒」——多一份真相源。{@link since} 留给探针/运维。
+   */
+  listBookTombstones(since?: number): Promise<BookTombstone[]>;
+  /**
+   * **显式清掉**某本书的墓碑（不经过「行的更新时间更晚」这条自动判据）。
+   *
+   * 只给「恢复备份」用（`import.ts`）：那是用户**明确要求**把书加回来，
+   * 而备份里的 `durChapterTime` 可能是旧的 ⇒ 自动判据会把它当成陈旧复活而拒绝。
+   * ⚠️ 普通写入/同步**不要**调它 —— 那等于把删除语义关掉。
+   */
+  clearBookTombstone(bookUrl: string): Promise<boolean>;
 
   // ---------------- 目录（chapters） ----------------
   listChapters(bookUrl: string): Promise<ShelfChapter[]>;
