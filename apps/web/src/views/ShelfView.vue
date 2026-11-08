@@ -1013,7 +1013,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 </template>
 
 <style scoped>
-.bs-layout { display: grid; grid-template-columns: 230px 1fr; gap: 16px; align-items: start; position: relative; }
+/* 页面整体锁成「正好一屏高」：高度取 `92vh` 与主区可用高度（`omni-content` 高 100vh-52px、上下 padding 40px）
+   的较小值 ⇒ 左/右栏都到 92vh（大屏）且永远不会把 `.omni-content` 再撑出第二条滚动条。
+   左右栏各自独立滚动，页面本身不滚（同设置页 `#793` 的口径）。 */
+.bs-layout {
+  display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 16px;
+  align-items: stretch; position: relative;
+  height: min(92vh, calc(100vh - 92px)); overflow: hidden;
+}
 
 /* `B26` 书架拖入：整页高亮层（pointer-events:none，不挡 drop 落点） */
 .bs-drop-mask {
@@ -1038,7 +1045,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 }
 
 /* 空态 */
-.empty-state { text-align: center; padding: 70px 30px; }
+/* 空态：整行铺满（否则会被塞进 230px 左栏）；高度按内容，不随锁定高度拉伸 */
+.empty-state { grid-column: 1 / -1; align-self: start; text-align: center; padding: 70px 30px; }
 .empty-icon { font-size: 54px; margin-bottom: 12px; }
 .empty-state h2 { margin: 0 0 8px; }
 .empty-state p { color: var(--muted); font-size: 13px; max-width: 460px; margin: 0 auto 20px; line-height: 1.7; }
@@ -1048,7 +1056,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .empty-btn.primary:hover { box-shadow: 0 4px 18px var(--acc-glow); }
 
 /* 左分组 */
-.bs-side { padding: 14px 10px; }
+/* 左栏：固定高度，中间「分组列表」撑满剩余空间，组多时只在这一段滚 */
+.bs-side { padding: 14px 10px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .bs-head { padding: 0 6px; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 .bs-title { font-size: 14px; font-weight: 700; min-width: 0; }
 .bs-title span { display: block; font-size: 11px; color: var(--muted); font-weight: 400; margin-top: 3px; }
@@ -1106,7 +1115,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .imp-del:hover { color: var(--red); border-color: var(--red); }
 .imp-hint { margin: 0; font-size: 11px; color: var(--muted); line-height: 1.6; }
 .bs-sep { height: 1px; background: var(--border); margin: 10px 4px; }
-.bs-body { display: flex; flex-direction: column; gap: 2px; }
+.bs-body {
+  display: flex; flex-direction: column; gap: 2px;
+  flex: 1; min-height: 0; overflow-y: auto;
+  overscroll-behavior: contain; scrollbar-gutter: stable;
+}
 .bs-row {
   display: flex; align-items: center; gap: 9px;
   padding: 9px 10px; border-radius: 8px; cursor: pointer;
@@ -1132,11 +1145,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .bs-foot-hint { padding: 6px 6px 0; font-size: 10.5px; color: var(--faint); line-height: 1.5; }
 
 /* 右书格 */
-.bs-main { padding: 14px 16px; }
+/* 右栏：标题栏固定，书格区域（`.bm-body`）独立滚动 */
+.bs-main { padding: 14px 16px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .bm-head { display: flex; align-items: baseline; gap: 10px; }
 .bm-head h2 { margin: 0; font-size: 16px; }
 .bm-head .sub { font-size: 12px; color: var(--muted); }
-.bm-body { margin-top: 12px; }
+.bm-body {
+  margin-top: 12px;
+  flex: 1; min-height: 0; overflow-y: auto;
+  overscroll-behavior: contain; scrollbar-gutter: stable;
+}
 .content-empty { text-align: center; padding: 50px 0; color: var(--muted); font-size: 13px; }
 .ce-icon { font-size: 40px; margin-bottom: 8px; }
 .book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 16px; }
@@ -1167,8 +1185,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .book-card .au { font-size: 11px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .book-card .au.dim { color: var(--faint); font-size: 10.5px; }
 
+/* 窄窗口：改成上下两段（左栏限高、右栏占剩余高度继续独立滚）——
+   `grid-template-rows: auto minmax(0, 1fr)` 是右栏能真正收缩并滚动的前提，整页仍不滚。 */
 @media (max-width: 1000px) {
-  .bs-layout { grid-template-columns: 1fr; }
+  .bs-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  /* 左栏限高：矮窗口下按 40vh 收缩，避免把右栏内容区压没 */
+  .bs-side { max-height: min(300px, 40vh); }
 }
 /* ============================ 5-1 封面进度条 / 未读角标 ============================ */
 /* ★ 用户 2026-10-02：封面本体可点（= 「继续」）。这两个角标是**纯展示**，

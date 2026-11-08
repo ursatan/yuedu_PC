@@ -201,8 +201,14 @@ function removeRow(c: Card): void {
 </template>
 
 <style scoped>
-.vl-wrap { display: flex; flex-direction: column; gap: 14px; padding-bottom: 30px; }
-.vl-header { padding: 14px 16px; }
+/* 页面整体锁成「正好一屏高」：顶部标题/标签卡固定，只有卡片网格滚动。
+   高度取 `92vh` 与主区可用高度（100vh - 顶栏 52px - 主区上下 padding 40px）的较小值
+   ⇒ 大屏正好 92vh，且不会把 `.omni-content` 再撑出第二条滚动条。 */
+.vl-wrap {
+  display: flex; flex-direction: column; gap: 14px;
+  height: min(92vh, calc(100vh - 92px)); overflow: hidden;
+}
+.vl-header { flex: none; padding: 14px 16px; }
 .vl-title { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
 .vl-title h2 { margin: 0; font-size: 17px; font-weight: 700; }
 .vl-total { font-size: 11.5px; color: var(--muted); }
@@ -224,7 +230,14 @@ function removeRow(c: Card): void {
 .empty-btn { padding: 9px 18px; border-radius: 9px; border: 1px solid var(--line2); background: var(--bg-3); color: var(--text); font-size: 13px; cursor: pointer; }
 .empty-btn.primary { background: linear-gradient(135deg, var(--acc), #8b5cf6); border: none; color: #fff; }
 
-.vl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
+/* 内容区：占满剩余高度并独立滚动（顶部 `.vl-header` 不跟着走） */
+.vl-grid {
+  flex: 1; min-height: 0; overflow-y: auto;
+  overscroll-behavior: contain; scrollbar-gutter: stable;
+  align-content: start;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px;
+  padding-bottom: 8px;
+}
 .vl-card { min-width: 0; }
 /* ★ `#186` 用 `background-color` 长写（理由同 DashboardView：简写会重置 background-size） */
 .poster { position: relative; overflow: hidden; border-radius: 10px; aspect-ratio: 3 / 4; cursor: pointer; background-color: var(--bg-3); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); }
