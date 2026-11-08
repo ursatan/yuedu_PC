@@ -26,6 +26,8 @@ import type {
   ImportResult,
   HighlightRule,
   ReadRecord,
+  ReadSession,
+  ReadStatsSnapshot,
   ReplaceRule,
   ShelfBook,
   ShelfChapter,
@@ -296,6 +298,20 @@ export function listReadRecords(aggregate?: boolean): Promise<ReadRecord[]> {
 
 export function putReadTime(patch: Record<string, unknown>): Promise<unknown> {
   return req('PUT', '/read-time', patch);
+}
+
+// ---- 阅读会话统计（P1 `#863`） ----
+
+/** 追加会话（幂等；离线补传可直接批量重放） */
+export function appendReadSessions(
+  sessions: ReadSession[],
+): Promise<{ ok: boolean; inserted: number; skipped: number }> {
+  return req('POST', '/read-sessions', { sessions });
+}
+
+/** 看板快照（按日 / 按书 / 断点 / 平均单次 / 旧历史总额） */
+export function getReadStats(): Promise<ReadStatsSnapshot> {
+  return req('GET', '/read-stats');
 }
 
 // ---- 字典规则（`#189`：上服务端 ⇒ 5173 与 3000 同源同数据） ----
