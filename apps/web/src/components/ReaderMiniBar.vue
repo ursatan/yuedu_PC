@@ -1,18 +1,18 @@
 <script setup lang="ts">
 /**
- * Web 端「小窗阅读」（无边框、无标题栏；桌面端走 Electron 原生小窗，不用本组件）。
+ * Web 端「小窗阅读」（桌面端走 Electron 原生小窗，不用本组件）。
+ *
+ * ## 承载形态（同一份内容两种外壳）
+ * · **Document PiP**（首选）：阅读正文 / 条形 / 歌词**三档都进浏览器小窗** —— 能脱离标签页、
+ *   用户可自行拖边框改大小，位置与改过的尺寸由 UA 记忆。
+ *   做不到（如实）：点击穿透、贴住正文栏宽、去掉浏览器画的标题栏、窗口透明（PiP 表面不透明）。
+ * · **页内浮窗**：不支持 PiP / 被拒时自动降级（toast + 左上角「页内浮窗」小标，不静默）；
+ *   条形档也可手动切回页内 —— **只有页内条形档能点击穿透**。
  *
  * ## 三档（与桌面端 `small-regular / small-mini / small-bar` 同口径）
- * · `regular` 420×320、`mini` 240×180：**阅读正文**（可滚、不朗读）。
- *   **优先 Document PiP**：能脱离浏览器标签页、用户可自己拖边框改大小、位置由 UA/系统记忆；
- *   不支持/被拒时降级为页内浮窗（位置按 `x/y + 记录时视口` 存，缩放后按比例还原并钳制）。
- * · `bar`：宽度贴阅读正文栏宽、高度约 3 行；当前行大字、前后行小字、向上滚动；
- *   速度可切并落盘；可拖动位置；点击穿透可开关（穿透时只留右上角控制区可点）。
- *   **不进 PiP**：PiP 窗口做不到点击穿透、也贴不住正文宽度。
- *
- * ## 两种内容源（同一扇浮条，不新增第二个入口）
- * · `mode='read'`：章节正文流（上面三档）；
- * · `mode='lyrics'`：朗读当前句（`prev/当前/next`，三行固定高度），由用户主动开关，默认关。
+ * `regular` 420×320、`mini` 240×180：正文可滚；`bar`：三行滚动、当前行凸显、速度可切。
+ * ## 两种内容源（同一扇窗，不新增第二个入口）
+ * `mode='read'` 章节正文；`mode='lyrics'` 朗读当前句（三行，高度按字号算，不裁切）。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useReaderStore } from '../stores/reader';
@@ -36,6 +36,9 @@ interface FloatGeom { x: number; y: number; w: number; h: number; vw: number; vh
 const GEOM_KEY = 'yuedu.reader.float.geom.v2';
 const SPEED_KEY = 'yuedu.reader.float.barSpeed';
 const CLICK_KEY = 'yuedu.reader.float.barClickThrough';
+const BAR_SURFACE_KEY = 'yuedu.reader.float.barSurface';
+const FONT_SIZE_KEY = 'yuedu.reader.float.fontPx';
+const FONT_COLOR_KEY = 'yuedu.reader.float.fontColor';
 const MARGIN = 8;
 
 function loadGeom(): Record<string, FloatGeom> {
@@ -50,6 +53,61 @@ const box = reactive<FloatGeom>({ x: 0, y: 0, w: 420, h: 320, vw: 1280, vh: 800 
 
 /** 几何键：歌词形态单独存，阅读按档位分开存 */
 function geomKey(): string { return isLyrics.value ? 'lyrics' : props.tier; }
+
+/* ---- 字号 / 字色（PiP 内可调，落盘；页内浮窗同口径跟随） ---- */
+const FONT_SIZES = [13, 15, 17, 19, 21];
+const FONT_COLORS: Array<{ v: string; label: string }> = [
+  { v: '', label: '跟随主题' },
+  { v: '#e8dcc8', label: '米黄' },
+  { v: '#a8c7a1', label: '墨绿' },
+  { v: '#9ecbff', label: '天蓝' },
+  { v: '#f2f2f2', label: '纯白' },
+];
+function loadFontPx(): number {
+  const n = Number(localStorage.getItem(FONT_SIZE_KEY));
+  return FONT_SIZES.includes(n) ? n : 15;
+}
+function loadFontColor(): string {
+  const v = localStorage.getItem(FONT_COLOR_KEY) ?? '';
+  return FONT_COLORS.some((c) => c.v === v) ? v : '';
+}
+const fontPx = ref<number>(loadFontPx());
+const fontColor = ref<string>(loadFontColor());
+/** 迷你档比常规小 2px（空间有限），下限 11 */
+const readFontPx = computed(() => (isMini.value ? Math.max(11, fontPx.value - 2) : fontPx.value));
+function cycleFont(delta: number): void {
+  const i = FONT_SIZES.indexOf(fontPx.value);
+  const next = FONT_SIZES[Math.min(FONT_SIZES.length - 1, Math.max(0, (i < 0 ? 1 : i) + delta))] ?? 15;
+  fontPx.value = next;
+  try { localStorage.setItem(FONT_SIZE_KEY, String(next)); } catch { /* ignore */ }
+}
+function cycleFontColor(): void {
+  const i = FONT_COLORS.findIndex((c) => c.v === fontColor.value);
+  const next = FONT_COLORS[(i + 1) % FONT_COLORS.length] ?? FONT_COLORS[0]!;
+  fontColor.value = next.v;
+  try { localStorage.setItem(FONT_COLOR_KEY, next.v); } catch { /* ignore */ }
+}
+
+/* ---- 条形档承载形态（PiP / 页内；页内才能点击穿透） ---- */
+type Surface = 'pip' | 'page';
+function loadBarSurface(): Surface {
+  return localStorage.getItem(BAR_SURFACE_KEY) === 'page' ? 'page' : 'pip';
+}
+const barSurface = ref<Surface>(loadBarSurface());
+function setBarSurface(s: Surface): void {
+  if (barSurface.value === s) return;
+  barSurface.value = s;
+  try { localStorage.setItem(BAR_SURFACE_KEY, s); } catch { /* ignore */ }
+}
+/** 该档是否走 PiP（歌词/常规/迷你固定走；条形按用户选择） */
+const usePip = computed(() => (isBar.value ? barSurface.value === 'pip' : true));
+
+/** 歌词三行的高度：显式行高 + 上下内边距 + 余量（不再靠「96px 里挤三行」，避免底边裁切） */
+const LYRIC_LINE_H = 20;
+const LYRIC_CUR_PX = 22;
+function lyricsHeight(): number {
+  return 10 + 12 + LYRIC_LINE_H * 2 + Math.ceil(LYRIC_CUR_PX * 1.5) + 8;
+}
 /**
  * 条形档宽度 = **阅读界面正文栏宽**（与 `.se-body` 内 `.rd-content` 的实际宽度一致）。
  * 拿不到（未渲染/非正文态）时退回 920（`.se-panel` 的上限，也是桌面端条形档的宽度）。
@@ -59,10 +117,10 @@ function readingColumnWidth(): number {
   const w = el ? Math.round(el.getBoundingClientRect().width) : 0;
   return w >= 200 ? w : 920;
 }
-/** 条形档宽度 = 阅读正文宽度；歌词/条形高度由内容决定 */
+/** 各档的窗口尺寸（PiP 请求 & 页内浮窗共用） */
 function tierSize(): { w: number; h: number } {
   const vw = window.innerWidth;
-  if (isLyrics.value) return { w: Math.min(720, Math.max(320, vw - 48)), h: 96 };
+  if (isLyrics.value) return { w: Math.min(720, Math.max(320, vw - 48)), h: lyricsHeight() };
   if (props.tier === 'bar') return { w: Math.min(readingColumnWidth(), Math.max(320, vw - 48)), h: 140 };
   if (props.tier === 'mini') return { w: Math.min(240, Math.max(180, vw - 16)), h: Math.min(180, Math.max(140, window.innerHeight - 16)) };
   return { w: Math.min(420, Math.max(260, vw - 16)), h: Math.min(320, Math.max(220, window.innerHeight - 16)) };
@@ -73,7 +131,7 @@ function clampBox(b: FloatGeom): FloatGeom {
   return { ...b, x: Math.min(maxX, Math.max(MARGIN, Math.round(b.x))), y: Math.min(maxY, Math.max(MARGIN, Math.round(b.y))) };
 }
 /**
- * @param resetSize 切档时回到该档的默认尺寸（常规 420×320 / 迷你 240×180）；
+ * @param resetSize 切档时回到该档的默认尺寸；
  *   窗口缩放走 false ⇒ 保留用户自己拖出来的尺寸，只按相对位置重新落点并钳制。
  */
 function applyLayout(resetSize = false): void {
@@ -132,9 +190,9 @@ function onPointerMove(e: PointerEvent): void {
     box.x = b.x; box.y = b.y;
     return;
   }
-  // 鼠标移到右上角 ⇒ 控制区浮现（无标题栏，关闭按钮只在需要时出现）
+  // 鼠标移到右上角 ⇒ 控制区浮现（无标题栏，按钮只在需要时出现）
   const rect = rootEl.value?.getBoundingClientRect();
-  if (rect) dockOpen.value = e.clientY - rect.top <= 44 && e.clientX >= rect.right - 140;
+  if (rect) dockOpen.value = e.clientY - rect.top <= 44 && e.clientX >= rect.right - 220;
 }
 function endPointer(e: PointerEvent): void {
   if (dragState && e.pointerId === dragState.pointerId) {
@@ -155,7 +213,7 @@ function startResize(e: PointerEvent): void {
   (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
 }
 
-/* ---- 滚动速度 / 点击穿透（持久化） ---- */
+/* ---- 滚动速度 / 点击穿透（持久化；穿透只对页内条形档生效） ---- */
 const SPEED_MS: Record<number, number> = { 1: 4200, 2: 2600, 3: 1600 };
 const SPEED_LABEL: Record<number, string> = { 1: '慢', 2: '中', 3: '快' };
 const speed = ref<number>(loadSpeed());
@@ -221,26 +279,6 @@ function tick(): void {
   }, animMs);
 }
 watch(lines, () => { index.value = 0; schedule(); }, { immediate: true });
-watch(() => [props.tier, props.mode], async () => {
-  clearTimer();
-  index.value = 0;
-  applyLayout(true);
-  schedule();
-  // 条形/歌词不进 PiP；从 PiP 切过去 ⇒ 关掉 PiP、落回页内浮条
-  if (isBar.value || isLyrics.value) { pipClose(); return; }
-  // ①② 档间切：让 UA 原子地换成新尺寸的 PiP 窗口（实测 420×320 → 240×180 一次到位）
-  if (pipOn.value) {
-    const ok = await pipRequest();
-    if (!ok) {
-      // 在 PiP 窗口里点「切档」没有主帧用户激活 ⇒ UA 拒绝换尺寸；原窗口保持不动，只切排版
-      pipSync();
-      toast('切档已生效（' + (props.tier === 'mini' ? '迷你' : '常规') + '排版），但浏览器不允许在小窗内改尺寸——可直接拖小窗边框调整', 'warn');
-    }
-  } else {
-    // 从条形档升回 ①②（这个点击在主页面里，有用户激活）⇒ 再试一次 PiP
-    void pipRequest();
-  }
-});
 
 /* ---- 阅读正文 / 歌词 ---- */
 const paragraphs = computed<string[]>(() => (r.displayParagraphs ?? r.chapter?.paragraphs ?? []) as string[]);
@@ -253,12 +291,8 @@ const prevText = computed(() => (al.index > 0 ? al.sentences[al.index - 1]?.text
 const nextText = computed(() => al.sentences[al.index + 1]?.text ?? '');
 
 /* ------------------------------------------------------------------ *
- * Document PiP（①② 常规/迷你优先用它）
+ * Document PiP（三档都优先用它；条形档可以被用户切到页内）
  * ------------------------------------------------------------------ *
- * 浏览器里的 Document PiP 能**脱离标签页**、由用户自己拖边框改大小、位置由 UA/系统记忆
- * ——这正是桌面端系统级小窗在 Web 上能拿到的最接近形态，所以 ①② 优先走它。
- *
- * · 条形档（③）不进 PiP：PiP 窗口做不到点击穿透、也贴不住阅读正文宽度 ⇒ 仍在页内。
  * · 不支持/被拒（非安全上下文、非 Chromium、API 缺失、requestWindow 抛错）⇒ 落回页内浮窗，
  *   并**明确提示**（toast + 浮窗左上角「页内浮窗」小标），不静默降级。
  */
@@ -273,35 +307,77 @@ const pipPending = ref(false);
 /** 非空 = 本次是页内浮窗降级（原因文案），用于可见提示 */
 const pipFallback = ref('');
 let pipWin: Window | null = null;
-let pipEls: { wrap: HTMLElement; chap: HTMLElement; text: HTMLElement; tierBtn: HTMLElement } | null = null;
+interface PipEls {
+  wrap: HTMLElement; chap: HTMLElement; text: HTMLElement;
+  track: HTMLElement; barRows: HTMLElement[];
+  lyPrev: HTMLElement; lyCur: HTMLElement; lyNext: HTMLElement;
+  toc: HTMLElement; dock: HTMLElement; tierBtn: HTMLElement; speedLabel: HTMLElement;
+}
+let pipEls: PipEls | null = null;
 
-/** PiP 文档里没有应用的全局样式 ⇒ 这套 CSS 自带（颜色取阅读主题变量，带兜底值） */
+/**
+ * PiP 文档里没有应用的全局样式 ⇒ 这套 CSS 自带（颜色取阅读主题变量，带兜底值）。
+ * · 滚动条：`scrollbar-gutter: stable` 常驻留位，正文右侧另留 5px ⇒ 滚动条不压字。
+ * · 控制区在阅读视图里整体左移 20px（滚动条约 15px + 5px 间距），鼠标移入不遮滚动条。
+ */
 const PIP_STYLE = `
   html, body { margin: 0; height: 100%; background: var(--bg-1, #16161a); }
-  body { color: var(--text-0, #eaeaea); font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
-  .pip-wrap { position: relative; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
-  .pip-main { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 18px 16px; overscroll-behavior: contain; }
-  .pip-wrap.pip-mini .pip-main { padding: 18px 10px 8px; }
+  body { color: var(--text-0, #eaeaea); font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; overflow: hidden; }
+  .pip-wrap { position: relative; height: 100%; overflow: hidden; }
+  .pip-view { display: none; height: 100%; box-sizing: border-box; }
+  .pip-wrap.pv-read .pip-view.pip-read { display: block; }
+  .pip-wrap.pv-bar .pip-view.pip-bar { display: block; }
+  .pip-wrap.pv-lyrics .pip-view.pip-lyrics { display: flex; }
+  .pip-read { overflow-y: auto; padding: 22px 5px 16px; scrollbar-gutter: stable; overscroll-behavior: contain; }
   .pip-chap { margin-bottom: 8px; font-size: 12px; color: var(--muted, #9a9aa2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .pip-text p { margin: 0 0 0.7em; font-size: 15px; line-height: 1.9; text-align: justify; word-break: break-word; }
-  .pip-wrap.pip-mini .pip-text p { font-size: 13px; line-height: 1.7; }
+  .pip-text p { margin: 0 0 0.7em; font-size: var(--pip-fs, 15px); line-height: 1.9; text-align: justify; word-break: break-word; color: var(--pip-fg, var(--text-0, #eaeaea)); }
   .pip-text .pip-empty { color: var(--muted, #9a9aa2); text-align: left; }
+  .pip-bar { padding: 6px 12px; overflow: hidden; }
+  .pip-bartrack { height: 133.3333%; display: flex; flex-direction: column; transform: translateY(0); }
+  .pip-bartrack.slide { transform: translateY(-25%); transition: transform 620ms cubic-bezier(.33,.05,.24,1); }
+  .pip-barrow { flex: 0 0 25%; display: flex; align-items: center; font-size: 13px; line-height: 1.35; color: var(--muted, #9a9aa2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pip-barrow.cur { font-size: 20px; font-weight: 650; color: var(--pip-fg, var(--accent, #6aa8ff)); }
+  .pip-lyrics { padding: 10px 14px 12px; flex-direction: column; justify-content: center; text-align: center; overflow: hidden; }
+  .pip-lyrics p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pip-ly-prev, .pip-ly-next { height: 20px; line-height: 20px; font-size: 13px; color: var(--muted, #9a9aa2); }
+  .pip-ly-cur { font-size: 22px; line-height: 1.5; color: var(--pip-fg, var(--text-0, #eaeaea)); }
   .pip-dock { position: absolute; right: 6px; top: 6px; display: flex; align-items: center; gap: 4px; padding: 3px;
     border-radius: 9px; background: rgba(10, 12, 16, .72);
-    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); opacity: 0; transition: opacity .18s ease; }
-  .pip-dock.on, .pip-dock:hover { opacity: 1; }
-  .pip-dock button { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 7px; cursor: pointer;
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); opacity: 0; pointer-events: none; transition: opacity .18s ease; z-index: 3; }
+  .pip-wrap.pv-read .pip-dock { right: 20px; }
+  .pip-dock.on, .pip-dock:hover { opacity: 1; pointer-events: auto; }
+  .pip-dock button { min-width: 24px; height: 24px; padding: 0 4px; border: 0; border-radius: 7px; cursor: pointer;
     background: var(--bg-2, #222228); color: var(--text-0, #eaeaea); font-size: 13px; line-height: 1; }
   .pip-dock button:hover { background: var(--border-strong, #3a3a3a); }
-  .pip-note { position: absolute; left: 8px; bottom: 5px; font-size: 11px; color: var(--muted, #9a9aa2); opacity: .62; pointer-events: none; }
+  .pip-speed { font-size: 11px; color: var(--muted, #9a9aa2); padding: 0 2px; }
+  .pip-toc { position: absolute; inset: 0; display: none; overflow-y: auto; padding: 8px 5px; background: var(--bg-1, #16161a); z-index: 2; scrollbar-gutter: stable; }
+  .pip-toc.on { display: block; }
+  .pip-toc button { display: block; width: 100%; margin: 0; padding: 7px 10px; border: 0; border-radius: 6px; text-align: left;
+    font-size: 13px; line-height: 1.4; color: var(--text-0, #eaeaea); background: transparent; cursor: pointer;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pip-toc button:hover { background: var(--bg-2, #222228); }
+  .pip-toc button.cur { color: var(--accent, #6aa8ff); font-weight: 600; }
+  .pip-toc-empty { padding: 12px 10px; font-size: 12px; color: var(--muted, #9a9aa2); }
 `;
 
-function pipSync(): void {
+function pipApplyView(): void {
   if (!pipEls) return;
-  pipEls.wrap.className = `pip-wrap${isMini.value ? ' pip-mini' : ''}`;
-  pipEls.chap.textContent = chapterLabel.value;
+  const v = isLyrics.value ? 'lyrics' : isBar.value ? 'bar' : 'read';
+  pipEls.wrap.className = `pip-wrap pv-${v}`;
+  pipEls.wrap.style.setProperty('--pip-fs', `${readFontPx.value}px`);
+  pipEls.wrap.style.setProperty('--pip-fg', fontColor.value || 'var(--text-0, #eaeaea)');
+  for (const b of Array.from(pipEls.dock.querySelectorAll<HTMLElement>('button[data-for]'))) {
+    const views = b.dataset.for ?? '';
+    b.style.display = views.split(' ').includes(v) ? '' : 'none';
+  }
+  pipEls.speedLabel.style.display = v === 'bar' ? '' : 'none';
   pipEls.tierBtn.textContent = tierIcon.value;
   pipEls.tierBtn.title = tierTitle.value;
+}
+
+function pipApplyRead(): void {
+  if (!pipEls) return;
+  pipEls.chap.textContent = chapterLabel.value;
   const doc = pipEls.text.ownerDocument;
   pipEls.text.textContent = '';
   const list = paragraphs.value;
@@ -317,6 +393,58 @@ function pipSync(): void {
     p.textContent = String(raw ?? '');
     pipEls.text.appendChild(p);
   }
+}
+
+function pipApplyBar(): void {
+  if (!pipEls) return;
+  pipEls.barRows.forEach((el, i) => {
+    const row = rows.value[i];
+    el.textContent = row?.text ?? '';
+    el.classList.toggle('cur', !!row?.cur);
+  });
+  pipEls.track.classList.toggle('slide', sliding.value);
+  pipEls.speedLabel.textContent = `速度 ${SPEED_LABEL[speed.value] ?? '中'}`;
+}
+
+function pipApplyLyrics(): void {
+  if (!pipEls) return;
+  pipEls.lyPrev.textContent = prevText.value;
+  pipEls.lyCur.textContent = al.currentText || '等待朗读…';
+  pipEls.lyNext.textContent = nextText.value;
+}
+
+/** 目录：每次打开都重建（章节/当前章可能已变） */
+function pipTocFill(): void {
+  if (!pipEls) return;
+  const toc = pipEls.toc;
+  toc.textContent = '';
+  const chs = (r.detail?.chapters ?? []) as Array<{ title?: string; payload?: unknown }>;
+  if (!chs.length) {
+    const d = document.createElement('div');
+    d.className = 'pip-toc-empty';
+    d.textContent = '目录加载中…';
+    toc.appendChild(d);
+    return;
+  }
+  chs.forEach((ch, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = r.tocTitleAt(i) || `第 ${i + 1} 章`;
+    if (i === r.chapterIdx) b.classList.add('cur');
+    b.addEventListener('click', () => {
+      toc.classList.remove('on');
+      if (i !== r.chapterIdx) void r.openChapter({ title: ch.title ?? '', payload: ch.payload });
+    });
+    toc.appendChild(b);
+  });
+}
+
+function toggleToc(): void {
+  if (!pipEls) return;
+  if (pipEls.toc.classList.contains('on')) { pipEls.toc.classList.remove('on'); return; }
+  pipTocFill();
+  pipEls.toc.classList.add('on');
+  pipEls.dock.classList.remove('on');
 }
 
 /** 把主文档的样式变量（阅读主题写在内联 style 上）搬到 PiP 文档根 */
@@ -336,48 +464,89 @@ function pipBuild(win: Window): void {
   doc.body.innerHTML = '';
 
   const wrap = doc.createElement('div');
-  wrap.className = 'pip-wrap';
-  const main = doc.createElement('div');
-  main.className = 'pip-main';
+  wrap.className = 'pip-wrap pv-read';
+
+  const read = doc.createElement('div');
+  read.className = 'pip-view pip-read';
   const chap = doc.createElement('div');
   chap.className = 'pip-chap';
   const text = doc.createElement('div');
   text.className = 'pip-text';
-  main.append(chap, text);
+  read.append(chap, text);
+
+  const bar = doc.createElement('div');
+  bar.className = 'pip-view pip-bar';
+  const track = doc.createElement('div');
+  track.className = 'pip-bartrack';
+  const barRows = [0, 1, 2, 3].map(() => {
+    const d = doc.createElement('div');
+    d.className = 'pip-barrow';
+    track.appendChild(d);
+    return d;
+  });
+  bar.appendChild(track);
+
+  const ly = doc.createElement('div');
+  ly.className = 'pip-view pip-lyrics';
+  const lyPrev = doc.createElement('p');
+  lyPrev.className = 'pip-ly-prev';
+  const lyCur = doc.createElement('p');
+  lyCur.className = 'pip-ly-cur';
+  const lyNext = doc.createElement('p');
+  lyNext.className = 'pip-ly-next';
+  ly.append(lyPrev, lyCur, lyNext);
+
+  const toc = doc.createElement('div');
+  toc.className = 'pip-toc';
 
   const dock = doc.createElement('div');
   dock.className = 'pip-dock';
-  const tierBtn = doc.createElement('button');
-  tierBtn.type = 'button';
-  tierBtn.setAttribute('data-pip-tier', '');
-  tierBtn.addEventListener('click', () => cycleTier());
-  const closeBtn = doc.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.setAttribute('data-pip-close', '');
-  closeBtn.title = '关闭小窗阅读';
-  closeBtn.textContent = '✕';
-  closeBtn.addEventListener('click', () => { pipClose(); emit('close'); });
-  dock.append(tierBtn, closeBtn);
+  const speedLabel = doc.createElement('span');
+  speedLabel.className = 'pip-speed';
+  dock.appendChild(speedLabel);
+  const addBtn = (label: string, title: string, forViews: string, onClick: () => void, dataAttr?: string): HTMLButtonElement => {
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('data-for', forViews);
+    if (dataAttr) b.setAttribute(dataAttr, '');
+    b.addEventListener('click', onClick);
+    dock.appendChild(b);
+    return b;
+  };
+  // 关闭不在这里做：浏览器小窗自带关闭（右上角），避免两个 ✕ 功能重复
+  addBtn('☰', '目录', 'read bar', () => toggleToc(), 'data-pip-toc');
+  addBtn('‹', '上一章', 'read bar', () => { void r.chOffset(-1); });
+  addBtn('›', '下一章', 'read bar', () => { void r.chOffset(1); });
+  addBtn('A−', '字号 -', 'read lyrics', () => cycleFont(-1));
+  addBtn('A+', '字号 +', 'read lyrics', () => cycleFont(1));
+  addBtn('🎨', '切换字体颜色', 'read lyrics', () => cycleFontColor());
+  addBtn('⏱', '切换滚动速度（慢 / 中 / 快）', 'bar', () => cycleSpeed(), 'data-pip-speed');
+  addBtn('▭', '切到页内浮条（可点击穿透）', 'bar', () => setBarSurface('page'), 'data-pip-pagebar');
+  const tierBtn = addBtn(tierIcon.value, tierTitle.value, 'read bar', () => cycleTier(), 'data-pip-tier');
 
-  const note = doc.createElement('div');
-  note.className = 'pip-note';
-  note.textContent = '浏览器小窗 · 可拖边框改大小';
-  wrap.append(main, dock, note);
+  wrap.append(read, bar, ly, toc, dock);
   doc.body.appendChild(wrap);
 
-  // 无标题栏：鼠标移到右上角才浮现控制区
+  // 标题栏是浏览器画的（去不掉）：没有自定义栏，鼠标移到右上角才浮现控制区
   wrap.addEventListener('pointermove', (e) => {
-    dock.classList.toggle('on', e.clientY <= 44 && e.clientX >= win.innerWidth - 120);
+    const t = e.target as HTMLElement | null;
+    if (t && t.closest('.pip-toc')) { dock.classList.remove('on'); return; }
+    dock.classList.toggle('on', e.clientY <= 48 && e.clientX >= win.innerWidth - 320);
   });
   wrap.addEventListener('pointerleave', () => dock.classList.remove('on'));
 
-  pipEls = { wrap, chap, text, tierBtn };
-  pipSync();
+  pipEls = { wrap, chap, text, track, barRows, lyPrev, lyCur, lyNext, toc, dock, tierBtn, speedLabel };
+  pipApplyView();
+  pipApplyRead();
+  pipApplyBar();
+  pipApplyLyrics();
 }
 
 function pipBindLifecycle(win: Window): void {
   win.addEventListener('pagehide', () => {
-    // 我们自己关的（切档/关闭）已经先把 pipWin 置空 ⇒ 这里只处理「用户点了 UA 的关闭」
+    // 我们自己关的（换档/关闭）已经先把 pipWin 置空 ⇒ 这里只处理「用户点了 UA 的关闭」
     if (pipWin !== win) return;
     pipWin = null;
     pipOn.value = false;
@@ -394,7 +563,7 @@ function pipNotifyFallback(): void {
 }
 
 /**
- * 申请/替换 PiP 窗口（第二次调用时 UA 会**原子地**关掉旧窗口再开新的 —— 实测 420×320 → 240×180）。
+ * 申请/替换 PiP 窗口（第二次调用时 UA 会**原子地**关掉旧窗口再开新的）。
  * @returns 是否成功（失败时旧窗口保持不动）
  */
 async function pipRequest(): Promise<boolean> {
@@ -451,8 +620,48 @@ function pipClose(): void {
   try { w?.close(); } catch { /* ignore */ }
 }
 
-watch(paragraphs, pipSync);
-watch(chapterLabel, pipSync);
+watch(paragraphs, pipApplyRead);
+watch(chapterLabel, () => { pipApplyRead(); if (pipEls?.toc.classList.contains('on')) pipTocFill(); });
+watch(() => [props.tier, props.mode], async () => {
+  clearTimer();
+  index.value = 0;
+  applyLayout(true);
+  schedule();
+  pipApplyView();
+  // 该档不走 PiP（条形档选了页内）⇒ 关掉小窗，落回页内浮条
+  if (!usePip.value) { pipClose(); return; }
+  // 档间切：让 UA 原子地换成新尺寸的窗口
+  if (pipOn.value) {
+    const ok = await pipRequest();
+    if (!ok) {
+      // 在 PiP 窗口里点「切档」没有主帧用户激活 ⇒ UA 拒绝换尺寸；原窗口保持不动，只切排版
+      pipApplyView();
+      pipApplyRead();
+      pipApplyBar();
+      pipApplyLyrics();
+      toast('切档已生效（' + (props.tier === 'mini' ? '迷你' : props.tier === 'bar' ? '条形' : '常规') + '排版），但浏览器不允许在小窗内改尺寸——可直接拖小窗边框调整', 'warn');
+    }
+  } else {
+    void pipRequest(); // 从页内浮条升回 PiP（这个点击在主页面里，有用户激活）
+  }
+});
+// 条形档切「PiP ⇄ 页内」：这是独立于档位的承载形态
+watch(barSurface, () => {
+  if (!isBar.value) return;
+  clearTimer();
+  index.value = 0;
+  applyLayout(true);
+  schedule();
+  if (!usePip.value) { pipClose(); return; }
+  void pipRequest();
+});
+watch(rows, pipApplyBar);
+watch(sliding, pipApplyBar);
+watch(speed, pipApplyBar);
+watch(prevText, pipApplyLyrics);
+watch(nextText, pipApplyLyrics);
+watch(() => al.currentText, pipApplyLyrics);
+watch([fontPx, fontColor], pipApplyView);
 
 /* ---- 控制区 ---- */
 const rootEl = ref<HTMLElement | null>(null);
@@ -462,13 +671,22 @@ const tierTitle = computed(() => (props.tier === 'mini' ? '切到条形档' : pr
 function cycleTier(): void {
   emit('tier', props.tier === 'mini' ? 'bar' : props.tier === 'bar' ? 'regular' : 'mini');
 }
+/** 页内浮窗的几何 + 字号/字色（与 PiP 同一份偏好） */
+const rootStyle = computed(() => ({
+  left: `${box.x}px`,
+  top: `${box.y}px`,
+  width: `${box.w}px`,
+  height: `${box.h}px`,
+  '--rd-fs': `${readFontPx.value}px`,
+  '--rd-fg': fontColor.value || 'inherit',
+}));
 
 function onWindowResize(): void { if (!pipOn.value) applyLayout(); }
 onMounted(() => {
   applyLayout();
   window.addEventListener('resize', onWindowResize);
-  // ①② 优先申请 Document PiP（能脱离标签页、可自行改大小、位置由 UA 记忆）
-  if (!isBar.value && !isLyrics.value) {
+  // 首选 Document PiP（能脱离标签页、可自行改大小、位置由 UA 记忆）
+  if (usePip.value) {
     pipPending.value = true;
     void pipRequest().finally(() => { pipPending.value = false; });
   }
@@ -492,7 +710,7 @@ onBeforeUnmount(() => {
       'rd-float-through': isBar && clickThrough,
       'rd-float-dock-on': dockOpen,
     }"
-    :style="{ left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` }"
+    :style="rootStyle"
     :data-float-tier="isLyrics ? 'lyrics' : tier"
     :data-float-mode="isLyrics ? 'lyrics' : 'read'"
     @pointermove="onPointerMove"
@@ -506,14 +724,14 @@ onBeforeUnmount(() => {
     <!-- 降级标识：没拿到 Document PiP 时明确标出「页内浮窗」（不静默） -->
     <div v-if="pipFallback" class="rd-float-fallback" :title="pipFallback">页内浮窗</div>
 
-    <!-- ① 常规 / ② 迷你：阅读正文（可滚、不朗读） -->
+    <!-- 常规 / 迷你：阅读正文（可滚、不朗读） -->
     <div v-if="!isBar && !isLyrics" class="rd-float-body" :class="{ 'is-mini': isMini }">
       <div class="rd-float-chapter">{{ chapterLabel }}</div>
       <p v-for="(p, i) in paragraphs" :key="i" class="rd-float-p">{{ p }}</p>
       <p v-if="!paragraphs.length" class="rd-float-empty">正文加载中…</p>
     </div>
 
-    <!-- ③ 条形档：三行正文，当前行大字号，向上滚动 -->
+    <!-- 条形档：三行正文，当前行大字号，向上滚动 -->
     <div v-if="isBar" class="rd-float-barview" @pointerdown="startDrag">
       <div class="rd-float-bartrack" :class="{ slide: sliding }">
         <div
@@ -533,12 +751,13 @@ onBeforeUnmount(() => {
     <!-- 右下角改尺寸把手（仅常规/迷你；条形/歌词尺寸由内容决定） -->
     <div v-if="!isBar && !isLyrics" class="rd-float-grip" title="拖动调整窗口大小" @pointerdown.stop="startResize"></div>
 
-    <!-- 控制区：默认隐藏，鼠标移到右上角才浮现（含右上角关闭 ✕） -->
+    <!-- 控制区：默认隐藏，鼠标移到右上角才浮现（页内浮窗才有右上角关闭 ✕） -->
     <div class="rd-float-dock" :class="{ on: dockOpen }" @pointerdown.stop @pointerenter="dockOpen = true" @pointerleave="dockOpen = false">
       <template v-if="isBar">
         <span class="rd-float-speed">速度 {{ SPEED_LABEL[speed] }}</span>
         <button type="button" data-float-speed title="切换滚动速度（慢 / 中 / 快）" @click="cycleSpeed">⏱</button>
         <button type="button" data-float-click-through :title="clickThrough ? '点击穿透：开（正文点击直达背后的阅读页）' : '点击穿透：关'" @click="toggleClickThrough">{{ clickThrough ? '🔒' : '🔓' }}</button>
+        <button v-if="barSurface === 'page'" type="button" data-float-pip title="切到浏览器小窗（小窗内不能点击穿透）" @click="setBarSurface('pip')">▣</button>
       </template>
       <button v-if="!isLyrics" type="button" data-float-tier :title="tierTitle" @click="cycleTier">{{ tierIcon }}</button>
       <button type="button" data-float-close title="关闭小窗阅读" @click="emit('close')">✕</button>
@@ -547,7 +766,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 无边框、无标题栏；圆角常驻，关闭按钮只在上右 hover 时出现 */
+/* 页内浮窗：无标题栏、圆角常驻；关闭按钮只在右上角 hover 时出现 */
 .rd-float {
   position: fixed;
   z-index: 71;
@@ -576,8 +795,10 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 22px 18px 16px;
-  font-size: 15px;
+  /* 右侧 5px：滚动条由 `scrollbar-gutter: stable` 常驻留位（15px），正文再留 5px 间距，不压滚动条 */
+  padding: 22px 5px 16px;
+  scrollbar-gutter: stable;
+  font-size: var(--rd-fs, 15px);
   line-height: 1.9;
   overscroll-behavior: contain;
 }
@@ -587,14 +808,14 @@ onBeforeUnmount(() => {
   font-size: 11px; color: var(--muted, #9a9aa2);
   opacity: .75; pointer-events: none;
 }
-.rd-float-body.is-mini { padding: 18px 10px 8px; font-size: 13px; line-height: 1.7; }
+.rd-float-body.is-mini { padding: 18px 5px 8px; line-height: 1.7; }
 .rd-float-chapter {
   margin-bottom: 8px;
   font-size: 12px;
   color: var(--muted, #9a9aa2);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.rd-float-p { margin: 0 0 0.7em; text-align: justify; word-break: break-word; }
+.rd-float-p { margin: 0 0 0.7em; text-align: justify; word-break: break-word; color: var(--rd-fg, inherit); }
 .rd-float-empty { color: var(--muted, #9a9aa2); }
 
 /* ---- 条形档：视口 3 行，轨道 4 行，每次上移 25% ---- */
@@ -618,17 +839,17 @@ onBeforeUnmount(() => {
 }
 .rd-float-barrow.cur { font-size: 20px; font-weight: 650; color: var(--accent, #6aa8ff); }
 
-/* ---- 歌词形态：三行（前后句小字、当前句中号） ---- */
+/* ---- 歌词形态：三行（前后句 20px 行高、当前句 1.5 行高；总高度按 lyricsHeight() 落盘） ---- */
 .rd-float-lyrics {
   flex: 1;
   display: flex; flex-direction: column; justify-content: center;
-  padding: 10px 14px 8px;
+  padding: 10px 14px 12px;
   text-align: center;
   overflow: hidden;
 }
 .rd-float-lyrics p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ly-prev, .ly-next { font-size: 13px; color: var(--muted, #9a9aa2); min-height: 18px; line-height: 1.35; }
-.ly-cur { font-size: 22px; line-height: 1.35; color: var(--text-0, #eaeaea); }
+.ly-prev, .ly-next { height: 20px; line-height: 20px; font-size: 13px; color: var(--muted, #9a9aa2); }
+.ly-cur { font-size: 22px; line-height: 1.5; color: var(--rd-fg, var(--text-0, #eaeaea)); }
 
 /* ---- 改尺寸把手 ---- */
 .rd-float-grip {
@@ -641,7 +862,7 @@ onBeforeUnmount(() => {
 
 /* ---- 控制区（右上角） ---- */
 .rd-float-dock {
-  position: absolute; right: 6px; top: 6px;
+  position: absolute; right: 20px; top: 6px;
   z-index: 3;
   display: flex; align-items: center; gap: 4px;
   padding: 3px;
@@ -654,6 +875,7 @@ onBeforeUnmount(() => {
   pointer-events: auto;
   transition: opacity .18s ease;
 }
+.rd-float-bar .rd-float-dock { right: 6px; }
 .rd-float-dock.on,
 .rd-float-dock:hover { opacity: 1; }
 .rd-float-dock button {

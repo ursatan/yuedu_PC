@@ -157,7 +157,7 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 import PageCurl from '../utils/page-curl/PageCurl.vue';
 import { paintTextPage, paintBackOf, type CurlPageStyle } from '../utils/page-curl/texture';
 // B18 小窗模式：桌面端走主进程单窗变形（两档：常规 420×320 / 迷你 240×180）；
-// Web 端 ①② 走 Document PiP（失败降级页内浮窗）/ ③ 条形档走页内浮条
+// Web 端 ①②③ 与歌词都优先 Document PiP（失败降级页内浮窗）；条形档可切回页内以保留点击穿透
 import {
   isDesktop, getSmallState, toggleSmallMode, setSmallWindowTier, onSmallStateChange,
   publishBarReading, getDesktopPrefs, setDesktopPrefs,
@@ -4921,8 +4921,9 @@ watch(
  * 三态：正常窗 ⇄ 小窗·常规(420×320) ⇄ 小窗·迷你(240×180) ⇄ 小窗·条形档（浮条）。
  *  · **Electron**：常规/迷你 = 主窗单窗变形（置顶无边框）；条形档 = 与歌词窗同一扇 OS 级浮窗，
  *    主窗隐藏，正文行由本页实时推送。渲染层只镜像 `small`/`tier`。
- *  · **Web**：①② 常规/迷你 优先 **Document PiP**（能脱离标签页、用户可自行拖边框改大小、
- *    位置由 UA/系统记忆），不支持/被拒时降级为页内浮窗并明确提示；③ 条形档留在页内（PiP 做不到点击穿透）。
+ *  · **Web**：①②③ 与歌词优先 **Document PiP**（能脱离标签页、用户可自行拖边框改大小、
+ *    位置由 UA/系统记忆），不支持/被拒时降级为页内浮窗并明确提示；条形档可在小窗内切回页内
+ *    （**只有页内条形档能点击穿透**，PiP 做不到）。
  * ★ 小窗模式/档位**不写任何偏好**（用户决定：重启回正常窗，只记各档几何），这里只做展示层覆盖。
  */
 const smallMode = ref(false);
@@ -4933,10 +4934,10 @@ let offSmallState: (() => void) | null = null;
 const smallHeadHover = ref(false);
 /**
  * Web 端「小窗阅读」：与桌面端三档同口径（常规 420×320 / 迷你 240×180 / 条形 3 行）。
- * · ①② 优先 Document PiP（浏览器小窗）—— 这是 Web 上最接近桌面端系统级小窗的形态；
+ * · ①②③ 与歌词优先 Document PiP（浏览器小窗）—— 这是 Web 上最接近桌面端系统级小窗的形态；
  * · 不支持（非安全上下文 / 非 Chromium / API 缺失 / requestWindow 失败）⇒ 页内浮窗降级，
  *   并在 toast + 浮窗左上角明确标出「页内浮窗」，不静默；
- * · ③ 条形档始终在页内（PiP 做不到点击穿透、也贴不住正文宽度）。
+ * · 条形档在 PiP 里呈现，dock 的「▭」可切回页内浮条 —— 只有页内形态能点击穿透。
  */
 const webSmallOpen = ref(false);
 const webSmallTier = ref<DesktopSmallTier>('regular');
@@ -5092,7 +5093,7 @@ async function toggleSmallWindow(tier: 'regular' | 'bar' = 'regular'): Promise<v
 /** 小窗内切档：常规 420×320 → 迷你 240×180 → 条形档（条形档退回常规由浮条自身完成） */
 async function switchSmallTier(): Promise<void> {
   if (!isDesktop()) {
-    // Web 三档都在同一扇页内浮窗里循环
+    // Web 三档都在同一扇浮窗里循环（浮窗内部优先 Document PiP）
     webSmallTier.value = webSmallTier.value === 'mini' ? 'bar' : webSmallTier.value === 'bar' ? 'regular' : 'mini';
     return;
   }
@@ -5150,15 +5151,14 @@ function onWebFloatTier(tier: DesktopSmallTier): void {
 
 /**
  * Web 端歌词浮窗：同一扇浮条的另一内容源（`mode='lyrics'` = 朗读当前句）。
- * 默认关闭、由用户主动开启；Web 没有系统级置顶，用页内浮窗承载 —— 歌词条要贴正文宽度、
- * 要能点击穿透（不挡阅读），这两件 PiP 都做不到，所以这一档不进浏览器小窗。
- * 进入小窗阅读时自动让位（同一内容不叠两份）。
+ * 默认关闭、由用户主动开启；优先 Document PiP（小窗显示，三行完整不裁切），
+ * 不支持/被拒时降级页内浮窗并明确提示。进入小窗阅读时自动让位（同一内容不叠两份）。
  */
 function toggleWebLyricsFloat(): void {
   webLyricsOpen.value = !webLyricsOpen.value;
   try { localStorage.setItem(WEB_LYRICS_KEY, webLyricsOpen.value ? '1' : '0'); } catch { /* ignore */ }
   toast(webLyricsOpen.value
-    ? '已开启歌词浮窗：朗读时在页内浮窗显示当前句（Web 无系统级置顶，最小化浏览器后不可见）'
+    ? '已开启歌词浮窗：朗读时优先在浏览器小窗显示当前句；不支持时降级页内浮窗'
     : '已关闭歌词浮窗', 'info', 8000);
 }
 
