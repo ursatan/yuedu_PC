@@ -59,7 +59,7 @@ import {
   effectiveSourceQuality,
   isSourceHealthDeadActive,
 } from '@yuedu/core';
-import type { LocalBookImport, SiteCustomize, UnifiedDetail, SourceHealth } from '@yuedu/core';
+import type { LocalBookImport, ReadSession, SiteCustomize, UnifiedDetail, SourceHealth } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 // ★ `#228` / `#217`：本地书「文件名 → 磁盘路径」的唯一实现（可单测，见 local-book-file.ts 头）
 import {
@@ -2508,6 +2508,32 @@ app.post<{ Body: { bookName?: string; deltaMs?: number; author?: string; deviceI
     return { ok: true };
   },
 );
+
+/* ---------------- 阅读会话统计（P1，`#863`） ---------------- */
+
+/**
+ * 追加阅读会话（幂等）。
+ *
+ * 客户端在**会话结束时**调用，可批量补传（离线队列），因此：
+ * - 单请求上限 200 条（超过大概率是客户端循环 bug，不是正常批量）；
+ * - 重复的 `sessionId` 由 store 层 `INSERT OR IGNORE` 干掉，服务端不做额外去重。
+ */
+app.post<{ Body: { sessions?: ReadSession[] } }>('/api/user/read-sessions', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const list = req.body?.sessions;
+  if (!Array.isArray(list)) return reply.code(400).send({ error: 'SESSIONS_REQUIRED' });
+  if (list.length > 200) return reply.code(413).send({ error: 'TOO_MANY_SESSIONS', detail: '单次最多 200 条' });
+  const result = await store.appendReadSessions(list);
+  return { ok: true, ...result };
+});
+
+/** 看板快照：按日 / 按书 / 断点 / 平均单次 / 旧「历史总额」 */
+app.get('/api/user/read-stats', async (_req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  return store.getReadStats();
+});
 
 /* ---------------- 全局阅读偏好 ---------------- */
 
