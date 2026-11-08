@@ -277,6 +277,25 @@ onMounted(() => {
 .cache-governance {
   padding-bottom: 24px;
 }
+/* 本组件没有继承 SettingsView 的 scoped 样式（作用域不外溢）⇒ 标题 / 说明 /
+   行布局都在这里自带一份，口径与设置页其它分区保持一致。 */
+.cache-governance h3 { font-size: 15px; margin: 0 0 6px; }
+.cache-governance .sh-sub {
+  font-size: 11.5px; color: var(--faint);
+  margin-bottom: 14px; padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+/* 项与项之间用行自身的下边框分隔（边框随行滚动，不会与内容错位）；
+   上下 padding 统一 14px，保证任意两项之间的视觉间距一致。 */
+.cache-governance .setting-row {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 20px; padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+.cache-governance .setting-row:last-child { border-bottom: none; }
+.cache-governance .setting-info b { font-size: 13px; display: block; }
+/* 只作用于「描述行」这类直接子级 span；`<b>` 里的 .tag 是由全局 theme.css 管的。 */
+.cache-governance .setting-info > span { font-size: 11px; color: var(--muted); margin-top: 3px; display: block; }
 .cache-banner {
   margin: 10px 0;
   padding: 8px 10px;
@@ -292,10 +311,11 @@ onMounted(() => {
   font-size: 13px;
   line-height: 1.7;
 }
-.cache-row {
+/* 比 `.cache-governance .setting-row` 多一个类，才能覆盖它的 align-items: center */
+.cache-governance .setting-row.cache-row {
   align-items: flex-start;
 }
-.cache-usage {
+.cache-governance .setting-info > .cache-usage {
   color: var(--fg-dim, #999);
   font-size: 12px;
 }
@@ -321,8 +341,5 @@ onMounted(() => {
   border: 1px solid var(--line, #333);
   background: var(--bg-input, transparent);
   color: var(--fg, #eee);
-}
-.cache-total {
-  margin-top: 8px;
 }
 </style>
