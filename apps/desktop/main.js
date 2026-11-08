@@ -225,6 +225,28 @@ let lyricsMoveTimer = null;
 /** 程序性 setBounds 期间不要回写位置，否则「重置位置」刚清成 null 又被写成默认坐标 */
 let lyricsApplyingBounds = false;
 
+/**
+ * 同一扇浮窗的两种形态（用户 2026-11-08 授权合并）：
+ * · `lyrics`  —— 朗读时显示「上一句 / 当前句 / 下一句」（既有行为，不回归）；
+ * · `reading` —— 小窗·条形档，显示阅读正文流（不朗读）。
+ * 位置 / 穿透 / 滚动速度 / 关闭交互是同一套；内容源只切换。
+ */
+let floatMode = 'lyrics';
+/** 条形档正文流（阅读页推送，主进程只做白名单归一与转发） */
+let barReading = lib.normalizeBarReadingState(null);
+
+/** 正常窗的原生标题栏控件（小窗档会临时收成 0 高） */
+const TITLE_BAR_OVERLAY_NORMAL = Object.freeze({ color: '#16161A', symbolColor: '#E6E6E6', height: 32 });
+const TITLE_BAR_OVERLAY_HIDDEN = Object.freeze({ color: '#00000000', symbolColor: '#00000000', height: 0 });
+
+/** 正常窗显示原生控件；小窗档全部收起（右上角关闭按钮由渲染层 hover 浮现） */
+function applyMainWindowChrome(small) {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed?.()) return;
+    mainWindow.setTitleBarOverlay(small ? TITLE_BAR_OVERLAY_HIDDEN : TITLE_BAR_OVERLAY_NORMAL);
+  } catch { /* 旧 Electron / 非 Windows 平台忽略 */ }
+}
+
 /* ---- B18 小窗模式（单窗变形：两档尺寸，常驻置顶） ----
  * 三态：正常窗 ⇄ 小窗·常规(420×320) ⇄ 小窗·迷你(240×180)。
  * 模式/当前档位都不落盘（重启回正常窗）；两档几何分别落盘。 */
@@ -259,12 +281,47 @@ function lyricsWorkArea(bounds, x, y) {
   return { x: 0, y: 0, width: 1280, height: 800 };
 }
 
+/** 条形档宽度：阅读面板最大 920，主窗更窄时跟随主窗 */
+function floatPreferredWidth() {
+  // ★ 小窗模式里主窗已经被缩到 420×320（常规档）⇒ 不能拿它当参照，
+  //   否则从「常规档」切到「条形档」时会得到一个 420 宽的窄条（用户实测 bug）。
+  //   参照必须用进入小窗前快照的**正常窗几何**。
+  const b = (smallMode && smallNormalBounds) ? smallNormalBounds : safeBounds(mainWindow);
+  return Math.min(lib.SMALL_BAR_SIZE.width, Math.max(lib.SMALL_BAR_MIN_SIZE.width, b?.width ?? lib.SMALL_BAR_SIZE.width));
+}
+
+/** 当前浮窗形态的目标矩形（歌词 = 底部居中；条形 = 阅读宽度 / 底部居中） */
+function floatBoundsForMode() {
+  const current = lyricsWin && !lyricsWin.isDestroyed() ? lyricsWin.getBounds() : null;
+  const wa = lyricsWorkArea(current, current?.x, current?.y);
+  return floatMode === 'reading'
+    ? lib.barBoundsFromPrefs(prefs, wa, floatPreferredWidth())
+    : lib.lyricsBoundsFromPrefs(prefs, wa);
+}
+
+/** 条形档默认点击穿透；鼠标移入右上角控制区时临时接收点击（`forward` 让 hover 仍可触发） */
+function applyFloatClickThrough() {
+  if (!lyricsWin || lyricsWin.isDestroyed()) return;
+  try {
+    const ignore = floatMode === 'reading' && prefs.barClickThrough === true;
+    lyricsWin.setIgnoreMouseEvents(ignore, { forward: true });
+  } catch { /* 旧 Electron 忽略 */ }
+}
+
 function sendLyricsUpdate() {
   try {
     if (!lyricsWin || lyricsWin.isDestroyed() || !lyricsReady) return;
-    lyricsWin.webContents.send('yuedu:lyrics-update', {
+    const speed = lib.BAR_SPEED_MS[prefs.barSpeed] || lib.BAR_SPEED_MS[2];
+    lyricsWin.webContents.send('yuedu:float-update', {
+      mode: floatMode,
       state: lyricsState,
-      prefs: lyricsPrefsPayload(),
+      reading: floatMode === 'reading' ? barReading : null,
+      prefs: {
+        ...lyricsPrefsPayload(),
+        barSpeed: prefs.barSpeed,
+        barSpeedMs: speed,
+        barClickThrough: prefs.barClickThrough === true,
+      },
     });
   } catch { /* 窗口正在销毁 */ }
 }
@@ -272,20 +329,26 @@ function sendLyricsUpdate() {
 /** 把偏好里的位置落到窗口上（重置位置 / 改分辨率后调用） */
 function applyLyricsPosition() {
   if (!lyricsWin || lyricsWin.isDestroyed()) return;
-  const current = lyricsWin.getBounds();
-  const bounds = lib.lyricsBoundsFromPrefs(prefs, lyricsWorkArea(current, current.x, current.y));
+  const bounds = floatBoundsForMode();
   lyricsApplyingBounds = true;
   try { lyricsWin.setBounds(bounds); } catch { /* ignore */ }
   setTimeout(() => { lyricsApplyingBounds = false; }, 300);
 }
 
+/** 保证浮窗存在并切到指定形态（`lyrics` / `reading`） */
+function ensureFloatWindow(mode) {
+  floatMode = mode === 'reading' ? 'reading' : 'lyrics';
+  if (lyricsWin && !lyricsWin.isDestroyed()) return lyricsWin;
+  return createLyricsWindow();
+}
+
 function createLyricsWindow() {
   if (!screen) return null; // 普通 node/测试桩：没有桌面会话就绝不建窗
   try {
-    const preview = lib.lyricsBoundsFromPrefs(prefs, lyricsWorkArea(null, prefs.lyricsX, prefs.lyricsY));
+    const preview = floatBoundsForMode();
     lyricsWin = new BrowserWindow({
       ...preview,
-      title: '悦读 · 桌面歌词',
+      title: '悦读 · 浮条',
       frame: false,
       transparent: true,
       backgroundColor: '#00000000',
@@ -310,9 +373,11 @@ function createLyricsWindow() {
     lyricsWin.loadFile(path.join(__dirname, 'lyrics.html')).catch((e) => log('[lyrics] 页面加载失败：', msg(e)));
     lyricsWin.webContents.on('did-finish-load', () => {
       lyricsReady = true;
+      applyFloatClickThrough();
       sendLyricsUpdate();
     });
-    // 拖动后落盘（250ms 防抖；程序性 setBounds 不算用户拖动）
+    // 拖动后落盘（250ms 防抖；程序性 setBounds 不算用户拖动）。
+    // ★ 同一扇窗两种形态：歌词记 `lyricsX/Y`，条形档记 `barX/Y/W/H` ⇒ 两种内容各回各的位置。
     lyricsWin.on('move', () => {
       if (lyricsApplyingBounds) return;
       if (lyricsMoveTimer) clearTimeout(lyricsMoveTimer);
@@ -321,8 +386,15 @@ function createLyricsWindow() {
         try {
           if (!lyricsWin || lyricsWin.isDestroyed()) return;
           const b = lyricsWin.getBounds();
-          prefs.lyricsX = b.x;
-          prefs.lyricsY = b.y;
+          if (floatMode === 'reading') {
+            prefs.barX = b.x;
+            prefs.barY = b.y;
+            prefs.barW = b.width;
+            prefs.barH = b.height;
+          } else {
+            prefs.lyricsX = b.x;
+            prefs.lyricsY = b.y;
+          }
           savePrefs();
         } catch { /* ignore */ }
       }, 250);
@@ -342,13 +414,40 @@ function createLyricsWindow() {
  * 不再在多个事件里各写一份 `show()/hide()`。
  */
 function syncLyricsWindow() {
-  const focused = !!(mainWindow && !(mainWindow.isDestroyed?.() === true) && mainWindow.isFocused?.() === true);
+  /**
+   * 小窗·条形档：浮窗此时**不是歌词**，而是阅读正文流（用户 2026-11-08：三态 + 合并）。
+   * 它不受歌词开关 / 朗读状态 / 主窗焦点约束 —— 进入小窗已停朗读，条形档是「继续看书」的形态。
+   */
+  if (smallMode && smallTier === 'bar') {
+    const win = ensureFloatWindow('reading');
+    if (!win || win.isDestroyed()) return;
+    const target = floatBoundsForMode();
+    try {
+      const b = win.getBounds();
+      if (!win.isVisible() || b.x !== target.x || b.y !== target.y || b.width !== target.width || b.height !== target.height) {
+        lyricsApplyingBounds = true;
+        win.setBounds(target);
+        setTimeout(() => { lyricsApplyingBounds = false; }, 300);
+      }
+    } catch { /* ignore */ }
+    if (!win.isVisible()) win.showInactive();
+    applyFloatClickThrough();
+    sendLyricsUpdate();
+    return;
+  }
+
+  // 从条形档退出：同一扇窗换回歌词形态（隐藏后由下面的歌词门槛决定是否再出现）
+  if (floatMode === 'reading') {
+    floatMode = 'lyrics';
+    applyFloatClickThrough();
+    try { if (lyricsWin && !lyricsWin.isDestroyed() && lyricsWin.isVisible()) lyricsWin.hide(); } catch { /* ignore */ }
+  }
+
   const shouldShow = lib.lyricsShouldShow({
     enabled: lyricsEnabled(),
     active: lyricsState.active,
     playing: lyricsState.playing,
     hasContent: lyricsState.hasContent,
-    focused,
     screenLocked: lyricsLocked,
     // B18：小窗模式（常规档/迷你档）已经显示同一份正文/朗读状态 ⇒ 桌面歌词窗一并隐藏
     small: smallMode,
@@ -393,8 +492,9 @@ function safeBounds(win) {
 }
 
 function smallStatePayload() {
-  const b = safeBounds(mainWindow);
-  const tier = smallTier === 'mini' ? 'mini' : 'regular';
+  const tier = smallTier === 'mini' || smallTier === 'bar' ? smallTier : 'regular';
+  // 条形档的窗口是浮窗（主窗隐藏）⇒ 尺寸从浮窗取，其余档从主窗取
+  const b = tier === 'bar' ? safeBounds(lyricsWin) : safeBounds(mainWindow);
   const tierSize = lib.smallSizeForTier(tier);
   return {
     ok: true,
@@ -409,6 +509,10 @@ function smallStatePayload() {
     smallHeight: lib.SMALL_REGULAR_SIZE.height,
     miniWidth: lib.SMALL_MINI_SIZE.width,
     miniHeight: lib.SMALL_MINI_SIZE.height,
+    barWidth: lib.SMALL_BAR_SIZE.width,
+    barHeight: lib.SMALL_BAR_SIZE.height,
+    barSpeed: prefs.barSpeed,
+    barClickThrough: prefs.barClickThrough === true,
     normalMinWidth: lib.NORMAL_MIN_SIZE.width,
     normalMinHeight: lib.NORMAL_MIN_SIZE.height,
   };
@@ -424,9 +528,19 @@ function sendSmallState() {
   } catch { /* ignore */ }
 }
 
-/** 立即把当前档位的几何写进对应前缀（`smallX…` / `miniX…`），退出/切档前必须调用 */
+/** 立即把当前档位的几何写进对应前缀（`smallX…` / `miniX…` / `barX…`），退出/切档前必须调用 */
 function persistSmallGeometryNow() {
   if (!smallMode) return;
+  if (smallTier === 'bar') {
+    const b = safeBounds(lyricsWin);
+    if (!b) return;
+    prefs.barX = b.x;
+    prefs.barY = b.y;
+    prefs.barW = b.width;
+    prefs.barH = b.height;
+    savePrefs();
+    return;
+  }
   const b = safeBounds(mainWindow);
   if (!b) return;
   const prefix = smallTier === 'mini' ? 'mini' : 'small';
@@ -452,12 +566,17 @@ function smallWorkArea() {
   return lyricsWorkArea(b, b?.x, b?.y);
 }
 
+/** 归一档位：'regular' | 'mini' | 'bar'；未知值按常规档 */
+function normalizeSmallTier(tier) {
+  return tier === 'mini' || tier === 'bar' ? tier : 'regular';
+}
+
 /** 进入小窗模式；`tier` 省略时默认「小窗·常规 420×320」 */
 function enterSmallMode(tier) {
   if (!mainWindow || mainWindow.isDestroyed?.()) {
     return { ok: false, small: false, tier: smallTier, reason: 'no-window' };
   }
-  const targetTier = tier === 'mini' ? 'mini' : 'regular';
+  const targetTier = normalizeSmallTier(tier);
   if (smallMode) {
     if (targetTier !== smallTier) return setSmallTier(targetTier);
     return smallStatePayload();
@@ -475,22 +594,30 @@ function enterSmallMode(tier) {
   // ③ 先退出最大化/全屏，再摆尺寸（顺序反了 Electron/Windows 会忽略 bounds）
   try { if (smallRestoreFullscreen) mainWindow.setFullScreen(false); } catch { /* ignore */ }
   try { if (smallRestoreMaximized) mainWindow.unmaximize(); } catch { /* ignore */ }
-  const size = lib.smallSizeForTier(targetTier);
-  try { mainWindow.setMinimumSize(size.width, size.height); } catch { /* ignore */ }
 
-  const bounds = lib.smallBoundsFromPrefs(prefs, smallWorkArea(), targetTier);
-  try { mainWindow.setBounds(bounds); } catch { /* ignore */ }
-  try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
+  if (targetTier === 'bar') {
+    // 条形档：主窗收起，浮窗显示阅读正文流；宽度跟随阅读面板（≤920）
+    try { mainWindow.hide(); } catch { /* ignore */ }
+    floatMode = 'reading';
+    syncLyricsWindow(); // 建/显浮窗、摆条形位置、应用穿透、推送正文
+  } else {
+    const size = lib.smallSizeForTier(targetTier);
+    try { mainWindow.setMinimumSize(size.width, size.height); } catch { /* ignore */ }
+    const bounds = lib.smallBoundsFromPrefs(prefs, smallWorkArea(), targetTier);
+    try { mainWindow.setBounds(bounds); } catch { /* ignore */ }
+    try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
+    applyMainWindowChrome(true); // 小窗不要原生标题栏
+    syncLyricsWindow();          // 小窗模式 ⇒ 桌面歌词窗一并隐藏
+  }
 
-  syncLyricsWindow(); // 两档小窗 ⇒ 桌面歌词窗一并隐藏
   sendSmallState();
   rebuildTrayMenu();
   return smallStatePayload();
 }
 
-/** 在小窗模式内切换档位（常规 420×320 ⇄ 迷你 240×180） */
+/** 在小窗模式内切换档位（常规 420×320 ⇄ 迷你 240×180 ⇄ 条形档） */
 function setSmallTier(tier) {
-  const targetTier = tier === 'mini' ? 'mini' : 'regular';
+  const targetTier = normalizeSmallTier(tier);
   if (!smallMode) return enterSmallMode(targetTier);
   if (targetTier === smallTier) return smallStatePayload();
 
@@ -498,13 +625,34 @@ function setSmallTier(tier) {
   persistSmallGeometryNow();
   if (smallGeoTimer) { clearTimeout(smallGeoTimer); smallGeoTimer = null; }
 
+  const fromBar = smallTier === 'bar';
+
   // ★ 再落盘档位，随后 setMinimumSize/setBounds 的异步回调都会记到新档
   smallTier = targetTier;
+
+  if (targetTier === 'bar') {
+    try { mainWindow.hide(); } catch { /* ignore */ }
+    floatMode = 'reading';
+    syncLyricsWindow();
+    sendSmallState();
+    return smallStatePayload();
+  }
+
+  // 从条形档回到主窗：先收浮窗，再把主窗摆到目标档
+  if (fromBar) {
+    try { if (lyricsWin && !lyricsWin.isDestroyed() && lyricsWin.isVisible()) lyricsWin.hide(); } catch { /* ignore */ }
+    floatMode = 'lyrics';
+    applyFloatClickThrough();
+    try { mainWindow.show(); } catch { /* ignore */ }
+  }
+
   const size = lib.smallSizeForTier(targetTier);
   const wa = smallWorkArea();
   try { mainWindow.setMinimumSize(size.width, size.height); } catch { /* ignore */ }
   const bounds = lib.smallBoundsFromPrefs(prefs, wa, targetTier);
   try { mainWindow.setBounds(bounds); } catch { /* ignore */ }
+  try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
+  applyMainWindowChrome(true);
 
   sendSmallState();
   return smallStatePayload();
@@ -515,11 +663,19 @@ function exitSmallMode() {
   const restoreMaximized = smallRestoreMaximized;
   const restoreFullscreen = smallRestoreFullscreen;
   const normal = smallNormalBounds ? { ...smallNormalBounds } : null;
+  const wasBar = smallTier === 'bar';
 
   // ★ 先把当前档几何落盘，再清模式：恢复移动不得写进小窗几何
   persistSmallGeometryNow();
   smallMode = false;
   if (smallGeoTimer) { clearTimeout(smallGeoTimer); smallGeoTimer = null; }
+
+  if (wasBar) {
+    try { if (lyricsWin && !lyricsWin.isDestroyed() && lyricsWin.isVisible()) lyricsWin.hide(); } catch { /* ignore */ }
+    floatMode = 'lyrics';
+    applyFloatClickThrough();
+    try { mainWindow.show(); } catch { /* ignore */ }
+  }
 
   try { mainWindow.setMinimumSize(lib.NORMAL_MIN_SIZE.width, lib.NORMAL_MIN_SIZE.height); } catch { /* ignore */ }
   if (normal) {
@@ -527,6 +683,7 @@ function exitSmallMode() {
     try { mainWindow.setBounds(target); } catch { /* ignore */ }
   }
   try { mainWindow.setAlwaysOnTop(false); } catch { /* ignore */ }
+  applyMainWindowChrome(false); // 恢复正常窗原生控件
   try { if (restoreMaximized) mainWindow.maximize(); } catch { /* ignore */ }
   try { if (restoreFullscreen) mainWindow.setFullScreen(true); } catch { /* ignore */ }
 
@@ -1575,6 +1732,10 @@ function createWindow() {
     title: '悦读 · EngineHub',
     autoHideMenuBar: true,
     show: false,
+    // B18 三档小窗都不要顶部标题栏：正常窗保留原生控件（overlay），进小窗后把 overlay 高设为 0。
+    // 主窗仍可拖拽/缩放（`titleBarStyle:'hidden'` 不是 `frame:false`），渲染层再补顶部拖动区。
+    titleBarStyle: 'hidden',
+    titleBarOverlay: TITLE_BAR_OVERLAY_NORMAL,
     webPreferences: {
       contextIsolation: true,
       preload: path.join(__dirname, 'preload.js'),
@@ -1637,8 +1798,9 @@ function createWindow() {
     smallNormalBounds = null;
     smallRestoreMaximized = false;
     smallRestoreFullscreen = false;
+    floatMode = 'lyrics';
     if (smallGeoTimer) { clearTimeout(smallGeoTimer); smallGeoTimer = null; }
-    // 主窗口没了 ⇒ 歌词窗也必须收掉（否则会变成关不掉的置顶孤儿）
+    // 主窗口没了 ⇒ 歌词/条形浮窗也必须收掉（否则会变成关不掉的置顶孤儿）
     try { if (lyricsWin && !lyricsWin.isDestroyed()) lyricsWin.destroy(); } catch { /* ignore */ }
     lyricsWin = null;
     lyricsReady = false;
@@ -1888,8 +2050,24 @@ ipcMain.handle('yuedu:desktop-prefs-set', async (_e, patch) => {
   const shortcutTouched = prefs.shortcut !== before.shortcut || prefs.shortcutEnabled !== before.shortcutEnabled;
   if (shortcutTouched) applyShortcut();
   else rebuildTrayMenu();
-  // 位置被清空/改写时把窗口挪到新位置；外观/开关变化则推给歌词窗并重算显隐
-  if (prefs.lyricsX !== before.lyricsX || prefs.lyricsY !== before.lyricsY) applyLyricsPosition();
+  // 位置被清空/改写时把窗口挪到新位置；外观/开关变化则推给浮窗并重算显隐
+  const posChanged = floatMode === 'reading'
+    ? (prefs.barX !== before.barX || prefs.barY !== before.barY)
+    : (prefs.lyricsX !== before.lyricsX || prefs.lyricsY !== before.lyricsY);
+  if (posChanged) applyLyricsPosition();
+  // 字号 / 前后句显隐改变 ⇒ 歌词窗高度跟着变（三行文字刚好装下；底边保持不动向上长）
+  const metricsChanged = prefs.lyricsFontSize !== before.lyricsFontSize
+    || (prefs.lyricsShowNeighbors === true) !== (before.lyricsShowNeighbors === true);
+  if (metricsChanged && floatMode === 'lyrics' && lyricsWin && !lyricsWin.isDestroyed()) {
+    try {
+      const b = lyricsWin.getBounds();
+      const height = lib.lyricsWindowHeight(prefs.lyricsFontSize, prefs.lyricsShowNeighbors === true);
+      lyricsApplyingBounds = true;
+      lyricsWin.setBounds({ x: b.x, y: Math.max(0, b.y + b.height - height), width: b.width, height });
+      setTimeout(() => { lyricsApplyingBounds = false; }, 300);
+    } catch { /* 窗口正在销毁 */ }
+  }
+  if (floatMode === 'reading') applyFloatClickThrough();
   syncLyricsWindow();
   sendLyricsUpdate();
   return { ok: saved.ok !== false, error: saved.error, prefs: prefsForUi(), warnings: prefsWarnings, shortcut: { ...shortcutState } };
@@ -1920,6 +2098,53 @@ ipcMain.on('yuedu:lyrics-close', () => {
   savePrefs();
   syncLyricsWindow();
   try { mainWindow?.webContents.send('yuedu:lyrics-enabled', false); } catch { /* ignore */ }
+});
+
+/* ---- B18 条形档：阅读正文流 / 浮窗控制（与歌词窗共用同一扇 BrowserWindow） ---- */
+ipcMain.on('yuedu:float-reading', (_e, raw) => {
+  barReading = lib.normalizeBarReadingState(raw);
+  if (floatMode === 'reading') sendLyricsUpdate();
+});
+
+ipcMain.handle('yuedu:float-settings-get', () => ({
+  ok: true,
+  barSpeed: prefs.barSpeed,
+  barSpeedMs: lib.BAR_SPEED_MS[prefs.barSpeed] || lib.BAR_SPEED_MS[2],
+  barClickThrough: prefs.barClickThrough === true,
+}));
+
+ipcMain.on('yuedu:float-hover', (_e, active) => {
+  if (!lyricsWin || lyricsWin.isDestroyed() || floatMode !== 'reading') return;
+  try {
+    // 穿透时也要让右上角控制区能点：hover 进控制区 ⇒ 临时取消穿透；移出 ⇒ 恢复偏好值
+    lyricsWin.setIgnoreMouseEvents(active === true ? false : prefs.barClickThrough === true, { forward: true });
+  } catch { /* ignore */ }
+});
+
+ipcMain.on('yuedu:float-command', (_e, raw) => {
+  const cmd = raw && typeof raw === 'object' ? raw : { cmd: raw };
+  if (floatMode === 'reading') {
+    if (cmd.cmd === 'close') { exitSmallMode(); return; }
+    if (cmd.cmd === 'tier') { setSmallTier(cmd.value); return; }
+    if (cmd.cmd === 'speed') {
+      const v = Number(cmd.value);
+      if (Number.isFinite(v) && v >= 1 && v <= 3) {
+        prefs.barSpeed = Math.round(v);
+        savePrefs();
+        sendLyricsUpdate();
+        sendSmallState();
+      }
+      return;
+    }
+    if (cmd.cmd === 'click-through') {
+      prefs.barClickThrough = cmd.value === true;
+      savePrefs();
+      applyFloatClickThrough();
+      sendLyricsUpdate();
+      sendSmallState();
+      return;
+    }
+  }
 });
 
 ipcMain.handle('yuedu:open-local-book', () => openLocalBookDialog());

@@ -126,14 +126,20 @@ watch(expanded, () => { /* 保持挂载：不改 open */ });
  * 拖动时钳在视口内；窗口 resize 后再夹一次。按钮/输入/下拉不参与拖动（避免误触）。
  */
 const AL_POS_KEY = 'yuedu.read-aloud-bar-pos';
-interface AlPos { x: number; y: number }
+interface AlPos { x: number; y: number; vw: number; vh: number }
 function loadAlPos(): AlPos | null {
   try {
     const raw = localStorage.getItem(AL_POS_KEY);
     if (!raw) return null;
     const o = JSON.parse(raw) as Partial<AlPos>;
     if (typeof o?.x === 'number' && typeof o?.y === 'number' && Number.isFinite(o.x) && Number.isFinite(o.y)) {
-      return { x: o.x, y: o.y };
+      return {
+        x: o.x,
+        y: o.y,
+        // 旧格式没有 vw/vh ⇒ 按当前视口当作同一尺度，随后靠 clamp 兜底
+        vw: typeof o.vw === 'number' && o.vw > 0 ? o.vw : window.innerWidth,
+        vh: typeof o.vh === 'number' && o.vh > 0 ? o.vh : window.innerHeight,
+      };
     }
   } catch { /* 坏数据 = 没存过 */ }
   return null;
@@ -156,7 +162,12 @@ function clampPos(x: number, y: number, el: HTMLElement | null): AlPos {
   const h = el?.offsetHeight ?? 0;
   const maxX = Math.max(0, window.innerWidth - w);
   const maxY = Math.max(0, window.innerHeight - h);
-  return { x: Math.min(maxX, Math.max(0, Math.round(x))), y: Math.min(maxY, Math.max(0, Math.round(y))) };
+  return {
+    x: Math.min(maxX, Math.max(0, Math.round(x))),
+    y: Math.min(maxY, Math.max(0, Math.round(y))),
+    vw: window.innerWidth,
+    vh: window.innerHeight,
+  };
 }
 function onDragPointerDown(e: PointerEvent): void {
   if (e.button !== 0) return;
@@ -188,20 +199,56 @@ function onDragPointerEnd(e: PointerEvent): void {
   const moved = dragState.moved;
   dragState = null;
   if (!moved) return;
-  try { localStorage.setItem(AL_POS_KEY, JSON.stringify(alPos.value)); } catch { /* 存不下只影响下次默认 */ }
+  const p = alPos.value;
+  try { localStorage.setItem(AL_POS_KEY, JSON.stringify(p)); } catch { /* 存不下只影响下次默认 */ }
   suppressFabClick = true;
   window.setTimeout(() => { suppressFabClick = false; }, 0);
 }
-/** 视口变化后把记下的位置重新夹回可视区（否则缩窗口后浮条会被留在屏幕外） */
+/**
+ * 视口变化后重新落位：**相对位置 + 边界钳制**。
+ *
+ * 用记录时的视口尺寸把像素换回「可移动范围内的比例」，再按当前视口重算像素，
+ * 最后 `clampPos` 夹进边界 —— 缩窗口不会把浮条留在屏幕外，也不会因为比例换算跑出边界。
+ */
 function reclampAlPos(): void {
   const p = alPos.value;
   if (!p) return;
-  alPos.value = clampPos(p.x, p.y, showBar.value ? barEl.value : fabEl.value);
+  const el = showBar.value ? barEl.value : fabEl.value;
+  const w = el?.offsetWidth ?? 0;
+  const h = el?.offsetHeight ?? 0;
+  const vw = p.vw > 0 ? p.vw : window.innerWidth;
+  const vh = p.vh > 0 ? p.vh : window.innerHeight;
+  const rx = Math.min(1, Math.max(0, p.x / Math.max(1, vw - w)));
+  const ry = Math.min(1, Math.max(0, p.y / Math.max(1, vh - h)));
+  const maxX = Math.max(0, window.innerWidth - w);
+  const maxY = Math.max(0, window.innerHeight - h);
+  alPos.value = {
+    x: Math.round(rx * maxX),
+    y: Math.round(ry * maxY),
+    vw: window.innerWidth,
+    vh: window.innerHeight,
+  };
 }
-/** 从气泡铺开成整条后尺寸变大 ⇒ 再夹一次（记下的位置可能是贴着右/下边缘的） */
-watch(showBar, (v) => {
-  if (!v || !alPos.value) return;
-  void nextTick(() => reclampAlPos());
+/**
+ * 收缩（整条 → 气泡）/ 展开（气泡 → 整条）**保持视觉锚点**：
+ * 用户 2026-11-08：「收缩成按钮时坐标按左上角收缩，按钮跑到了控制条左上角」。
+ *
+ * 做法：在 DOM 切换**之前**（watch 默认 `flush: pre`）量旧元素的中心点，
+ * 切换后（`nextTick`）把新元素的**中心**摆回同一点，再夹进边界。
+ * 不能只共用 `left/top` —— 两个形态尺寸差很多（整条 500×90 vs 气泡 42×42）。
+ */
+watch(showBar, (expand) => {
+  if (!alPos.value) return; // 没拖过：两个形态都按 CSS 右下角定位，无需换算
+  const oldEl = expand ? fabEl.value : barEl.value;
+  const rect = oldEl?.getBoundingClientRect();
+  const cx = rect ? rect.left + rect.width / 2 : null;
+  const cy = rect ? rect.top + rect.height / 2 : null;
+  void nextTick(() => {
+    const el = expand ? barEl.value : fabEl.value;
+    if (!el || cx == null || cy == null) { reclampAlPos(); return; }
+    const p = clampPos(cx - el.offsetWidth / 2, cy - el.offsetHeight / 2, el);
+    alPos.value = { ...p, vw: window.innerWidth, vh: window.innerHeight };
+  });
 });
 
 /* ---- 音色列表 ----

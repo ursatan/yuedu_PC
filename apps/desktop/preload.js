@@ -70,10 +70,16 @@ contextBridge.exposeInMainWorld('yuedu', {
   getSmallState: () => ipcRenderer.invoke('yuedu:small-get'),
   /** `mode` 省略 = 切换；true=进入小窗·常规；false=退出小窗 */
   toggleSmall: (mode) => ipcRenderer.invoke('yuedu:small-toggle', mode),
-  /** 小窗两档切换：'regular'（420×320） / 'mini'（240×180） */
+  /** 小窗三档切换：'regular'（420×320） / 'mini'（240×180） / 'bar'（条形阅读） */
   setSmallTier: (tier) => ipcRenderer.invoke('yuedu:small-tier', tier),
   /** 主进程几何操作后广播（点 X 退出小窗等场景也要让界面跟着变） */
   onSmallState: (cb) => subscribe('yuedu:small-state', cb),
+
+  /* ---- B18 条形档（阅读正文流 → 与歌词窗同一扇浮窗） ---- */
+  /** 阅读页把当前章节的正文行推给浮条（条形档）；主进程归一后转发 */
+  floatReading: (state) => ipcRenderer.send('yuedu:float-reading', state),
+  /** 条形档的滚动速度 / 穿透偏好（浮条自身也从更新里拿到，这里供设置页/维护用） */
+  getFloatSettings: () => ipcRenderer.invoke('yuedu:float-settings-get'),
 
   /* ---- 桌面朗读歌词（仅 Electron；Web 端没有这组桥） ---- */
   /**

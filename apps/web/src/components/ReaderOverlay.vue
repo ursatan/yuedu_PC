@@ -158,8 +158,9 @@ import { paintTextPage, paintBackOf, type CurlPageStyle } from '../utils/page-cu
 // Web 端走 Document PiP 迷你条 / 页内浮条
 import {
   isDesktop, getSmallState, toggleSmallMode, setSmallWindowTier, onSmallStateChange,
+  publishBarReading, getDesktopPrefs, setDesktopPrefs,
 } from '../desktop';
-import type { DesktopSmallTier } from '../desktop';
+import type { DesktopSmallTier, DesktopBarReading } from '../desktop';
 import ReaderMiniBar from './ReaderMiniBar.vue';
 const router = useRouter();
 
@@ -4904,57 +4905,122 @@ watch(
   { immediate: true },
 );
 /* ---------------- B18 小窗模式 ----------------
- * 三态：正常窗 ⇄ 小窗·常规(420×320) ⇄ 小窗·迷你(240×180)。
- *  · **Electron**：主进程把主窗变形为置顶小窗（单窗变形，不另开窗口）；两档都由主进程切。
- *    渲染层只镜像 `small`/`tier` —— 紧凑布局、禁用 D8 悬停、听书面板退化气泡、Esc 退出。
- *  · **Web**：Document PiP 迷你条（需安全上下文 + 用户手势）；不支持时降级为页内浮条。
- * ★ 小窗模式/档位**不写任何偏好**（用户决定：重启回正常窗，只记两档几何），这里只做展示层覆盖。
+ * 三态：正常窗 ⇄ 小窗·常规(420×320) ⇄ 小窗·迷你(240×180) ⇄ 小窗·条形档（浮条）。
+ *  · **Electron**：常规/迷你 = 主窗单窗变形（置顶无边框）；条形档 = 与歌词窗同一扇 OS 级浮窗，
+ *    主窗隐藏，正文行由本页实时推送。渲染层只镜像 `small`/`tier`。
+ *  · **Web**：Document PiP 迷你条（听书控制 / 条形阅读两种内容），不支持时降级为页内浮条。
+ * ★ 小窗模式/档位**不写任何偏好**（用户决定：重启回正常窗，只记各档几何），这里只做展示层覆盖。
  */
 const smallMode = ref(false);
 const smallTier = ref<DesktopSmallTier>('regular');
 const smallBusy = ref(false);
 let offSmallState: (() => void) | null = null;
+/** 小窗档没有顶部标题栏：鼠标进入顶部 44px 才浮现控制条（含右上角关闭） */
+const smallHeadHover = ref(false);
+/** Web 端迷你条的内容形态：听书控制 / 条形阅读（Document PiP 降级共用同一节点） */
+const webMiniOpen = ref(false);
+const webMiniMode = ref<'play' | 'read'>('play');
 
 const smallEntryLabel = computed(() => (isDesktop() ? '🪟 小窗' : '🎧 听书条'));
 const smallEntryHint = computed(() => (
   isDesktop()
-    ? '进入小窗模式（小窗·常规 420×320）；标题栏可切到小窗·迷你 240×180，Esc 退出'
+    ? '进入小窗阅读（常规 420×320）；顶部控制条可切迷你 240×180 / 条形档，Esc 退出'
     // Web 端这是**听书控制条**（不是第二个阅读窗）：把播放/暂停/上下句留在桌面上，
     // 切到别的应用时也能控制朗读；打开期间页面内朗读控制条自动让位，只留一个控制面。
     : '听书条：系统级小窗（Document PiP，需 Chrome/Edge 桌面版 + 安全上下文）常驻桌面控制朗读；不可用时改为页面内浮条。打开期间页面内朗读控制条自动收起'
 ));
-/** 小窗内的档位切换按钮：常规档显示「迷你」，迷你档显示「常规」（图标/文字分开，迷你档只留图标） */
-const smallTierButton = computed(() => (smallTier.value === 'mini'
-  ? { icon: '↩', text: '常规', hint: '切回小窗·常规 420×320' }
-  : { icon: '⤢', text: '迷你', hint: '切到小窗·迷你 240×180（更精简）' }));
-/** 小窗/听书条当前是否已开启（「更多」菜单里的状态文案用；桌面=小窗模式，Web=Document PiP） */
-const smallEntryOn = computed(() => (isDesktop() ? smallMode.value : webMiniOpen.value));
-const smallTierHint = computed(() => (
-  smallTier.value === 'mini'
-    ? '切回小窗·常规 420×320'
-    : '切到小窗·迷你 240×180（更精简）'
+const barEntryHint = computed(() => (
+  isDesktop()
+    ? '条形阅读：与歌词窗同一套置顶浮条，显示正文流（不朗读）；可设滚动速度、点击穿透、拖动位置'
+    : '条形阅读：用 Document PiP / 页内浮条显示正文流（不朗读）；浏览器不支持时退化为页内浮条'
 ));
+/** 小窗内的档位切换按钮：常规 → 迷你 → 条形档（条形档切回常规由浮条自身的「↩」完成） */
+const smallTierButton = computed(() => {
+  if (smallTier.value === 'mini') return { icon: '▤', text: '条形', hint: '切到条形阅读（浮条，不朗读）' };
+  return { icon: '⤢', text: '迷你', hint: '切到小窗·迷你 240×180（更精简）' };
+});
+/** 小窗/听书条当前是否已开启（「更多」菜单里的状态文案用；桌面=小窗模式，Web=Document PiP） */
+const smallEntryOn = computed(() => (isDesktop() ? smallMode.value && smallTier.value !== 'bar' : webMiniOpen.value && webMiniMode.value === 'play'));
+const barEntryOn = computed(() => (isDesktop() ? smallMode.value && smallTier.value === 'bar' : webMiniOpen.value && webMiniMode.value === 'read'));
+const smallTierHint = computed(() => smallTierButton.value.hint);
 
 function applySmallState(s: { small: boolean; tier?: DesktopSmallTier }): void {
   const wasSmall = smallMode.value;
   smallMode.value = !!s.small;
-  smallTier.value = s.tier === 'mini' ? 'mini' : 'regular';
+  smallTier.value = s.tier === 'mini' || s.tier === 'bar' ? s.tier : 'regular';
   if (s.small) {
     // B18 小窗·阅读：小窗里取消朗读 —— 控制条/气泡不进小窗，进入时连正在念的也停掉。
     // （这一档是「换个窗口继续看正文」，不是听书面板；朗读入口留在正常窗。）
     if (!wasSmall && al.active) al.stop();
     alOpen.value = false;
-    // 小窗没有悬停显隐（鼠标移出就找不到出口），进入即常显标题栏
-    revealHead();
+    // 三档都没有顶部标题栏：控制条默认收起，鼠标进顶部热区才浮现（含右上角关闭）
+    smallHeadHover.value = false;
+    headHidden.value = true;
     moreOpen.value = false;
     toolSettingsOpen.value = false;
-    // 小窗只有 420×320 / 240×180：整屏侧滑与样式浮层会把正文挤没 ⇒ 进入即收
+    // 小窗只有几百像素：整屏侧滑与样式浮层会把正文挤没 ⇒ 进入即收
     sidePanel.value = false;
     readStyleOpen.value = false;
-  } else if (r.chapter) {
-    scheduleHeadHide();
+    if (smallTier.value === 'bar') void nextTick(() => publishBarState(true));
+  } else {
+    smallHeadHover.value = false;
+    // 恢复正常窗：标题栏先露出来，再按既有逻辑 3 秒后自动收起
+    headHidden.value = false;
+    if (r.chapter) scheduleHeadHide();
   }
 }
+
+/** 小窗顶部热区：只有鼠标进入顶部 44px 才显露控制条（含关闭按钮） */
+function onSmallMouseMove(e: MouseEvent): void {
+  if (!smallMode.value) return;
+  smallHeadHover.value = e.clientY <= 44;
+}
+function onSmallMouseLeave(): void {
+  smallHeadHover.value = false;
+}
+
+/* ---- 条形档正文流：章节段落 → 宽约 46 字/行的正文行，推给同一扇浮窗 ---- */
+const BAR_LINE_CHARS = 46;
+let lastBarPublishKey = '';
+function buildBarLines(): string[] {
+  const paras = (r.displayParagraphs ?? r.chapter?.paragraphs ?? []) as string[];
+  const out: string[] = [];
+  for (const raw of paras) {
+    const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    for (let i = 0; i < text.length; i += BAR_LINE_CHARS) out.push(text.slice(i, i + BAR_LINE_CHARS));
+    if (out.length >= 400) break;
+  }
+  return out.slice(0, 400);
+}
+function currentBarIndex(lines: string[]): number {
+  if (!lines.length) return 0;
+  const body = pageBodyEl.value;
+  if (!body || body.scrollHeight <= body.clientHeight) return 0;
+  const ratio = Math.max(0, Math.min(1, body.scrollTop / (body.scrollHeight - body.clientHeight)));
+  return Math.round(ratio * (lines.length - 1));
+}
+/** 把正文流推给主进程（仅在桌面条形档生效；旧外壳自动忽略） */
+function publishBarState(force = false): void {
+  if (!isDesktop() || !smallMode.value || smallTier.value !== 'bar') return;
+  const lines = buildBarLines();
+  const key = `${r.chapterIdx}|${r.chapter?.title ?? ''}|${lines.length}|${lines[0]?.slice(0, 12) ?? ''}`;
+  if (!force && key === lastBarPublishKey) return;
+  lastBarPublishKey = key;
+  const payload: DesktopBarReading = {
+    title: r.detail?.title || '阅读',
+    chapterLabel: `第 ${r.chapterIdx + 1} 章 · ${r.chapter?.title ?? ''}`.slice(0, 80),
+    lines,
+    total: lines.length,
+    index: currentBarIndex(lines),
+    updatedAt: Date.now(),
+  };
+  publishBarReading(payload);
+}
+watch(
+  () => [smallMode.value, smallTier.value, r.chapterIdx, r.chapter?.title, (r.displayParagraphs ?? []).length] as const,
+  () => { if (smallMode.value && smallTier.value === 'bar') void nextTick(() => publishBarState(false)); },
+);
 
 onMounted(() => {
   if (!isDesktop()) return;
@@ -4967,20 +5033,31 @@ onBeforeUnmount(() => {
   closeWebMini();
 });
 
-async function toggleSmallWindow(): Promise<void> {
+async function toggleSmallWindow(tier: 'regular' | 'bar' = 'regular'): Promise<void> {
   if (!isDesktop()) {
-    await toggleWebMini();
+    await toggleWebMini(tier === 'bar' ? 'read' : 'play');
     return;
   }
   if (smallBusy.value) return;
   smallBusy.value = true;
   try {
-    const p = toggleSmallMode(true);
+    // 已经在小窗：同名入口 = 退出；条形入口 = 换到条形档（或从条形档退出）
+    if (smallMode.value) {
+      if (tier === 'bar') {
+        if (smallTier.value === 'bar') { await exitSmallWindow(); return; }
+      } else if (smallTier.value !== 'bar') {
+        await exitSmallWindow();
+        return;
+      }
+    }
+    const p = tier === 'bar' ? setSmallWindowTier('bar') : toggleSmallMode(true);
     if (!p) { toast('小窗模式只在桌面端可用', 'warn', 6000); return; }
     const s = await p;
     if (s?.ok) {
       applySmallState(s);
-      toast('已进入小窗·常规 420×320：标题栏「⤢ 迷你」可切到 240×180，Esc 退出', 'info', 7000);
+      toast(tier === 'bar'
+        ? '已进入条形阅读：浮条显示正文流（不朗读），鼠标移入可调速度 / 穿透 / 退回小窗'
+        : '已进入小窗阅读 420×320：顶部控制条可切迷你 / 条形档，Esc 退出', 'info', 8000);
     } else {
       toast(`小窗切换失败：${s?.reason || '未知原因'}`, 'warn', 8000);
     }
@@ -4991,18 +5068,20 @@ async function toggleSmallWindow(): Promise<void> {
   }
 }
 
-/** 小窗内切档：常规 420×320 ⇄ 迷你 240×180 */
+/** 小窗内切档：常规 420×320 → 迷你 240×180 → 条形档（条形档退回常规由浮条自身完成） */
 async function switchSmallTier(): Promise<void> {
   if (!isDesktop() || !smallMode.value || smallBusy.value) return;
   smallBusy.value = true;
-  const next: DesktopSmallTier = smallTier.value === 'mini' ? 'regular' : 'mini';
+  const next: DesktopSmallTier = smallTier.value === 'mini' ? 'bar' : 'mini';
   try {
     const p = setSmallWindowTier(next);
     if (!p) return;
     const s = await p;
     if (s?.ok) {
       applySmallState(s);
-      toast(next === 'mini' ? '已切换到小窗·迷你 240×180' : '已切换到小窗·常规 420×320', 'info', 5000);
+      toast(next === 'bar'
+        ? '已切到条形阅读：浮条显示正文流，鼠标移入可调速度 / 穿透'
+        : '已切换到小窗·迷你 240×180', 'info', 5000);
     } else {
       toast(`切档失败：${s?.reason || '未知原因'}`, 'warn', 8000);
     }
@@ -5030,7 +5109,6 @@ async function closeFromButton(): Promise<void> {
 /* ---------------- Web：Document PiP 迷你条 ---------------- */
 /** PiP 窗口（`null` = 未开）；关闭由浏览器的 pagehide 统一回收 */
 let pipWin: Window | null = null;
-const webMiniOpen = ref(false);
 const webMiniWrap = ref<HTMLElement | null>(null);
 const webMiniHome = ref<HTMLElement | null>(null);
 /**
@@ -5087,25 +5165,34 @@ function closeWebMini(): void {
  * ★ `requestWindow` 必须**同步**在点击手势里调用（中间不能有 await）——
  *   浏览器要求用户激活；因此先请求窗口，再渲染/搬运节点。
  */
-async function toggleWebMini(): Promise<void> {
-  if (webMiniOpen.value) { closeWebMini(); return; }
+async function toggleWebMini(mode: 'play' | 'read' = 'play'): Promise<void> {
+  if (webMiniOpen.value) {
+    if (webMiniMode.value === mode) { closeWebMini(); return; }
+    // 同一节点切换形态（听书控制 ⇄ 条形阅读），不重开窗口
+    webMiniMode.value = mode;
+    return;
+  }
+  webMiniMode.value = mode;
   const api = documentPipApi();
+  const kind = mode === 'read' ? '条形阅读' : '听书条';
   if (!window.isSecureContext || !api?.requestWindow) {
     // 降级：页内浮条仍可用（Firefox/Safari / 非安全上下文都走这里）
     webMiniOpen.value = true;
-    toast('当前浏览器不支持系统级听书条（Document PiP），已在页面内显示听书条；Chrome/Edge 桌面版可用系统小窗', 'warn', 12000);
+    toast(`当前浏览器不支持系统级${kind}（Document PiP），已在页面内显示${kind}；Chrome/Edge 桌面版可用系统小窗`, 'warn', 12000);
     return;
   }
   let win: Window;
   try {
     // ★ 尺寸只是**请求值**：Document PiP 的最终窗口尺寸由 UA 决定（Chrome 会保留自己的标题栏，
-    //   高度通常按请求值给内容区；宽度过小时 UA 也有下限）。这里按「一行标题 + 一句正文 + 一排按钮」
-    //   请求 420×180 —— 与桌面端小窗·迷你 240×180 的**高度**对齐，宽度故意放宽给长中文句。
-    //   Web 端没有两档切换（无法真正改 PiP 窗口尺寸），只有桌面端有小窗常规/迷你两档。
-    win = await api.requestWindow({ width: 420, height: 180 });
+    //   宽度过小时 UA 也有最小宽度）。听书条请求 420×180；条形阅读请求 920×170
+    //   （与桌面端条形档的阅读宽度 920 对齐，高度比 140 略留浏览器标题栏）。
+    //   Web 端无法真正切换桌面端的三档尺寸，只能按内容形态请求一次。
+    win = await api.requestWindow(mode === 'read'
+      ? { width: 920, height: 170 }
+      : { width: 420, height: 180 });
   } catch (e) {
     webMiniOpen.value = true;
-    toast(`听书条窗口打开失败（${e instanceof Error ? e.message : String(e)}），已改为页面内听书条`, 'warn', 12000);
+    toast(`${kind}窗口打开失败（${e instanceof Error ? e.message : String(e)}），已改为页面内${kind}`, 'warn', 12000);
     return;
   }
   pipWin = win;
@@ -5154,7 +5241,51 @@ function toggleMiniPin(): void {
 /** 「更多」里的小窗/听书条入口：先收菜单再切（桌面进小窗阅读，Web 开/关听书条） */
 function onSmallMenuClick(): void {
   moreOpen.value = false;
-  void toggleSmallWindow();
+  void toggleSmallWindow('regular');
+}
+/** 「更多」里的条形阅读入口（桌面 = 同一扇歌词浮窗的阅读形态；Web = PiP 条形条） */
+function onBarMenuClick(): void {
+  moreOpen.value = false;
+  void toggleSmallWindow('bar');
+}
+
+/**
+ * 桌面歌词浮窗的可发现入口（用户 2026-11-08 反馈：只在设置页深处，阅读时找不到）。
+ * · 这里只切 `lyricsEnabled`（与设置页同一个落盘字段），不改朗读状态；
+ * · 默认仍是 **关闭**（系统级置顶窗首次出现比「找不到入口」更打扰）；
+ * · 打开后只要「朗读中 + 有当前句 + 未锁屏 + 不在小窗」就显示（见 desktop-lib.lyricsShouldShow）；
+ *   语义与条形档一致：**浮条的一个功能模式**，由用户主动开关，不再要求主窗失焦。
+ */
+const lyricsFloatEnabled = ref(false);
+async function refreshLyricsFloatPref(): Promise<void> {
+  if (!isDesktop()) return;
+  try {
+    const p = await getDesktopPrefs();
+    if (p?.prefs) lyricsFloatEnabled.value = p.prefs.lyricsEnabled === true;
+  } catch { /* 旧外壳 / 读取失败：保持关闭态，不打断阅读 */ }
+}
+async function toggleLyricsFloat(): Promise<void> {
+  if (!isDesktop()) return;
+  const next = !lyricsFloatEnabled.value;
+  lyricsFloatEnabled.value = next;
+  try {
+    const res = await setDesktopPrefs({ lyricsEnabled: next });
+    if (res && !res.ok) {
+      lyricsFloatEnabled.value = !next;
+      toast(`保存失败：${res.error || '未知原因'}`, 'warn', 8000);
+      return;
+    }
+    toast(next
+      ? '已开启桌面歌词浮窗：朗读中就显示当前句（暂停或进入小窗即隐藏）'
+      : '已关闭桌面歌词浮窗', 'info', 8000);
+  } catch (e) {
+    lyricsFloatEnabled.value = !next;
+    toast(`保存失败：${e instanceof Error ? e.message : String(e)}`, 'warn', 8000);
+  }
+}
+function openMoreMenu(): void {
+  moreOpen.value = !moreOpen.value;
+  if (moreOpen.value) void refreshLyricsFloatPref();
 }
 function toggleToolPin(id: ReaderToolId): void {
   toolPins.value = { ...toolPins.value, [id]: !toolPins.value[id] };
@@ -5913,7 +6044,9 @@ watch(
   <!-- `#459`：去掉「点遮罩关闭」—— 只能由「关闭」按钮 / Esc（且只退当前层）关闭 -->
   <div
     class="se-mask" v-if="r.open"
-    :class="{ maxed: maximized, 'rd-view': !!r.chapter, 'se-mask-detail': !r.chapter || readerFromDetail, 'rd-small': smallMode, 'rd-small-mini': smallMode && smallTier === 'mini' }"
+    :class="{ maxed: maximized, 'rd-view': !!r.chapter, 'se-mask-detail': !r.chapter || readerFromDetail, 'rd-small': smallMode, 'rd-small-mini': smallMode && smallTier === 'mini', 'rd-small-head-on': smallMode && smallHeadHover }"
+    @mousemove="onSmallMouseMove($event)"
+    @mouseleave="onSmallMouseLeave()"
   >
     <!-- ★ `#270` 样式作用域隔离（用户 2026-10-04）：详情态与阅读态共用这个浮层面板，
          而阅读底色/背景图/栏位色是**内联**铺在 .se-panel 上 ⇒ 改阅读样式详情页跟着变。
@@ -6070,7 +6203,7 @@ watch(
              菜单 `right:0` 的基准就是**这枚按钮** ⇒ 右缘精确对齐。
              （挂在面板下时基准是**满宽面板**，`right:12px` 会贴到窗口最右边 —— 用户 2026-10-03 报的偏移） -->
         <span class="rd-more-wrap">
-          <button v-if="r.chapter && !r.rssArticle" class="btn mini" title="更多（没常显的按钮都收在这里）" @click="moreOpen = !moreOpen">⋯ 更多</button>
+          <button v-if="r.chapter && !r.rssArticle" class="btn mini" title="更多（没常显的按钮都收在这里）" @click="openMoreMenu()">⋯ 更多</button>
           <!-- 「更多」菜单（`#221`）：**只在正文页存在** —— 详情页连这个 DOM 都不生成（`#227`）；
                `#399` RSS 文章会话也不生成（工具栏已精简，无需「按钮显示设置」） -->
           <div v-if="moreOpen && r.chapter && !r.rssArticle" class="rd-more" @mouseleave="moreOpen = false">
@@ -6111,6 +6244,33 @@ watch(
                 :data-small-state="smallEntryOn ? 'on' : 'off'"
               >{{ smallEntryOn ? '已开启' : '关闭' }}</span>
             </button>
+            <!-- 条形阅读：与桌面歌词窗同一套浮条的阅读形态（不朗读）；Web 端走 PiP 条形条 -->
+            <button
+              class="rd-more-item" data-more-bar
+              :title="barEntryHint" :disabled="smallBusy"
+              @click="onBarMenuClick()"
+            >
+              <span class="rd-more-icon">▤</span>
+              <span>条形阅读</span>
+              <span
+                class="rd-more-state" :class="{ on: barEntryOn }"
+                :data-bar-state="barEntryOn ? 'on' : 'off'"
+              >{{ barEntryOn ? '已开启' : '关闭' }}</span>
+            </button>
+            <!-- 桌面歌词浮窗：把设置页深处的开关提到阅读现场（默认关闭，朗读中即出现） -->
+            <button
+              v-if="isDesktop()"
+              class="rd-more-item" data-more-lyrics
+              title="朗读时另开置顶浮窗显示当前句；默认关闭。开启后朗读中就出现，暂停或进入小窗即隐藏"
+              @click="toggleLyricsFloat()"
+            >
+              <span class="rd-more-icon">🎵</span>
+              <span>桌面歌词浮窗</span>
+              <span
+                class="rd-more-state" :class="{ on: lyricsFloatEnabled }"
+                :data-lyrics-state="lyricsFloatEnabled ? 'on' : 'off'"
+              >{{ lyricsFloatEnabled ? '已开启' : '关闭' }}</span>
+            </button>
             <button class="rd-more-item rd-more-setting" @click="moreOpen = false; toolSettingsOpen = true">
               <span class="rd-more-icon">⚙</span><span>按钮显示设置</span>
             </button>
@@ -6129,7 +6289,7 @@ watch(
         </span>
         <!-- `#370`：关闭 = 退当前最上层（正文层开着 → 回详情页；详情页 → 整关回发现页）。
              「网页即正文」会话（`r.webDoc`，openWeb 合成详情）无详情层可退 → 直接整关。 -->
-        <button class="btn mini rd-small-keep" @click="closeFromButton()">关闭</button>
+        <button class="btn mini rd-small-keep" data-small-close @click="closeFromButton()">关闭</button>
       </div>
       </div>
       <!-- 按钮显隐设置（`#221`）：**只渲染正文页自己的按钮**（`#227`）——
@@ -6154,7 +6314,7 @@ watch(
           </label>
           <!-- B18：小窗/听书条入口默认收在「更多」菜单；这个开关只决定它要不要**再显示在标题栏** -->
           <label class="rd-toolset-row">
-            <span>{{ isDesktop() ? '🪟 标题栏显示「小窗阅读」按钮' : '🎧 标题栏显示「听书条」按钮' }}</span>
+            <span>{{ isDesktop() ? '小窗阅读' : '🎧 标题栏显示「听书条」按钮' }}</span>
             <button
               class="rd-switch" :class="{ on: miniPin }" role="switch"
               :aria-checked="miniPin" data-toolset="miniPin"
@@ -7224,7 +7384,7 @@ watch(
       <!-- B18 Web 迷你条：页内浮条是被搬进 Document PiP 的同一棵 DOM（Vue 照常更新） -->
       <div ref="webMiniHome" class="rd-web-mini-home">
         <div v-if="webMiniOpen" ref="webMiniWrap" class="rd-web-mini">
-          <ReaderMiniBar @close="closeWebMini" />
+          <ReaderMiniBar :mode="webMiniMode" @close="closeWebMini" />
         </div>
       </div>
       <!-- #490 退出「读过正文但没进书架」的书：问一句要不要加入书架 -->
@@ -8758,6 +8918,23 @@ watch(
   padding-right: 6px;
   /* 标题/工具都被隐藏后只剩阅读导航与三枚按钮 ⇒ 靠右排，避免贴左上角 */
   justify-content: flex-end;
+}
+/* ★ 用户 2026-11-08：三档小窗**不要顶部标题栏**。
+   控制条（含右上角「关闭」）默认完全收起；鼠标进入顶部 44px 热区才浮现。
+   主进程同时把小窗的原生 titleBarOverlay 高设为 0 ⇒ 连系统标题栏也不占位。 */
+.se-mask.rd-small > .se-panel > .rd-head-dock { height: 12px; z-index: 30; }
+.se-mask.rd-small.rd-small-head-on > .se-panel > .rd-head-dock { height: auto; }
+.se-mask.rd-small > .se-panel > .rd-head-dock > .se-head {
+  opacity: 0;
+  pointer-events: none;
+  background: rgba(10, 12, 16, 0.88);
+  border-bottom: 0;
+  border-radius: 0 0 10px 10px;
+}
+.se-mask.rd-small.rd-small-head-on > .se-panel > .rd-head-dock > .se-head,
+.se-mask.rd-small.rd-small-head-on > .se-panel > .rd-head-dock > .se-head.rd-head-hidden {
+  opacity: 1 !important;
+  pointer-events: auto !important;
 }
 /* 直接子节点里只放行 `.rd-small-keep`（阅读导航 / 切档 / 退出 / 关闭）；标题、缓存 chip、工具栏按钮全部让位 */
 .se-mask.rd-small .se-head > *:not(.rd-small-keep) { display: none !important; }

@@ -83,8 +83,24 @@ const MAX_BOOK_BYTES = 256 * 1024 * 1024;
  */
 const SMALL_REGULAR_SIZE = Object.freeze({ width: 420, height: 320 });
 const SMALL_MINI_SIZE = Object.freeze({ width: 240, height: 180 });
+/**
+ * 小窗·条形档（第三档）。
+ *
+ * ★ 高度按「歌词条」观感取 140（约三行：上一行 / 当前行 / 下一行）；
+ *   宽度默认 920 = 阅读面板的既有最大宽度（`ReaderOverlay` 的 `.se-panel` 是 `min(920px, 100%)`），
+ *   即用户说的「宽度与阅读界面宽度相同」。进入时若主窗更窄，取主窗内容宽度。
+ * ★ 条形档是独立浮窗（复用歌词窗的 OS 级置顶无边框技术），**不随主窗变形**。
+ */
+const SMALL_BAR_SIZE = Object.freeze({ width: 920, height: 140 });
+const SMALL_BAR_MIN_SIZE = Object.freeze({ width: 320, height: 100 });
 /** 正常窗下限沿用小窗常规档尺寸（用户说可保留） */
 const NORMAL_MIN_SIZE = SMALL_REGULAR_SIZE;
+
+/**
+ * 条形档滚动速度：1 慢 / 2 中 / 3 快（毫秒 = 每行向上滚动一次的时间）。
+ * 默认 2；渲染层与设置页共用这一份映射，避免两边各写一套数字。
+ */
+const BAR_SPEED_MS = Object.freeze({ 1: 4200, 2: 2600, 3: 1600 });
 
 const DEFAULT_PREFS = Object.freeze({
   closeToTray: true,
@@ -125,6 +141,19 @@ const DEFAULT_PREFS = Object.freeze({
   miniY: null,
   miniW: null,
   miniH: null,
+  /**
+   * B18 条形档几何与行为（第三档）。
+   * ★ 条形档是独立浮窗，只有位置/尺寸/速度/穿透四项需要记住；
+   *   内容与正文同步由阅读页实时推送，不落盘。
+   */
+  barX: null,
+  barY: null,
+  barW: null,
+  barH: null,
+  /** 1 慢 / 2 中 / 3 快（见 `BAR_SPEED_MS`） */
+  barSpeed: 2,
+  /** 默认穿透：浮条不挡阅读，鼠标移入右上角控制区时才临时接收点击 */
+  barClickThrough: true,
 });
 
 const PREF_KEYS = Object.freeze(Object.keys(DEFAULT_PREFS));
@@ -198,7 +227,7 @@ function normalizePrefs(raw) {
     else warnings.push(`lyricsBgOpacity 需要 0~1 的数字，读到 ${JSON.stringify(src.lyricsBgOpacity)} ⇒ 已用默认值 ${DEFAULT_PREFS.lyricsBgOpacity}`);
   }
 
-  for (const key of ['lyricsX', 'lyricsY', 'smallX', 'smallY', 'miniX', 'miniY']) {
+  for (const key of ['lyricsX', 'lyricsY', 'smallX', 'smallY', 'miniX', 'miniY', 'barX', 'barY']) {
     if (!(key in src)) continue;
     if (src[key] === null) { prefs[key] = null; continue; }
     const v = Number(src[key]);
@@ -211,12 +240,20 @@ function normalizePrefs(raw) {
     ['smallH', SMALL_REGULAR_SIZE.height],
     ['miniW', SMALL_MINI_SIZE.width],
     ['miniH', SMALL_MINI_SIZE.height],
+    ['barW', SMALL_BAR_MIN_SIZE.width],
+    ['barH', SMALL_BAR_MIN_SIZE.height],
   ]) {
     if (!(key in src)) continue;
     if (src[key] === null) { prefs[key] = null; continue; }
     const v = Number(src[key]);
     if (Number.isFinite(v) && v >= min && v <= 10000) prefs[key] = Math.round(v);
     else warnings.push(`${key} 需要 ${min}~10000 的数字或 null，读到 ${JSON.stringify(src[key])} ⇒ 已用默认值 null`);
+  }
+
+  if ('barSpeed' in src) {
+    const v = Number(src.barSpeed);
+    if (Number.isFinite(v) && v >= 1 && v <= 3) prefs.barSpeed = Math.round(v);
+    else warnings.push(`barSpeed 需要 1~3（1 慢 / 2 中 / 3 快），读到 ${JSON.stringify(src.barSpeed)} ⇒ 已用默认值 ${DEFAULT_PREFS.barSpeed}`);
   }
 
   for (const k of Object.keys(src)) {
@@ -561,8 +598,14 @@ function normalizeLyricsState(raw) {
 }
 
 /**
- * 唯一的显隐出口（对参照项目 `ReadAloudLyricsWindow.canShow()` 的移植）：
- * 开启 + 正在播 + 有内容 + 主窗口失焦 + 未锁屏/休眠。暂停即隐藏由 `playing` 覆盖。
+ * 唯一的显隐出口。
+ *
+ * ## 语义（用户 2026-11-08 拍板）：歌词窗 = 浮条的一个**功能模式**，由用户主动开关
+ * 开启后，只要「正在朗读 + 有当前句 + 未锁屏 + 不在小窗」，浮条就显示当前句
+ * —— **不再要求主窗失去焦点**。原因：开关是用户自己打开的，打开后回到主窗却看不见，
+ * 只会被当成「开关坏了」；「切到别的软件才出现」是旧 Android 悬浮窗的隐式行为，不是需求。
+ * 小窗模式仍然不回弹：小窗里显示的是同一份正文，再叠一扇歌词窗就是重复。
+ * 暂停即隐藏由 `playing` 覆盖（既有行为，不回归）。
  */
 function lyricsShouldShow(s) {
   return !!(
@@ -571,7 +614,6 @@ function lyricsShouldShow(s) {
     s.active === true &&
     s.playing === true &&
     s.hasContent === true &&
-    s.focused !== true &&
     s.screenLocked !== true &&
     // B18：小窗模式（常规档/迷你档都算）与桌面歌词是**同一内容的两份投影** ⇒ 一律不弹
     s.small !== true
@@ -584,7 +626,7 @@ function clampLyricsBounds(bounds, workArea) {
     ? workArea
     : { x: 0, y: 0, width: 1280, height: 800 };
   const width = Math.max(200, Math.round(Number(bounds?.width) || LYRICS_WINDOW_SIZE.width));
-  const height = Math.max(80, Math.round(Number(bounds?.height) || LYRICS_WINDOW_SIZE.height));
+  const height = Math.max(48, Math.round(Number(bounds?.height) || LYRICS_WINDOW_SIZE.height));
   const maxX = wa.x + Math.max(0, wa.width - width);
   const maxY = wa.y + Math.max(0, wa.height - height);
   const x = Math.min(Math.max(Math.round(Number(bounds?.x) || 0), wa.x), maxX);
@@ -592,12 +634,34 @@ function clampLyricsBounds(bounds, workArea) {
   return { x, y, width, height };
 }
 
+/**
+ * 歌词窗高度：**刚好三行文字能显示**（用户 2026-11-08：「窗口太大太高」）。
+ *
+ * 与 `lyrics.html` 的排版常量一一对应（改那边必须同步这里）：
+ * · 当前行 `font-size = F`、`line-height: 1.35` ⇒ `1.35F`
+ * · 前后行 `font-size = 0.62F`、`line-height: 1.35`、`min-height: 0.84F` ⇒ `0.84F`
+ * · 卡片 `padding: 10px 14px 8px` ⇒ 上下共 18px
+ * ⇒ `height = 1.35F + 2×0.84F + 18`（`lyricsShowNeighbors=false` 时只有当前行）。
+ * 字号在设置页可改（14~40），窗口高度随之重算 —— 字号变了高度不变会截字。
+ */
+function lyricsWindowHeight(fontSize, showNeighbors) {
+  const f = Math.max(12, Math.min(64, Math.round(Number(fontSize) || 22)));
+  const neighbor = Math.ceil(f * 0.84);
+  const current = Math.ceil(f * 1.35);
+  const text = showNeighbors === false ? current : neighbor * 2 + current;
+  // +18 padding；再 +2 补齐 Chromium 的亚像素行高取整（否则最后一行底边会被裁 1~2px）
+  return Math.max(48, text + 20);
+}
+
 /** 首次位置：主屏底部居中（留 72px 给任务栏/呼吸区）；已有坐标则用坐标 */
 function lyricsBoundsFromPrefs(prefs, workArea) {
   const wa = workArea && typeof workArea === 'object'
     ? workArea
     : { x: 0, y: 0, width: 1280, height: 800 };
-  const size = LYRICS_WINDOW_SIZE;
+  const size = {
+    width: LYRICS_WINDOW_SIZE.width,
+    height: lyricsWindowHeight(prefs?.lyricsFontSize, prefs?.lyricsShowNeighbors !== false),
+  };
   const x = Number.isFinite(prefs?.lyricsX)
     ? prefs.lyricsX
     : wa.x + Math.round((wa.width - size.width) / 2);
@@ -634,7 +698,9 @@ function clampWindowBounds(bounds, workArea, minSize) {
 
 /** 档位 → 默认尺寸；未知档位按常规档处理（不抛错，避免一条坏状态把窗口卡死） */
 function smallSizeForTier(tier) {
-  return tier === 'mini' ? SMALL_MINI_SIZE : SMALL_REGULAR_SIZE;
+  if (tier === 'mini') return SMALL_MINI_SIZE;
+  if (tier === 'bar') return SMALL_BAR_SIZE;
+  return SMALL_REGULAR_SIZE;
 }
 
 /**
@@ -657,6 +723,58 @@ function smallBoundsFromPrefs(prefs, workArea, tier) {
     ? prefs[`${prefix}Y`]
     : wa.y + Math.round((wa.height - height) / 2);
   return clampWindowBounds({ x, y, width, height }, wa, size);
+}
+
+/**
+ * 条形档的目标矩形（独立浮窗）。
+ *
+ * · 默认宽度 = `preferredWidth`（主窗内容宽度，最宽 920 —— 阅读面板本来就只有 920）；
+ *   没有主窗宽度时用 `SMALL_BAR_SIZE.width`。**用户拖拽/缩放过宽高后以落盘值为准**。
+ * · 默认位置：主屏底部居中（和歌词窗同一套「不挡正文」的落点）。
+ * · 下限 `SMALL_BAR_MIN_SIZE`（320×100），宽高都夹进工作区。
+ */
+function barBoundsFromPrefs(prefs, workArea, preferredWidth) {
+  const wa = workArea && typeof workArea === 'object'
+    ? workArea
+    : { x: 0, y: 0, width: 1280, height: 800 };
+  const wantedWidth = Number.isFinite(preferredWidth) && preferredWidth > 0
+    ? preferredWidth
+    : SMALL_BAR_SIZE.width;
+  const width = Number.isFinite(prefs?.barW) ? prefs.barW : Math.round(wantedWidth);
+  const height = Number.isFinite(prefs?.barH) ? prefs.barH : SMALL_BAR_SIZE.height;
+  const x = Number.isFinite(prefs?.barX)
+    ? prefs.barX
+    : wa.x + Math.round((wa.width - width) / 2);
+  const y = Number.isFinite(prefs?.barY)
+    ? prefs.barY
+    : wa.y + wa.height - height - 72;
+  return clampWindowBounds({ x, y, width, height }, wa, SMALL_BAR_MIN_SIZE);
+}
+
+/**
+ * 阅读页推送的「条形档正文流」→ 主进程可安全转发的白名单结构。
+ * 和 `normalizeLyricsState` 同理：IPC 另一头是网页上下文，字段可能缺或超长。
+ */
+function normalizeBarReadingState(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const lines = Array.isArray(src.lines)
+    ? src.lines
+        .filter((s) => typeof s === 'string' && s.trim().length > 0)
+        .slice(0, 400)
+        .map((s) => s.slice(0, 300))
+    : [];
+  const total = Number.isFinite(Number(src.total)) ? Math.max(lines.length, Math.round(Number(src.total))) : lines.length;
+  const rawIndex = Number(src.index);
+  const index = Number.isFinite(rawIndex) ? Math.max(0, Math.min(lines.length - 1, Math.round(rawIndex))) : 0;
+  return {
+    title: text(src.title, 120),
+    chapterLabel: text(src.chapterLabel, 80),
+    lines,
+    total,
+    index,
+    updatedAt: Date.now(),
+  };
 }
 
 /* ------------------------------------------------------------------ *
@@ -714,12 +832,18 @@ module.exports = {
   normalizeLyricsState,
   lyricsShouldShow,
   clampLyricsBounds,
+  lyricsWindowHeight,
   lyricsBoundsFromPrefs,
   // B18 小窗模式（纯判定；Electron 侧的窗口变形在 main.js）
   NORMAL_MIN_SIZE,
   SMALL_REGULAR_SIZE,
   SMALL_MINI_SIZE,
+  SMALL_BAR_SIZE,
+  SMALL_BAR_MIN_SIZE,
+  BAR_SPEED_MS,
   smallSizeForTier,
   clampWindowBounds,
   smallBoundsFromPrefs,
+  barBoundsFromPrefs,
+  normalizeBarReadingState,
 };

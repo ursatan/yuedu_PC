@@ -383,24 +383,44 @@ test('normalizeLyricsState：IPC 另一头是网页上下文 ⇒ 字段逐个白
   assert.equal(empty.active, false);
 });
 
-test('★ lyricsShouldShow：单一出口——开关 / 朗读中 / 非暂停 / 有内容 / 主窗失焦 / 未锁屏，缺一不可', () => {
-  const base = { enabled: true, active: true, playing: true, hasContent: true, focused: false, screenLocked: false };
+test('★ lyricsShouldShow：单一出口——开关 / 朗读中 / 非暂停 / 有内容 / 未锁屏，缺一不可（不再要求主窗失焦）', () => {
+  const base = { enabled: true, active: true, playing: true, hasContent: true, screenLocked: false };
   assert.equal(lib.lyricsShouldShow(base), true);
   for (const key of ['enabled', 'active', 'playing', 'hasContent']) {
     assert.equal(lib.lyricsShouldShow({ ...base, [key]: false }), false, `${key}=false 必须隐藏`);
   }
-  assert.equal(lib.lyricsShouldShow({ ...base, focused: true }), false, '主窗有焦点必须隐藏');
+  // 用户 2026-11-08 拍板：歌词窗是浮条的一种模式，用户主动开启 ⇒ 主窗有焦点也显示
+  assert.equal(lib.lyricsShouldShow({ ...base, focused: true }), true, '主窗有焦点仍显示（开关是用户主动开的）');
   assert.equal(lib.lyricsShouldShow({ ...base, screenLocked: true }), false, '锁屏/休眠必须隐藏');
-  // B18：小窗模式（两档都算）即使失焦也不弹（同一内容有两份投影）
+  // B18：小窗模式（两档都算）也不弹（同一内容有两份投影）
   assert.equal(lib.lyricsShouldShow({ ...base, small: true }), false, '小窗模式必须隐藏桌面歌词');
   assert.equal(lib.lyricsShouldShow({ ...base, small: false }), true);
   assert.equal(lib.lyricsShouldShow(null), false);
 });
 
-test('lyricsBoundsFromPrefs：默认底部居中留 72px；多显示器/分辨率变化时夹回工作区', () => {
+test('★ lyricsWindowHeight：高度 = 三行文字 + 上下 padding，随字号变化（删掉固定 180 的过高窗）', () => {
+  // F=22 默认字号：ceil(0.84×22)=19(前) + ceil(1.35×22)=30(当) + 19(后) + 18(padding) + 2(亚像素) = 88
+  assert.equal(lib.lyricsWindowHeight(22, true), 88);
+  // 字号变大 ⇒ 高度变大（能装下三行）
+  assert.equal(lib.lyricsWindowHeight(30, true), Math.ceil(30 * 0.84) * 2 + Math.ceil(30 * 1.35) + 20);
+  // 字号变小 ⇒ 高度变小
+  assert.ok(lib.lyricsWindowHeight(14, true) < lib.lyricsWindowHeight(22, true));
+  // 不要前后句时只有当前行
+  assert.equal(lib.lyricsWindowHeight(22, false), Math.ceil(22 * 1.35) + 20);
+  // 任何字号都必须容得下三行（ceil 保证不截字）
+  for (const f of [14, 18, 22, 26, 30, 36, 40]) {
+    const h = lib.lyricsWindowHeight(f, true);
+    assert.ok(h >= Math.ceil(f * 1.35) + Math.ceil(f * 0.84) * 2 + 18, `字号 ${f} 高度不足`);
+  }
+});
+
+test('lyricsBoundsFromPrefs：默认底部居中留 72px；高度按字号自动算；多显示器/分辨率变化时夹回工作区', () => {
   const wa = { x: 100, y: 50, width: 1280, height: 800 };
   const d = lib.lyricsBoundsFromPrefs({ lyricsX: null, lyricsY: null }, wa);
-  assert.deepEqual(d, { x: 100 + 280, y: 50 + 800 - 180 - 72, width: 720, height: 180 });
+  assert.deepEqual(d, { x: 100 + 280, y: 50 + 800 - 88 - 72, width: 720, height: 88 });
+  // 字号 30 ⇒ 同一位置但更高
+  const big = lib.lyricsBoundsFromPrefs({ lyricsX: null, lyricsY: null, lyricsFontSize: 30 }, wa);
+  assert.equal(big.height, lib.lyricsWindowHeight(30, true));
   // 坐标落在副屏（已拔掉）⇒ 夹回主屏内，不许整窗跑到屏幕外
   const off = lib.lyricsBoundsFromPrefs({ lyricsX: 5000, lyricsY: -300 }, wa);
   assert.equal(off.x, 100 + (1280 - 720));
@@ -456,6 +476,60 @@ test('normalizePrefs：两档小窗几何只收合法数字，坏值回落 null 
   assert.ok(bad.warnings.some((w) => w.includes('smallH')));
   assert.ok(bad.warnings.some((w) => w.includes('miniW')));
   assert.ok(bad.warnings.some((w) => w.includes('miniH')));
+});
+
+test('★ B18 条形档：默认宽 920（与阅读面板同宽）高 140、底部居中；记录值优先且夹回工作区', () => {
+  const wa = { x: 100, y: 50, width: 1280, height: 800 };
+  const d = lib.barBoundsFromPrefs({}, wa, 920);
+  assert.deepEqual(d, {
+    x: 100 + (1280 - 920) / 2,
+    y: 50 + 800 - 140 - 72,
+    width: 920,
+    height: 140,
+  });
+  // 主窗更窄时按主窗内容宽度（不超过 920）
+  assert.equal(lib.barBoundsFromPrefs({}, wa, 700).width, 700);
+  // 用户记录值优先
+  assert.deepEqual(lib.barBoundsFromPrefs({ barX: 300, barY: 200, barW: 1000, barH: 160 }, wa, 920), {
+    x: 300, y: 200, width: 1000, height: 160,
+  });
+  // 越界夹回；小于条形档下限被抬回
+  const clamped = lib.barBoundsFromPrefs({ barX: 5000, barY: -500, barW: 200, barH: 60 }, wa, 920);
+  assert.equal(clamped.width, 320);
+  assert.equal(clamped.height, 100);
+  assert.equal(clamped.x, 100 + 1280 - 320);
+  assert.equal(clamped.y, 50);
+  assert.equal(lib.smallSizeForTier('bar').width, lib.SMALL_BAR_SIZE.width);
+});
+
+test('★ normalizeBarReadingState：正文行去空/截断/夹取，坏值不抛错', () => {
+  const s = lib.normalizeBarReadingState({
+    title: '第一章', chapterLabel: '1/10',
+    lines: ['  第一行  ', '', 42, 'x'.repeat(400), '第二行'],
+    index: 99,
+  });
+  assert.deepEqual(s.lines, ['  第一行  ', 'x'.repeat(300), '第二行']);
+  assert.equal(s.index, 2, '越界 index 夹到最后一行');
+  assert.equal(s.total, 3);
+  const empty = lib.normalizeBarReadingState(null);
+  assert.deepEqual(empty.lines, []);
+  assert.equal(empty.index, 0);
+});
+
+test('normalizePrefs：条形档速度 / 穿透 / 几何归一', () => {
+  const ok = normalizePrefs({ barSpeed: 3, barClickThrough: false, barX: 10.4, barW: 1000, barH: 150 });
+  assert.equal(ok.prefs.barSpeed, 3);
+  assert.equal(ok.prefs.barClickThrough, false);
+  assert.equal(ok.prefs.barX, 10);
+  assert.equal(ok.prefs.barW, 1000);
+  assert.equal(ok.prefs.barH, 150);
+  const bad = normalizePrefs({ barSpeed: 9, barClickThrough: 'yes', barW: 100, barH: 'x' });
+  assert.equal(bad.prefs.barSpeed, lib.DEFAULT_PREFS.barSpeed);
+  assert.equal(bad.prefs.barClickThrough, lib.DEFAULT_PREFS.barClickThrough);
+  assert.equal(bad.prefs.barW, null);
+  assert.equal(bad.prefs.barH, null);
+  assert.ok(bad.warnings.some((w) => w.includes('barSpeed')));
+  assert.ok(bad.warnings.some((w) => w.includes('barClickThrough')));
 });
 
 /* ---------------- 桌面歌词开关优先级链（env > 旗标 > 偏好 > 默认） ---------------- */

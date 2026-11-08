@@ -14,6 +14,7 @@ import AudioPlayer from '../components/AudioPlayer.vue';
 import VDetailOverlay from '../components/VDetailOverlay.vue';
 import SchemeImportHost from '../components/SchemeImportHost.vue';
 import PlayerOverlay from '../components/PlayerOverlay.vue';
+import { isDesktop } from '../desktop';
 
 const route = useRoute();
 const router = useRouter();
@@ -85,6 +86,7 @@ const groups: Array<{ title: string; items: NavItem[] }> = [
       { path: '/workshop', label: '规则工坊', shortLabel: '规则', icon: '✎' },
       { path: '/source-mgr', label: '源管理', shortLabel: '源管', icon: '☰' },
       { path: '/dict', label: '字典', shortLabel: '字典', icon: '字' },
+      { path: '/stats', label: '阅读统计', shortLabel: '统计', icon: '▤' },
       { path: '/settings', label: '设置', shortLabel: '设置', icon: '⚙' },
     ],
   },
@@ -404,7 +406,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 
     <!-- 主区 -->
     <el-container class="omni-main">
-      <el-header class="omni-header" height="52px">
+      <el-header class="omni-header" :class="{ 'desktop-chrome': isDesktop() }" height="52px">
         <div class="crumb">
           <el-icon><Location /></el-icon>
           <span class="crumb-text">{{ currentTitle }}</span>
@@ -616,6 +618,16 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   border-bottom: 1px solid var(--border);
   display: flex; align-items: center; gap: 18px;
   padding: 0 20px;
+}
+/* 桌面端主窗用 `titleBarStyle:'hidden'`：正常窗保留原生控件，顶栏给右上角控件留出 140px，
+   空白区域作为窗口拖动区（输入框/按钮必须 no-drag，否则点不动）。 */
+.omni-header.desktop-chrome {
+  -webkit-app-region: drag;
+  padding-right: 140px;
+}
+.omni-header.desktop-chrome .global-search,
+.omni-header.desktop-chrome .header-actions {
+  -webkit-app-region: no-drag;
 }
 .crumb { display: flex; align-items: center; gap: 8px; color: var(--text-1); min-width: 140px; }
 .crumb-text { font-weight: 600; color: var(--text-0); }

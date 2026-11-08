@@ -57,10 +57,17 @@ export interface DesktopPrefs {
   miniY?: number | null;
   miniW?: number | null;
   miniH?: number | null;
+  /* ---- B18 条形档几何 / 速度 / 穿透 ---- */
+  barX?: number | null;
+  barY?: number | null;
+  barW?: number | null;
+  barH?: number | null;
+  barSpeed?: number;
+  barClickThrough?: boolean;
 }
 
-/** B18 小窗模式的两档：常规 420×320 / 迷你 240×180 */
-export type DesktopSmallTier = 'regular' | 'mini';
+/** B18 小窗模式的三个档：常规 420×320 / 迷你 240×180 / 条形阅读 */
+export type DesktopSmallTier = 'regular' | 'mini' | 'bar';
 
 /** B18 小窗运行态（由主进程回报；`small`/`tier` **不持久化**，重启回正常窗） */
 export interface DesktopSmallState {
@@ -78,9 +85,23 @@ export interface DesktopSmallState {
   smallHeight: number;
   miniWidth: number;
   miniHeight: number;
+  barWidth?: number;
+  barHeight?: number;
+  barSpeed?: number;
+  barClickThrough?: boolean;
   normalMinWidth: number;
   normalMinHeight: number;
   reason?: string;
+}
+
+/** 条形档推送的正文流（与 `desktop-lib.normalizeBarReadingState` 对齐） */
+export interface DesktopBarReading {
+  title: string;
+  chapterLabel: string;
+  lines: string[];
+  total: number;
+  index: number;
+  updatedAt: number;
 }
 
 export interface DesktopShortcutState {
@@ -171,10 +192,18 @@ interface YueduBridge {
   /** `D4` F11 全屏：切换主窗口全屏并回报生效值 */
   toggleFullscreen(): Promise<{ ok: boolean; fullscreen?: boolean; error?: string }>;
   /* ---- B18 小窗模式 ---- */
-  getSmallState(): Promise<DesktopSmallState>;
-  toggleSmall(mode?: boolean): Promise<DesktopSmallState>;
-  setSmallTier(tier: DesktopSmallTier): Promise<DesktopSmallState>;
-  onSmallState(cb: (state: DesktopSmallState) => void): () => void;
+  getSmallState?(): Promise<DesktopSmallState>;
+  // ★ 旧外壳（release-812 及更早）只暴露 getMiniState / toggleMini / onMiniState，
+  //   这里声明成可选：调用方必须先 feature-detect，不能直接 `bridge().toggleSmall(...)`。
+  toggleSmall?(mode?: boolean): Promise<DesktopSmallState>;
+  setSmallTier?(tier: DesktopSmallTier): Promise<DesktopSmallState>;
+  onSmallState?(cb: (state: DesktopSmallState) => void): () => void;
+  getMiniState?(): Promise<DesktopSmallState>;
+  toggleMini?(mode?: boolean): Promise<DesktopSmallState>;
+  onMiniState?(cb: (state: DesktopSmallState) => void): () => void;
+  /* ---- B18 条形档 ---- */
+  floatReading?(state: DesktopBarReading): void;
+  getFloatSettings?(): Promise<{ ok: boolean; barSpeed: number; barSpeedMs: number; barClickThrough: boolean }>;
   /* ---- 桌面朗读歌词（仅 Electron；浏览器里没有这组方法） ---- */
   lyricsState(state: DesktopLyricsState): void;
   onLyricsCommand(cb: (cmd: 'prev' | 'toggle' | 'next') => void): () => void;
@@ -216,16 +245,90 @@ export const setAutoLaunch = (on: boolean): Promise<AutoLaunchOpResult> | null =
 export const toggleMainWindow = (visible: boolean) => bridge()?.toggleWindow(visible) ?? null;
 
 /* ---- B18 小窗模式（仅 Electron；Web 端走 Document PiP / 页内浮条） ---- */
-export const getSmallState = (): Promise<DesktopSmallState> | null => bridge()?.getSmallState() ?? null;
+
+/** 旧外壳不支持新方法时给界面一个「明确的失败态」，绝不冒 TypeError（P0） */
+function outdatedSmallState(reason: string): DesktopSmallState {
+  return {
+    ok: false,
+    available: false,
+    small: false,
+    tier: 'regular',
+    width: null,
+    height: null,
+    tierWidth: 420,
+    tierHeight: 320,
+    smallWidth: 420,
+    smallHeight: 320,
+    miniWidth: 240,
+    miniHeight: 180,
+    barWidth: 920,
+    barHeight: 140,
+    normalMinWidth: 420,
+    normalMinHeight: 320,
+    reason,
+  };
+}
+
+let shellOutdatedNotified = false;
+function notifyShellOutdated(): void {
+  if (shellOutdatedNotified) return;
+  shellOutdatedNotified = true;
+  toast('当前桌面端外壳版本较旧，不包含小窗阅读 / 条形档；请重新构建桌面端后再试。', 'warn', 14000);
+}
+
+export const getSmallState = (): Promise<DesktopSmallState> | null => {
+  const b = bridge();
+  if (!b) return null;
+  if (typeof b.getSmallState === 'function') return b.getSmallState();
+  if (typeof b.getMiniState === 'function') return b.getMiniState();
+  return null;
+};
+
 /** `mode` 省略 = 切换；true=进入小窗·常规；false=退出小窗 */
-export const toggleSmallMode = (mode?: boolean): Promise<DesktopSmallState> | null =>
-  bridge()?.toggleSmall(mode) ?? null;
-/** 小窗内两档切换：regular（420×320） ⇄ mini（240×180） */
-export const setSmallWindowTier = (tier: DesktopSmallTier): Promise<DesktopSmallState> | null =>
-  bridge()?.setSmallTier(tier) ?? null;
+export const toggleSmallMode = (mode?: boolean): Promise<DesktopSmallState> | null => {
+  const b = bridge();
+  if (!b) return null;
+  if (typeof b.toggleSmall === 'function') return b.toggleSmall(mode);
+  // 中间版本可能只有 toggleMini（旧语义：只有 240×180 小窗）
+  if (typeof b.toggleMini === 'function') {
+    notifyShellOutdated();
+    return b.toggleMini(mode);
+  }
+  notifyShellOutdated();
+  return Promise.resolve(outdatedSmallState('desktop-shell-outdated'));
+};
+
+/** 小窗三档切换：regular（420×320） ⇄ mini（240×180） ⇄ bar（条形阅读） */
+export const setSmallWindowTier = (tier: DesktopSmallTier): Promise<DesktopSmallState> | null => {
+  const b = bridge();
+  if (!b) return null;
+  if (typeof b.setSmallTier === 'function') return b.setSmallTier(tier);
+  if (tier === 'mini' && typeof b.toggleMini === 'function') {
+    notifyShellOutdated();
+    return b.toggleMini(true);
+  }
+  notifyShellOutdated();
+  return Promise.resolve(outdatedSmallState('desktop-shell-outdated'));
+};
+
 /** 主进程几何操作后广播（点窗口 X 退出小窗也走这里）；浏览器里返回空退订 */
-export const onSmallStateChange = (cb: (state: DesktopSmallState) => void): (() => void) =>
-  bridge()?.onSmallState(cb) ?? (() => {});
+export const onSmallStateChange = (cb: (state: DesktopSmallState) => void): (() => void) => {
+  const b = bridge();
+  if (!b) return () => {};
+  if (typeof b.onSmallState === 'function') return b.onSmallState(cb);
+  if (typeof b.onMiniState === 'function') return b.onMiniState(cb);
+  return () => {};
+};
+
+/**
+ * B18 条形档：把当前章节正文行推给浮窗（与歌词窗共用同一扇 OS 级置顶窗）。
+ * 旧外壳没有这个方法 ⇒ 不发送、也不抛错；界面会按 `available:false` 给出提示。
+ */
+export const publishBarReading = (state: DesktopBarReading): void => {
+  const b = bridge();
+  if (!b || typeof b.floatReading !== 'function') return;
+  try { b.floatReading(state); } catch { /* 旧外壳/窗口正在销毁 */ }
+};
 
 /**
  * `D4` F11 全屏切换。
