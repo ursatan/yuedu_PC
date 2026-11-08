@@ -1113,6 +1113,125 @@ export interface ReadRecordShow {
 }
 
 /* ------------------------------------------------------------------ *
+ * 八·B、阅读会话统计（P1，表 read_session / book_read_stat / user_read_stat）
+ *
+ * 与上面的 `read_records` **两套口径、不做合并**：`read_records` 是升级前的按书墙钟累计，
+ * 冻结为「历史总额」只读展示；本组表从启用日起记录会话粒度数据。
+ * 设计依据：`docs/ref/read-stats-system-feasibility-2026-11-08.md`（用户 2026-11-08 拍板 D-1~D-10）。
+ * ------------------------------------------------------------------ */
+
+/**
+ * 会话模式。**切模式即拆会话**（不用布尔 `isReadAloud`）：
+ * 一次连续阅读里用户可能中途切到朗读 ⇒ 半段归属不清。
+ */
+export type ReadSessionMode = 'visual' | 'auto' | 'listen';
+
+/** 时段桶（本地时区）：dawn 0–6 / morning 6–12 / afternoon 12–18 / night 18–24 */
+export type ReadTimeBucket = 'dawn' | 'morning' | 'afternoon' | 'night';
+
+/**
+ * 一次「连续阅读」流水。主键是**客户端 UUID** ⇒ 重放天然幂等（`INSERT OR IGNORE`）。
+ *
+ * - `total_ms`：会话期间前台在线的墙钟时长（可含朗读/自动滚动）；
+ * - `effective_ms`：**本模式的**有效时长 —— `visual` 才是「目视有效」，
+ *   `listen`/`auto` 的有效时长分别进各自聚合列，**不进** `user_read_stat.effective_ms`。
+ */
+export interface ReadSession {
+  sessionId: string;
+  deviceId: string;
+  /** 一律用 `bookUrl`（`read_records` 用书名，同名书会串） */
+  bookUrl: string;
+  bookName: string;
+  bookAuthor: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  /** epoch ms */
+  startAt: number;
+  /** epoch ms */
+  endAt: number;
+  totalMs: number;
+  effectiveMs: number;
+  /** P1 恒 0（本仓没有「本次读了多少字」的可靠口径，见可行性分析 §7） */
+  readWords: number;
+  readPageCount: number;
+  mode: ReadSessionMode;
+  startProgress: number;
+  endProgress: number;
+  /** 时区偏移（分钟，东八区 = 480）。日键/时段在服务端按它切，不按服务端本地时区 */
+  tzOffsetMin: number;
+  createdAt: number;
+}
+
+/** 按书聚合（增量 upsert，永久保留） */
+export interface BookReadStat {
+  bookUrl: string;
+  bookName: string;
+  author: string;
+  totalMs: number;
+  /** 目视有效（= `visual` 会话的 `effective_ms`） */
+  effectiveMs: number;
+  visualMs: number;
+  listenMs: number;
+  autoMs: number;
+  dawnMs: number;
+  morningMs: number;
+  afternoonMs: number;
+  nightMs: number;
+  sessionCount: number;
+  pageCount: number;
+  wordCount: number;
+  firstReadAt: number;
+  lastReadAt: number;
+}
+
+/** 按日全局（日键是**用户时区**的 `YYYY-MM-DD`，永久保留） */
+export interface UserReadStat {
+  day: string;
+  totalMs: number;
+  /** 目视有效（有效日门槛读它） */
+  effectiveMs: number;
+  visualMs: number;
+  listenMs: number;
+  autoMs: number;
+  dawnMs: number;
+  morningMs: number;
+  afternoonMs: number;
+  nightMs: number;
+  sessionCount: number;
+  pageCount: number;
+  wordCount: number;
+}
+
+/** 断点（每本书最近一次会话落在哪一章；`books` 的当前进度优先用于展示） */
+export interface ReadBreakPoint {
+  bookUrl: string;
+  bookName: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  /** 最近一次会话的结束时间 */
+  lastReadAt: number;
+  /** 该书累计目视有效毫秒 */
+  effectiveMs: number;
+}
+
+/** 看板快照（`GET /api/user/read-stats` 的响应体） */
+export interface ReadStatsSnapshot {
+  /** 按日，最老 → 最新 */
+  days: UserReadStat[];
+  /** 按书，`effectiveMs` 降序 */
+  books: BookReadStat[];
+  /** 每本书最新会话的章节（`lastReadAt` 降序，最多 20 条） */
+  breakPoints: ReadBreakPoint[];
+  /** 目视会话（`mode='visual'` 且 `effectiveMs>0`）的平均单次有效毫秒；无会话为 0 */
+  avgVisualSessionMs: number;
+  visualSessionCount: number;
+  /** 旧 `read_records` 的总额（只读展示「历史总额」，与上面不做加总） */
+  legacyReadMs: number;
+  /** 新统计起点（最早的 `user_read_stat.day`；无数据为 `''`） */
+  firstDay: string;
+}
+
+/* ------------------------------------------------------------------ *
  * 九、RSS 阅读记录（对应 `RssReadRecord`，表 rssReadRecords）  [P5]
  * ------------------------------------------------------------------ */
 
