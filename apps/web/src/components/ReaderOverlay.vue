@@ -5907,9 +5907,13 @@ const readerInfoValues = computed<ReaderInfoValues>(() => {
   };
 });
 
-/** 渲染一段信息位：`自定义模板 ?? 该信息位的默认模板`（上游 `ReadTipConfig.effectiveTemplate`） */
+/** 渲染一段信息位：`非空自定义模板` 优先，否则用该信息位的默认模板（上游 `ReadTipConfig.effectiveTemplate`）
+ *
+ * ⚠️ 面板里「留空 = 用上面选的内容的默认模板」—— 但输入框清空后存的是**空串**（不是 null），
+ *  `??` 会把空串当成「有模板」⇒ 该信息位永远渲染成空白，切换「内容」选项也看不到变化。
+ *  这里按**去空白后是否为空**判定，空串/纯空格一律回落到默认模板。 */
 function tipText(tip: number, tpl: string | null): string {
-  const text = tpl ?? readTipDefaultTemplate(tip);
+  const text = tpl && tpl.trim() ? tpl : readTipDefaultTemplate(tip);
   if (!text) return '';
   return renderReaderInfoTemplate(text, readerInfoValues.value);
 }
