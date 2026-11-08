@@ -65,13 +65,15 @@ contextBridge.exposeInMainWorld('yuedu', {
    */
   toggleFullscreen: () => ipcRenderer.invoke('yuedu:fullscreen'),
 
-  /* ---- B18 迷你窗（仅 Electron；Web 端用 Document PiP / 页内浮条） ---- */
-  /** 当前迷你态 + 尺寸；阅读页挂载时对齐一次 */
-  getMiniState: () => ipcRenderer.invoke('yuedu:mini-get'),
-  /** `mode` 省略 = 切换；true/false = 进入/退出。返回 `{ ok, mini, width, height }` */
-  toggleMini: (mode) => ipcRenderer.invoke('yuedu:mini-toggle', mode),
-  /** 主进程几何操作完成后广播（点 X 退出迷你等场景也要让界面跟着变） */
-  onMiniState: (cb) => subscribe('yuedu:mini-state', cb),
+  /* ---- B18 小窗模式（仅 Electron；Web 端用 Document PiP / 页内浮条） ---- */
+  /** 当前小窗态 + 档位 + 尺寸；阅读页挂载时对齐一次 */
+  getSmallState: () => ipcRenderer.invoke('yuedu:small-get'),
+  /** `mode` 省略 = 切换；true=进入小窗·常规；false=退出小窗 */
+  toggleSmall: (mode) => ipcRenderer.invoke('yuedu:small-toggle', mode),
+  /** 小窗两档切换：'regular'（420×320） / 'mini'（240×180） */
+  setSmallTier: (tier) => ipcRenderer.invoke('yuedu:small-tier', tier),
+  /** 主进程几何操作后广播（点 X 退出小窗等场景也要让界面跟着变） */
+  onSmallState: (cb) => subscribe('yuedu:small-state', cb),
 
   /* ---- 桌面朗读歌词（仅 Electron；Web 端没有这组桥） ---- */
   /**

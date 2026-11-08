@@ -29,17 +29,20 @@ function toggle(): void {
   <div class="rd-mini-bar" data-web-mini-bar>
     <div class="rd-mini-head">
       <div class="rd-mini-title" :title="`${title}${chapter ? ` · ${chapter}` : ''}`">
+        <span class="rd-mini-kind">🎧 听书</span>
         <b>{{ title }}</b>
         <span v-if="chapter" class="rd-mini-chapter">{{ chapter }}</span>
       </div>
-      <button class="rd-mini-x" title="关闭迷你条" @click="emit('close')">✕</button>
+      <button class="rd-mini-x" title="关闭听书条" @click="emit('close')">✕</button>
     </div>
     <div class="rd-mini-now">
       <template v-if="al.active">
         <span class="rd-mini-state">{{ al.isPlaying ? '正在读' : '已暂停' }}</span>
         <span class="rd-mini-text">{{ al.currentText || '…' }}</span>
       </template>
-      <span v-else class="rd-mini-idle">{{ author ? `${author} · ` : '' }}朗读未开始</span>
+      <span v-else class="rd-mini-idle">
+        {{ author ? `${author} · ` : '' }}朗读未开始 · 点 ▶ 开始
+      </span>
     </div>
     <div class="rd-mini-actions">
       <button title="上一句" :disabled="!al.active" @click="al.prevParagraph()">⏮</button>
@@ -74,6 +77,12 @@ function toggle(): void {
   overflow: hidden; white-space: nowrap;
 }
 .rd-mini-title b { overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+/* 功能标签：这条是**听书控制条**，不是第二个阅读窗 —— 避免与阅读器小窗入口混淆 */
+.rd-mini-kind {
+  flex: none; padding: 1px 6px; border-radius: 999px;
+  font-size: 11px; color: var(--accent, #6aa8ff);
+  background: rgba(106, 168, 255, 0.12);
+}
 .rd-mini-chapter { color: var(--muted, #9a9aa2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .rd-mini-x {
   flex: none; width: 24px; height: 24px; border-radius: 50%;

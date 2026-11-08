@@ -225,13 +225,16 @@ let lyricsMoveTimer = null;
 /** 程序性 setBounds 期间不要回写位置，否则「重置位置」刚清成 null 又被写成默认坐标 */
 let lyricsApplyingBounds = false;
 
-/* ---- B18 迷你窗（单窗变形：主窗缩成置顶小窗） ---- */
-let miniMode = false;
-/** 进入迷你前的常规几何（只在本次进程内有效；重启回常规窗，见用户决定） */
-let miniNormalBounds = null;
-let miniRestoreMaximized = false;
-let miniRestoreFullscreen = false;
-let miniGeoTimer = null;
+/* ---- B18 小窗模式（单窗变形：两档尺寸，常驻置顶） ----
+ * 三态：正常窗 ⇄ 小窗·常规(420×320) ⇄ 小窗·迷你(240×180)。
+ * 模式/当前档位都不落盘（重启回正常窗）；两档几何分别落盘。 */
+let smallMode = false;
+let smallTier = 'regular';
+/** 进入小窗前的正常几何（只在本次进程内有效） */
+let smallNormalBounds = null;
+let smallRestoreMaximized = false;
+let smallRestoreFullscreen = false;
+let smallGeoTimer = null;
 
 /** 歌词窗需要的外观字段（只作用于背景的 alpha 与文字颜色/字号） */
 function lyricsPrefsPayload() {
@@ -347,8 +350,8 @@ function syncLyricsWindow() {
     hasContent: lyricsState.hasContent,
     focused,
     screenLocked: lyricsLocked,
-    // B18：迷你窗已经显示同一份正文/朗读状态 ⇒ 桌面歌词窗一并隐藏（用户决定）
-    mini: miniMode,
+    // B18：小窗模式（常规档/迷你档）已经显示同一份正文/朗读状态 ⇒ 桌面歌词窗一并隐藏
+    small: smallMode,
   });
   if (!shouldShow) {
     try {
@@ -373,130 +376,175 @@ function installLyricsPowerWatch() {
 }
 
 /* =========================================================================
- * B18 迷你窗（单窗变形）
+ * B18 小窗模式（单窗变形，两档尺寸）
  *
  * 机制要点（对齐参考实现，但独立编码）：
- *  ① **先落盘 `miniMode` 再动几何** —— move/resize 回调按 flag 决定是否写迷你几何；
- *     顺序反了，进入迷你那一次 setBounds 会把 240×180 记成「常规几何」。
+ *  ① **先落盘 `smallMode`/`smallTier` 再动几何** —— move/resize 回调按 flag+档位
+ *     决定写到 `smallX…` 还是 `miniX…`；顺序反了，切档那一次 setBounds 会记错档。
  *  ② 全程**不持锁**（Electron 的 move/resize 是异步事件，锁只会和事件循环打架）。
  *  ③ `unmaximize()` / 退出全屏必须**先于** `setBounds()`，否则 Windows 会把新 bounds 当建议值。
- *  ④ 尺寸下限**随模式切换**（常规 420×320 ⇄ 迷你 240×180），否则迷你尺寸会被常规下限卡住。
- *  ⑤ 迷你态**不做悬停/自动隐藏**（渲染层 `rd-mini` 类负责），听书面板退化为气泡。
- *  ⑥ 有意偏离上游：**重启回常规窗**，持久化只保存迷你几何（`miniX/miniY/miniW/miniH`）。
+ *  ④ 尺寸下限**随档位切换**（小窗常规 420×320 ⇄ 小窗迷你 240×180）。
+ *  ⑤ 两档都**不做悬停/自动隐藏**（渲染层 `rd-small` 类负责），听书面板退化为气泡。
+ *  ⑥ 有意偏离上游：**重启回正常窗**，模式/档位不落盘，只保存两档几何。
  * ========================================================================= */
 
 function safeBounds(win) {
   try { return win && !win.isDestroyed?.() ? win.getBounds() : null; } catch { return null; }
 }
 
-function miniStatePayload() {
+function smallStatePayload() {
   const b = safeBounds(mainWindow);
+  const tier = smallTier === 'mini' ? 'mini' : 'regular';
+  const tierSize = lib.smallSizeForTier(tier);
   return {
     ok: true,
     available: true,
-    mini: miniMode,
+    small: smallMode,
+    tier,
     width: b?.width ?? null,
     height: b?.height ?? null,
-    minWidth: lib.MINI_MIN_SIZE.width,
-    minHeight: lib.MINI_MIN_SIZE.height,
+    tierWidth: tierSize.width,
+    tierHeight: tierSize.height,
+    smallWidth: lib.SMALL_REGULAR_SIZE.width,
+    smallHeight: lib.SMALL_REGULAR_SIZE.height,
+    miniWidth: lib.SMALL_MINI_SIZE.width,
+    miniHeight: lib.SMALL_MINI_SIZE.height,
     normalMinWidth: lib.NORMAL_MIN_SIZE.width,
     normalMinHeight: lib.NORMAL_MIN_SIZE.height,
   };
 }
 
-/** 通过 preload 的 `onMiniState` 镜像到渲染层（渲染层不靠窗口宽度猜状态） */
-function sendMiniState() {
+/** 通过 preload 的 `onSmallState` 镜像到渲染层（渲染层不靠窗口宽度猜状态） */
+function sendSmallState() {
   try {
     const w = mainWindow;
     if (w && !w.isDestroyed?.() && w.webContents && !w.webContents.isDestroyed?.()) {
-      w.webContents.send('yuedu:mini-state', miniStatePayload());
+      w.webContents.send('yuedu:small-state', smallStatePayload());
     }
   } catch { /* ignore */ }
 }
 
-function scheduleMiniGeometrySave() {
-  if (miniGeoTimer) clearTimeout(miniGeoTimer);
-  miniGeoTimer = setTimeout(() => {
-    miniGeoTimer = null;
-    if (!miniMode) return; // 退出迷你后的恢复移动不算迷你几何
-    const b = safeBounds(mainWindow);
-    if (!b) return;
-    prefs.miniX = b.x;
-    prefs.miniY = b.y;
-    prefs.miniW = b.width;
-    prefs.miniH = b.height;
-    savePrefs();
+/** 立即把当前档位的几何写进对应前缀（`smallX…` / `miniX…`），退出/切档前必须调用 */
+function persistSmallGeometryNow() {
+  if (!smallMode) return;
+  const b = safeBounds(mainWindow);
+  if (!b) return;
+  const prefix = smallTier === 'mini' ? 'mini' : 'small';
+  prefs[`${prefix}X`] = b.x;
+  prefs[`${prefix}Y`] = b.y;
+  prefs[`${prefix}W`] = b.width;
+  prefs[`${prefix}H`] = b.height;
+  savePrefs();
+}
+
+function scheduleSmallGeometrySave() {
+  if (smallGeoTimer) clearTimeout(smallGeoTimer);
+  smallGeoTimer = setTimeout(() => {
+    smallGeoTimer = null;
+    // 退出小窗后的恢复移动不算小窗几何（mode 先落盘的直接收益）
+    if (smallMode) persistSmallGeometryNow();
   }, 250);
 }
 
 /** 当前窗口所在显示器的工作区（多屏/DPI 变化时都按当前窗取，而不是主屏） */
-function miniWorkArea() {
+function smallWorkArea() {
   const b = safeBounds(mainWindow);
   return lyricsWorkArea(b, b?.x, b?.y);
 }
 
-function enterMiniMode() {
+/** 进入小窗模式；`tier` 省略时默认「小窗·常规 420×320」 */
+function enterSmallMode(tier) {
   if (!mainWindow || mainWindow.isDestroyed?.()) {
-    return { ok: false, mini: false, reason: 'no-window' };
+    return { ok: false, small: false, tier: smallTier, reason: 'no-window' };
   }
-  if (miniMode) return miniStatePayload();
+  const targetTier = tier === 'mini' ? 'mini' : 'regular';
+  if (smallMode) {
+    if (targetTier !== smallTier) return setSmallTier(targetTier);
+    return smallStatePayload();
+  }
 
-  // ① 快照常规几何（仅本次进程内用于恢复）
-  miniNormalBounds = safeBounds(mainWindow);
-  miniRestoreMaximized = !!(typeof mainWindow.isMaximized === 'function' && mainWindow.isMaximized());
-  miniRestoreFullscreen = !!(typeof mainWindow.isFullScreen === 'function' && mainWindow.isFullScreen());
+  // ① 快照正常几何（仅本次进程内用于恢复）
+  smallNormalBounds = safeBounds(mainWindow);
+  smallRestoreMaximized = !!(typeof mainWindow.isMaximized === 'function' && mainWindow.isMaximized());
+  smallRestoreFullscreen = !!(typeof mainWindow.isFullScreen === 'function' && mainWindow.isFullScreen());
 
-  // ② ★ 先落盘模式：后面所有 Resized/Move 都按迷你口径记录
-  miniMode = true;
+  // ② ★ 先落盘模式与档位：后面所有 Resized/Move 都按「当前档」记录
+  smallMode = true;
+  smallTier = targetTier;
 
   // ③ 先退出最大化/全屏，再摆尺寸（顺序反了 Electron/Windows 会忽略 bounds）
-  try { if (miniRestoreFullscreen) mainWindow.setFullScreen(false); } catch { /* ignore */ }
-  try { if (miniRestoreMaximized) mainWindow.unmaximize(); } catch { /* ignore */ }
-  try { mainWindow.setMinimumSize(lib.MINI_MIN_SIZE.width, lib.MINI_MIN_SIZE.height); } catch { /* ignore */ }
+  try { if (smallRestoreFullscreen) mainWindow.setFullScreen(false); } catch { /* ignore */ }
+  try { if (smallRestoreMaximized) mainWindow.unmaximize(); } catch { /* ignore */ }
+  const size = lib.smallSizeForTier(targetTier);
+  try { mainWindow.setMinimumSize(size.width, size.height); } catch { /* ignore */ }
 
-  const bounds = lib.miniBoundsFromPrefs(prefs, miniWorkArea());
+  const bounds = lib.smallBoundsFromPrefs(prefs, smallWorkArea(), targetTier);
   try { mainWindow.setBounds(bounds); } catch { /* ignore */ }
   try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
 
-  syncLyricsWindow(); // 迷你态 ⇒ 桌面歌词窗一并隐藏
-  sendMiniState();
+  syncLyricsWindow(); // 两档小窗 ⇒ 桌面歌词窗一并隐藏
+  sendSmallState();
   rebuildTrayMenu();
-  return miniStatePayload();
+  return smallStatePayload();
 }
 
-function exitMiniMode() {
-  if (!miniMode) return miniStatePayload();
-  const restoreMaximized = miniRestoreMaximized;
-  const restoreFullscreen = miniRestoreFullscreen;
-  const normal = miniNormalBounds ? { ...miniNormalBounds } : null;
+/** 在小窗模式内切换档位（常规 420×320 ⇄ 迷你 240×180） */
+function setSmallTier(tier) {
+  const targetTier = tier === 'mini' ? 'mini' : 'regular';
+  if (!smallMode) return enterSmallMode(targetTier);
+  if (targetTier === smallTier) return smallStatePayload();
 
-  // ★ 先落盘模式：恢复移动不得写进迷你几何
-  miniMode = false;
-  if (miniGeoTimer) { clearTimeout(miniGeoTimer); miniGeoTimer = null; }
+  // 切档前先把**当前档**的几何按原前缀落盘
+  persistSmallGeometryNow();
+  if (smallGeoTimer) { clearTimeout(smallGeoTimer); smallGeoTimer = null; }
+
+  // ★ 再落盘档位，随后 setMinimumSize/setBounds 的异步回调都会记到新档
+  smallTier = targetTier;
+  const size = lib.smallSizeForTier(targetTier);
+  const wa = smallWorkArea();
+  try { mainWindow.setMinimumSize(size.width, size.height); } catch { /* ignore */ }
+  const bounds = lib.smallBoundsFromPrefs(prefs, wa, targetTier);
+  try { mainWindow.setBounds(bounds); } catch { /* ignore */ }
+
+  sendSmallState();
+  return smallStatePayload();
+}
+
+function exitSmallMode() {
+  if (!smallMode) return smallStatePayload();
+  const restoreMaximized = smallRestoreMaximized;
+  const restoreFullscreen = smallRestoreFullscreen;
+  const normal = smallNormalBounds ? { ...smallNormalBounds } : null;
+
+  // ★ 先把当前档几何落盘，再清模式：恢复移动不得写进小窗几何
+  persistSmallGeometryNow();
+  smallMode = false;
+  if (smallGeoTimer) { clearTimeout(smallGeoTimer); smallGeoTimer = null; }
 
   try { mainWindow.setMinimumSize(lib.NORMAL_MIN_SIZE.width, lib.NORMAL_MIN_SIZE.height); } catch { /* ignore */ }
   if (normal) {
-    const target = lib.clampWindowBounds(normal, miniWorkArea(), lib.NORMAL_MIN_SIZE);
+    const target = lib.clampWindowBounds(normal, smallWorkArea(), lib.NORMAL_MIN_SIZE);
     try { mainWindow.setBounds(target); } catch { /* ignore */ }
   }
   try { mainWindow.setAlwaysOnTop(false); } catch { /* ignore */ }
   try { if (restoreMaximized) mainWindow.maximize(); } catch { /* ignore */ }
   try { if (restoreFullscreen) mainWindow.setFullScreen(true); } catch { /* ignore */ }
 
-  miniNormalBounds = null;
-  miniRestoreMaximized = false;
-  miniRestoreFullscreen = false;
+  smallNormalBounds = null;
+  smallRestoreMaximized = false;
+  smallRestoreFullscreen = false;
 
   syncLyricsWindow();
-  sendMiniState();
+  sendSmallState();
   rebuildTrayMenu();
-  return miniStatePayload();
+  return smallStatePayload();
 }
 
-function toggleMiniMode(mode) {
-  if (mode === true) return enterMiniMode();
-  if (mode === false) return exitMiniMode();
-  return miniMode ? exitMiniMode() : enterMiniMode();
+/** `mode` 省略=切换；true=进入小窗·常规；false=退出小窗 */
+function toggleSmallMode(mode) {
+  if (mode === true) return enterSmallMode('regular');
+  if (mode === false) return exitSmallMode();
+  return smallMode ? exitSmallMode() : enterSmallMode('regular');
 }
 
 /* =========================================================================
@@ -1521,7 +1569,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 860,
-    // B18：常规模式最小尺寸；迷你态会临时换成 240×180（见 enterMiniMode）
+    // B18：正常窗最小尺寸；小窗两档会临时换成 420×320 / 240×180（见 enterSmallMode）
     minWidth: lib.NORMAL_MIN_SIZE.width,
     minHeight: lib.NORMAL_MIN_SIZE.height,
     title: '悦读 · EngineHub',
@@ -1555,16 +1603,16 @@ function createWindow() {
    *   ② `quitting`（用户点了退出/系统注销）—— 拦了就退不掉。
    */
   mainWindow.on('close', (e) => {
-    // B18：小窗点「关闭」先退出迷你再走原有 closeToTray 判定，避免被收进托盘后用户找不回窗口
-    if (miniMode && !quitting) exitMiniMode();
+    // B18：小窗点「关闭」先退出小窗再走原有 closeToTray 判定，避免被收进托盘后用户找不回窗口
+    if (smallMode && !quitting) exitSmallMode();
     if (quitting || !prefs.closeToTray || !tray) return;
     e.preventDefault();
     hideMainWindow(true);
   });
-  // B18：只有迷你态才记录几何（普通窗重启回默认几何，不持久化）
+  // B18：只有小窗模式才记录几何（正常窗重启回默认几何，不持久化）
   for (const ev of ['move', 'resize']) {
     mainWindow.on(ev, () => {
-      if (miniMode) scheduleMiniGeometrySave();
+      if (smallMode) scheduleSmallGeometrySave();
     });
   }
   mainWindow.on('minimize', (e) => {
@@ -1583,12 +1631,13 @@ function createWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
     rendererReady = false;
-    // B18：进程内迷你状态随窗口一起清掉（prefs 里只保留迷你几何）
-    miniMode = false;
-    miniNormalBounds = null;
-    miniRestoreMaximized = false;
-    miniRestoreFullscreen = false;
-    if (miniGeoTimer) { clearTimeout(miniGeoTimer); miniGeoTimer = null; }
+    // B18：进程内小窗状态随窗口一起清掉（prefs 里只保留两档几何）
+    smallMode = false;
+    smallTier = 'regular';
+    smallNormalBounds = null;
+    smallRestoreMaximized = false;
+    smallRestoreFullscreen = false;
+    if (smallGeoTimer) { clearTimeout(smallGeoTimer); smallGeoTimer = null; }
     // 主窗口没了 ⇒ 歌词窗也必须收掉（否则会变成关不掉的置顶孤儿）
     try { if (lyricsWin && !lyricsWin.isDestroyed()) lyricsWin.destroy(); } catch { /* ignore */ }
     lyricsWin = null;
@@ -1803,8 +1852,8 @@ async function desktopStatus() {
     fileAssoc: await queryFileAssoc(),
     protocolAssoc: await queryProtocolAssoc(), // `#347`
     singleInstance: { allowedMulti: singleInstance.allowedMulti, lost: singleInstance.lost },
-    // B18：迷你窗是**运行态**（不写盘），随桌面状态一起回给渲染层
-    mini: miniStatePayload(),
+    // B18：小窗模式/档位是**运行态**（不写盘），随桌面状态一起回给渲染层
+    small: smallStatePayload(),
     paths: { exe: process.execPath, portableExe: portableExe(), userData: (() => { try { return app.getPath('userData'); } catch { return null; } })(), repoRoot: REPO_ROOT },
     versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
   };
@@ -1903,18 +1952,28 @@ ipcMain.handle('yuedu:fullscreen', () => {
 });
 
 /**
- * B18 迷你窗（阅读页工具栏 / Esc 逃生）。
- * `mode` 省略 = 切换；true/false = 强制进入/退出。
- * 成功时同时用 `yuedu:mini-state` 广播一次，渲染层据此切换紧凑布局。
+ * B18 小窗模式（阅读页工具栏 / Esc 逃生）。
+ * `mode` 省略 = 切换；true = 进入小窗·常规；false = 退出小窗。
+ * `tier` = 'regular' | 'mini'，用于两档尺寸切换。
+ * 成功时用 `yuedu:small-state` 广播，渲染层据此切换紧凑布局与档位按钮文案。
  */
-ipcMain.handle('yuedu:mini-get', () => miniStatePayload());
-ipcMain.handle('yuedu:mini-toggle', (_e, mode) => {
-  if (!mainWindow || mainWindow.isDestroyed?.() === true) return { ok: false, mini: false, reason: 'no-window' };
+ipcMain.handle('yuedu:small-get', () => smallStatePayload());
+ipcMain.handle('yuedu:small-toggle', (_e, mode) => {
+  if (!mainWindow || mainWindow.isDestroyed?.() === true) return { ok: false, small: false, tier: smallTier, reason: 'no-window' };
   try {
-    return toggleMiniMode(mode === true ? true : mode === false ? false : undefined);
+    return toggleSmallMode(mode === true ? true : mode === false ? false : undefined);
   } catch (e) {
-    log('[mini] 切换失败：', msg(e));
-    return { ok: false, mini: miniMode, reason: msg(e) };
+    log('[small] 切换失败：', msg(e));
+    return { ok: false, small: smallMode, tier: smallTier, reason: msg(e) };
+  }
+});
+ipcMain.handle('yuedu:small-tier', (_e, tier) => {
+  if (!mainWindow || mainWindow.isDestroyed?.() === true) return { ok: false, small: false, tier: smallTier, reason: 'no-window' };
+  try {
+    return setSmallTier(tier);
+  } catch (e) {
+    log('[small] 切档失败：', msg(e));
+    return { ok: false, small: smallMode, tier: smallTier, reason: msg(e) };
   }
 });
 

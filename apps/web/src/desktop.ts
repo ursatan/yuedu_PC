@@ -48,22 +48,36 @@ export interface DesktopPrefs {
   lyricsShowNeighbors: boolean;
   lyricsX: number | null;
   lyricsY: number | null;
-  /* ---- B18 迷你窗几何（只记录迷你态；虚拟键盘不暴露给设置页） ---- */
+  /* ---- B18 小窗两档几何（只记录对应档位；不暴露给设置页） ---- */
+  smallX?: number | null;
+  smallY?: number | null;
+  smallW?: number | null;
+  smallH?: number | null;
   miniX?: number | null;
   miniY?: number | null;
   miniW?: number | null;
   miniH?: number | null;
 }
 
-/** B18 迷你窗运行态（由主进程回报；`mini` 本身**不持久化**，重启回常规窗） */
-export interface DesktopMiniState {
+/** B18 小窗模式的两档：常规 420×320 / 迷你 240×180 */
+export type DesktopSmallTier = 'regular' | 'mini';
+
+/** B18 小窗运行态（由主进程回报；`small`/`tier` **不持久化**，重启回正常窗） */
+export interface DesktopSmallState {
   ok: boolean;
   available?: boolean;
-  mini: boolean;
+  small: boolean;
+  tier: DesktopSmallTier;
   width: number | null;
   height: number | null;
-  minWidth: number;
-  minHeight: number;
+  /** 当前档位的标准尺寸 */
+  tierWidth: number;
+  tierHeight: number;
+  /** 两档标准尺寸（UI 文案用） */
+  smallWidth: number;
+  smallHeight: number;
+  miniWidth: number;
+  miniHeight: number;
   normalMinWidth: number;
   normalMinHeight: number;
   reason?: string;
@@ -90,8 +104,8 @@ export interface DesktopStatus {
   /** `#347` 导入链接协议（`yuedu://` / `legado://`）注册状态（逐 scheme 明细在 `schemes`） */
   protocolAssoc: { supported: boolean; registered: boolean | null; exePath?: string; reason?: string; schemes?: { scheme: string; hasUrlProtocol: boolean; command: string | null; registered: boolean }[] };
   singleInstance: { allowedMulti: boolean; lost: boolean };
-  /** B18 迷你窗运行态 */
-  mini: DesktopMiniState;
+  /** B18 小窗模式运行态 */
+  small: DesktopSmallState;
   paths: { exe: string; portableExe: string | null; userData: string | null; repoRoot: string };
   versions: { electron?: string; chrome?: string; node: string };
 }
@@ -156,10 +170,11 @@ interface YueduBridge {
   toggleWindow(visible: boolean): Promise<{ ok: boolean; visible: boolean }>;
   /** `D4` F11 全屏：切换主窗口全屏并回报生效值 */
   toggleFullscreen(): Promise<{ ok: boolean; fullscreen?: boolean; error?: string }>;
-  /* ---- B18 迷你窗 ---- */
-  getMiniState(): Promise<DesktopMiniState>;
-  toggleMini(mode?: boolean): Promise<DesktopMiniState>;
-  onMiniState(cb: (state: DesktopMiniState) => void): () => void;
+  /* ---- B18 小窗模式 ---- */
+  getSmallState(): Promise<DesktopSmallState>;
+  toggleSmall(mode?: boolean): Promise<DesktopSmallState>;
+  setSmallTier(tier: DesktopSmallTier): Promise<DesktopSmallState>;
+  onSmallState(cb: (state: DesktopSmallState) => void): () => void;
   /* ---- 桌面朗读歌词（仅 Electron；浏览器里没有这组方法） ---- */
   lyricsState(state: DesktopLyricsState): void;
   onLyricsCommand(cb: (cmd: 'prev' | 'toggle' | 'next') => void): () => void;
@@ -200,14 +215,17 @@ export const getProtocolAssoc = () => bridge()?.getProtocolAssoc() ?? null;
 export const setAutoLaunch = (on: boolean): Promise<AutoLaunchOpResult> | null => bridge()?.setAutoLaunch(on) ?? null;
 export const toggleMainWindow = (visible: boolean) => bridge()?.toggleWindow(visible) ?? null;
 
-/* ---- B18 迷你窗（仅 Electron；Web 端走 Document PiP / 页内浮条） ---- */
-export const getMiniState = (): Promise<DesktopMiniState> | null => bridge()?.getMiniState() ?? null;
-/** `mode` 省略 = 切换；true/false = 进入/退出 */
-export const toggleMiniMode = (mode?: boolean): Promise<DesktopMiniState> | null =>
-  bridge()?.toggleMini(mode) ?? null;
-/** 主进程几何操作后广播（点窗口 X 退出迷你也走这里）；浏览器里返回空退订 */
-export const onMiniStateChange = (cb: (state: DesktopMiniState) => void): (() => void) =>
-  bridge()?.onMiniState(cb) ?? (() => {});
+/* ---- B18 小窗模式（仅 Electron；Web 端走 Document PiP / 页内浮条） ---- */
+export const getSmallState = (): Promise<DesktopSmallState> | null => bridge()?.getSmallState() ?? null;
+/** `mode` 省略 = 切换；true=进入小窗·常规；false=退出小窗 */
+export const toggleSmallMode = (mode?: boolean): Promise<DesktopSmallState> | null =>
+  bridge()?.toggleSmall(mode) ?? null;
+/** 小窗内两档切换：regular（420×320） ⇄ mini（240×180） */
+export const setSmallWindowTier = (tier: DesktopSmallTier): Promise<DesktopSmallState> | null =>
+  bridge()?.setSmallTier(tier) ?? null;
+/** 主进程几何操作后广播（点窗口 X 退出小窗也走这里）；浏览器里返回空退订 */
+export const onSmallStateChange = (cb: (state: DesktopSmallState) => void): (() => void) =>
+  bridge()?.onSmallState(cb) ?? (() => {});
 
 /**
  * `D4` F11 全屏切换。

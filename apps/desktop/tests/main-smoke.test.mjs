@@ -384,8 +384,8 @@ test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () =
     'yuedu:open-local-book', 'yuedu:file-assoc-set', 'yuedu:auto-launch-set', 'yuedu:toggle-window',
     // `D4` F11 全屏
     'yuedu:fullscreen',
-    // B18 迷你窗（查询 + 切换）
-    'yuedu:mini-get', 'yuedu:mini-toggle',
+    // B18 小窗模式（查询 + 切换 + 两档）
+    'yuedu:small-get', 'yuedu:small-toggle', 'yuedu:small-tier',
     // `#347` 导入链接协议（注册 + 只读查询）
     'yuedu:protocol-assoc-set', 'yuedu:protocol-assoc-get',
     // `#453` 内嵌真浏览器（开/挂/收/导航/执行/状态/关）+ `#456` cookie 读口
@@ -407,35 +407,67 @@ test('★ `D4` F11 全屏：每次按主窗口实时值取反，并如实回报'
   assert.equal(win.isFullScreen(), false, '第二次调用必须退出全屏');
 });
 
-test('★ B18 迷你窗：先进模式再变形（240×180 落盘）、退出恢复常规几何且不污染迷你几何', async () => {
+test('★ B18 小窗模式：常规 420×320 ⇄ 迷你 240×180 两档，分档落盘、退出恢复正常几何', async () => {
   const win = windows[0];
-  // 先给一个「常规窗」几何（默认 1280×860 在桩里是 0,0 起）
+  // 先给一个「正常窗」几何（默认 1280×860 在桩里是 0,0 起）
   win.setBounds({ x: 100, y: 80, width: 1100, height: 700 });
 
-  const entered = await handlers.get('yuedu:mini-toggle')(null, true);
+  // 进小窗 ⇒ 默认常规档 420×320
+  const entered = await handlers.get('yuedu:small-toggle')(null, true);
   assert.equal(entered.ok, true);
-  assert.equal(entered.mini, true);
-  assert.deepEqual({ width: entered.width, height: entered.height }, { width: 240, height: 180 });
-  assert.deepEqual(win._minSize, { width: 240, height: 180 }, '迷你态下限必须切换到 240×180');
-  assert.equal(win._alwaysOnTop.v, true, '迷你窗必须置顶');
+  assert.equal(entered.small, true);
+  assert.equal(entered.tier, 'regular');
+  assert.deepEqual({ width: entered.width, height: entered.height }, { width: 420, height: 320 });
+  assert.deepEqual(win._minSize, { width: 420, height: 320 }, '常规档下限 420×320');
+  assert.equal(win._alwaysOnTop.v, true, '小窗必须置顶');
 
-  // 迷你态拖动 ⇒ 250ms 后只写 miniX/miniY/miniW/miniH
-  win.setBounds({ x: 640, y: 360, width: 300, height: 200 });
+  // 常规档拖动 ⇒ 250ms 后只写 smallX/Y/W/H
+  win.setBounds({ x: 640, y: 360, width: 500, height: 360 });
   await new Promise((r) => setTimeout(r, 320));
-  const onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  let onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
   assert.deepEqual(
-    { x: onDisk.miniX, y: onDisk.miniY, w: onDisk.miniW, h: onDisk.miniH },
-    { x: 640, y: 360, w: 300, h: 200 },
-    '迷你几何必须落盘',
+    { x: onDisk.smallX, y: onDisk.smallY, w: onDisk.smallW, h: onDisk.smallH },
+    { x: 640, y: 360, w: 500, h: 360 },
+    '常规档几何必须落盘',
   );
 
-  const exited = await handlers.get('yuedu:mini-toggle')(null, false);
-  assert.equal(exited.mini, false);
+  // 切迷你档 ⇒ 240×180，下限切换，且不能覆盖常规档几何
+  const mini = await handlers.get('yuedu:small-tier')(null, 'mini');
+  assert.equal(mini.tier, 'mini');
+  assert.deepEqual({ width: mini.width, height: mini.height }, { width: 240, height: 180 });
+  assert.deepEqual(win._minSize, { width: 240, height: 180 }, '迷你档下限 240×180');
+  win.setBounds({ x: 900, y: 500, width: 300, height: 200 });
+  await new Promise((r) => setTimeout(r, 320));
+  onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.deepEqual(
+    { x: onDisk.miniX, y: onDisk.miniY, w: onDisk.miniW, h: onDisk.miniH },
+    { x: 900, y: 500, w: 300, h: 200 },
+    '迷你档几何必须落盘',
+  );
+  assert.deepEqual(
+    { x: onDisk.smallX, w: onDisk.smallW, h: onDisk.smallH },
+    { x: 640, w: 500, h: 360 },
+    '迷你档刷新不得污染常规档',
+  );
+
+  // 切回常规档 ⇒ 按常规档记录恢复（500×360），下限回 420×320
+  const back = await handlers.get('yuedu:small-tier')(null, 'regular');
+  assert.equal(back.tier, 'regular');
+  assert.deepEqual({ x: back.width, y: back.height }, { x: 500, y: 360 });
+  assert.deepEqual({ x: win.getBounds().x, y: win.getBounds().y }, { x: 640, y: 360 });
+  assert.deepEqual(win._minSize, { width: 420, height: 320 }, '切回后下限回 420×320');
+
+  // 退出小窗 ⇒ 恢复进入前的正常几何；两档记录都保留
+  const exited = await handlers.get('yuedu:small-toggle')(null, false);
+  assert.equal(exited.small, false);
   assert.deepEqual({ x: win.getBounds().x, y: win.getBounds().y, width: win.getBounds().width, height: win.getBounds().height }, {
     x: 100, y: 80, width: 1100, height: 700,
-  }, '必须恢复进入迷你前的常规几何');
-  assert.deepEqual(win._minSize, { width: 420, height: 320 }, '退出后下限回常规');
+  }, '必须恢复进入小窗前的正常几何');
+  assert.deepEqual(win._minSize, { width: 420, height: 320 }, '退出后下限回正常窗');
   assert.equal(win._alwaysOnTop.v, false, '退出后取消置顶');
+  onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.equal(onDisk.smallW, 500, '退出后常规档记录仍在');
+  assert.equal(onDisk.miniW, 300, '退出后迷你档记录仍在');
 });
 
 /**

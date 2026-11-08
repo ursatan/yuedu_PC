@@ -71,14 +71,20 @@ const MAX_BOOK_BYTES = 256 * 1024 * 1024;
  *   在 Windows 上等价 `Control+Shift+Y`。
  */
 /**
- * B18 迷你窗尺寸（DIP）。
- * · 常规窗最小 420×320（用户决定；低于这个尺寸正文/工具栏已无法正常使用）；
- * · 迷你窗默认与最小都是 240×180（再小浏览器内容区就没法读了）。
- * ★ 下限**随模式切换**：迷你态若沿用常规下限，240×180 会被抬回去（上游踩过的坑）。
+ * B18 小窗模式（三态语义，用户 2026-11-08 澄清）：
+ *  ① 正常窗：默认 1280×860，下限 420×320；
+ *  ② 小窗·常规：420×320（不是下限，是小窗模式的一档）；
+ *  ③ 小窗·迷你：240×180（小窗模式的另一档）。
+ *
+ * ★ 两档分别落盘（`smallX/Y/W/H` 与 `miniX/Y/W/H`），切换档位时按各自记录恢复；
+ *   模式本身仍**不落盘** ⇒ 重启回正常窗。
+ * ★ 窗口下限**随档位切换**：小窗常规 420×320 ⇄ 小窗迷你 240×180；
+ *   迷你档若沿用常规下限，240×180 会被抬回去（上游踩过的坑）。
  */
-const NORMAL_MIN_SIZE = Object.freeze({ width: 420, height: 320 });
-const MINI_WINDOW_SIZE = Object.freeze({ width: 240, height: 180 });
-const MINI_MIN_SIZE = MINI_WINDOW_SIZE;
+const SMALL_REGULAR_SIZE = Object.freeze({ width: 420, height: 320 });
+const SMALL_MINI_SIZE = Object.freeze({ width: 240, height: 180 });
+/** 正常窗下限沿用小窗常规档尺寸（用户说可保留） */
+const NORMAL_MIN_SIZE = SMALL_REGULAR_SIZE;
 
 const DEFAULT_PREFS = Object.freeze({
   closeToTray: true,
@@ -105,12 +111,16 @@ const DEFAULT_PREFS = Object.freeze({
   lyricsX: null,
   lyricsY: null,
   /**
-   * B18 迷你窗几何（只在**迷你态**下记录）。
+   * B18 小窗模式两档几何（只在对应档位下记录）。
    *
-   * ★ 刻意**不持久化模式本身**：重启回常规窗（用户决定），只记住下一次进迷你时的
-   *   位置与尺寸；常规几何每次启动仍是 `createWindow()` 的默认值。
-   * ★ 四值都可能是 null ⇒ 用 `MINI_WINDOW_SIZE` 居中。
+   * ★ 刻意**不持久化模式/当前档位**：重启回正常窗（用户决定），只记住下一次进入
+   *   各档时的位置与尺寸；正常窗几何每次启动仍是 `createWindow()` 的默认值。
+   * ★ 四值都可能是 null ⇒ 用该档默认尺寸（常规 420×320 / 迷你 240×180）居中。
    */
+  smallX: null,
+  smallY: null,
+  smallW: null,
+  smallH: null,
   miniX: null,
   miniY: null,
   miniW: null,
@@ -188,7 +198,7 @@ function normalizePrefs(raw) {
     else warnings.push(`lyricsBgOpacity 需要 0~1 的数字，读到 ${JSON.stringify(src.lyricsBgOpacity)} ⇒ 已用默认值 ${DEFAULT_PREFS.lyricsBgOpacity}`);
   }
 
-  for (const key of ['lyricsX', 'lyricsY', 'miniX', 'miniY']) {
+  for (const key of ['lyricsX', 'lyricsY', 'smallX', 'smallY', 'miniX', 'miniY']) {
     if (!(key in src)) continue;
     if (src[key] === null) { prefs[key] = null; continue; }
     const v = Number(src[key]);
@@ -196,11 +206,15 @@ function normalizePrefs(raw) {
     else warnings.push(`${key} 需要数字或 null，读到 ${JSON.stringify(src[key])} ⇒ 已用默认值 null`);
   }
 
-  for (const key of ['miniW', 'miniH']) {
+  for (const [key, min] of [
+    ['smallW', SMALL_REGULAR_SIZE.width],
+    ['smallH', SMALL_REGULAR_SIZE.height],
+    ['miniW', SMALL_MINI_SIZE.width],
+    ['miniH', SMALL_MINI_SIZE.height],
+  ]) {
     if (!(key in src)) continue;
     if (src[key] === null) { prefs[key] = null; continue; }
     const v = Number(src[key]);
-    const min = key === 'miniW' ? MINI_MIN_SIZE.width : MINI_MIN_SIZE.height;
     if (Number.isFinite(v) && v >= min && v <= 10000) prefs[key] = Math.round(v);
     else warnings.push(`${key} 需要 ${min}~10000 的数字或 null，读到 ${JSON.stringify(src[key])} ⇒ 已用默认值 null`);
   }
@@ -559,8 +573,8 @@ function lyricsShouldShow(s) {
     s.hasContent === true &&
     s.focused !== true &&
     s.screenLocked !== true &&
-    // B18：迷你窗与桌面歌词是**同一内容的两份投影** ⇒ 迷你态一律不弹（用户决定）
-    s.mini !== true
+    // B18：小窗模式（常规档/迷你档都算）与桌面歌词是**同一内容的两份投影** ⇒ 一律不弹
+    s.small !== true
   );
 }
 
@@ -606,7 +620,7 @@ function clampWindowBounds(bounds, workArea, minSize) {
   const wa = workArea && typeof workArea === 'object'
     ? workArea
     : { x: 0, y: 0, width: 1280, height: 800 };
-  const min = minSize && typeof minSize === 'object' ? minSize : MINI_MIN_SIZE;
+  const min = minSize && typeof minSize === 'object' ? minSize : SMALL_MINI_SIZE;
   const maxW = Math.max(1, Math.round(Number(wa.width) || 1280));
   const maxH = Math.max(1, Math.round(Number(wa.height) || 800));
   const width = Math.min(maxW, Math.max(Math.round(Number(min.width) || 1), Math.round(Number(bounds?.width) || min.width)));
@@ -618,24 +632,31 @@ function clampWindowBounds(bounds, workArea, minSize) {
   return { x, y, width, height };
 }
 
+/** 档位 → 默认尺寸；未知档位按常规档处理（不抛错，避免一条坏状态把窗口卡死） */
+function smallSizeForTier(tier) {
+  return tier === 'mini' ? SMALL_MINI_SIZE : SMALL_REGULAR_SIZE;
+}
+
 /**
- * 迷你窗目标矩形：有记录用记录，没有就**在鼠标所在显示器居中**（`workArea` 由调用方按当前窗口取）。
- * 尺寸下限是迷你下限（240×180），不是常规下限 —— 否则 240×180 被 420×320 抬回去。
+ * 小窗某档的目标矩形：有该档记录用记录，没有就**在当前显示器居中**（`workArea` 由调用方按当前窗口取）。
+ * 下限 = 该档默认尺寸（常规 420×320 / 迷你 240×180），不是正常窗下限。
  */
-function miniBoundsFromPrefs(prefs, workArea) {
-  const size = MINI_WINDOW_SIZE;
-  const width = Number.isFinite(prefs?.miniW) ? prefs.miniW : size.width;
-  const height = Number.isFinite(prefs?.miniH) ? prefs.miniH : size.height;
+function smallBoundsFromPrefs(prefs, workArea, tier) {
+  const normalized = tier === 'mini' ? 'mini' : 'regular';
+  const prefix = normalized === 'mini' ? 'mini' : 'small';
+  const size = smallSizeForTier(normalized);
+  const width = Number.isFinite(prefs?.[`${prefix}W`]) ? prefs[`${prefix}W`] : size.width;
+  const height = Number.isFinite(prefs?.[`${prefix}H`]) ? prefs[`${prefix}H`] : size.height;
   const wa = workArea && typeof workArea === 'object'
     ? workArea
     : { x: 0, y: 0, width: 1280, height: 800 };
-  const x = Number.isFinite(prefs?.miniX)
-    ? prefs.miniX
+  const x = Number.isFinite(prefs?.[`${prefix}X`])
+    ? prefs[`${prefix}X`]
     : wa.x + Math.round((wa.width - width) / 2);
-  const y = Number.isFinite(prefs?.miniY)
-    ? prefs.miniY
+  const y = Number.isFinite(prefs?.[`${prefix}Y`])
+    ? prefs[`${prefix}Y`]
     : wa.y + Math.round((wa.height - height) / 2);
-  return clampWindowBounds({ x, y, width, height }, wa, MINI_MIN_SIZE);
+  return clampWindowBounds({ x, y, width, height }, wa, size);
 }
 
 /* ------------------------------------------------------------------ *
@@ -694,10 +715,11 @@ module.exports = {
   lyricsShouldShow,
   clampLyricsBounds,
   lyricsBoundsFromPrefs,
-  // B18 迷你窗（纯判定；Electron 侧的窗口变形在 main.js）
+  // B18 小窗模式（纯判定；Electron 侧的窗口变形在 main.js）
   NORMAL_MIN_SIZE,
-  MINI_WINDOW_SIZE,
-  MINI_MIN_SIZE,
+  SMALL_REGULAR_SIZE,
+  SMALL_MINI_SIZE,
+  smallSizeForTier,
   clampWindowBounds,
-  miniBoundsFromPrefs,
+  smallBoundsFromPrefs,
 };

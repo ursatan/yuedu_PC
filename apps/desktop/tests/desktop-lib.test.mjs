@@ -391,9 +391,9 @@ test('★ lyricsShouldShow：单一出口——开关 / 朗读中 / 非暂停 / 
   }
   assert.equal(lib.lyricsShouldShow({ ...base, focused: true }), false, '主窗有焦点必须隐藏');
   assert.equal(lib.lyricsShouldShow({ ...base, screenLocked: true }), false, '锁屏/休眠必须隐藏');
-  // B18：迷你态即使失焦也不弹（同一内容有两份投影）
-  assert.equal(lib.lyricsShouldShow({ ...base, mini: true }), false, '迷你态必须隐藏桌面歌词');
-  assert.equal(lib.lyricsShouldShow({ ...base, mini: false }), true);
+  // B18：小窗模式（两档都算）即使失焦也不弹（同一内容有两份投影）
+  assert.equal(lib.lyricsShouldShow({ ...base, small: true }), false, '小窗模式必须隐藏桌面歌词');
+  assert.equal(lib.lyricsShouldShow({ ...base, small: false }), true);
   assert.equal(lib.lyricsShouldShow(null), false);
 });
 
@@ -408,32 +408,52 @@ test('lyricsBoundsFromPrefs：默认底部居中留 72px；多显示器/分辨�
   assert.deepEqual(lib.clampLyricsBounds({ x: 0, y: 0, width: 720, height: 180 }, wa), { x: 100, y: 50, width: 720, height: 180 });
 });
 
-test('★ B18 miniBoundsFromPrefs：默认 240×180 居中；记录值被夹进工作区且不破 240×180 下限', () => {
+test('★ B18 smallBoundsFromPrefs：两档默认尺寸分别居中（小窗常规 420×320 / 迷你 240×180），记录互不串档', () => {
   const wa = { x: 100, y: 50, width: 1280, height: 800 };
-  assert.deepEqual(lib.miniBoundsFromPrefs({ miniX: null, miniY: null, miniW: null, miniH: null }, wa), {
+  // 常规档：取 smallX/Y/W/H，默认 420×320
+  assert.deepEqual(lib.smallBoundsFromPrefs({}, wa, 'regular'), {
+    x: 100 + (1280 - 420) / 2, y: 50 + (800 - 320) / 2, width: 420, height: 320,
+  });
+  // 迷你档：取 miniX/Y/W/H，默认 240×180
+  assert.deepEqual(lib.smallBoundsFromPrefs({}, wa, 'mini'), {
     x: 100 + (1280 - 240) / 2, y: 50 + (800 - 180) / 2, width: 240, height: 180,
   });
-  // 记录值生效
-  assert.deepEqual(lib.miniBoundsFromPrefs({ miniX: 300, miniY: 200, miniW: 320, miniH: 240 }, wa), {
-    x: 300, y: 200, width: 320, height: 240,
+  // 各档记录值生效且不串档
+  assert.deepEqual(lib.smallBoundsFromPrefs({ smallX: 300, smallY: 200, smallW: 460, smallH: 340, miniX: 900, miniY: 500 }, wa, 'regular'), {
+    x: 300, y: 200, width: 460, height: 340,
   });
-  // 越界坐标夹回；小于下限的尺寸被抬到 240×180（否则会被常规下限「卡住」那一类坑反噬）
-  const clamped = lib.miniBoundsFromPrefs({ miniX: 5000, miniY: -500, miniW: 120, miniH: 90 }, wa);
-  assert.deepEqual(clamped, { x: 100 + 1280 - 240, y: 50, width: 240, height: 180 });
+  assert.deepEqual(lib.smallBoundsFromPrefs({ smallX: 300, smallY: 200, miniX: 700, miniY: 400, miniW: 300, miniH: 200 }, wa, 'mini'), {
+    x: 700, y: 400, width: 300, height: 200,
+  });
+  // 越界坐标夹回；小于该档下限的尺寸被抬回该档下限
+  assert.deepEqual(lib.smallBoundsFromPrefs({ smallX: 5000, smallY: -500, smallW: 300, smallH: 200 }, wa, 'regular'), {
+    x: 100 + 1280 - 420, y: 50, width: 420, height: 320,
+  });
+  assert.deepEqual(lib.smallBoundsFromPrefs({ miniX: 5000, miniY: -500, miniW: 120, miniH: 90 }, wa, 'mini'), {
+    x: 100 + 1280 - 240, y: 50, width: 240, height: 180,
+  });
 });
 
-test('normalizePrefs：迷你窗几何只收合法数字，坏值回落 null 并告警', () => {
-  const ok = normalizePrefs({ miniX: 12.6, miniY: null, miniW: 320, miniH: 240 });
+test('normalizePrefs：两档小窗几何只收合法数字，坏值回落 null 并告警', () => {
+  const ok = normalizePrefs({ smallX: 12.6, smallY: null, smallW: 460, smallH: 340, miniX: 13.4, miniW: 320, miniH: 240 });
+  assert.equal(ok.prefs.smallX, 13);
+  assert.equal(ok.prefs.smallY, null);
+  assert.equal(ok.prefs.smallW, 460);
+  assert.equal(ok.prefs.smallH, 340);
   assert.equal(ok.prefs.miniX, 13);
-  assert.equal(ok.prefs.miniY, null);
   assert.equal(ok.prefs.miniW, 320);
   assert.equal(ok.prefs.miniH, 240);
   assert.equal(ok.warnings.length, 0);
 
-  const bad = normalizePrefs({ miniW: 100, miniH: 'x' });
+  // smallW/H 下限 420×320；miniW/H 下限 240×180
+  const bad = normalizePrefs({ smallW: 400, smallH: 'x', miniW: 100, miniH: 'x' });
+  assert.equal(bad.prefs.smallW, null);
+  assert.equal(bad.prefs.smallH, null);
   assert.equal(bad.prefs.miniW, null);
   assert.equal(bad.prefs.miniH, null);
-  assert.equal(bad.warnings.length, 2);
+  assert.equal(bad.warnings.length, 4);
+  assert.ok(bad.warnings.some((w) => w.includes('smallW')));
+  assert.ok(bad.warnings.some((w) => w.includes('smallH')));
   assert.ok(bad.warnings.some((w) => w.includes('miniW')));
   assert.ok(bad.warnings.some((w) => w.includes('miniH')));
 });

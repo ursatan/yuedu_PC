@@ -17,7 +17,7 @@
  * 引擎不可用 / 朗读出错 / 已到最后一章 —— 一律显示在浮条上，
  * 不用 console 吞掉（否则用户只会看到「点了没反应」）。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   useReadAloudStore,
   type SpeechVoice,
@@ -57,9 +57,13 @@ const settingsOpen = ref(false);
  * 需要调语速/音色/定时时点 FAB 即可 ⇒ 主动权在用户。
  */
 const expanded = ref(false);
+/** 拖动结束后紧跟的那个 click（FAB 上会误触播放/暂停）⇒ 吃掉它（见下方拖动实现） */
+let suppressFabClick = false;
 
 /** B18：迷你态点气泡 = 直接播放/暂停（没有空间展开整条） */
 function onFabClick(): void {
+  // 刚拖动过气泡 ⇒ 这次 click 是拖动的尾巴，不当作「播放/暂停」
+  if (suppressFabClick) return;
   if (compact.value) {
     if (al.isPlaying) al.pause();
     else al.play();
@@ -111,6 +115,95 @@ watch(compact, (v) => { if (v) settingsOpen.value = false; });
  */
 watch(expanded, () => { /* 保持挂载：不改 open */ });
 
+/* ---- B18 浮条可拖动 ----
+ * 用户 2026-11-08：朗读控制条要能「脱离窗口的浮条」并拖动。
+ *  · **Web**：真正的跨窗口脱离走 Document PiP 听书条（ReaderMiniBar，入口在「更多」菜单）；
+ *    页面内的这条控制条自身支持拖动（本例）。
+ *  · **桌面**：本轮只做**窗内拖动**；OS 级独立控制条窗口需要第二个渲染进程 + 朗读状态双向同步，
+ *    未在本轮实现（歌词窗那条路按用户要求暂不重构，避免与另一条会话冲突）。
+ *
+ * 位置存 localStorage（`left/top` 像素，相对 `.se-mask` 这块 fixed 整屏），
+ * 拖动时钳在视口内；窗口 resize 后再夹一次。按钮/输入/下拉不参与拖动（避免误触）。
+ */
+const AL_POS_KEY = 'yuedu.read-aloud-bar-pos';
+interface AlPos { x: number; y: number }
+function loadAlPos(): AlPos | null {
+  try {
+    const raw = localStorage.getItem(AL_POS_KEY);
+    if (!raw) return null;
+    const o = JSON.parse(raw) as Partial<AlPos>;
+    if (typeof o?.x === 'number' && typeof o?.y === 'number' && Number.isFinite(o.x) && Number.isFinite(o.y)) {
+      return { x: o.x, y: o.y };
+    }
+  } catch { /* 坏数据 = 没存过 */ }
+  return null;
+}
+const alPos = ref<AlPos | null>(loadAlPos());
+const fabEl = ref<HTMLButtonElement | null>(null);
+const barEl = ref<HTMLElement | null>(null);
+/** 有位置时用 left/top；没拖过时退回 CSS 的 right/bottom 默认位 */
+const posStyle = computed(() => (alPos.value
+  ? { left: `${alPos.value.x}px`, top: `${alPos.value.y}px`, right: 'auto', bottom: 'auto' }
+  : undefined));
+
+const DRAG_THRESHOLD = 6;
+let dragState: {
+  pointerId: number; startX: number; startY: number; baseX: number; baseY: number; moved: boolean;
+} | null = null;
+
+function clampPos(x: number, y: number, el: HTMLElement | null): AlPos {
+  const w = el?.offsetWidth ?? 0;
+  const h = el?.offsetHeight ?? 0;
+  const maxX = Math.max(0, window.innerWidth - w);
+  const maxY = Math.max(0, window.innerHeight - h);
+  return { x: Math.min(maxX, Math.max(0, Math.round(x))), y: Math.min(maxY, Math.max(0, Math.round(y))) };
+}
+function onDragPointerDown(e: PointerEvent): void {
+  if (e.button !== 0) return;
+  const root = e.currentTarget as HTMLElement | null;
+  if (!root) return;
+  const target = e.target as HTMLElement | null;
+  // 气泡（FAB）整颗可拖；展开条只在非交互区拖（按钮/输入/下拉/链接不抢事件）
+  if (!root.classList.contains('al-fab') && target?.closest('button,input,select,textarea,label,a')) return;
+  const rect = root.getBoundingClientRect();
+  dragState = {
+    pointerId: e.pointerId, startX: e.clientX, startY: e.clientY,
+    baseX: rect.left, baseY: rect.top, moved: false,
+  };
+  try { root.setPointerCapture(e.pointerId); } catch { /* 老浏览器：拖出元素即停，可接受 */ }
+}
+function onDragPointerMove(e: PointerEvent): void {
+  if (!dragState || e.pointerId !== dragState.pointerId) return;
+  const dx = e.clientX - dragState.startX;
+  const dy = e.clientY - dragState.startY;
+  if (!dragState.moved) {
+    if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    dragState.moved = true;
+  }
+  e.preventDefault();
+  alPos.value = clampPos(dragState.baseX + dx, dragState.baseY + dy, e.currentTarget as HTMLElement | null);
+}
+function onDragPointerEnd(e: PointerEvent): void {
+  if (!dragState || e.pointerId !== dragState.pointerId) return;
+  const moved = dragState.moved;
+  dragState = null;
+  if (!moved) return;
+  try { localStorage.setItem(AL_POS_KEY, JSON.stringify(alPos.value)); } catch { /* 存不下只影响下次默认 */ }
+  suppressFabClick = true;
+  window.setTimeout(() => { suppressFabClick = false; }, 0);
+}
+/** 视口变化后把记下的位置重新夹回可视区（否则缩窗口后浮条会被留在屏幕外） */
+function reclampAlPos(): void {
+  const p = alPos.value;
+  if (!p) return;
+  alPos.value = clampPos(p.x, p.y, showBar.value ? barEl.value : fabEl.value);
+}
+/** 从气泡铺开成整条后尺寸变大 ⇒ 再夹一次（记下的位置可能是贴着右/下边缘的） */
+watch(showBar, (v) => {
+  if (!v || !alPos.value) return;
+  void nextTick(() => reclampAlPos());
+});
+
 /* ---- 音色列表 ----
    ★ Chromium 的 `getVoices()` **首次调用常返回空数组**，要等 `voiceschanged` 事件
      （上游是 Android `TextToSpeech.getVoices()`，同步就有 —— 这是平台差异，不是我们的取舍）。 */
@@ -125,12 +218,16 @@ onMounted(() => {
   loadVoices();
   const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
   synth?.addEventListener('voiceschanged', loadVoices);
+  window.addEventListener('resize', reclampAlPos);
+  // 上次的位置可能是在更大的窗口里记的 ⇒ 挂载时先夹回当前视口
+  reclampAlPos();
 });
 /* ⚠️ `onBeforeUnmount` **必须与 `onMounted` 平级**（写在 `onMounted` 回调里不会被注册，
    监听器会泄漏 —— 浮层反复开关时每次多挂一个 `voiceschanged` 监听）。 */
 onBeforeUnmount(() => {
   const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
   synth?.removeEventListener('voiceschanged', loadVoices);
+  window.removeEventListener('resize', reclampAlPos);
 });
 
 /* ---- 音色语言筛选（`#847`）----
@@ -247,11 +344,17 @@ watch(() => al.usingHttpTts, checkEngine);
        空闲时只有主动点工具条那个「🔊 朗读」入口才会挂载（见 ReaderOverlay 的 v-if）。 -->
   <button
     v-if="!showBar"
+    ref="fabEl"
     class="al-fab" :class="{ playing: al.isPlaying, compact }"
+    :style="posStyle"
     data-al-fab
     :title="compact
       ? (al.isPlaying ? '正在朗读 — 点此暂停（迷你窗：控制条已收成气泡）' : '点此继续/开始朗读（迷你窗：控制条已收成气泡）')
       : (al.isPlaying ? '正在朗读 — 点此暂停' : '朗读本章 — 点此展开控制条')"
+    @pointerdown="onDragPointerDown"
+    @pointermove="onDragPointerMove"
+    @pointerup="onDragPointerEnd"
+    @pointercancel="onDragPointerEnd"
     @click="onFabClick"
   >
     <span aria-hidden="true">{{ al.isPlaying ? '⏸' : '▶' }}</span>
@@ -259,7 +362,16 @@ watch(() => al.usingHttpTts, checkEngine);
     <span class="sr-only">{{ al.isPlaying ? '暂停朗读' : '朗读本章' }}</span>
   </button>
 
-  <div v-else class="al-bar" :class="{ active: al.active }" data-al-bar>
+  <div
+    v-else ref="barEl"
+    class="al-bar" :class="{ active: al.active }"
+    :style="posStyle"
+    data-al-bar
+    @pointerdown="onDragPointerDown"
+    @pointermove="onDragPointerMove"
+    @pointerup="onDragPointerEnd"
+    @pointercancel="onDragPointerEnd"
+  >
     <!-- 错误 / 提示：★ 不静默 -->
     <div v-if="al.error || engineHint" class="al-err" data-al-error>
       {{ al.error || engineHint }}
@@ -272,6 +384,8 @@ watch(() => al.usingHttpTts, checkEngine);
     </div>
 
     <div class="al-row">
+      <!-- B18：拖动把手（也是整个浮条的拖动区之一；按钮/输入/下拉不参与拖动） -->
+      <span class="al-drag" data-al-drag title="按住拖动浮条（位置会记住）" aria-hidden="true">⠿</span>
       <button class="btn mini" :disabled="al.chaptersDone < 0" title="上一章" @click="al.prevChapter()">⏮ 章</button>
       <button class="btn mini" title="上一句" data-al-prev @click="al.prevParagraph()">◀ 句</button>
       <button class="btn mini primary" data-al-toggle :title="al.isPlaying ? '暂停（记住位置）' : '朗读本章'" @click="toggle">
@@ -417,6 +531,17 @@ watch(() => al.usingHttpTts, checkEngine);
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38);
   user-select: none; font-size: 12px;
 }
+/* B18：拖动把手 —— 明确告诉用户「这条可以挪」，同时给出可拖的抓取光标 */
+.al-drag {
+  flex: none;
+  padding: 0 2px;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  font-size: 13px;
+  letter-spacing: 1px;
+}
+.al-drag:active { cursor: grabbing; }
 
 /* ★ 控制条本身也要**收窄**（用户 2026-10-02：不能挤占阅读界面）。
    实测全展开时一行要 505px（面板 920px）—— 虽然绝对定位不挤压正文，
@@ -434,7 +559,7 @@ watch(() => al.usingHttpTts, checkEngine);
   z-index: 20;
   width: 42px; height: 42px; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
-  font-size: 15px; cursor: pointer;
+  font-size: 15px; cursor: grab; touch-action: none;
   background: var(--bg-2); color: var(--text-0);
   border: 1px solid var(--border-strong);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
