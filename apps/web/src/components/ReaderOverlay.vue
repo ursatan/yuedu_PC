@@ -5227,7 +5227,6 @@ async function toggleLyricsFloat(): Promise<void> {
 }
 function openMoreMenu(): void {
   moreOpen.value = !moreOpen.value;
-  if (moreOpen.value) void refreshLyricsFloatPref();
 }
 function toggleToolPin(id: ReaderToolId): void {
   toolPins.value = { ...toolPins.value, [id]: !toolPins.value[id] };
@@ -6316,22 +6315,8 @@ watch(
                 :data-small-state="smallEntryOn ? 'on' : 'off'"
               >{{ smallEntryOn ? '已开启' : '关闭' }}</span>
             </button>
-            <!-- 歌词浮窗：同一扇浮条的另一内容源（朗读当前句）；默认关闭，用户主动开启。
-                 Web = 页内浮窗（无系统级置顶）；桌面 = Electron 置顶窗。 -->
-            <button
-              class="rd-more-item" data-more-lyrics
-              :title="isDesktop()
-                ? '朗读时另开置顶浮窗显示当前句；默认关闭。开启后朗读中出现，暂停或进入小窗即隐藏'
-                : '朗读时在页内浮窗显示当前句（Web 无系统级置顶）；默认关闭，朗读中出现'"
-              @click="toggleLyricsFloat()"
-            >
-              <span class="rd-more-icon">🎵</span>
-              <span>歌词浮窗</span>
-              <span
-                class="rd-more-state" :class="{ on: isDesktop() ? lyricsFloatEnabled : webLyricsOpen }"
-                :data-lyrics-state="(isDesktop() ? lyricsFloatEnabled : webLyricsOpen) ? 'on' : 'off'"
-              >{{ (isDesktop() ? lyricsFloatEnabled : webLyricsOpen) ? '已开启' : '关闭' }}</span>
-            </button>
+            <!-- 歌词浮窗入口 2026-11-08 已迁到「朗读控制条 → 设置面板」（见 ReadAloudBar
+                 的「歌词浮窗」开关 +「歌词响应设置」），这里不再保留第二入口。 -->
             <button class="rd-more-item rd-more-setting" @click="moreOpen = false; toolSettingsOpen = true">
               <span class="rd-more-icon">⚙</span><span>按钮显示设置</span>
             </button>
@@ -7438,8 +7423,12 @@ watch(
       v-if="(alOpen || al.active) && !isMedia && !isComic && !webSmallOpen && !smallMode"
       :open="alOpen"
       :compact="smallMode"
+      :lyrics-enabled="isDesktop() ? lyricsFloatEnabled : webLyricsOpen"
+      :lyrics-desktop="isDesktop()"
       @update:open="alOpen = $event"
       @follow="followReadAloud"
+      @toggle-lyrics="toggleLyricsFloat"
+      @lyrics-refresh="refreshLyricsFloatPref"
     />
       <!-- B18 Web 小窗阅读：页内浮窗（三档），无边框、无标题栏；控制区鼠标移到右上角才浮现。
            三档在同一扇浮窗内切换；歌词浮窗是同一组件的另一内容源（用户主动开启、默认关）。 -->

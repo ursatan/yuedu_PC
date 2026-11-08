@@ -34,10 +34,14 @@ import {
   type VoiceLangScope,
 } from '../utils/read-aloud-core';
 import { toast } from '../toast';
+import { getDesktopPrefs, setDesktopPrefs, type DesktopPrefs } from '../desktop';
 
 const emit = defineEmits<{
   (e: 'follow', bodyPos: number): void;
   (e: 'update:open', v: boolean): void;
+  (e: 'toggle-lyrics'): void;
+  /** 请 ReaderOverlay 重新从 desktop-prefs 拉一次歌词开关（真源在那边，本组件不另存） */
+  (e: 'lyrics-refresh'): void;
 }>();
 
 const al = useReadAloudStore();
@@ -94,7 +98,65 @@ function stopAndCollapse(): void {
      （实测症状：入口点了、按钮文案已变「收起朗读」、FAB 出现了，但整条不展开
        —— 很像坏了，其实在等一个不会来的 watch）。
      显式 prop + emit 才可靠。 */
-const props = defineProps<{ open?: boolean; compact?: boolean }>();
+const props = defineProps<{
+  open?: boolean;
+  compact?: boolean;
+  /** 歌词浮窗此刻是否开启（**真源在 ReaderOverlay**：桌面 = desktop-prefs.lyricsEnabled，Web = webLyricsOpen） */
+  lyricsEnabled?: boolean;
+  /** 是否桌面外壳（只有桌面才有独立歌词窗，Web 是页内浮窗） */
+  lyricsDesktop?: boolean;
+}>();
+
+/* ------------------------------------------------------------------ *
+ * 歌词浮窗入口（用户 2026-11-08：从「阅读界面 → 更多」搬到朗读控制条 → 设置面板）
+ * · 开关状态**不在这里另存一份**：显示用 prop，点击 emit 回 ReaderOverlay 改真源；
+ * · 「歌词响应设置」只有歌词开启时才加载，数据与设置页/歌词浮条面板共用同一份 desktop-prefs。
+ * ------------------------------------------------------------------ */
+const lyricsOn = computed(() => props.lyricsEnabled === true);
+const lyricsDesktop = computed(() => props.lyricsDesktop === true);
+const lyricsFont = ref(22);
+const lyricsOpacity = ref(0.72);
+const lyricsNeighbors = ref(true);
+let lyricsPrefsLoading = false;
+
+async function loadLyricsPrefs(): Promise<void> {
+  if (!lyricsDesktop.value || lyricsPrefsLoading) return;
+  lyricsPrefsLoading = true;
+  try {
+    const res = await getDesktopPrefs();
+    const pref = res?.prefs;
+    if (!pref) return;
+    const n = Number(pref.lyricsFontSize);
+    if (Number.isFinite(n)) lyricsFont.value = Math.min(40, Math.max(14, n));
+    const a = Number(pref.lyricsBgOpacity);
+    if (Number.isFinite(a)) lyricsOpacity.value = Math.min(1, Math.max(0, a));
+    lyricsNeighbors.value = pref.lyricsShowNeighbors !== false;
+  } catch { /* 旧外壳/读取失败：保留默认值，不打断朗读 */ }
+  finally { lyricsPrefsLoading = false; }
+}
+
+async function patchLyricsPrefs(patch: Partial<DesktopPrefs>): Promise<void> {
+  try {
+    const res = await setDesktopPrefs(patch);
+    if (res && res.ok === false) toast(`歌词设置保存失败：${res.error || '未知原因'}`, 'warn', 8000);
+  } catch (e) {
+    toast(`歌词设置保存失败：${e instanceof Error ? e.message : String(e)}`, 'warn', 8000);
+  }
+}
+
+function onLyricsOpacityChange(): void { void patchLyricsPrefs({ lyricsBgOpacity: lyricsOpacity.value }); }
+function onLyricsNeighborsChange(e: Event): void {
+  const on = (e.target as HTMLInputElement).checked === true;
+  lyricsNeighbors.value = on;
+  void patchLyricsPrefs({ lyricsShowNeighbors: on });
+}
+
+// 设置面板一开就刷新开关真源；歌词开着才去加载响应设置（用户原话：歌词开启时才加载）
+watch([settingsOpen, lyricsOn], () => {
+  if (!settingsOpen.value) return;
+  emit('lyrics-refresh');
+  if (lyricsOn.value) void loadLyricsPrefs();
+}, { immediate: true });
 /**
  * B18：迷你态**只做显示层覆盖** —— 整条控制条强制折叠成圆形气泡，
  * 不改用户的 `expanded`/`open` 偏好；退出迷你后原来展开的条会自己回来。
@@ -263,6 +325,8 @@ function loadVoices(): void {
 }
 onMounted(() => {
   loadVoices();
+  // 控制条挂上就先对齐一次歌词开关（否则入口文案可能停留在旧值）
+  if (lyricsDesktop.value) emit('lyrics-refresh');
   const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
   synth?.addEventListener('voiceschanged', loadVoices);
   window.addEventListener('resize', reclampAlPos);
@@ -542,6 +606,59 @@ watch(() => al.usingHttpTts, checkEngine);
         <input type="checkbox" data-al-follow-pos :checked="al.prefs.followPosition" @change="onFollowPosChange" />
         跟随朗读位置（自动滚动到当前句所在段）
       </label>
+
+      <!-- ★ 歌词浮窗入口（用户 2026-11-08：从「阅读界面 → 更多」搬到这里）。
+           开关真源在 ReaderOverlay；本组件只显示 prop、点击 emit，不另存状态。 -->
+      <label class="al-set-row" data-al-lyrics-row>
+        <span class="al-set-label">歌词浮窗</span>
+        <button
+          class="btn mini"
+          type="button"
+          data-al-lyrics-toggle
+          :aria-pressed="lyricsOn ? 'true' : 'false'"
+          @click="emit('toggle-lyrics')"
+        >{{ lyricsOn ? '已开启' : '关闭' }}</button>
+        <span class="al-set-unit">{{ lyricsDesktop ? '朗读时另开置顶浮窗' : '朗读时页内浮窗显示当前句' }}</span>
+      </label>
+
+      <!-- 歌词响应设置：只有歌词开启时才加载（桌面；与设置页/歌词浮条面板同一份 desktop-prefs） -->
+      <template v-if="lyricsOn && lyricsDesktop">
+        <div class="al-ly-set" data-al-lyrics-set>
+          <span class="al-ly-title">歌词响应设置</span>
+          <label class="al-set-row">
+            <span class="al-set-label">字号</span>
+            <input
+              class="al-range"
+              data-al-lyrics-font
+              type="range"
+              min="14"
+              max="40"
+              step="1"
+              v-model.number="lyricsFont"
+              @change="patchLyricsPrefs({ lyricsFontSize: lyricsFont })"
+            />
+            <span class="al-set-num">{{ lyricsFont }}</span>
+          </label>
+          <label class="al-set-row">
+            <span class="al-set-label">透明度</span>
+            <input
+              class="al-range"
+              data-al-lyrics-opacity
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              v-model.number="lyricsOpacity"
+              @change="onLyricsOpacityChange"
+            />
+            <span class="al-set-num">{{ Math.round(lyricsOpacity * 100) }}%</span>
+          </label>
+          <label class="al-set-check">
+            <input type="checkbox" data-al-lyrics-neighbors :checked="lyricsNeighbors" @change="onLyricsNeighborsChange" />
+            显示前后句（关掉后只留当前句，歌词窗高度随之变矮）
+          </label>
+        </div>
+      </template>
     </div>
   </div>
 </template>
@@ -702,6 +819,17 @@ watch(() => al.usingHttpTts, checkEngine);
 .al-set-unit { color: var(--faint); }
 .al-set-num { font-family: var(--mono); color: var(--text-0); min-width: 26px; }
 .al-set-check { display: flex; gap: 6px; align-items: center; color: var(--text-1); }
+/* 歌词响应设置：挂在开关下方，用左侧竖线表示「从属于上面那个开关」 */
+.al-ly-set {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line, rgba(255, 255, 255, 0.14));
+}
+.al-ly-title { font-size: 12px; color: var(--faint); }
+/* 「歌词浮窗」四个字比常规 42px 标签宽，单独放宽，避免折行 */
+[data-al-lyrics-row] > .al-set-label { width: 56px; }
 .al-set-tip { margin: 0; color: var(--faint); }
 .al-select, .al-num {
   padding: 3px 6px; border-radius: 6px; font-family: var(--font); font-size: 12px;
