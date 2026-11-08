@@ -143,8 +143,21 @@ Add-Type -TypeDefinition $src -ErrorAction Stop
 $cpNote = [JobCtl]::ForceUtf8Console()
 Write-Host ("[cpu] console-cp={0}" -f $cpNote)
 
-$argv = $NodeArgs -split ' '
-$proc = Start-Process -FilePath $Node -ArgumentList $argv -NoNewWindow -PassThru
+# #868: do NOT use `Start-Process -NoNewWindow -PassThru` here.
+# Measured on this box (Windows PowerShell 5.1): the returned Process object reports
+# `.ExitCode = $null` even after WaitForExit() (touching `.Handle` first is not reliable
+# either) => this helper turned the server's "restart me" code 42 into 1, so the
+# `if errorlevel 42` loop in start-server.bat never fired and the restart path was dead.
+# Use .NET ProcessStartInfo instead: UseShellExecute=false keeps the child attached to
+# THIS console (same as -NoNewWindow, logs stay in the window) and `.ExitCode` is exact.
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $Node
+$psi.Arguments = $NodeArgs
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $false
+$proc = New-Object System.Diagnostics.Process
+$proc.StartInfo = $psi
+$null = $proc.Start()
 
 $jobOk = $false
 $jobNote = ''

@@ -8,7 +8,7 @@
  */
 import path from 'node:path';
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
@@ -281,6 +281,39 @@ import {
   UNSUPPORTED_BACKUP_OPTIONS,
   defaultBackupOptions,
 } from './backup-build';
+
+/**
+ * `#868` **控制台代码页自愈**（Windows）。
+ *
+ * 现象：服务被「非 start-server.bat」的入口拉起时（例如会话里的临时 `Start-Process` 脚本、
+ * 或任何给子进程新建控制台的启动器），新 conhost 的默认代码页是 936(GBK)，而
+ * `log-sink.ts` 往 fd 1/2 **裸写 UTF-8 字节** ⇒ 中文变成「娓叉煋灞傦細」这类乱码。
+ *
+ * 为什么放在服务端而不是只靠启动脚本：代码页是**控制台属性**，谁建了这个控制台就得由谁设。
+ * `start-server.bat` / `run-node-cpu.ps1` 已在各自路径上设过（#830），但**外部入口**绕不过去；
+ * 服务进程在启动瞬间把自己的控制台改成 65001，才能做到「无论从哪条路径启动/重启，输出一致」。
+ *
+ * 边界（重要）：
+ *  · 输出已重定向到文件/管道（`isTTY=false`）时**跳过** —— 那里没有 conhost 解码，不存在乱码，
+ *    也免得在无控制台环境里多起一个 chcp 进程；
+ *  · `windowsHide` 必须为 false：true 会给 chcp 一个 **CREATE_NO_WINDOW**（没有控制台），
+ *    设不到父进程的 conhost 上，等于白跑；
+ *  · 不引入第三方编码库，只用系统自带的 `chcp.com`（与启动脚本同一手段）。
+ */
+function assertUtf8Console(): void {
+  if (process.platform !== 'win32') return;
+  if (process.stdout.isTTY !== true && process.stderr.isTTY !== true) return;
+  try {
+    execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'chcp.com'), ['65001'], {
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+  } catch {
+    /* chcp 不可用（被策略拦/文件缺失）⇒ 保持原样；调用方日志里仍能看到中文是否正常 */
+  }
+}
+// 必须早于任何中文日志输出（log-sink 按控制台 CP 解码裸 UTF-8 字节）
+assertUtf8Console();
 
 // 桌面 bundle 中 import.meta.url 会被 esbuild 替换为 __filename（裸路径，非 file URL）→ 双形态兼容；
 // 桌面端也可通过 YUEDU_SERVER_DIR 直接指定目录
