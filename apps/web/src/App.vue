@@ -18,20 +18,8 @@ import { pickClaimTarget, type VerifyCodeMeta } from './utils/verify-code';
 import { isDesktop, toggleFullscreen } from './desktop';
 // `#552` 巡检播报的出口（带「详情」一跳的那条，见 toast.ts 的 ToastAction）
 import { toast } from './toast';
-// B1 阅读统计看板（按日数据只存本机；入口挂在这里，见下方浮层宿主）
-import StatsView from './views/StatsView.vue';
 
 const reader = useReaderStore();
-
-/**
- * B1 阅读统计浮层。
- *
- * 入口为什么挂在 App：统计是**全局能力**，不该要求用户先经过某个页面；
- * 阅读页（`ReaderOverlay`）是全屏浮层，打开时隐藏入口，避免浮在正文上。
- * 关闭只认「关闭按钮 / Esc」——与本仓阅读/播放器/详情浮层的既定交互保持一致，
- * 点遮罩不关闭（防止误触把统计关掉）。
- */
-const statsOpen = ref(false);
 
 /**
  * `#482` 验证浮层的**全局宿主**。
@@ -122,12 +110,6 @@ async function pollDoctorPatrol(): Promise<void> {
  * 只认无修饰键的 F11（Ctrl+F11 等留给开发者工具），且忽略长按产生的 key repeat。
  */
 function onGlobalKeydown(e: KeyboardEvent): void {
-  // 统计浮层：只认 Esc 关闭（与阅读/播放器/详情浮层同规矩；点遮罩不关）
-  if (e.key === 'Escape' && statsOpen.value) {
-    e.preventDefault();
-    statsOpen.value = false;
-    return;
-  }
   if (e.code !== 'F11' || e.repeat) return;
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   e.preventDefault();
@@ -191,24 +173,6 @@ watchEffect(() => {
 
 <template>
   <router-view />
-  <!-- B1 阅读统计入口：全局小胶囊（阅读页全屏时隐藏，避免压在正文上） -->
-  <button
-    v-if="!reader.open"
-    class="st-entry"
-    type="button"
-    title="阅读统计（本地按日统计）"
-    @click="statsOpen = true"
-  >
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-      <path d="M4 20V12M10 20V5M16 20v-6M20 20H2" />
-    </svg>
-    <span>阅读统计</span>
-  </button>
-  <div v-if="statsOpen" class="st-mask" role="dialog" aria-modal="true" aria-label="阅读统计">
-    <div class="st-panel">
-      <StatsView @close="statsOpen = false" />
-    </div>
-  </div>
   <ToastHost />
   <AndroidToastHost />
   <HoverTip />
@@ -225,55 +189,3 @@ watchEffect(() => {
   <VerifyCodeOverlay v-if="vcReq" :meta="vcReq" @close="vcReq = null" />
 </template>
 
-<style scoped>
-.st-entry {
-  position: fixed;
-  left: 50%;
-  bottom: 18px;
-  z-index: 900;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 14px;
-  transform: translateX(-50%);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--bg-2) 92%, transparent);
-  color: var(--text-1);
-  font-size: 12px;
-  cursor: pointer;
-  backdrop-filter: blur(8px);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
-  transition: color 0.15s, border-color 0.15s, opacity 0.15s;
-}
-.st-entry:hover {
-  color: var(--brand);
-  border-color: var(--brand);
-}
-.st-entry svg {
-  flex: none;
-  opacity: 0.85;
-}
-
-/* 遮罩只做视觉隔离；**点击不关闭**（本仓浮层统一规则：关闭按钮 / Esc） */
-.st-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(2px);
-}
-.st-panel {
-  width: min(720px, calc(100vw - 40px));
-  max-height: min(82vh, 720px);
-  overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--bg-1);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
-}
-</style>

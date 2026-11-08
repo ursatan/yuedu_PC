@@ -7,7 +7,7 @@
  *   与本地日桶**口径不同**，界面上并列展示、不做加总；
  * - 单日 `sec > 60` 才算「有效日」，连续天数按有效日计算。
  *
- * 组件自包含（不依赖路由），既可由 App 的浮层托管，也可将来直接挂到某个页面。
+ * 组件自包含（不依赖路由状态，路由页直接挂载即可）。
  */
 import { computed, onMounted, ref } from 'vue';
 
@@ -18,9 +18,6 @@ import {
   todaySec,
   validDayStreak,
 } from '../utils/read-stats';
-
-const props = withDefaults(defineProps<{ closable?: boolean }>(), { closable: true });
-const emit = defineEmits<{ (e: 'close'): void }>();
 
 const range = ref<7 | 30>(7);
 const now = new Date();
@@ -83,13 +80,6 @@ function shortKey(key: string): string {
         <h1>阅读统计</h1>
         <p class="st-sub">按日统计只存在本机浏览器 · 不上云</p>
       </div>
-      <button
-        v-if="props.closable"
-        class="st-close"
-        type="button"
-        title="关闭（Esc）"
-        @click="emit('close')"
-      >×</button>
     </header>
 
     <div class="st-cards">
@@ -166,7 +156,9 @@ function shortKey(key: string): string {
   display: flex;
   flex-direction: column;
   gap: 18px;
-  padding: 22px 24px 24px;
+  width: min(860px, 100%);
+  margin: 0 auto;
+  padding: 4px 0 24px;
   color: var(--text-0);
 }
 .st-head {
@@ -185,23 +177,6 @@ function shortKey(key: string): string {
   margin: 5px 0 0;
   font-size: 12px;
   color: var(--muted);
-}
-.st-close {
-  flex: none;
-  width: 30px;
-  height: 30px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--bg-2);
-  color: var(--text-1);
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-  transition: border-color 0.15s, color 0.15s;
-}
-.st-close:hover {
-  border-color: var(--brand);
-  color: var(--brand);
 }
 
 .st-cards {
