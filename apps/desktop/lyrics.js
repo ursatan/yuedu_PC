@@ -19,7 +19,19 @@
     speedLabel: document.getElementById('barSpeedLabel'),
     ignoreBtn: document.getElementById('barIgnoreBtn'),
     controls: document.querySelector('[data-bar-controls]'),
+    actions: document.querySelector('.ly-actions'),
+    settings: document.querySelector('[data-settings]'),
+    fontVal: document.getElementById('lyFontVal'),
+    opacity: document.getElementById('lyOpacity'),
+    opacityVal: document.getElementById('lyOpacityVal'),
+    lockBtn: document.getElementById('lyLockBtn'),
   };
+
+  /** 词色 / 背景色候选（不需要系统取色器：这个窗口 `focusable:false`，原生对话框拿不到焦点） */
+  const TEXT_COLORS = ['#F2F2F2', '#E8DCC8', '#A8C7A1', '#9ECBFF', '#FFD6A5', '#FF9AA2'];
+  const BG_COLORS = ['#0C0E12', '#1B1B1F', '#0F1A14', '#141A26', '#2A1E18', '#000000'];
+  const FONT_MIN = 14;
+  const FONT_MAX = 40;
 
   let mode = 'lyrics';
   let lines = [];
@@ -29,10 +41,79 @@
   let lastReadingStamp = 0;
   let timer = null;
   let animating = false;
+  /** 最近一次主进程下发的外观偏好（设置面板 & 拖动锁定都读它） */
+  let prefsCache = null;
+
+  /** `#RRGGBB` + alpha → `rgba(...)`；非法值退回默认底色（透明度只作用于背景） */
+  function bgRgba(hex, alpha) {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+    const a = Math.min(1, Math.max(0, Number(alpha)));
+    if (!m) return `rgba(12, 14, 18, ${Number.isFinite(a) ? a : 0.72})`;
+    const n = parseInt(m[1], 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${Number.isFinite(a) ? a : 0.72})`;
+  }
 
   function setText(node, text, show) {
     node.textContent = show ? text : '';
     node.style.display = show ? '' : 'none';
+  }
+
+  /* ------------------------------------------------------------------ *
+   * 外观（两种形态共用）
+   * ------------------------------------------------------------------ */
+  function applyAppearance(prefs) {
+    if (!prefs) return;
+    prefsCache = prefs;
+    const root = document.documentElement;
+    root.style.setProperty('--ly-bg-opacity', String(prefs.bgOpacity));
+    root.style.setProperty('--ly-bg-rgba', bgRgba(prefs.bgColor, prefs.bgOpacity));
+    root.style.setProperty('--ly-font-size', `${prefs.fontSize}px`);
+    root.style.setProperty('--ly-text', prefs.textColor);
+    root.style.setProperty('--ly-read', prefs.readColor);
+    const anim = Math.min(900, Math.max(260, Math.round(speedMs * 0.55)));
+    root.style.setProperty('--bar-anim-ms', `${anim}ms`);
+    renderSettings(prefs);
+  }
+
+  /** 设置面板：把当前偏好回填到控件（字号 / 色块选中态 / 透明度 / 锁定文案） */
+  function renderSettings(prefs) {
+    if (!prefs) return;
+    document.body.classList.toggle('ly-locked', prefs.dragLocked === true);
+    if (el.fontVal) el.fontVal.textContent = String(prefs.fontSize);
+    if (el.opacity) el.opacity.value = String(prefs.bgOpacity);
+    if (el.opacityVal) el.opacityVal.textContent = `${Math.round(Number(prefs.bgOpacity) * 100)}%`;
+    if (el.lockBtn) {
+      el.lockBtn.textContent = prefs.dragLocked === true ? '🔒 拖动已锁定' : '🔓 拖动未锁定';
+      el.lockBtn.title = prefs.dragLocked === true ? '点一下解除锁定，整块歌词可拖动' : '点一下锁定，防止误拖';
+    }
+    markSwatch('text', prefs.textColor);
+    markSwatch('bg', prefs.bgColor);
+  }
+
+  function markSwatch(kind, value) {
+    const box = document.querySelector(`[data-swatches="${kind}"]`);
+    if (!box) return;
+    box.querySelectorAll('button').forEach((b) => {
+      b.classList.toggle('sel', (b.dataset.color || '').toLowerCase() === String(value).toLowerCase());
+    });
+  }
+
+  /** 色块按钮只在第一次构建；点击即落盘（与设置页同一份 prefs） */
+  function buildSwatches() {
+    for (const [kind, colors, key] of [['text', TEXT_COLORS, 'lyricsTextColor'], ['bg', BG_COLORS, 'lyricsBgColor']]) {
+      const box = document.querySelector(`[data-swatches="${kind}"]`);
+      if (!box) continue;
+      box.textContent = '';
+      for (const color of colors) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.color = color;
+        b.title = color;
+        b.style.background = color;
+        b.addEventListener('click', () => window.yueduLyrics.setPrefs({ [key]: color }));
+        box.appendChild(b);
+      }
+    }
   }
 
   /* ------------------------------------------------------------------ *
@@ -41,12 +122,6 @@
   function renderLyrics(payload) {
     const { state, prefs } = payload;
     if (!state || !prefs) return;
-
-    const root = document.documentElement;
-    root.style.setProperty('--ly-bg-opacity', String(prefs.bgOpacity));
-    root.style.setProperty('--ly-font-size', `${prefs.fontSize}px`);
-    root.style.setProperty('--ly-text', prefs.textColor);
-    root.style.setProperty('--ly-read', prefs.readColor);
 
     const showNeighbors = prefs.showNeighbors === true;
     setText(el.prev, state.prev || '', showNeighbors && !!state.prev);
@@ -67,16 +142,6 @@
    * 条形档（阅读正文流）
    * ------------------------------------------------------------------ */
   const SPEED_LABEL = { 1: '慢', 2: '中', 3: '快' };
-
-  function applyAppearance(prefs) {
-    const root = document.documentElement;
-    root.style.setProperty('--ly-bg-opacity', String(prefs.bgOpacity));
-    root.style.setProperty('--ly-font-size', `${prefs.fontSize}px`);
-    root.style.setProperty('--ly-text', prefs.textColor);
-    root.style.setProperty('--ly-read', prefs.readColor);
-    const anim = Math.min(900, Math.max(260, Math.round(speedMs * 0.55)));
-    root.style.setProperty('--bar-anim-ms', `${anim}ms`);
-  }
 
   function rowText(i) {
     if (!lines.length) return i === index ? '（正文加载中…）' : '';
@@ -164,11 +229,17 @@
     mode = next === 'reading' ? 'reading' : 'lyrics';
     document.body.dataset.mode = mode;
     if (mode !== 'reading') clearTimer();
+    else if (el.settings?.classList.contains('on')) {
+      // 条形档没有设置面板入口；切过去时收起并让主进程缩回原高度
+      el.settings.classList.remove('on');
+      window.yueduLyrics.panel(false);
+    }
   }
 
   function render(payload) {
     if (!payload) return;
     setMode(payload.mode);
+    applyAppearance(payload.prefs);
     if (mode === 'lyrics') {
       renderLyrics(payload);
       return;
@@ -180,7 +251,7 @@
   /* ------------------------------------------------------------------ *
    * 交互
    * ------------------------------------------------------------------ */
-  document.querySelectorAll('.ly-actions button').forEach((btn) => {
+  document.querySelectorAll('.ly-actions [data-cmd]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const cmd = btn.dataset.cmd;
       if (cmd === 'close') {
@@ -190,6 +261,88 @@
       window.yueduLyrics.command(cmd);
     });
   });
+
+  /* ---- 浮条设置面板（外观全部写回主进程 prefs，与设置页共用） ---- */
+  function patchPrefs(patch) {
+    window.yueduLyrics.setPrefs(patch);
+  }
+
+  document.querySelectorAll('[data-act="settings"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const open = !el.settings?.classList.contains('on');
+      el.settings?.classList.toggle('on', open);
+      // 三行高的歌词窗装不下面板：让主进程临时加高（关掉再缩回）
+      window.yueduLyrics.panel(open);
+    });
+  });
+
+  document.querySelectorAll('.ly-settings [data-set]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.set;
+      const prefs = prefsCache;
+      if (!prefs) return;
+      if (act === 'font-') {
+        patchPrefs({ lyricsFontSize: Math.max(FONT_MIN, Number(prefs.fontSize) - 1) });
+        return;
+      }
+      if (act === 'font+') {
+        patchPrefs({ lyricsFontSize: Math.min(FONT_MAX, Number(prefs.fontSize) + 1) });
+        return;
+      }
+      if (act === 'lock') {
+        patchPrefs({ lyricsDragLocked: prefs.dragLocked !== true });
+      }
+    });
+  });
+
+  if (el.opacity) {
+    // 拖动滑块时先本地预览（不写盘），松手才落盘：避免每像素一次 JSON 写
+    el.opacity.addEventListener('input', () => {
+      const value = Number(el.opacity.value);
+      if (el.opacityVal) el.opacityVal.textContent = `${Math.round(value * 100)}%`;
+      const bg = prefsCache ? prefsCache.bgColor : '#0C0E12';
+      document.documentElement.style.setProperty('--ly-bg-rgba', bgRgba(bg, value));
+    });
+    el.opacity.addEventListener('change', () => patchPrefs({ lyricsBgOpacity: Number(el.opacity.value) }));
+  }
+
+  buildSwatches();
+
+  /* ---- 拖动：整块歌词可拖；主进程按增量 setBounds（不用 app-region，避免吞点击） ---- */
+  const DRAG_IGNORE = 'button, input, .ly-settings, .ly-actions, .bar-controls';
+  let drag = null;
+
+  function onPointerDown(e) {
+    if (e.button !== 0) return;
+    if (prefsCache && prefsCache.dragLocked === true) return;
+    const target = e.target;
+    if (target && target.closest && target.closest(DRAG_IGNORE)) return;
+    drag = { id: e.pointerId, x: e.screenX, y: e.screenY };
+    document.body.classList.add('ly-dragging');
+  }
+
+  function onPointerMove(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.screenX - drag.x;
+    const dy = e.screenY - drag.y;
+    if (dx === 0 && dy === 0) return;
+    drag.x = e.screenX;
+    drag.y = e.screenY;
+    window.yueduLyrics.moveBy(dx, dy);
+  }
+
+  function onPointerUp(e) {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    drag = null;
+    document.body.classList.remove('ly-dragging');
+  }
+
+  document.addEventListener('pointerdown', onPointerDown, true);
+  document.addEventListener('pointermove', onPointerMove, { passive: true });
+  document.addEventListener('pointerup', onPointerUp);
+  document.addEventListener('pointercancel', onPointerUp);
+  // 拖动中不要在文字上选中
+  document.addEventListener('dragstart', (e) => e.preventDefault());
 
   el.controls?.querySelectorAll('[data-bar]').forEach((btn) => {
     btn.addEventListener('click', () => {

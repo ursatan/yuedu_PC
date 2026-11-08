@@ -22,4 +22,13 @@ contextBridge.exposeInMainWorld('yueduLyrics', {
   floatCommand: (cmd) => ipcRenderer.send('yuedu:float-command', cmd),
   /** 条形档：鼠标进入/离开右上角控制区（穿透时临时接收点击） */
   hover: (active) => ipcRenderer.send('yuedu:float-hover', active === true),
+  /**
+   * 拖动：发送屏幕坐标增量（主进程按当前形态钳制后 `setBounds`）。
+   * 不依赖 `-webkit-app-region`，避免 drag 区吞鼠标事件导致按钮点不到。
+   */
+  moveBy: (dx, dy) => ipcRenderer.send('yuedu:float-move', { dx, dy }),
+  /** 浮条设置面板：外观/拖动开关（与设置页共用同一份 prefs） */
+  setPrefs: (patch) => ipcRenderer.send('yuedu:float-patch', patch),
+  /** 设置面板开合 ⇒ 主进程临时加高窗口（歌词窗只有三行高，装不下面板） */
+  panel: (open) => ipcRenderer.send('yuedu:float-panel', open === true),
 });

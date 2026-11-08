@@ -26,6 +26,19 @@
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 
+/**
+ * 小窗/浮窗的**统一最小宽高**（用户 2026-11-08：与 Web 端小窗一致，且只在一处定义）。
+ *
+ * 数字放在 `float-geometry.json`：本文件（主进程）`require`，Web 端
+ * `apps/web/src/components/ReaderMiniBar.vue` 相对导入同一份 —— 两边读的是**同一个文件**，
+ * 不存在「桌面改了下限、Web 还写着 180/120」的漂移。
+ */
+const FLOAT_GEOMETRY = require('./float-geometry.json');
+const FLOAT_MIN_SIZE = Object.freeze({
+  width: FLOAT_GEOMETRY.minWidth,
+  height: FLOAT_GEOMETRY.minHeight,
+});
+
 /* ------------------------------------------------------------------ *
  * 支持的本地书后缀
  * ------------------------------------------------------------------ */
@@ -120,9 +133,16 @@ const DEFAULT_PREFS = Object.freeze({
   lyricsFontSize: 22,
   lyricsTextColor: '#F2F2F2',
   lyricsReadColor: '#5B8DEF',
+  /** 背景色（#RRGGBB）；透明度另由 `lyricsBgOpacity` 叠加，文字/图标永远不透明 */
+  lyricsBgColor: '#0C0E12',
   /** 0~1；只作用于背景，文字/图标永远不透明 */
   lyricsBgOpacity: 0.72,
   lyricsShowNeighbors: true,
+  /**
+   * 拖动锁定：浮条默认整块可拖；锁定后忽略拖动（防止误拖挡住正文）。
+   * 开关在浮条自己的设置面板里（与设置页共用同一份偏好）。
+   */
+  lyricsDragLocked: false,
   /** 上次拖动后的屏幕坐标（DIP）；null = 用主屏底部居中的默认位置 */
   lyricsX: null,
   lyricsY: null,
@@ -215,6 +235,7 @@ function normalizePrefs(raw) {
   for (const [key, fallback] of [
     ['lyricsTextColor', DEFAULT_PREFS.lyricsTextColor],
     ['lyricsReadColor', DEFAULT_PREFS.lyricsReadColor],
+    ['lyricsBgColor', DEFAULT_PREFS.lyricsBgColor],
   ]) {
     if (!(key in src)) continue;
     if (typeof src[key] === 'string' && /^#[0-9a-fA-F]{6}$/.test(src[key])) prefs[key] = src[key].toUpperCase();
@@ -235,11 +256,15 @@ function normalizePrefs(raw) {
     else warnings.push(`${key} 需要数字或 null，读到 ${JSON.stringify(src[key])} ⇒ 已用默认值 null`);
   }
 
+  /**
+   * 小窗几何下限 = **FLOAT_MIN_SIZE**（与 Web 端小窗同一取值，见 `float-geometry.json`）。
+   * ★ 下限不是该档默认尺寸：默认仍 420×320 / 240×180，但用户可以手动缩到 180×120。
+   */
   for (const [key, min] of [
-    ['smallW', SMALL_REGULAR_SIZE.width],
-    ['smallH', SMALL_REGULAR_SIZE.height],
-    ['miniW', SMALL_MINI_SIZE.width],
-    ['miniH', SMALL_MINI_SIZE.height],
+    ['smallW', FLOAT_MIN_SIZE.width],
+    ['smallH', FLOAT_MIN_SIZE.height],
+    ['miniW', FLOAT_MIN_SIZE.width],
+    ['miniH', FLOAT_MIN_SIZE.height],
     ['barW', SMALL_BAR_MIN_SIZE.width],
     ['barH', SMALL_BAR_MIN_SIZE.height],
   ]) {
@@ -705,7 +730,8 @@ function smallSizeForTier(tier) {
 
 /**
  * 小窗某档的目标矩形：有该档记录用记录，没有就**在当前显示器居中**（`workArea` 由调用方按当前窗口取）。
- * 下限 = 该档默认尺寸（常规 420×320 / 迷你 240×180），不是正常窗下限。
+ * 下限 = `FLOAT_MIN_SIZE`（180×120，与 Web 端小窗一致）——**不是**该档默认尺寸：
+ * 常规档默认仍 420×320、迷你档 240×180，但用户手动拖小后落盘值可低到 180×120。
  */
 function smallBoundsFromPrefs(prefs, workArea, tier) {
   const normalized = tier === 'mini' ? 'mini' : 'regular';
@@ -722,7 +748,7 @@ function smallBoundsFromPrefs(prefs, workArea, tier) {
   const y = Number.isFinite(prefs?.[`${prefix}Y`])
     ? prefs[`${prefix}Y`]
     : wa.y + Math.round((wa.height - height) / 2);
-  return clampWindowBounds({ x, y, width, height }, wa, size);
+  return clampWindowBounds({ x, y, width, height }, wa, FLOAT_MIN_SIZE);
 }
 
 /**
@@ -840,6 +866,7 @@ module.exports = {
   SMALL_MINI_SIZE,
   SMALL_BAR_SIZE,
   SMALL_BAR_MIN_SIZE,
+  FLOAT_MIN_SIZE,
   BAR_SPEED_MS,
   smallSizeForTier,
   clampWindowBounds,

@@ -247,6 +247,106 @@ function applyMainWindowChrome(small) {
   } catch { /* 旧 Electron / 非 Windows 平台忽略 */ }
 }
 
+/**
+ * 小窗态的**渲染层补丁**（只从桌面壳注入，不改 Web 源码）。
+ *
+ * ① **工具栏整宽可点**：小窗标题栏 `.se-head` 上下 padding 都是 12px + 按钮 24px ≈ 48px，
+ *    而渲染层热区判定是 `clientY <= 44` ⇒ 底部约 4px 落在热区外，鼠标一贴到按钮下沿
+ *    工具栏就收起（用户说的「点不到 A / 迷你 / 退出 / 关闭」）。把上下 padding 收到 8px，
+ *    整条 40px 全部落在 44px 热区里，横向上本来就没有限制（热区只看 Y）。
+ * ② **小窗可拖动**：热区浮现后把整条标题栏设为拖动区；按钮/输入控件标 `no-drag`
+ *    （Windows 上 drag 区会吞鼠标事件，按钮必须排除）。位置仍由既有 `move`
+ *    事件按档位落盘（`smallX/Y` ⇄ `miniX/Y`），无需新增存储。
+ * ③ **关闭只留右上角一枚**：小窗里 `[data-small-close]` 就是标题栏最右端那枚
+ *    （`ReaderOverlay` 里没有第二枚关闭；原生 titleBarOverlay 已收成 0 高）。
+ *    把它从文字「关闭」改成 ✕ 图标，视觉上就是用户要的「右上角 X」，
+ *    不再出现「关闭」+「✕」两种写法的重复观感。
+ */
+const SMALL_WINDOW_CSS = [
+  '.se-mask.rd-small > .se-panel > .rd-head-dock > .se-head {',
+  '  padding-top: 8px !important;',
+  '  padding-bottom: 8px !important;',
+  '}',
+  // 关闭：图标化 + 固定在整条工具栏最右端（与热区里其它按钮同一行，不再换行）
+  '.se-mask.rd-small .se-head > [data-small-close] {',
+  '  font-size: 0 !important;',
+  '  min-width: 22px !important;',
+  '  width: 22px !important;',
+  '  padding: 0 !important;',
+  '  flex: 0 0 auto;',
+  '}',
+  '.se-mask.rd-small .se-head > [data-small-close]::after {',
+  '  content: "✕";',
+  '  font-size: 13px;',
+  '  line-height: 1;',
+  '}',
+  '.se-mask.rd-small.rd-small-head-on > .se-panel > .rd-head-dock { -webkit-app-region: drag; }',
+  '.se-mask.rd-small.rd-small-head-on > .se-panel > .rd-head-dock button,',
+  '.se-mask.rd-small.rd-small-head-on > .se-panel > .rd-head-dock a,',
+  '.se-mask.rd-small.rd-small-head-on > .se-panel > .rd-head-dock input,',
+  '.se-mask.rd-small.rd-small-head-on > .se-panel > .rd-head-dock select,',
+  '.se-mask.rd-small.rd-small-head-on > .se-panel > .rd-head-dock [role="button"] {',
+  '  -webkit-app-region: no-drag;',
+  '}',
+].join('\n');
+let smallWindowCssKey = null;
+/** 期望状态：`insertCSS` 是异步的，进出小窗太快时回调可能晚到（否则补丁会遗留到正常窗） */
+let smallWindowCssWant = false;
+
+/** 进/出小窗时注入或撤掉补丁；页面重新加载后要重进（`did-finish-load` 里再调一次） */
+function applySmallWindowCss(on) {
+  const wc = mainWindow && !mainWindow.isDestroyed?.() ? mainWindow.webContents : null;
+  if (!wc || wc.isDestroyed?.() === true || typeof wc.insertCSS !== 'function') return;
+  if (on) {
+    smallWindowCssWant = true;
+    if (smallWindowCssKey) return;
+    try {
+      Promise.resolve(wc.insertCSS(SMALL_WINDOW_CSS))
+        .then((key) => {
+          if (smallWindowCssWant) { smallWindowCssKey = key || null; return; }
+          // 回调晚于「退出小窗」：立刻撤掉，别让它留在正常窗
+          try { Promise.resolve(wc.removeInsertedCSS(key)).catch(() => { /* ignore */ }); } catch { /* ignore */ }
+        })
+        .catch(() => { /* 旧 Electron / 页面已销毁 */ });
+    } catch { /* ignore */ }
+    return;
+  }
+  smallWindowCssWant = false;
+  const key = smallWindowCssKey;
+  smallWindowCssKey = null;
+  if (!key) return;
+  try {
+    Promise.resolve(wc.removeInsertedCSS(key)).catch(() => { /* ignore */ });
+  } catch { /* ignore */ }
+}
+
+/**
+ * 退出小窗时**不要「先闪现一下再消失」**（用户 2026-11-08）。
+ * 原因：恢复几何是先把窗口从 420×320 撑回正常尺寸，而渲染层要等 `yuedu:small-state`
+ * 广播后才摘掉 `rd-small` 类 ⇒ 中间几帧是「大窗口 + 小窗布局」，肉眼就是闪一下。
+ * 做法：撑回尺寸期间把窗口透明度压到 0（Windows 支持普通窗设 opacity），
+ * 广播完状态、渲染层换完布局再恢复 ⇒ 用户看不到中间那几帧。
+ */
+function restoreWithoutFlash(run) {
+  const win = mainWindow;
+  const canFade = win && win.isDestroyed?.() !== true && win.isVisible?.()
+    && typeof win.setOpacity === 'function' && typeof win.getOpacity === 'function';
+  if (!canFade) { run(); return; }
+  let opacity = 1;
+  try {
+    opacity = win.getOpacity();
+    win.setOpacity(0);
+  } catch {
+    run();
+    return;
+  }
+  run();
+  // 80ms ≈ 4~5 帧：足够渲染层收到 `small-state` 并换完布局
+  setTimeout(() => {
+    try { if (win && win.isDestroyed?.() !== true) win.setOpacity(opacity === 0 ? 1 : opacity); } catch { /* ignore */ }
+  }, 80);
+}
+
 /* ---- B18 小窗模式（单窗变形：两档尺寸，常驻置顶） ----
  * 三态：正常窗 ⇄ 小窗·常规(420×320) ⇄ 小窗·迷你(240×180)。
  * 模式/当前档位都不落盘（重启回正常窗）；两档几何分别落盘。 */
@@ -264,8 +364,10 @@ function lyricsPrefsPayload() {
     fontSize: prefs.lyricsFontSize,
     textColor: prefs.lyricsTextColor,
     readColor: prefs.lyricsReadColor,
+    bgColor: prefs.lyricsBgColor,
     bgOpacity: prefs.lyricsBgOpacity,
     showNeighbors: prefs.lyricsShowNeighbors === true,
+    dragLocked: prefs.lyricsDragLocked === true,
   };
 }
 
@@ -324,6 +426,27 @@ function sendLyricsUpdate() {
       },
     });
   } catch { /* 窗口正在销毁 */ }
+}
+
+/**
+ * 字号 / 「前后句显隐」变化 ⇒ 歌词窗高度跟着变：底边保持不动、向上长，
+ * 保证三行文字刚好装下（Web 侧小窗同一口径）。返回是否真的改了几何。
+ */
+function refreshLyricsWindowHeight(prevFontSize, prevShowNeighbors) {
+  if (floatMode !== 'lyrics' || !lyricsWin || lyricsWin.isDestroyed()) return false;
+  const changed = prefs.lyricsFontSize !== prevFontSize
+    || (prefs.lyricsShowNeighbors === true) !== (prevShowNeighbors === true);
+  if (!changed) return false;
+  try {
+    const b = lyricsWin.getBounds();
+    // 设置面板敞着时改字号：加高量要保留，否则面板下半截会被裁掉
+    const base = lib.lyricsWindowHeight(prefs.lyricsFontSize, prefs.lyricsShowNeighbors === true);
+    const height = base + (floatPanelOpen === true ? FLOAT_PANEL_EXTRA_H : 0);
+    lyricsApplyingBounds = true;
+    lyricsWin.setBounds({ x: b.x, y: Math.max(0, b.y + b.height - height), width: b.width, height });
+    setTimeout(() => { lyricsApplyingBounds = false; }, 300);
+    return true;
+  } catch { return false; }
 }
 
 /** 把偏好里的位置落到窗口上（重置位置 / 改分辨率后调用） */
@@ -439,6 +562,7 @@ function syncLyricsWindow() {
   // 从条形档退出：同一扇窗换回歌词形态（隐藏后由下面的歌词门槛决定是否再出现）
   if (floatMode === 'reading') {
     floatMode = 'lyrics';
+    floatPanelOpen = false; // 条形档没有设置面板；换回歌词时按「面板关着」算高度
     applyFloatClickThrough();
     try { if (lyricsWin && !lyricsWin.isDestroyed() && lyricsWin.isVisible()) lyricsWin.hide(); } catch { /* ignore */ }
   }
@@ -453,6 +577,7 @@ function syncLyricsWindow() {
     small: smallMode,
   });
   if (!shouldShow) {
+    floatPanelOpen = false; // 窗都藏了 ⇒ 面板开合状态一并复位（下次显示按三行高度）
     try {
       if (lyricsWin && !lyricsWin.isDestroyed() && lyricsWin.isVisible()) lyricsWin.hide();
     } catch { /* ignore */ }
@@ -601,12 +726,14 @@ function enterSmallMode(tier) {
     floatMode = 'reading';
     syncLyricsWindow(); // 建/显浮窗、摆条形位置、应用穿透、推送正文
   } else {
-    const size = lib.smallSizeForTier(targetTier);
-    try { mainWindow.setMinimumSize(size.width, size.height); } catch { /* ignore */ }
+    // 下限统一为 FLOAT_MIN_SIZE（180×120，与 Web 端小窗同一份 `float-geometry.json`）；
+    // 默认尺寸仍是该档的 size（420×320 / 240×180），用户可以手动缩到 180×120。
+    try { mainWindow.setMinimumSize(lib.FLOAT_MIN_SIZE.width, lib.FLOAT_MIN_SIZE.height); } catch { /* ignore */ }
     const bounds = lib.smallBoundsFromPrefs(prefs, smallWorkArea(), targetTier);
     try { mainWindow.setBounds(bounds); } catch { /* ignore */ }
     try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
     applyMainWindowChrome(true); // 小窗不要原生标题栏
+    applySmallWindowCss(true);   // 标题栏收进热区 + 热区浮现后可拖动
     syncLyricsWindow();          // 小窗模式 ⇒ 桌面歌词窗一并隐藏
   }
 
@@ -632,6 +759,7 @@ function setSmallTier(tier) {
 
   if (targetTier === 'bar') {
     try { mainWindow.hide(); } catch { /* ignore */ }
+    applySmallWindowCss(false);
     floatMode = 'reading';
     syncLyricsWindow();
     sendSmallState();
@@ -646,13 +774,13 @@ function setSmallTier(tier) {
     try { mainWindow.show(); } catch { /* ignore */ }
   }
 
-  const size = lib.smallSizeForTier(targetTier);
   const wa = smallWorkArea();
-  try { mainWindow.setMinimumSize(size.width, size.height); } catch { /* ignore */ }
+  try { mainWindow.setMinimumSize(lib.FLOAT_MIN_SIZE.width, lib.FLOAT_MIN_SIZE.height); } catch { /* ignore */ }
   const bounds = lib.smallBoundsFromPrefs(prefs, wa, targetTier);
   try { mainWindow.setBounds(bounds); } catch { /* ignore */ }
   try { mainWindow.setAlwaysOnTop(true, 'screen-saver'); } catch { /* ignore */ }
   applyMainWindowChrome(true);
+  applySmallWindowCss(true);
 
   sendSmallState();
   return smallStatePayload();
@@ -677,20 +805,24 @@ function exitSmallMode() {
     try { mainWindow.show(); } catch { /* ignore */ }
   }
 
-  try { mainWindow.setMinimumSize(lib.NORMAL_MIN_SIZE.width, lib.NORMAL_MIN_SIZE.height); } catch { /* ignore */ }
-  if (normal) {
-    const target = lib.clampWindowBounds(normal, smallWorkArea(), lib.NORMAL_MIN_SIZE);
-    try { mainWindow.setBounds(target); } catch { /* ignore */ }
-  }
-  try { mainWindow.setAlwaysOnTop(false); } catch { /* ignore */ }
-  applyMainWindowChrome(false); // 恢复正常窗原生控件
-  try { if (restoreMaximized) mainWindow.maximize(); } catch { /* ignore */ }
-  try { if (restoreFullscreen) mainWindow.setFullScreen(true); } catch { /* ignore */ }
+  // ★ 撑回正常几何期间压透明度：渲染层还没摘 `rd-small`，否则会看到几帧「大窗 + 小窗布局」
+  restoreWithoutFlash(() => {
+    try { mainWindow.setMinimumSize(lib.NORMAL_MIN_SIZE.width, lib.NORMAL_MIN_SIZE.height); } catch { /* ignore */ }
+    if (normal) {
+      const target = lib.clampWindowBounds(normal, smallWorkArea(), lib.NORMAL_MIN_SIZE);
+      try { mainWindow.setBounds(target); } catch { /* ignore */ }
+    }
+    try { mainWindow.setAlwaysOnTop(false); } catch { /* ignore */ }
+    applyMainWindowChrome(false); // 恢复正常窗原生控件
+    try { if (restoreMaximized) mainWindow.maximize(); } catch { /* ignore */ }
+    try { if (restoreFullscreen) mainWindow.setFullScreen(true); } catch { /* ignore */ }
+  });
 
   smallNormalBounds = null;
   smallRestoreMaximized = false;
   smallRestoreFullscreen = false;
 
+  applySmallWindowCss(false);
   syncLyricsWindow();
   sendSmallState();
   rebuildTrayMenu();
@@ -1788,7 +1920,15 @@ function createWindow() {
     mainWindow.on(ev, syncLyricsWindow);
   }
   // 窗口重新加载（含离线页换回应用）后渲染进程要重新握手，否则「双击打开」会一直攒着
-  mainWindow.webContents.on('did-navigate', () => { rendererReady = false; });
+  mainWindow.webContents.on('did-navigate', () => {
+    rendererReady = false;
+    // 导航后旧 key 失效（页面已换），清掉以便小窗态重新注入
+    smallWindowCssKey = null;
+  });
+  // 页面重载会丢掉 `insertCSS` 的补丁 ⇒ 仍在小窗态就重新注入
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (smallMode && smallTier !== 'bar') applySmallWindowCss(true);
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
     rendererReady = false;
@@ -2056,17 +2196,7 @@ ipcMain.handle('yuedu:desktop-prefs-set', async (_e, patch) => {
     : (prefs.lyricsX !== before.lyricsX || prefs.lyricsY !== before.lyricsY);
   if (posChanged) applyLyricsPosition();
   // 字号 / 前后句显隐改变 ⇒ 歌词窗高度跟着变（三行文字刚好装下；底边保持不动向上长）
-  const metricsChanged = prefs.lyricsFontSize !== before.lyricsFontSize
-    || (prefs.lyricsShowNeighbors === true) !== (before.lyricsShowNeighbors === true);
-  if (metricsChanged && floatMode === 'lyrics' && lyricsWin && !lyricsWin.isDestroyed()) {
-    try {
-      const b = lyricsWin.getBounds();
-      const height = lib.lyricsWindowHeight(prefs.lyricsFontSize, prefs.lyricsShowNeighbors === true);
-      lyricsApplyingBounds = true;
-      lyricsWin.setBounds({ x: b.x, y: Math.max(0, b.y + b.height - height), width: b.width, height });
-      setTimeout(() => { lyricsApplyingBounds = false; }, 300);
-    } catch { /* 窗口正在销毁 */ }
-  }
+  refreshLyricsWindowHeight(before.lyricsFontSize, before.lyricsShowNeighbors);
   if (floatMode === 'reading') applyFloatClickThrough();
   syncLyricsWindow();
   sendLyricsUpdate();
@@ -2335,6 +2465,72 @@ ipcMain.handle('yuedu:webview-inject', async (_e, payload) => {
   } catch (e) {
     return { ok: false, error: msg(e) };
   }
+});
+
+/* ---- 浮条自身的交互（拖动 / 外观设置）——与设置页共用同一份 prefs ---- */
+/**
+ * 拖动：渲染层发屏幕坐标增量，主进程按**当前形态**钳制后 `setBounds`。
+ * 不走 `-webkit-app-region: drag`：Windows 上 drag 区会吞掉鼠标事件，
+ * 导致「看得见、点不到」（用户 2026-11-08 的歌词四按钮问题）。
+ * 位置由既有 `move` 事件按形态落盘（`lyricsX/Y` ⇄ `barX/Y/W/H`）。
+ */
+ipcMain.on('yuedu:float-move', (_e, raw) => {
+  if (!lyricsWin || lyricsWin.isDestroyed()) return;
+  if (prefs.lyricsDragLocked === true) return; // 锁定拖动：主进程也拦，渲染层判断只是省一次 IPC
+  const dx = Math.round(Number(raw && raw.dx));
+  const dy = Math.round(Number(raw && raw.dy));
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
+  try {
+    const b = lyricsWin.getBounds();
+    const wa = lyricsWorkArea(b, b.x, b.y);
+    const next = floatMode === 'reading'
+      ? lib.clampWindowBounds({ ...b, x: b.x + dx, y: b.y + dy }, wa, lib.SMALL_BAR_MIN_SIZE)
+      : lib.clampLyricsBounds({ ...b, x: b.x + dx, y: b.y + dy }, wa);
+    lyricsWin.setBounds(next);
+  } catch { /* ignore */ }
+});
+
+/** 浮条设置面板只允许改这几个外观/拖动字段（其余偏好仍只走设置页） */
+const FLOAT_PATCH_KEYS = [
+  'lyricsFontSize', 'lyricsTextColor', 'lyricsReadColor',
+  'lyricsBgColor', 'lyricsBgOpacity', 'lyricsDragLocked', 'lyricsShowNeighbors',
+];
+
+ipcMain.on('yuedu:float-patch', (_e, raw) => {
+  if (!raw || typeof raw !== 'object') return;
+  const patch = {};
+  for (const key of FLOAT_PATCH_KEYS) if (key in raw) patch[key] = raw[key];
+  if (Object.keys(patch).length === 0) return;
+  const before = { ...prefs };
+  const normalized = lib.normalizePrefs({ ...prefs, ...patch });
+  prefs = normalized.prefs;
+  prefsWarnings = normalized.warnings;
+  const saved = savePrefs();
+  if (saved.ok === false) log('[float] 偏好落盘失败：', saved.error);
+  refreshLyricsWindowHeight(before.lyricsFontSize, before.lyricsShowNeighbors);
+  if (floatMode === 'reading') applyFloatClickThrough();
+  syncLyricsWindow();
+  sendLyricsUpdate();
+  sendSmallState();
+});
+
+/** 设置面板开合：歌词窗只有三行高，面板装不下 ⇒ 临时向上加高，关掉缩回 */
+const FLOAT_PANEL_EXTRA_H = 168;
+let floatPanelOpen = false;
+
+ipcMain.on('yuedu:float-panel', (_e, open) => {
+  if (!lyricsWin || lyricsWin.isDestroyed() || floatMode !== 'lyrics') return;
+  try {
+    floatPanelOpen = open === true;
+    const b = lyricsWin.getBounds();
+    const wa = lyricsWorkArea(b, b.x, b.y);
+    const base = lib.lyricsWindowHeight(prefs.lyricsFontSize, prefs.lyricsShowNeighbors === true);
+    const height = floatPanelOpen ? base + FLOAT_PANEL_EXTRA_H : base;
+    const y = Math.max(wa.y, b.y + b.height - height);
+    lyricsApplyingBounds = true;
+    lyricsWin.setBounds({ x: b.x, y, width: b.width, height });
+    setTimeout(() => { lyricsApplyingBounds = false; }, 300);
+  } catch { /* ignore */ }
 });
 
 /** 只读状态（能否进退 / 当前 URL / 是否已挂进主窗口） */

@@ -366,6 +366,20 @@ test('歌词外观归一：字号超出 14~40 回落默认、颜色只收 #RRGGB
   assert.equal(ok.lyricsTextColor, '#F2F2F2');
 });
 
+test('★ 2026-11-08 浮条外观/拖动：背景色只收 #RRGGBB、拖动锁定只收 boolean、下限与 Web 共用一份', () => {
+  const { prefs } = normalizePrefs({});
+  assert.equal(prefs.lyricsBgColor, '#0C0E12', '背景色有安全默认值');
+  assert.equal(prefs.lyricsDragLocked, false, '默认不锁定拖动');
+  assert.deepEqual(lib.FLOAT_MIN_SIZE, { width: 180, height: 120 }, '与 apps/desktop/float-geometry.json 一致（Web 端小窗同值）');
+  // 浮条设置面板写入：合法值留、非法值回落
+  const ok = normalizePrefs({ lyricsBgColor: '#1b1b1f', lyricsDragLocked: true }).prefs;
+  assert.equal(ok.lyricsBgColor, '#1B1B1F', '合法颜色统一大写');
+  assert.equal(ok.lyricsDragLocked, true);
+  const bad = normalizePrefs({ lyricsBgColor: '#fff', lyricsDragLocked: 'yes' }).prefs;
+  assert.equal(bad.lyricsBgColor, '#0C0E12');
+  assert.equal(bad.lyricsDragLocked, false);
+});
+
 test('normalizeLyricsState：IPC 另一头是网页上下文 ⇒ 字段逐个白名单，进度夹进当前句长度', () => {
   const s = lib.normalizeLyricsState({
     active: true, playing: true, paused: false, index: 3.4, innerPos: 999,
@@ -445,12 +459,13 @@ test('★ B18 smallBoundsFromPrefs：两档默认尺寸分别居中（小窗常�
   assert.deepEqual(lib.smallBoundsFromPrefs({ smallX: 300, smallY: 200, miniX: 700, miniY: 400, miniW: 300, miniH: 200 }, wa, 'mini'), {
     x: 700, y: 400, width: 300, height: 200,
   });
-  // 越界坐标夹回；小于该档下限的尺寸被抬回该档下限
+  // 越界坐标夹回；小于下限（FLOAT_MIN_SIZE 180×120）的尺寸被抬回下限
+  // ★ 2026-11-08：下限不再等于该档默认尺寸 —— 常规档记录 300×200 原样保留（旧实现会抬回 420×320）
   assert.deepEqual(lib.smallBoundsFromPrefs({ smallX: 5000, smallY: -500, smallW: 300, smallH: 200 }, wa, 'regular'), {
-    x: 100 + 1280 - 420, y: 50, width: 420, height: 320,
+    x: 100 + 1280 - 300, y: 50, width: 300, height: 200,
   });
   assert.deepEqual(lib.smallBoundsFromPrefs({ miniX: 5000, miniY: -500, miniW: 120, miniH: 90 }, wa, 'mini'), {
-    x: 100 + 1280 - 240, y: 50, width: 240, height: 180,
+    x: 100 + 1280 - 180, y: 50, width: 180, height: 120,
   });
 });
 
@@ -465,8 +480,9 @@ test('normalizePrefs：两档小窗几何只收合法数字，坏值回落 null 
   assert.equal(ok.prefs.miniH, 240);
   assert.equal(ok.warnings.length, 0);
 
-  // smallW/H 下限 420×320；miniW/H 下限 240×180
-  const bad = normalizePrefs({ smallW: 400, smallH: 'x', miniW: 100, miniH: 'x' });
+  // 两档下限统一为 FLOAT_MIN_SIZE（180×120，见 apps/desktop/float-geometry.json）
+  // ★ 2026-11-08：400×320 不再算非法 —— 用户可以把小窗手动缩到 180×120
+  const bad = normalizePrefs({ smallW: 170, smallH: 'x', miniW: 100, miniH: 'x' });
   assert.equal(bad.prefs.smallW, null);
   assert.equal(bad.prefs.smallH, null);
   assert.equal(bad.prefs.miniW, null);

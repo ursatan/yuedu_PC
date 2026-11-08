@@ -418,7 +418,9 @@ test('★ B18 小窗模式：常规 420×320 ⇄ 迷你 240×180 两档，分档
   assert.equal(entered.small, true);
   assert.equal(entered.tier, 'regular');
   assert.deepEqual({ width: entered.width, height: entered.height }, { width: 420, height: 320 });
-  assert.deepEqual(win._minSize, { width: 420, height: 320 }, '常规档下限 420×320');
+  // ★ 2026-11-08：小窗最小宽高统一为 FLOAT_MIN_SIZE（180×120，与 Web 端小窗共用一份
+  //   `float-geometry.json`）；默认尺寸仍是该档的 420×320。
+  assert.deepEqual(win._minSize, { width: 180, height: 120 }, '常规档下限 180×120（与 Web 一致）');
   assert.equal(win._alwaysOnTop.v, true, '小窗必须置顶');
 
   // 常规档拖动 ⇒ 250ms 后只写 smallX/Y/W/H
@@ -435,7 +437,7 @@ test('★ B18 小窗模式：常规 420×320 ⇄ 迷你 240×180 两档，分档
   const mini = await handlers.get('yuedu:small-tier')(null, 'mini');
   assert.equal(mini.tier, 'mini');
   assert.deepEqual({ width: mini.width, height: mini.height }, { width: 240, height: 180 });
-  assert.deepEqual(win._minSize, { width: 240, height: 180 }, '迷你档下限 240×180');
+  assert.deepEqual(win._minSize, { width: 180, height: 120 }, '迷你档下限同样是 180×120（不再锁 240×180）');
   win.setBounds({ x: 900, y: 500, width: 300, height: 200 });
   await new Promise((r) => setTimeout(r, 320));
   onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
@@ -455,7 +457,7 @@ test('★ B18 小窗模式：常规 420×320 ⇄ 迷你 240×180 两档，分档
   assert.equal(back.tier, 'regular');
   assert.deepEqual({ x: back.width, y: back.height }, { x: 500, y: 360 });
   assert.deepEqual({ x: win.getBounds().x, y: win.getBounds().y }, { x: 640, y: 360 });
-  assert.deepEqual(win._minSize, { width: 420, height: 320 }, '切回后下限回 420×320');
+  assert.deepEqual(win._minSize, { width: 180, height: 120 }, '切回后下限仍是 180×120');
 
   // 退出小窗 ⇒ 恢复进入前的正常几何；两档记录都保留
   const exited = await handlers.get('yuedu:small-toggle')(null, false);
@@ -668,6 +670,8 @@ test('退出时不再拦截关闭（否则点「退出」只会把窗口又收�
  * ⚠️ `ctx.windows` 里不止主窗口（还有渲染桥的隐藏宿主窗 / 可能的 splash），
  *   所以按 `lyrics.html` 认歌词窗，别按下标猜。
  */
+const lib = require('../desktop-lib.js');
+
 const lyricsWinOf = () => windows.find((w) => /lyrics\.html$/.test(String(w.url)));
 
 test('★ 桌面歌词：默认关；开着 + 朗读中即显示（与主窗焦点无关）', async () => {
@@ -783,6 +787,47 @@ test('★ 桌面歌词：拖动位置落盘；「重置位置」回默认且不�
   onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
   assert.equal(onDisk.lyricsX, null, '程序性 setBounds 不许被当成用户拖动');
   assert.equal(onDisk.lyricsY, null);
+});
+
+test('★ 2026-11-08 浮条：整块可拖（增量 IPC）/ 拖动锁定 / 设置面板开合 / 外观写回同一份 prefs', async () => {
+  const lw = lyricsWinOf();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const send = (channel, payload) => {
+    for (const fn of listeners.get(`ipc:${channel}`) || []) fn({}, payload);
+  };
+  await handlers.get('yuedu:desktop-prefs-set')(null, { lyricsEnabled: true });
+  assert.ok(lw, '歌词窗已建');
+  lw.setBounds({ x: 300, y: 200, width: 720, height: lib.lyricsWindowHeight(22, true) });
+  await sleep(320);
+
+  // ① 拖动：渲染层发屏幕增量 ⇒ 主进程 setBounds（不再依赖 app-region）
+  send('yuedu:float-move', { dx: 40, dy: -30 });
+  assert.deepEqual(lw.getBounds(), { x: 340, y: 170, width: 720, height: 88 }, '按增量移动');
+  await sleep(320);
+  let onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.equal(onDisk.lyricsX, 340, '拖动位置仍由既有 move 事件落盘');
+  assert.equal(onDisk.lyricsY, 170);
+
+  // ② 拖动锁定：主进程直接拒绝（渲染层判断只是省一次 IPC）
+  send('yuedu:float-patch', { lyricsDragLocked: true });
+  send('yuedu:float-move', { dx: 100, dy: 100 });
+  assert.deepEqual(lw.getBounds(), { x: 340, y: 170, width: 720, height: 88 }, '锁定后纹丝不动');
+  assert.equal((await handlers.get('yuedu:desktop-status')()).prefs.lyricsDragLocked, true, '锁定开关落盘');
+
+  // ③ 外观：背景色/透明度/字号写回同一份 prefs；字号变化 ⇒ 窗高按三行重算、底边不动
+  const nextH = lib.lyricsWindowHeight(30, true);
+  send('yuedu:float-patch', { lyricsBgColor: '#1B1B1F', lyricsBgOpacity: 0.4, lyricsFontSize: 30 });
+  const s = await handlers.get('yuedu:desktop-status')();
+  assert.equal(s.prefs.lyricsBgColor, '#1B1B1F');
+  assert.equal(s.prefs.lyricsBgOpacity, 0.4);
+  assert.equal(s.prefs.lyricsFontSize, 30);
+  assert.deepEqual(lw.getBounds(), { x: 340, y: 170 + 88 - nextH, width: 720, height: nextH }, '底边不动，向上长');
+
+  // ④ 设置面板开合：临时加高 168，关掉缩回（歌词窗本身装不下面板）
+  send('yuedu:float-panel', true);
+  assert.equal(lw.getBounds().height, nextH + 168);
+  send('yuedu:float-panel', false);
+  assert.equal(lw.getBounds().height, nextH, '关掉面板缩回三行高');
 });
 
 test('★ 歌词外部开关：便携 exe 同目录旗标运行中即时生效；env 最高；冲突按关闭', async () => {
