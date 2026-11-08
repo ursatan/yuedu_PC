@@ -83,9 +83,11 @@ import { emptyHighlightRule } from '@yuedu/core/contract';
 import { inferPlayFormat, mediaFromRaw, unwrapPlayerUrl } from '@yuedu/core/media-extract';
 // `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
 import {
+  encodeItemKey,
   readTipDefaultTemplate,
   renderReaderInfoTemplate,
   type ReaderInfoValues,
+  type ReadSessionMode,
 } from '@yuedu/core/contract';
 import ReaderTipBar from './ReaderTipBar.vue';
 import PdfPages from './PdfPages.vue';
@@ -178,6 +180,17 @@ import { usePagedChapter } from '../composables/usePagedChapter';
 import type { MeasureInput, PageChunk } from '../utils/paged-layout';
 // B1 阅读统计：只落前端本地日桶（不进服务端；存储取舍见 utils/read-stats.ts 头注释）
 import { addReadingMs } from '../utils/read-stats';
+// P1 `#863` 会话流水（服务端主存；visual/listen/auto 各自独立会话）
+import {
+  CHECKPOINT_INTERVAL_MS,
+  ReadSessionTracker,
+  clearCheckpoint,
+  flushSessionQueue,
+  reportSession,
+  saveCheckpoint,
+  takeCheckpoint,
+  type ReadSessionMeta,
+} from '../utils/read-session';
 // 漫画模式：kind=image 时段落即图片 URL，整宽渲染
 const isComic = computed(() => r.detail?.kind === 'image');
 // 图片展示样式（引擎按 Legado imageStyle 归一：FULL 整宽 / SINGLE 单图逐屏 / TEXT 占位 / DEFAULT 跟随）
@@ -5617,7 +5630,10 @@ function settleReadStats(activeNow: boolean): void {
   if (statsMarkMs > 0 && now > statsMarkMs) addReadingMs(now - statsMarkMs, new Date(now));
   statsMarkMs = activeNow ? now : 0;
 }
-const statsTimer = window.setInterval(() => { if (statsMarkMs > 0) settleReadStats(true); }, 15_000);
+const statsTimer = window.setInterval(() => {
+  if (statsMarkMs > 0) settleReadStats(true);
+  p1Tick();
+}, 15_000);
 watch(statsCountable, (active) => settleReadStats(active), { immediate: true });
 if (typeof document !== 'undefined') {
   // 用 `storage event` 之外最可靠的一条：同一页面隐藏/恢复只走 visibilitychange
@@ -5626,6 +5642,130 @@ if (typeof document !== 'undefined') {
 onBeforeUnmount(() => {
   window.clearInterval(statsTimer);
   settleReadStats(false);
+});
+
+/* ===================================================================================
+ * P1 `#863` 阅读会话流水（服务端 `read_session` / 聚合三表）
+ *
+ * 与上面的本地日桶**并行**：日桶保留为离线兜底（D-9），会话流水是看板的新数据源。
+ *
+ * 会话口径（用户拍板 D-3~D-6）：
+ *  · `total_ms` = 前台在线；`effective_ms` = 本模式的有效时长；
+ *  · `visual` / `listen`（朗读播放中）/ `auto`（自动滚动或自动翻页）**各自独立一条会话**，
+ *    切模式立即结算旧会话 ⇒ 不会出现「半段朗读被算进目视有效」；
+ *  · 有效判定用**活动事件**（点击/滚动/滚轮/键盘/切章）而不是「必须翻页」——
+ *    滚动阅读没有翻页；
+ *  · 切书/切后台（隐藏）/关闭浮层立即结算；切章**不**结束会话，只更新断点；
+ *  · `enableReadRecord` 关闭 ⇒ 不产生新会话；漫画/PDF 不统计（D-8，看板标注「文本阅读统计」）。
+ */
+const p1Mode = computed<ReadSessionMode>(() => {
+  if (al.isPlaying) return 'listen';
+  return autoScrollOn.value || autoPageOn.value ? 'auto' : 'visual';
+});
+const p1BookUrl = computed(() => (r.chapter ? encodeItemKey(r.currentKey) : ''));
+const p1Progress = computed(() => {
+  const total = r.detail?.chapters?.length ?? 0;
+  return total > 0 ? Math.min(1, Math.max(0, (r.chapterIdx + 1) / total)) : 0;
+});
+const p1Meta = computed<ReadSessionMeta | null>(() => {
+  if (!r.open || !r.chapter || !p1BookUrl.value) return null;
+  if (isComic.value) return null; // D-8：P1 只统计文本阅读
+  if (r.prefs.enableReadRecord === false) return null; // 总开关
+  return {
+    bookUrl: p1BookUrl.value,
+    bookName: r.detail?.title ?? '',
+    bookAuthor: r.detail?.author ?? r.detail?.subtitle ?? '',
+    chapterIndex: r.chapterIdx,
+    chapterTitle: String(r.chapter.title ?? ''),
+    startProgress: p1Progress.value,
+  };
+});
+
+let p1Tracker: ReadSessionTracker | null = null;
+let p1SessionKey = '';
+
+/** 结算当前会话：落库（失败进离线队列），并清检查点 */
+function p1Stop(): void {
+  const tr = p1Tracker;
+  p1Tracker = null;
+  p1SessionKey = '';
+  if (!tr) return;
+  const draft = tr.finish(Date.now());
+  clearCheckpoint();
+  if (draft) void reportSession(draft);
+}
+
+/**
+ * 起一条会话。先看崩溃检查点：
+ * 同书同模式且 10 分钟内 ⇒ 续接（`session_id` 不变）；过期/换书 ⇒ 先把检查点当已结束会话补传。
+ */
+function p1Start(meta: ReadSessionMeta, mode: ReadSessionMode): void {
+  const key = `${meta.bookUrl}|${mode}`;
+  if (p1Tracker && key === p1SessionKey) return;
+  p1Stop();
+  const cp = takeCheckpoint(meta.bookUrl, mode, Date.now());
+  if (cp?.resumable) {
+    p1Tracker = new ReadSessionTracker({
+      meta,
+      mode,
+      sessionId: cp.draft.sessionId,
+      restored: {
+        startAt: cp.draft.startAt,
+        totalMs: cp.draft.totalMs,
+        effectiveMs: cp.draft.effectiveMs,
+        readPageCount: cp.draft.readPageCount,
+      },
+    });
+  } else {
+    if (cp && cp.draft.totalMs >= 1000) void reportSession(cp.draft);
+    p1Tracker = new ReadSessionTracker({ meta, mode });
+  }
+  p1SessionKey = key;
+  p1Tracker.tick();
+}
+
+/** 状态变化后的对齐：无门槛就停；同书同模式只更新断点（切章不拆会话） */
+function p1Sync(): void {
+  const meta = p1Meta.value;
+  if (statsDocHidden.value || !meta) {
+    p1Stop();
+    return;
+  }
+  p1Start(meta, p1Mode.value);
+  p1Tracker?.setChapter(meta.chapterIndex, meta.chapterTitle, p1Progress.value);
+}
+
+function p1Tick(): void {
+  p1Tracker?.tick();
+}
+
+watch([p1Meta, p1Mode, statsDocHidden], p1Sync, { immediate: true });
+// 翻页计数（滚动模式没有「页」，不计）
+watch(curPage, (next, prev) => {
+  if (p1Tracker && pagedActive.value && next !== prev) p1Tracker.addPage();
+});
+
+const p1CheckpointTimer = window.setInterval(() => {
+  if (p1Tracker) saveCheckpoint(p1Tracker.snapshot());
+}, CHECKPOINT_INTERVAL_MS);
+
+/** 活动事件：任何一条都算「人还在」；没有活动 120s 后停止累计有效 */
+const P1_ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'wheel', 'touchmove', 'scroll'] as const;
+const onP1Activity = (): void => { p1Tracker?.markActivity(); };
+for (const ev of P1_ACTIVITY_EVENTS) window.addEventListener(ev, onP1Activity, { passive: true });
+/** 刷新/关标签来不及走卸载：先落检查点，下次进阅读页续接或补传 */
+const onP1PageHide = (): void => {
+  if (p1Tracker) saveCheckpoint(p1Tracker.snapshot());
+};
+window.addEventListener('pagehide', onP1PageHide);
+// 进阅读页先补传上次离线/崩溃留下的会话
+void flushSessionQueue();
+
+onBeforeUnmount(() => {
+  window.clearInterval(p1CheckpointTimer);
+  for (const ev of P1_ACTIVITY_EVENTS) window.removeEventListener(ev, onP1Activity);
+  window.removeEventListener('pagehide', onP1PageHide);
+  p1Stop();
 });
 /** `#399` RSS 文章会话：正文页只保留「刷新正文」（其余工具都是书籍/漫画专属，对订阅源无意义） */
 const RSS_ARTICLE_TOOL_IDS = new Set(['refresh']);
