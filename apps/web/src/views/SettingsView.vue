@@ -806,8 +806,9 @@ onBeforeUnmount(() => offLyricsEnabled());
 
 function clearWatch() {
   if (!confirm('清空观影历史？')) return;
-  reader.watchHistory.length = 0;
-  localStorage.removeItem('yuedu-watch-history');
+  // 必须走 store 的 `clearHistory()`：它会同删 shelf 里的 notShelf 行（服务端副本）。
+  // 只清本地 `watch-history` 的话，下次启动 `hydrateShelf` 会把这些行回填 ⇒ 删除后复活。
+  reader.clearHistory();
 }
 function clearShelf() {
   if (!confirm('清空整个书架（含影视收藏）？')) return;
@@ -1777,7 +1778,7 @@ watch(section, (s) => {
         <h3>播放</h3>
         <div class="sh-sub">影视播放与观影历史</div>
         <div class="setting-row">
-          <div class="setting-info"><b>观影历史</b><span>影视详情/选集时自动记录，可在影视页删除单条</span></div>
+          <div class="setting-info"><b>观影历史</b><span>开始播放时自动记录，可在影视页删除单条</span></div>
           <button class="btn sm danger" @click="clearWatch">清空观影历史</button>
         </div>
         <div class="setting-row">

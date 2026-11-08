@@ -44,7 +44,7 @@ const currentList = computed<Row[]>(() => {
 const emptyHint = computed(() => {
   switch (tab.value) {
     case 'fav': return { icon: '★', title: '还没有收藏的影片', sub: '在影院或详情页点击「★ 收藏」，即可加入这里。' };
-    case 'history': return { icon: '⏱', title: '暂无观看历史', sub: '打开任意影片详情就会记入这里；播放后还会记录进度。' };
+    case 'history': return { icon: '⏱', title: '暂无观看历史', sub: '开始播放后才会记入这里，并记录播放进度。' };
     default: return { icon: '▶', title: '还没有可继续观看的影片', sub: '播放过的影片会记录观看位置，这里可一键续播。' };
   }
 });

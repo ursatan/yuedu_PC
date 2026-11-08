@@ -82,8 +82,8 @@ async function load(): Promise<void> {
     }
     tocPending.value = false;
     detail.value = r;
-    // 观影历史：详情打开即记录
-    reader.recordWatch(s.sourceId, s.payload ?? {}, r.title ?? s.title, r.cover ?? s.cover);
+    // 观影历史只在**真正起播**时记录（见 `stores/player.ts` 的 `playAt`）。
+    // 打开详情只是浏览：删掉的历史记录不能因为「再看一眼详情」就被重建。
     // 影视库「▶ 播放 / 续播」：详情到位后直接起播（按线路名 + 集标题定位，见 VodDetailSession.autoPlay）
     if (s.autoPlay) {
       const li = Math.max(0, lines.value.findIndex((l) => l.name === s.autoPlay?.line));

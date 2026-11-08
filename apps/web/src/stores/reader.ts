@@ -1992,7 +1992,10 @@ export const useReaderStore = defineStore('reader', () => {
     localStorage.setItem(WATCH_KEY, JSON.stringify(watchHistory.value));
   }
   /**
-   * 影视：详情打开即记录；播放章节时更新进度。
+   * 影视：**真正起播**时记录（`stores/player.ts#playAt`）；播放章节时更新进度。
+   *
+   * ⚠️ 不要挪回「详情打开即记录」：那会让用户**显式删除**的历史在下次打开详情时
+   * 被无条件重建（删除语义失效，见 `removeWatch` / `clearHistory`）。
    *
    * ★ `#141`：**同时 upsert `shelf` 里的 `notShelf` 行**（D1-B，对齐 Legado
    * `books` + `BookType.notShelf` 位）—— 观影历史因此**自动上服务端**（复用书架的
@@ -2214,9 +2217,6 @@ export const useReaderStore = defineStore('reader', () => {
           detail.value = mergeDetail(detail.value, local.detail);
           detailFromCache.value = true;
           noteTocLoaded(detail.value?.chapters?.length ?? 0);
-          if (it.kind === 'video') {
-            recordWatch(sourceId.value, payload, local.detail.title ?? String(it.title ?? ''), local.detail.cover ?? (it.cover ? String(it.cover) : undefined));
-          }
           return;
         }
       }
@@ -2234,10 +2234,8 @@ export const useReaderStore = defineStore('reader', () => {
       noteTocLoaded(detail.value?.chapters?.length ?? 0);
       // **回写本地**：详情+目录本地化（用户 5-2）。写失败不影响本次阅读。
       if (inShelf && detail.value?.chapters?.length) void putBookMeta(key, detail.value);
-      // 影视：详情打开即记入观影历史
-      if (it.kind === 'video') {
-        recordWatch(sourceId.value, payload, r.title ?? String(it.title ?? ''), r.cover ?? (it.cover ? String(it.cover) : undefined));
-      }
+      // 影视：**不**在详情打开时写观影历史 —— 只有真正起播才记录（`stores/player.ts#playAt`）。
+      // 否则「删掉的观影历史」会在用户再打开一次详情时被无条件重建。
     } catch (e) {
       detailErr.value = '详情加载失败：' + String(e instanceof Error ? e.message : e);
     } finally {
