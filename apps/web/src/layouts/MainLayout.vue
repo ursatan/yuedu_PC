@@ -5,7 +5,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Search, Location, Plus, Setting as SettingIcon } from '@element-plus/icons-vue';
+import { Search, Location } from '@element-plus/icons-vue';
 import { useSourcesStore } from '../stores/sources';
 import { useSyncStore } from '../stores/sync';
 import ReaderOverlay from '../components/ReaderOverlay.vue';
@@ -420,28 +420,6 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
         >
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
-        <div class="header-actions">
-          <!-- `#268` 新建源：选引擎（legado / CMS / RSS）后跳工坊。
-               ⚠️ ★ `el-dropdown` 的**直接子级**必须是触发按钮 —— 第一版把 `el-tooltip`
-               夹在中间（多一层包裹）⇒ 点击「+」根本不弹菜单（用户 2026-10-04 实测报的）。
-               现在 tooltip 放外层、dropdown 直接包 button（与下方「服务」下拉同款写法）。 -->
-          <el-tooltip content="新建源（选择引擎）" placement="bottom">
-            <el-dropdown trigger="click" @command="(k: string) => router.push(`/workshop?new=${k}`)">
-              <el-button type="primary" :icon="Plus" circle />
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="legado">📚 legado 源</el-dropdown-item>
-                  <el-dropdown-item command="maccms">🎬 CMS 源</el-dropdown-item>
-                  <!-- `#365` RSS 订阅源（工坊编辑器 RSS 四分区 tab #330 已就绪，此前入口漏了） -->
-                  <el-dropdown-item command="rss">📰 RSS 订阅源</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-          </el-tooltip>
-          <el-tooltip content="设置" placement="bottom">
-            <el-button :icon="SettingIcon" circle text @click="router.push('/settings')" />
-          </el-tooltip>
-        </div>
       </el-header>
       <el-main class="omni-content">
         <router-view />
@@ -625,13 +603,13 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   -webkit-app-region: drag;
   padding-right: 140px;
 }
-.omni-header.desktop-chrome .global-search,
-.omni-header.desktop-chrome .header-actions {
+.omni-header.desktop-chrome .global-search {
   -webkit-app-region: no-drag;
 }
 .crumb { display: flex; align-items: center; gap: 8px; color: var(--text-1); min-width: 140px; }
 .crumb-text { font-weight: 600; color: var(--text-0); }
+/* 顶栏右侧动作（新建源 / 设置）已移除：搜索框保持原来的 640px 上限，
+   不随空出来的位置拉长（`flex: 1` 只吃剩余空间，到达上限就停）。 */
 .global-search { flex: 1; max-width: 640px; }
-.header-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
 .omni-content { padding: 20px 24px; background: var(--ui-page-bg); overflow: auto; height: calc(100vh - 52px); }
 </style>
