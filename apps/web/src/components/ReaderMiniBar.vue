@@ -1,25 +1,24 @@
 <script setup lang="ts">
 /**
- * Web 端「小窗阅读」浮窗（无边框、无标题栏；桌面端走 Electron 原生小窗，不用本组件）。
+ * Web 端「小窗阅读」（无边框、无标题栏；桌面端走 Electron 原生小窗，不用本组件）。
  *
  * ## 三档（与桌面端 `small-regular / small-mini / small-bar` 同口径）
- * · `regular` 420×320、`mini` 240×180：**阅读正文**（可滚、不朗读），可拖拽改尺寸并落盘；
- * · `bar`：宽度贴阅读正文宽度（上限 920）、高度约 3 行；当前行大字、前后行小字、向上滚动；
+ * · `regular` 420×320、`mini` 240×180：**阅读正文**（可滚、不朗读）。
+ *   **优先 Document PiP**：能脱离浏览器标签页、用户可自己拖边框改大小、位置由 UA/系统记忆；
+ *   不支持/被拒时降级为页内浮窗（位置按 `x/y + 记录时视口` 存，缩放后按比例还原并钳制）。
+ * · `bar`：宽度贴阅读正文栏宽、高度约 3 行；当前行大字、前后行小字、向上滚动；
  *   速度可切并落盘；可拖动位置；点击穿透可开关（穿透时只留右上角控制区可点）。
+ *   **不进 PiP**：PiP 窗口做不到点击穿透、也贴不住正文宽度。
  *
  * ## 两种内容源（同一扇浮条，不新增第二个入口）
  * · `mode='read'`：章节正文流（上面三档）；
  * · `mode='lyrics'`：朗读当前句（`prev/当前/next`，三行固定高度），由用户主动开关，默认关。
- *
- * ## Web 能力边界（如实标注）
- * · 浏览器做不到 OS 级置顶；Document PiP 的窗口尺寸由 UA 决定，也无法拖拽/改尺寸/分档持久化，
- *   因此本组件用**页内浮窗**（等同于桌面端浮条的降级形态）：位置按 `x/y + 记录时视口` 存，
- *   视口缩放后按相对位置还原并钳制在可视区内。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useReaderStore } from '../stores/reader';
 import { useReadAloudStore } from '../stores/read-aloud';
 import type { DesktopSmallTier } from '../desktop';
+import { toast } from '../toast';
 
 const props = defineProps<{ tier: DesktopSmallTier; mode?: 'read' | 'lyrics' }>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'tier', tier: DesktopSmallTier): void }>();
@@ -222,7 +221,26 @@ function tick(): void {
   }, animMs);
 }
 watch(lines, () => { index.value = 0; schedule(); }, { immediate: true });
-watch(() => [props.tier, props.mode], () => { clearTimer(); index.value = 0; applyLayout(true); schedule(); });
+watch(() => [props.tier, props.mode], async () => {
+  clearTimer();
+  index.value = 0;
+  applyLayout(true);
+  schedule();
+  // 条形/歌词不进 PiP；从 PiP 切过去 ⇒ 关掉 PiP、落回页内浮条
+  if (isBar.value || isLyrics.value) { pipClose(); return; }
+  // ①② 档间切：让 UA 原子地换成新尺寸的 PiP 窗口（实测 420×320 → 240×180 一次到位）
+  if (pipOn.value) {
+    const ok = await pipRequest();
+    if (!ok) {
+      // 在 PiP 窗口里点「切档」没有主帧用户激活 ⇒ UA 拒绝换尺寸；原窗口保持不动，只切排版
+      pipSync();
+      toast('切档已生效（' + (props.tier === 'mini' ? '迷你' : '常规') + '排版），但浏览器不允许在小窗内改尺寸——可直接拖小窗边框调整', 'warn');
+    }
+  } else {
+    // 从条形档升回 ①②（这个点击在主页面里，有用户激活）⇒ 再试一次 PiP
+    void pipRequest();
+  }
+});
 
 /* ---- 阅读正文 / 歌词 ---- */
 const paragraphs = computed<string[]>(() => (r.displayParagraphs ?? r.chapter?.paragraphs ?? []) as string[]);
@@ -234,6 +252,208 @@ const chapterLabel = computed(() => {
 const prevText = computed(() => (al.index > 0 ? al.sentences[al.index - 1]?.text ?? '' : ''));
 const nextText = computed(() => al.sentences[al.index + 1]?.text ?? '');
 
+/* ------------------------------------------------------------------ *
+ * Document PiP（①② 常规/迷你优先用它）
+ * ------------------------------------------------------------------ *
+ * 浏览器里的 Document PiP 能**脱离标签页**、由用户自己拖边框改大小、位置由 UA/系统记忆
+ * ——这正是桌面端系统级小窗在 Web 上能拿到的最接近形态，所以 ①② 优先走它。
+ *
+ * · 条形档（③）不进 PiP：PiP 窗口做不到点击穿透、也贴不住阅读正文宽度 ⇒ 仍在页内。
+ * · 不支持/被拒（非安全上下文、非 Chromium、API 缺失、requestWindow 抛错）⇒ 落回页内浮窗，
+ *   并**明确提示**（toast + 浮窗左上角「页内浮窗」小标），不静默降级。
+ */
+type PipApi = { requestWindow?: (opts?: { width?: number; height?: number }) => Promise<Window> };
+function pipApi(): PipApi | undefined {
+  return (window as unknown as { documentPictureInPicture?: PipApi }).documentPictureInPicture;
+}
+/** PiP 窗口开着 ⇒ 页面里那扇浮窗不渲染（同一时刻只允许一扇可见的小窗） */
+const pipOn = ref(false);
+/** 正在申请 PiP ⇒ 先不渲染页内浮窗，避免「页内一闪再跳到 PiP」 */
+const pipPending = ref(false);
+/** 非空 = 本次是页内浮窗降级（原因文案），用于可见提示 */
+const pipFallback = ref('');
+let pipWin: Window | null = null;
+let pipEls: { wrap: HTMLElement; chap: HTMLElement; text: HTMLElement; tierBtn: HTMLElement } | null = null;
+
+/** PiP 文档里没有应用的全局样式 ⇒ 这套 CSS 自带（颜色取阅读主题变量，带兜底值） */
+const PIP_STYLE = `
+  html, body { margin: 0; height: 100%; background: var(--bg-1, #16161a); }
+  body { color: var(--text-0, #eaeaea); font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .pip-wrap { position: relative; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+  .pip-main { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 18px 16px; overscroll-behavior: contain; }
+  .pip-wrap.pip-mini .pip-main { padding: 18px 10px 8px; }
+  .pip-chap { margin-bottom: 8px; font-size: 12px; color: var(--muted, #9a9aa2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pip-text p { margin: 0 0 0.7em; font-size: 15px; line-height: 1.9; text-align: justify; word-break: break-word; }
+  .pip-wrap.pip-mini .pip-text p { font-size: 13px; line-height: 1.7; }
+  .pip-text .pip-empty { color: var(--muted, #9a9aa2); text-align: left; }
+  .pip-dock { position: absolute; right: 6px; top: 6px; display: flex; align-items: center; gap: 4px; padding: 3px;
+    border-radius: 9px; background: rgba(10, 12, 16, .72);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); opacity: 0; transition: opacity .18s ease; }
+  .pip-dock.on, .pip-dock:hover { opacity: 1; }
+  .pip-dock button { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 7px; cursor: pointer;
+    background: var(--bg-2, #222228); color: var(--text-0, #eaeaea); font-size: 13px; line-height: 1; }
+  .pip-dock button:hover { background: var(--border-strong, #3a3a3a); }
+  .pip-note { position: absolute; left: 8px; bottom: 5px; font-size: 11px; color: var(--muted, #9a9aa2); opacity: .62; pointer-events: none; }
+`;
+
+function pipSync(): void {
+  if (!pipEls) return;
+  pipEls.wrap.className = `pip-wrap${isMini.value ? ' pip-mini' : ''}`;
+  pipEls.chap.textContent = chapterLabel.value;
+  pipEls.tierBtn.textContent = tierIcon.value;
+  pipEls.tierBtn.title = tierTitle.value;
+  const doc = pipEls.text.ownerDocument;
+  pipEls.text.textContent = '';
+  const list = paragraphs.value;
+  if (!list.length) {
+    const p = doc.createElement('p');
+    p.className = 'pip-empty';
+    p.textContent = '正文加载中…';
+    pipEls.text.appendChild(p);
+    return;
+  }
+  for (const raw of list) {
+    const p = doc.createElement('p');
+    p.textContent = String(raw ?? '');
+    pipEls.text.appendChild(p);
+  }
+}
+
+/** 把主文档的样式变量（阅读主题写在内联 style 上）搬到 PiP 文档根 */
+function pipTheme(win: Window): void {
+  const inline = document.documentElement.getAttribute('style');
+  if (inline) win.document.documentElement.setAttribute('style', inline);
+}
+
+function pipBuild(win: Window): void {
+  const doc = win.document;
+  doc.head.innerHTML = '';
+  const st = doc.createElement('style');
+  st.textContent = PIP_STYLE;
+  doc.head.appendChild(st);
+  pipTheme(win);
+  doc.title = '小窗阅读';
+  doc.body.innerHTML = '';
+
+  const wrap = doc.createElement('div');
+  wrap.className = 'pip-wrap';
+  const main = doc.createElement('div');
+  main.className = 'pip-main';
+  const chap = doc.createElement('div');
+  chap.className = 'pip-chap';
+  const text = doc.createElement('div');
+  text.className = 'pip-text';
+  main.append(chap, text);
+
+  const dock = doc.createElement('div');
+  dock.className = 'pip-dock';
+  const tierBtn = doc.createElement('button');
+  tierBtn.type = 'button';
+  tierBtn.setAttribute('data-pip-tier', '');
+  tierBtn.addEventListener('click', () => cycleTier());
+  const closeBtn = doc.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('data-pip-close', '');
+  closeBtn.title = '关闭小窗阅读';
+  closeBtn.textContent = '✕';
+  closeBtn.addEventListener('click', () => { pipClose(); emit('close'); });
+  dock.append(tierBtn, closeBtn);
+
+  const note = doc.createElement('div');
+  note.className = 'pip-note';
+  note.textContent = '浏览器小窗 · 可拖边框改大小';
+  wrap.append(main, dock, note);
+  doc.body.appendChild(wrap);
+
+  // 无标题栏：鼠标移到右上角才浮现控制区
+  wrap.addEventListener('pointermove', (e) => {
+    dock.classList.toggle('on', e.clientY <= 44 && e.clientX >= win.innerWidth - 120);
+  });
+  wrap.addEventListener('pointerleave', () => dock.classList.remove('on'));
+
+  pipEls = { wrap, chap, text, tierBtn };
+  pipSync();
+}
+
+function pipBindLifecycle(win: Window): void {
+  win.addEventListener('pagehide', () => {
+    // 我们自己关的（切档/关闭）已经先把 pipWin 置空 ⇒ 这里只处理「用户点了 UA 的关闭」
+    if (pipWin !== win) return;
+    pipWin = null;
+    pipOn.value = false;
+    pipEls = null;
+    emit('close');
+  });
+}
+
+let pipNoticeShown = false;
+function pipNotifyFallback(): void {
+  if (pipNoticeShown) return;
+  pipNoticeShown = true;
+  toast(`已降级为页内浮窗：${pipFallback.value}`, 'warn');
+}
+
+/**
+ * 申请/替换 PiP 窗口（第二次调用时 UA 会**原子地**关掉旧窗口再开新的 —— 实测 420×320 → 240×180）。
+ * @returns 是否成功（失败时旧窗口保持不动）
+ */
+async function pipRequest(): Promise<boolean> {
+  const api = pipApi();
+  if (!api?.requestWindow) {
+    pipFallback.value = '当前浏览器没有 Document PiP';
+    pipNotifyFallback();
+    return false;
+  }
+  const def = tierSize();
+  // 换档时先摘掉旧窗口的归属：UA 会原子地关掉旧窗，那个 `pagehide` 不该被当成「用户关掉了小窗」
+  const prev = pipWin;
+  pipWin = null;
+  const req = api.requestWindow({ width: def.w, height: def.h });
+  try {
+    // 超时兜底：某些环境（窗口不可见 / 系统级弹窗被拦）`requestWindow` 迟迟不 settle，
+    // 不能让 `pipPending` 永久为真 —— 否则既没有小窗、也没有页内浮窗（用户看到「点了没反应」）。
+    const win = await Promise.race<Window | null>([
+      req,
+      new Promise<null>((res) => { setTimeout(() => res(null), 4000); }),
+    ]);
+    if (!win) {
+      // 晚到的窗口直接丢掉，避免同一时刻出现两扇小窗
+      void req.then((w) => { if (pipWin !== w) { try { w.close(); } catch { /* ignore */ } } }).catch(() => { /* 已按失败处理 */ });
+      pipFallback.value = '浏览器没有响应小窗请求';
+      pipNotifyFallback();
+      pipWin = prev;
+      return false;
+    }
+    pipWin = win;
+    pipOn.value = true;
+    pipFallback.value = '';
+    pipBindLifecycle(win);
+    pipBuild(win);
+    return true;
+  } catch (e) {
+    const err = e as Error;
+    // NotAllowedError ⇒ 缺用户激活（例如在 PiP 窗口内点按钮）；其他 ⇒ 浏览器/系统拒绝
+    pipFallback.value = err?.name === 'NotAllowedError'
+      ? '浏览器要求由页面内的点击发起小窗'
+      : `浏览器拒绝了小窗请求（${err?.name || 'Error'}）`;
+    pipNotifyFallback();
+    // 换档被拒时旧窗口还在 ⇒ 继续归属它（内容排版已按新档同步）
+    pipWin = prev;
+    return false;
+  }
+}
+
+function pipClose(): void {
+  const w = pipWin;
+  pipWin = null;
+  pipOn.value = false;
+  pipEls = null;
+  try { w?.close(); } catch { /* ignore */ }
+}
+
+watch(paragraphs, pipSync);
+watch(chapterLabel, pipSync);
+
 /* ---- 控制区 ---- */
 const rootEl = ref<HTMLElement | null>(null);
 const dockOpen = ref(false);
@@ -243,19 +463,26 @@ function cycleTier(): void {
   emit('tier', props.tier === 'mini' ? 'bar' : props.tier === 'bar' ? 'regular' : 'mini');
 }
 
-function onWindowResize(): void { applyLayout(); }
+function onWindowResize(): void { if (!pipOn.value) applyLayout(); }
 onMounted(() => {
   applyLayout();
   window.addEventListener('resize', onWindowResize);
+  // ①② 优先申请 Document PiP（能脱离标签页、可自行改大小、位置由 UA 记忆）
+  if (!isBar.value && !isLyrics.value) {
+    pipPending.value = true;
+    void pipRequest().finally(() => { pipPending.value = false; });
+  }
 });
 onBeforeUnmount(() => {
   clearTimer();
   window.removeEventListener('resize', onWindowResize);
+  pipClose();
 });
 </script>
 
 <template>
   <div
+    v-if="!pipOn && !pipPending"
     ref="rootEl"
     class="rd-float"
     :class="{
@@ -275,6 +502,9 @@ onBeforeUnmount(() => {
   >
     <!-- 无标题栏：顶部 22px 是拖动热区（条形档整块可拖，除非开了点击穿透） -->
     <div v-if="!isBar && !isLyrics" class="rd-float-drag" @pointerdown="startDrag"></div>
+
+    <!-- 降级标识：没拿到 Document PiP 时明确标出「页内浮窗」（不静默） -->
+    <div v-if="pipFallback" class="rd-float-fallback" :title="pipFallback">页内浮窗</div>
 
     <!-- ① 常规 / ② 迷你：阅读正文（可滚、不朗读） -->
     <div v-if="!isBar && !isLyrics" class="rd-float-body" :class="{ 'is-mini': isMini }">
@@ -350,6 +580,12 @@ onBeforeUnmount(() => {
   font-size: 15px;
   line-height: 1.9;
   overscroll-behavior: contain;
+}
+/* 降级提示：没拿到 Document PiP 时浮窗左上角标出「页内浮窗」 */
+.rd-float-fallback {
+  position: absolute; left: 8px; top: 6px;
+  font-size: 11px; color: var(--muted, #9a9aa2);
+  opacity: .75; pointer-events: none;
 }
 .rd-float-body.is-mini { padding: 18px 10px 8px; font-size: 13px; line-height: 1.7; }
 .rd-float-chapter {
