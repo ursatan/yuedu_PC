@@ -31,6 +31,8 @@ import type {
   ReadRecord,
   DictRule,
   ReadRecordShow,
+  ReadSession,
+  ReadStatsSnapshot,
   ReplaceRule,
   ShelfBook,
   ShelfChapter,
@@ -236,6 +238,20 @@ export interface UserDataStore {
   upsertReadRecord(r: ReadRecord): Promise<void>;
   /** 跨设备聚合视图（对应 `ReadRecordShow`） */
   listReadRecordShows(): Promise<ReadRecordShow[]>;
+
+  // ---------------- 阅读会话统计（P1：read_session / book_read_stat / user_read_stat） ----------------
+  /**
+   * 追加会话流水并**增量**更新两张聚合表（同一事务）。
+   *
+   * - 幂等：主键 `session_id` 冲突的会话**整条跳过**，且**不再**重复累加聚合；
+   * - 无定时任务：切片与累加都在这里一次完成（切片见 `read-session.ts`）；
+   * - 保留策略：顺手删除 `startAt` 早于 365 天的原始会话（聚合永久保留）。
+   */
+  appendReadSessions(sessions: ReadSession[]): Promise<{ inserted: number; skipped: number }>;
+  /** 原始会话（诊断/测试用；`start_at` 降序） */
+  listReadSessions(limit?: number): Promise<ReadSession[]>;
+  /** 看板快照（按日 / 按书 / 断点 / 平均单次 / 旧历史总额） */
+  getReadStats(): Promise<ReadStatsSnapshot>;
 
   // ---------------- KV 缓存（caches，带 TTL） ----------------
   cacheGet(key: string, now?: number): Promise<string | null>;

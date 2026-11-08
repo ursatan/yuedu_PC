@@ -24,6 +24,7 @@ import {
   emptyBookReadConfig,
   emptyGlobalReaderPrefs,
   fillGlobalReaderPrefs,
+  type BookReadStat,
   type BookGroup,
   type BookHighlight,
   type Bookmark,
@@ -31,13 +32,18 @@ import {
   type DictRule,
   type GlobalReaderPrefs,
   type HighlightRule,
+  type ReadBreakPoint,
   type ReadRecord,
   type ReadRecordShow,
+  type ReadSession,
+  type ReadStatsSnapshot,
   type ReplaceRule,
   type ShelfBook,
   type ShelfChapter,
+  type UserReadStat,
 } from '../contract/user-data';
 import { AGGREGATE_SEPARATOR, displayAuthors, mergeAuthors } from './author-agg';
+import { normalizeReadSession, READ_SESSION_KEEP_DAYS, sliceSessionWindows } from './read-session';
 import type {
   BatchResult,
   BookListQuery,
@@ -70,6 +76,12 @@ interface UserDataDoc {
   prefs: GlobalReaderPrefs;
   /** 书架/观影历史的**删除墓碑**（跨端一致删除，见 `types.ts` 的 `BookTombstone`） */
   bookTombstones: BookTombstone[];
+  /** `#863` 阅读会话流水（原始，保留 365 天） */
+  readSessions: ReadSession[];
+  /** `#863` 按书聚合（永久） */
+  bookReadStats: BookReadStat[];
+  /** `#863` 按日聚合（永久） */
+  userReadStats: UserReadStat[];
 }
 
 function emptyDoc(): UserDataDoc {
@@ -87,6 +99,51 @@ function emptyDoc(): UserDataDoc {
     caches: [],
     prefs: emptyGlobalReaderPrefs(),
     bookTombstones: [],
+    readSessions: [],
+    bookReadStats: [],
+    userReadStats: [],
+  };
+}
+
+/** `#863` 空日桶（列名与 SQLite 表保持一致） */
+function emptyUserReadStat(day: string): UserReadStat {
+  return {
+    day,
+    totalMs: 0,
+    effectiveMs: 0,
+    visualMs: 0,
+    listenMs: 0,
+    autoMs: 0,
+    dawnMs: 0,
+    morningMs: 0,
+    afternoonMs: 0,
+    nightMs: 0,
+    sessionCount: 0,
+    pageCount: 0,
+    wordCount: 0,
+  };
+}
+
+/** `#863` 空按书聚合行 */
+function emptyBookReadStat(s: ReadSession): BookReadStat {
+  return {
+    bookUrl: s.bookUrl,
+    bookName: s.bookName,
+    author: s.bookAuthor,
+    totalMs: 0,
+    effectiveMs: 0,
+    visualMs: 0,
+    listenMs: 0,
+    autoMs: 0,
+    dawnMs: 0,
+    morningMs: 0,
+    afternoonMs: 0,
+    nightMs: 0,
+    sessionCount: 0,
+    pageCount: 0,
+    wordCount: 0,
+    firstReadAt: 0,
+    lastReadAt: 0,
   };
 }
 
@@ -122,6 +179,10 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
       prefs: fillGlobalReaderPrefs(parsed.prefs),
       // 旧文件没有墓碑字段（2026-11-08 新增）⇒ 必须补数组，否则 `findIndex` 会抛 TypeError
       bookTombstones: Array.isArray(parsed.bookTombstones) ? parsed.bookTombstones : [],
+      // `#863` 旧文件没有会话统计 ⇒ 补空数组（否则 appendReadSessions 直接 TypeError）
+      readSessions: Array.isArray(parsed.readSessions) ? parsed.readSessions : [],
+      bookReadStats: Array.isArray(parsed.bookReadStats) ? parsed.bookReadStats : [],
+      userReadStats: Array.isArray(parsed.userReadStats) ? parsed.userReadStats : [],
     };
   } catch {
     // 首次运行 / 文件损坏 → 空文档（不删旧文件，便于人工抢救）
@@ -143,6 +204,42 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
   const touch = (): void => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(flushNow, FLUSH_DELAY_MS);
+  };
+
+  /** `#863` 取/建日桶 */
+  const upsertDayStat = (day: string): UserReadStat => {
+    let row = doc.userReadStats.find((d) => d.day === day);
+    if (!row) {
+      row = emptyUserReadStat(day);
+      doc.userReadStats.push(row);
+    }
+    return row;
+  };
+
+  /** `#863` 取/建按书聚合，并按切片累加（与 SQLite 的 `addBookReadStat` 同口径） */
+  const upsertBookStat = (s: ReadSession): BookReadStat => {
+    let row = doc.bookReadStats.find((b) => b.bookUrl === s.bookUrl);
+    if (!row) {
+      row = emptyBookReadStat(s);
+      doc.bookReadStats.push(row);
+    }
+    if (s.bookName) row.bookName = s.bookName;
+    if (s.bookAuthor) row.author = s.bookAuthor;
+    row.totalMs += s.totalMs;
+    if (s.mode === 'visual') {
+      row.effectiveMs += s.effectiveMs;
+      row.visualMs += s.effectiveMs;
+    } else if (s.mode === 'listen') {
+      row.listenMs += s.effectiveMs;
+    } else {
+      row.autoMs += s.effectiveMs;
+    }
+    for (const sl of sliceSessionWindows(s.startAt, s.endAt, s.totalMs, s.effectiveMs, s.tzOffsetMin)) {
+      if (s.mode === 'visual') row[`${sl.bucket}Ms`] += sl.effectiveMs;
+    }
+    row.firstReadAt = row.firstReadAt > 0 ? Math.min(row.firstReadAt, s.startAt) : s.startAt;
+    row.lastReadAt = Math.max(row.lastReadAt, s.endAt);
+    return row;
   };
 
   /** D1：同名同作者只留一条 —— 删掉「另一本」并连带其目录 */
@@ -463,6 +560,93 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
           author: displayAuthors(v.authors.join(AGGREGATE_SEPARATOR)),
         }))
         .sort((a, b) => b.lastRead - a.lastRead);
+    },
+
+    /* ---- `#863` 阅读会话统计（语义与 sqlite 实现同构） ---- */
+
+    async appendReadSessions(sessions: ReadSession[]): Promise<{ inserted: number; skipped: number }> {
+      let inserted = 0;
+      let skipped = 0;
+      const cutoff = Date.now() - READ_SESSION_KEEP_DAYS * 86_400_000;
+      for (const raw of sessions) {
+        const s = normalizeReadSession(raw);
+        if (!s) {
+          skipped += 1;
+          continue;
+        }
+        if (doc.readSessions.some((x) => x.sessionId === s.sessionId)) {
+          skipped += 1;
+          continue;
+        }
+        doc.readSessions.push(s);
+        inserted += 1;
+        const slices = sliceSessionWindows(s.startAt, s.endAt, s.totalMs, s.effectiveMs, s.tzOffsetMin);
+        let first = true;
+        for (const sl of slices) {
+          const eff = s.mode === 'visual' ? sl.effectiveMs : 0;
+          const day = upsertDayStat(sl.day);
+          day.totalMs += sl.totalMs;
+          day.effectiveMs += eff;
+          day.visualMs += s.mode === 'visual' ? sl.effectiveMs : 0;
+          day.listenMs += s.mode === 'listen' ? sl.effectiveMs : 0;
+          day.autoMs += s.mode === 'auto' ? sl.effectiveMs : 0;
+          day[`${sl.bucket}Ms`] += eff;
+          if (first) {
+            day.sessionCount += 1;
+            day.pageCount += s.readPageCount;
+            day.wordCount += s.readWords;
+          }
+          first = false;
+        }
+        const book = upsertBookStat(s);
+        book.sessionCount += 1;
+        book.pageCount += s.readPageCount;
+        book.wordCount += s.readWords;
+      }
+      doc.readSessions = doc.readSessions.filter((x) => x.startAt >= cutoff);
+      touch();
+      return { inserted, skipped };
+    },
+
+    async listReadSessions(limit = 200): Promise<ReadSession[]> {
+      return [...doc.readSessions]
+        .sort((a, b) => b.startAt - a.startAt)
+        .slice(0, Math.max(1, Math.min(2000, Math.floor(limit))));
+    },
+
+    async getReadStats(): Promise<ReadStatsSnapshot> {
+      const days = [...doc.userReadStats].sort((a, b) => cmpStr(a.day, b.day));
+      const books = [...doc.bookReadStats].sort(
+        (a, b) => b.effectiveMs - a.effectiveMs || b.lastReadAt - a.lastReadAt,
+      );
+      const byBook = new Map(books.map((b) => [b.bookUrl, b]));
+      const latest = [...doc.readSessions].sort((a, b) => b.endAt - a.endAt);
+      const breakPoints: ReadBreakPoint[] = [];
+      const seen = new Set<string>();
+      for (const s of latest) {
+        if (seen.has(s.bookUrl)) continue;
+        seen.add(s.bookUrl);
+        breakPoints.push({
+          bookUrl: s.bookUrl,
+          bookName: s.bookName,
+          chapterIndex: s.chapterIndex,
+          chapterTitle: s.chapterTitle,
+          lastReadAt: s.endAt,
+          effectiveMs: byBook.get(s.bookUrl)?.effectiveMs ?? 0,
+        });
+        if (breakPoints.length >= 20) break;
+      }
+      const visual = doc.readSessions.filter((x) => x.mode === 'visual' && x.effectiveMs > 0);
+      const sum = visual.reduce((a, x) => a + x.effectiveMs, 0);
+      return {
+        days,
+        books,
+        breakPoints,
+        avgVisualSessionMs: visual.length > 0 ? Math.round(sum / visual.length) : 0,
+        visualSessionCount: visual.length,
+        legacyReadMs: doc.readRecords.reduce((a, r) => a + r.readTime, 0),
+        firstDay: days[0]?.day ?? '',
+      };
     },
 
     /* ---- KV 缓存 ---- */

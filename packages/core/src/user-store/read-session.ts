@@ -14,7 +14,7 @@
  *
  * @see docs/ref/read-stats-system-feasibility-2026-11-08.md §3.3
  */
-import type { ReadTimeBucket } from '../contract/user-data';
+import type { ReadSession, ReadSessionMode, ReadTimeBucket } from '../contract/user-data';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
@@ -49,6 +49,59 @@ export function readTimeBucket(epochMs: number, tzOffsetMin: number): ReadTimeBu
   if (hour < 12) return 'morning';
   if (hour < 18) return 'afternoon';
   return 'night';
+}
+
+/** 原始会话保留天数（D-7：一年；聚合表永久保留） */
+export const READ_SESSION_KEEP_DAYS = 365;
+
+const READ_SESSION_MODES = new Set<ReadSessionMode>(['visual', 'auto', 'listen']);
+
+/** 字符串 → 会话模式的类型守卫（DB 读回用） */
+export function isReadSessionMode(v: string): v is ReadSessionMode {
+  return READ_SESSION_MODES.has(v as ReadSessionMode);
+}
+
+/** 非负整数兜底（外部输入可能缺字段/NaN/负数） */
+const nonNegInt = (v: unknown): number => {
+  const x = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(x) ? Math.max(0, Math.round(x)) : 0;
+};
+
+/**
+ * 校验并归一一条会话（两个存储实现共用）。
+ *
+ * 返回 `null` 表示**这条不写**（缺 `sessionId`/`bookUrl`、时间倒挂）——
+ * 宁可不记，也不要写出一条聚合对不上的坏账。
+ */
+export function normalizeReadSession(s: ReadSession): ReadSession | null {
+  if (!s || typeof s.sessionId !== 'string' || s.sessionId.trim() === '') return null;
+  if (typeof s.bookUrl !== 'string' || s.bookUrl === '') return null;
+  const startAt = nonNegInt(s.startAt);
+  const endAt = nonNegInt(s.endAt);
+  if (endAt < startAt) return null;
+  const mode = READ_SESSION_MODES.has(s.mode) ? s.mode : 'visual';
+  const totalMs = nonNegInt(s.totalMs);
+  const effectiveMs = Math.min(totalMs, nonNegInt(s.effectiveMs));
+  return {
+    sessionId: s.sessionId.slice(0, 128),
+    deviceId: String(s.deviceId ?? 'local').slice(0, 128),
+    bookUrl: s.bookUrl,
+    bookName: typeof s.bookName === 'string' ? s.bookName : '',
+    bookAuthor: typeof s.bookAuthor === 'string' ? s.bookAuthor : '',
+    chapterIndex: nonNegInt(s.chapterIndex),
+    chapterTitle: typeof s.chapterTitle === 'string' ? s.chapterTitle : '',
+    startAt,
+    endAt,
+    totalMs,
+    effectiveMs,
+    readWords: nonNegInt(s.readWords),
+    readPageCount: nonNegInt(s.readPageCount),
+    mode,
+    startProgress: Number.isFinite(s.startProgress) ? s.startProgress : 0,
+    endProgress: Number.isFinite(s.endProgress) ? s.endProgress : 0,
+    tzOffsetMin: Number.isFinite(s.tzOffsetMin) ? Math.max(-840, Math.min(840, Math.round(s.tzOffsetMin))) : 480,
+    createdAt: nonNegInt(s.createdAt) || startAt,
+  };
 }
 
 const clamp = (v: number, lo: number, hi: number): number =>

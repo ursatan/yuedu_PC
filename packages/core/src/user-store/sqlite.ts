@@ -35,17 +35,24 @@ import {
   type BookHighlight,
   type Bookmark,
   type BookReadConfig,
+  type BookReadStat,
   type CacheEntry,
   type DictRule,
   type GlobalReaderPrefs,
   type HighlightRule,
+  type ReadBreakPoint,
   type ReadRecord,
   type ReadRecordShow,
+  type ReadSession,
+  type ReadSessionMode,
+  type ReadStatsSnapshot,
   type ReadStyleOverride,
   type ReplaceRule,
   type ShelfBook,
   type ShelfChapter,
+  type UserReadStat,
 } from '../contract/user-data';
+import { isReadSessionMode, normalizeReadSession, READ_SESSION_KEEP_DAYS, sliceSessionWindows } from './read-session';
 import { AGGREGATE_SEPARATOR, displayAuthors, mergeAuthors } from './author-agg';
 import {
   UserStoreOpenError,
@@ -63,8 +70,10 @@ const YIELD_EVERY = 2000;
 /** 当前 schema 版本（写进 `PRAGMA user_version`）
  *  · v2 → v3（`#164`）：`books` 增加扩展列 `readStyle`（每本书的阅读样式覆盖，JSON）。
  *  · v3 → v4（`#141`）：`books` 增加扩展列 `progressSec`/`durationSec`（影视播放进度/时长，秒）。
- *  · v4 → v5（`#189`）：新增表 `dict_rules`（字典规则，此前只存前端 localStorage ⇒ 跨 origin 不同步）。 */
-const SCHEMA_VERSION = 6;
+ *  · v4 → v5（`#189`）：新增表 `dict_rules`（字典规则，此前只存前端 localStorage ⇒ 跨 origin 不同步）。
+ *  · v6 → v7（`#863` 阅读统计 P1）：新增表 `read_session` / `book_read_stat` / `user_read_stat`。
+ *    这三张表由 {@link DDL} 的 `CREATE TABLE IF NOT EXISTS` 幂等建立，v7 主要是版本标记。 */
+const SCHEMA_VERSION = 7;
 
 /**
  * 让出事件循环。
@@ -99,6 +108,96 @@ function jsonOf<T>(v: unknown, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * `#863` 阅读会话统计：入参归一 + 行映射
+ * ------------------------------------------------------------------ */
+
+function sessionParams(s: ReadSession): Record<string, SqlValue> {
+  return {
+    sessionId: s.sessionId,
+    deviceId: s.deviceId,
+    bookUrl: s.bookUrl,
+    bookName: s.bookName,
+    bookAuthor: s.bookAuthor,
+    chapterIndex: s.chapterIndex,
+    chapterTitle: s.chapterTitle,
+    startAt: s.startAt,
+    endAt: s.endAt,
+    totalMs: s.totalMs,
+    effectiveMs: s.effectiveMs,
+    readWords: s.readWords,
+    readPageCount: s.readPageCount,
+    mode: s.mode,
+    startProgress: s.startProgress,
+    endProgress: s.endProgress,
+    tzOffsetMin: s.tzOffsetMin,
+    createdAt: s.createdAt,
+  };
+}
+
+function rowToReadSession(r: Record<string, unknown>): ReadSession {
+  return {
+    sessionId: s(r['session_id']),
+    deviceId: s(r['device_id']),
+    bookUrl: s(r['book_url']),
+    bookName: s(r['book_name']),
+    bookAuthor: s(r['book_author']),
+    chapterIndex: n(r['chapter_index']),
+    chapterTitle: s(r['chapter_title']),
+    startAt: n(r['start_at']),
+    endAt: n(r['end_at']),
+    totalMs: n(r['total_ms']),
+    effectiveMs: n(r['effective_ms']),
+    readWords: n(r['read_words']),
+    readPageCount: n(r['read_page_count']),
+    mode: isReadSessionMode(s(r['mode'])) ? (s(r['mode']) as ReadSessionMode) : 'visual',
+    startProgress: n(r['start_progress']),
+    endProgress: n(r['end_progress']),
+    tzOffsetMin: n(r['tz_offset_min']),
+    createdAt: n(r['created_at']),
+  };
+}
+
+function rowToUserReadStat(r: Record<string, unknown>): UserReadStat {
+  return {
+    day: s(r['day']),
+    totalMs: n(r['total_ms']),
+    effectiveMs: n(r['effective_ms']),
+    visualMs: n(r['visual_ms']),
+    listenMs: n(r['listen_ms']),
+    autoMs: n(r['auto_ms']),
+    dawnMs: n(r['dawn_ms']),
+    morningMs: n(r['morning_ms']),
+    afternoonMs: n(r['afternoon_ms']),
+    nightMs: n(r['night_ms']),
+    sessionCount: n(r['session_count']),
+    pageCount: n(r['page_count']),
+    wordCount: n(r['word_count']),
+  };
+}
+
+function rowToBookReadStat(r: Record<string, unknown>): BookReadStat {
+  return {
+    bookUrl: s(r['book_url']),
+    bookName: s(r['book_name']),
+    author: s(r['author']),
+    totalMs: n(r['total_ms']),
+    effectiveMs: n(r['effective_ms']),
+    visualMs: n(r['visual_ms']),
+    listenMs: n(r['listen_ms']),
+    autoMs: n(r['auto_ms']),
+    dawnMs: n(r['dawn_ms']),
+    morningMs: n(r['morning_ms']),
+    afternoonMs: n(r['afternoon_ms']),
+    nightMs: n(r['night_ms']),
+    sessionCount: n(r['session_count']),
+    pageCount: n(r['page_count']),
+    wordCount: n(r['word_count']),
+    firstReadAt: n(r['first_read_at']),
+    lastReadAt: n(r['last_read_at']),
+  };
 }
 
 /* ------------------------------------------------------------------ *
@@ -288,6 +387,70 @@ CREATE TABLE IF NOT EXISTS read_records (
   PRIMARY KEY (deviceId, bookName)
 );
 
+-- #863 阅读统计 P1 -------------------------------------------------------------------
+-- 流水：一次「连续阅读」一行；主键是客户端 UUID ⇒ 重放幂等（INSERT OR IGNORE）。
+-- ⚠️ 段外键不指向 books：会话可能来自已删除的书，统计仍应保留（聚合永久）。
+CREATE TABLE IF NOT EXISTS read_session (
+  session_id      TEXT PRIMARY KEY,
+  device_id       TEXT NOT NULL DEFAULT 'local',
+  book_url        TEXT NOT NULL DEFAULT '',
+  book_name       TEXT NOT NULL DEFAULT '',
+  book_author     TEXT NOT NULL DEFAULT '',
+  chapter_index   INTEGER NOT NULL DEFAULT 0,
+  chapter_title   TEXT NOT NULL DEFAULT '',
+  start_at        INTEGER NOT NULL DEFAULT 0,
+  end_at          INTEGER NOT NULL DEFAULT 0,
+  total_ms        INTEGER NOT NULL DEFAULT 0,
+  effective_ms    INTEGER NOT NULL DEFAULT 0,
+  read_words      INTEGER NOT NULL DEFAULT 0,
+  read_page_count INTEGER NOT NULL DEFAULT 0,
+  mode            TEXT NOT NULL DEFAULT 'visual',
+  start_progress  REAL NOT NULL DEFAULT 0,
+  end_progress    REAL NOT NULL DEFAULT 0,
+  tz_offset_min   INTEGER NOT NULL DEFAULT 480,
+  created_at      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_read_session_book_time ON read_session(book_url, start_at);
+CREATE INDEX IF NOT EXISTS idx_read_session_start ON read_session(start_at);
+
+-- 按书聚合（会话结束时增量 upsert；永久保留，不随原始会话清理而回退）
+CREATE TABLE IF NOT EXISTS book_read_stat (
+  book_url      TEXT PRIMARY KEY,
+  book_name     TEXT NOT NULL DEFAULT '',
+  author        TEXT NOT NULL DEFAULT '',
+  total_ms      INTEGER NOT NULL DEFAULT 0,
+  effective_ms  INTEGER NOT NULL DEFAULT 0,
+  visual_ms     INTEGER NOT NULL DEFAULT 0,
+  listen_ms     INTEGER NOT NULL DEFAULT 0,
+  auto_ms       INTEGER NOT NULL DEFAULT 0,
+  dawn_ms       INTEGER NOT NULL DEFAULT 0,
+  morning_ms    INTEGER NOT NULL DEFAULT 0,
+  afternoon_ms  INTEGER NOT NULL DEFAULT 0,
+  night_ms      INTEGER NOT NULL DEFAULT 0,
+  session_count INTEGER NOT NULL DEFAULT 0,
+  page_count    INTEGER NOT NULL DEFAULT 0,
+  word_count    INTEGER NOT NULL DEFAULT 0,
+  first_read_at INTEGER NOT NULL DEFAULT 0,
+  last_read_at  INTEGER NOT NULL DEFAULT 0
+);
+
+-- 按日全局（日键是**用户时区** YYYY-MM-DD）
+CREATE TABLE IF NOT EXISTS user_read_stat (
+  day          TEXT PRIMARY KEY,
+  total_ms     INTEGER NOT NULL DEFAULT 0,
+  effective_ms INTEGER NOT NULL DEFAULT 0,
+  visual_ms    INTEGER NOT NULL DEFAULT 0,
+  listen_ms    INTEGER NOT NULL DEFAULT 0,
+  auto_ms      INTEGER NOT NULL DEFAULT 0,
+  dawn_ms      INTEGER NOT NULL DEFAULT 0,
+  morning_ms   INTEGER NOT NULL DEFAULT 0,
+  afternoon_ms INTEGER NOT NULL DEFAULT 0,
+  night_ms     INTEGER NOT NULL DEFAULT 0,
+  session_count INTEGER NOT NULL DEFAULT 0,
+  page_count   INTEGER NOT NULL DEFAULT 0,
+  word_count   INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS caches (
   key      TEXT PRIMARY KEY,
   value    TEXT,
@@ -394,6 +557,77 @@ ON CONFLICT(bookUrl) DO UPDATE SET deletedAt = MAX(book_tombstones.deletedAt, ex
   listReadRecords: 'SELECT * FROM read_records ORDER BY lastRead DESC',
   upsertReadRecord: `INSERT OR REPLACE INTO read_records (deviceId, bookName, author, readTime, lastRead)
     VALUES (@deviceId, @bookName, @author, @readTime, @lastRead)`,
+
+  /* ---- `#863` 阅读会话统计（P1） ---- */
+  insertReadSession: `INSERT OR IGNORE INTO read_session
+    (session_id, device_id, book_url, book_name, book_author, chapter_index, chapter_title,
+     start_at, end_at, total_ms, effective_ms, read_words, read_page_count, mode,
+     start_progress, end_progress, tz_offset_min, created_at)
+    VALUES (:sessionId, :deviceId, :bookUrl, :bookName, :bookAuthor, :chapterIndex, :chapterTitle,
+     :startAt, :endAt, :totalMs, :effectiveMs, :readWords, :readPageCount, :mode,
+     :startProgress, :endProgress, :tzOffsetMin, :createdAt)`,
+  listReadSessions: 'SELECT * FROM read_session ORDER BY start_at DESC LIMIT ?',
+  pruneReadSessions: 'DELETE FROM read_session WHERE start_at < ?',
+  listUserReadStat: 'SELECT * FROM user_read_stat ORDER BY day ASC',
+  listBookReadStat: 'SELECT * FROM book_read_stat ORDER BY effective_ms DESC, last_read_at DESC',
+  // 每本书最近一条会话（断点）；同 end_at 的并列在 TS 侧按 book_url 去重
+  latestSessionsPerBook: `SELECT rs.* FROM read_session rs
+    JOIN (SELECT book_url, MAX(end_at) AS mx FROM read_session GROUP BY book_url) t
+      ON rs.book_url = t.book_url AND rs.end_at = t.mx
+    ORDER BY rs.end_at DESC LIMIT 40`,
+  visualSessionAvg: `SELECT COUNT(*) AS c, COALESCE(SUM(effective_ms), 0) AS total
+    FROM read_session WHERE mode = 'visual' AND effective_ms > 0`,
+  legacyReadTotal: 'SELECT COALESCE(SUM(readTime), 0) AS total FROM read_records',
+
+  /**
+   * 按日聚合的**增量** upsert。四时段列全部传参（只有本切片的那个桶非 0）⇒
+   * 不需要按列名拼 SQL（避免白名单拼错），`excluded.*` 对 0 值就是「加 0」。
+   */
+  addUserReadStat: `INSERT INTO user_read_stat
+    (day, total_ms, effective_ms, visual_ms, listen_ms, auto_ms,
+     dawn_ms, morning_ms, afternoon_ms, night_ms, session_count, page_count, word_count)
+    VALUES (:day, :totalMs, :effectiveMs, :visualMs, :listenMs, :autoMs,
+     :dawnMs, :morningMs, :afternoonMs, :nightMs, :sessions, :pages, :words)
+    ON CONFLICT(day) DO UPDATE SET
+      total_ms = user_read_stat.total_ms + excluded.total_ms,
+      effective_ms = user_read_stat.effective_ms + excluded.effective_ms,
+      visual_ms = user_read_stat.visual_ms + excluded.visual_ms,
+      listen_ms = user_read_stat.listen_ms + excluded.listen_ms,
+      auto_ms = user_read_stat.auto_ms + excluded.auto_ms,
+      dawn_ms = user_read_stat.dawn_ms + excluded.dawn_ms,
+      morning_ms = user_read_stat.morning_ms + excluded.morning_ms,
+      afternoon_ms = user_read_stat.afternoon_ms + excluded.afternoon_ms,
+      night_ms = user_read_stat.night_ms + excluded.night_ms,
+      session_count = user_read_stat.session_count + excluded.session_count,
+      page_count = user_read_stat.page_count + excluded.page_count,
+      word_count = user_read_stat.word_count + excluded.word_count`,
+  addBookReadStat: `INSERT INTO book_read_stat
+    (book_url, book_name, author, total_ms, effective_ms, visual_ms, listen_ms, auto_ms,
+     dawn_ms, morning_ms, afternoon_ms, night_ms, session_count, page_count, word_count,
+     first_read_at, last_read_at)
+    VALUES (:bookUrl, :bookName, :author, :totalMs, :effectiveMs, :visualMs, :listenMs, :autoMs,
+     :dawnMs, :morningMs, :afternoonMs, :nightMs, :sessions, :pages, :words,
+     :firstReadAt, :lastReadAt)
+    ON CONFLICT(book_url) DO UPDATE SET
+      book_name = CASE WHEN excluded.book_name <> '' THEN excluded.book_name ELSE book_read_stat.book_name END,
+      author = CASE WHEN excluded.author <> '' THEN excluded.author ELSE book_read_stat.author END,
+      total_ms = book_read_stat.total_ms + excluded.total_ms,
+      effective_ms = book_read_stat.effective_ms + excluded.effective_ms,
+      visual_ms = book_read_stat.visual_ms + excluded.visual_ms,
+      listen_ms = book_read_stat.listen_ms + excluded.listen_ms,
+      auto_ms = book_read_stat.auto_ms + excluded.auto_ms,
+      dawn_ms = book_read_stat.dawn_ms + excluded.dawn_ms,
+      morning_ms = book_read_stat.morning_ms + excluded.morning_ms,
+      afternoon_ms = book_read_stat.afternoon_ms + excluded.afternoon_ms,
+      night_ms = book_read_stat.night_ms + excluded.night_ms,
+      session_count = book_read_stat.session_count + excluded.session_count,
+      page_count = book_read_stat.page_count + excluded.page_count,
+      word_count = book_read_stat.word_count + excluded.word_count,
+      first_read_at = CASE
+        WHEN book_read_stat.first_read_at <= 0 THEN excluded.first_read_at
+        ELSE MIN(book_read_stat.first_read_at, excluded.first_read_at)
+      END,
+      last_read_at = MAX(book_read_stat.last_read_at, excluded.last_read_at)`,
 
   cacheGet: 'SELECT value, deadline FROM caches WHERE key = ?',
   cacheSet: 'INSERT OR REPLACE INTO caches (key, value, deadline) VALUES (:key, :value, :deadline)',
@@ -1289,6 +1523,122 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
           author: displayAuthors(v.authors.join(AGGREGATE_SEPARATOR)),
         }))
         .sort((a, x) => x.lastRead - a.lastRead);
+    },
+
+    /* ---- `#863` 阅读会话统计（P1） ---- */
+
+    async appendReadSessions(sessions: ReadSession[]): Promise<{ inserted: number; skipped: number }> {
+      let inserted = 0;
+      let skipped = 0;
+      const cutoff = Date.now() - READ_SESSION_KEEP_DAYS * 86_400_000;
+      tx(() => {
+        for (const raw of sessions) {
+          const s = normalizeReadSession(raw);
+          if (!s) {
+            skipped += 1;
+            continue;
+          }
+          const changes = n(stmt(SQL.insertReadSession).run(sessionParams(s)).changes);
+          if (changes === 0) {
+            // 幂等：同一 session_id 重放 ⇒ 整条跳过，且不再重复累加聚合
+            skipped += 1;
+            continue;
+          }
+          inserted += 1;
+          const slices = sliceSessionWindows(s.startAt, s.endAt, s.totalMs, s.effectiveMs, s.tzOffsetMin);
+          let first = true;
+          let totalMs = 0;
+          let visualMs = 0;
+          let dawnMs = 0;
+          let morningMs = 0;
+          let afternoonMs = 0;
+          let nightMs = 0;
+          for (const sl of slices) {
+            const eff = s.mode === 'visual' ? sl.effectiveMs : 0;
+            stmt(SQL.addUserReadStat).run({
+              day: sl.day,
+              totalMs: sl.totalMs,
+              effectiveMs: eff,
+              visualMs: s.mode === 'visual' ? sl.effectiveMs : 0,
+              listenMs: s.mode === 'listen' ? sl.effectiveMs : 0,
+              autoMs: s.mode === 'auto' ? sl.effectiveMs : 0,
+              dawnMs: sl.bucket === 'dawn' ? eff : 0,
+              morningMs: sl.bucket === 'morning' ? eff : 0,
+              afternoonMs: sl.bucket === 'afternoon' ? eff : 0,
+              nightMs: sl.bucket === 'night' ? eff : 0,
+              sessions: first ? 1 : 0,
+              pages: first ? s.readPageCount : 0,
+              words: first ? s.readWords : 0,
+            });
+            totalMs += sl.totalMs;
+            visualMs += eff;
+            if (sl.bucket === 'dawn') dawnMs += eff;
+            else if (sl.bucket === 'morning') morningMs += eff;
+            else if (sl.bucket === 'afternoon') afternoonMs += eff;
+            else nightMs += eff;
+            first = false;
+          }
+          stmt(SQL.addBookReadStat).run({
+            bookUrl: s.bookUrl,
+            bookName: s.bookName,
+            author: s.bookAuthor,
+            totalMs,
+            effectiveMs: visualMs,
+            visualMs,
+            listenMs: s.mode === 'listen' ? s.effectiveMs : 0,
+            autoMs: s.mode === 'auto' ? s.effectiveMs : 0,
+            dawnMs,
+            morningMs,
+            afternoonMs,
+            nightMs,
+            sessions: 1,
+            pages: s.readPageCount,
+            words: s.readWords,
+            firstReadAt: s.startAt,
+            lastReadAt: s.endAt,
+          });
+        }
+        stmt(SQL.pruneReadSessions).run(cutoff);
+      });
+      return { inserted, skipped };
+    },
+
+    async listReadSessions(limit = 200): Promise<ReadSession[]> {
+      return all(SQL.listReadSessions, Math.max(1, Math.min(2000, Math.floor(limit)))).map(rowToReadSession);
+    },
+
+    async getReadStats(): Promise<ReadStatsSnapshot> {
+      const days = all(SQL.listUserReadStat).map(rowToUserReadStat);
+      const books = all(SQL.listBookReadStat).map(rowToBookReadStat);
+      const byBook = new Map(books.map((b) => [b.bookUrl, b]));
+      const breakPoints: ReadBreakPoint[] = [];
+      const seen = new Set<string>();
+      for (const r of all(SQL.latestSessionsPerBook)) {
+        const s = rowToReadSession(r);
+        if (seen.has(s.bookUrl)) continue;
+        seen.add(s.bookUrl);
+        breakPoints.push({
+          bookUrl: s.bookUrl,
+          bookName: s.bookName,
+          chapterIndex: s.chapterIndex,
+          chapterTitle: s.chapterTitle,
+          lastReadAt: s.endAt,
+          effectiveMs: byBook.get(s.bookUrl)?.effectiveMs ?? 0,
+        });
+        if (breakPoints.length >= 20) break;
+      }
+      const avgRow = one(SQL.visualSessionAvg);
+      const cnt = n(avgRow?.['c']);
+      const sum = n(avgRow?.['total']);
+      return {
+        days,
+        books,
+        breakPoints,
+        avgVisualSessionMs: cnt > 0 ? Math.round(sum / cnt) : 0,
+        visualSessionCount: cnt,
+        legacyReadMs: n(one(SQL.legacyReadTotal)?.['total']),
+        firstDay: days[0]?.day ?? '',
+      };
     },
 
     /* ---- KV 缓存 ---- */
