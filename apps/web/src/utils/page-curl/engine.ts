@@ -8,7 +8,8 @@
  *     正向 p:0→1 = 当前页被卷走，回翻 p:1→0 = 上一页从书脊向右铺开 —— **同一套几何**；
  *   · 折线右侧的纸面绕**半径 R 的半圆柱**卷过去（弧长 = 到折线的距离）；
  *     超过 πR 的部分视为卷进圆柱（退化、不绘制），纸背只出现在折边附近，
- *     **不会平铺盖住左半页**：`#849` 回翻「左半屏没字 / 末尾白纸背」就是那一段被铺开造成的；
+ *     **不会平铺盖住左半页**：`#849` 首版的回翻「左半屏没字 / 末尾白纸背」就是那一段被铺开造成的，
+ *     `#854` 修正（几何不再按方向镜像 + 超过 πR 钳在 φ=π）；
  *   · 顶点带真实 z（卷起高度）与法线 ⇒ 正反面、受光、折角阴影都是算出来的；
  *   · 前端只负责给「进度 0~1 / 方向 / 三张纹理（前页 / 背面 / 后页）」。
  *
@@ -19,6 +20,8 @@
  *   · 降级链（Canvas2D → WebGL(可选) → CSS 透视 → 无动画）由 `PageCurl.vue` 负责。
  *
  * 性能纪律：
+ *   · 光栅化像素比默认**封顶 1.5**（`maxDpr`）：HiDPI dpr=2 的像素量降 ~44%，
+ *     `#854` 实测 Canvas2D 43→55 fps；页面纹理仍按宿主 dpr 绘制（清晰度不跟着降）；
  *   · 顶点数 = (cols+1)*(rows+1)，20×10=231 / 32×16=561，CPU 侧每帧重算可以忽略；
  *   · WebGL 每帧 2 个 draw call（后页底板 + 卷曲纸面），纹理只在换页时上传；
  *   · Canvas2D 按三角形裁剪绘制，20×10 约 400 次 drawImage，是**降级路径**而不是主路径。
@@ -81,6 +84,13 @@ export interface CurlEngineOptions {
   focal?: number;
   /** 折线倾角（弧度），默认 0 = 竖直折线（平行书脊）；非 0 会得到斜折线的「揭页」观感 */
   tilt?: number;
+  /**
+   * 卷曲层的**光栅化像素比上限**，默认 1.5。
+   * `layout.dpr` 超过它时按最大值渲染（HiDPI dpr=2 走 1.5，像素量降 ~44%）：
+   * 核显上 dpr=2 的 Canvas2D 只有 43–49 fps，封 1.5 后回到 vsync 附近；
+   * 页面纹理仍按宿主 dpr 绘制（更清晰），这里只限制合成底图。
+   */
+  maxDpr?: number;
   perf?: CurlPerfConfig;
   onDegrade?: (info: CurlDegradeInfo) => void;
 }
@@ -91,6 +101,8 @@ export interface CurlStats {
   software: boolean;
   progress: number;
   grid: [number, number];
+  /** 实际使用的光栅化像素比（已按 `maxDpr` 封顶） */
+  dpr: number;
   lastDrawMs: number;
   lastUploadMs: number;
 }
@@ -221,6 +233,7 @@ export class PageCurlEngine {
   private pageH: number;
   private pad: number;
   private dpr: number;
+  private maxDpr: number;
   private cssW: number;
   private cssH: number;
 
@@ -259,7 +272,8 @@ export class PageCurlEngine {
     this.pageW = Math.max(1, options.layout.width);
     this.pageH = Math.max(1, options.layout.height);
     this.pad = options.layout.padding ?? 56;
-    this.dpr = options.layout.dpr ?? 1;
+    this.maxDpr = Math.max(1, options.maxDpr ?? 1.5);
+    this.dpr = Math.min(options.layout.dpr ?? 1, this.maxDpr);
     this.cssW = this.pageW + this.pad * 2;
     this.cssH = this.pageH + this.pad * 2;
     this.grid = options.grid ?? [20, 10];
@@ -270,6 +284,7 @@ export class PageCurlEngine {
       radiusRatio: options.radiusRatio ?? 0.075,
       focal: options.focal ?? 1500,
       tilt: this.tilt,
+      maxDpr: this.maxDpr,
       perf: {
         window: options.perf?.window ?? 60,
         fps: options.perf?.fps ?? 50,
@@ -430,6 +445,7 @@ export class PageCurlEngine {
       software: this.software,
       progress: this.progress,
       grid: this.meshGrid(),
+      dpr: this.dpr,
       lastDrawMs: this.lastDrawMs,
       lastUploadMs: this.lastUploadMs,
     };
@@ -495,7 +511,7 @@ export class PageCurlEngine {
     this.pageW = Math.max(1, layout.width);
     this.pageH = Math.max(1, layout.height);
     this.pad = layout.padding ?? this.pad;
-    this.dpr = layout.dpr ?? this.dpr;
+    this.dpr = Math.min(layout.dpr ?? this.dpr, this.maxDpr);
     this.cssW = this.pageW + this.pad * 2;
     this.cssH = this.pageH + this.pad * 2;
     this.canvas.width = Math.round(this.cssW * this.dpr);
@@ -730,7 +746,7 @@ export class PageCurlEngine {
     this.bindAttribs(prog, mesh.data);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STREAM_DRAW);
-    // 纸面裁剪在页面矩形内：折线扫到左缘后，镜像的纸背会溢出页面（落到留白里），
+    // 纸面裁剪在页面矩形内：折边抬高后透视会让它在上下/左缘溢出页面（落到留白里），
     // 这里用 scissor 直接切掉（GPU 上等于一次矩形裁剪，没有额外开销）。
     const dpr = this.dpr;
     gl.enable(gl.SCISSOR_TEST);
