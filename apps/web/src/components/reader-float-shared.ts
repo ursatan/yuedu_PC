@@ -51,23 +51,13 @@ export const FLOAT_KEYS = {
 export const FONT_SIZES = [13, 15, 17, 19, 21] as const;
 export const DEFAULT_FONT_PX = 15;
 
-/** 字色表；`''` = 跟随主题（不写 `--yf-fg`） */
-export const FONT_COLORS = [
-  { v: '', label: '跟随主题' },
-  { v: '#e8dcc8', label: '暖白' },
-  { v: '#a8c7a1', label: '豆绿' },
-  { v: '#9ecbff', label: '天蓝' },
-  { v: '#f2f2f2', label: '纯白' },
-] as const;
-
-/** 背景色表；`''` = 跟随主题 */
-export const BG_COLORS = [
-  { v: '', label: '跟随主题' },
-  { v: '#0d0f13', label: '墨黑' },
-  { v: '#1f2126', label: '石墨' },
-  { v: '#151b26', label: '藏青' },
-  { v: '#f2e8d5', label: '米黄' },
-] as const;
+/**
+ * 字色 / 背景色表 —— 唯一真源 `apps/desktop/float-geometry.json`。
+ * 桌面浮窗（`lyrics.js`）也通过主进程拿到同一张表，不再两端各写五组十六进制。
+ * `''` = 跟随主题（Web 不写 `--yf-fg`；桌面映射为各自的默认底色）。
+ */
+export const FONT_COLORS: ReadonlyArray<{ v: string; label: string }> = floatGeometry.palette.text;
+export const BG_COLORS: ReadonlyArray<{ v: string; label: string }> = floatGeometry.palette.bg;
 
 /** 速度档位（毫秒/行） */
 export const SPEED_MS: Record<number, number> = { 1: 4200, 2: 2600, 3: 1600 };
