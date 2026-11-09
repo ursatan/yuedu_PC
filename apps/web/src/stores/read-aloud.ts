@@ -40,7 +40,7 @@ import {
   splitSentences,
   type Sentence,
 } from '../utils/read-aloud-core';
-import { getTtsConfig, segmentForReadAloud } from '../utils/tts';
+import { getTtsConfig, segmentForReadAloud, ttsBackendSignature } from '../utils/tts';
 import { createHttpTtsEngine } from '../utils/http-tts-engine';
 
 /** 一档可选音色（= 上游 `TextToSpeech.getVoices()` 的一项） */
@@ -288,6 +288,24 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   const engineLabel = computed(() => (usingHttpTts.value ? backendName.value || '未选择' : '系统语音'));
   /** HTTP 模式但没得用：`missing` = 没选默认引擎；`disabled` = 选了但没启用 */
   const backendBlocked = ref<'' | 'missing' | 'disabled'>('');
+  /**
+   * `#873` 设置面 → 朗读后端的**变化指纹**（换引擎/换音色槽/改配置/改开关）。
+   * 只比 engineId 会把「同引擎改配置」「切副音色槽」漏掉 ⇒ 换了设置却还用旧引擎念。
+   */
+  const backendSignature = ref('');
+  /** `#873` 引擎级段间静音（Legado `pauseDuration`；0 = 用全局 `gapMs`） */
+  const httpPauseMs = ref(0);
+  /** `#873` 切换反馈（朗读条短暂显示；空 = 无提示） */
+  const engineNotice = ref('');
+  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  function noticeEngine(text: string): void {
+    engineNotice.value = text;
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      engineNotice.value = '';
+    }, 4000);
+  }
   /** 定时显示（分钟；0 = 未设置） */
   const timerMinutes = computed(() => (timerRemainMs.value > 0 ? Math.ceil(timerRemainMs.value / 60_000) : 0));
 
@@ -333,26 +351,47 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     id: string,
     name: string,
     blocked: '' | 'missing' | 'disabled' = '',
+    signature = '',
+    pauseMs = 0,
   ): void {
     const pos = active.value ? currentPos.value : 0;
     const wasPlaying = state.value === 'playing';
+    const wasActive = active.value;
+    const prevKind = backend.value;
+    const prevId = backendEngineId.value;
+    const prevSig = backendSignature.value;
     clearGapTimer();
+    // ★ 代际作废：`engine.cancel()` 会把在飞 utterance / 已预取音频的 seq 作废，旧引擎不会再出声
     engine.cancel();
     engine = next;
     backend.value = kind;
     backendEngineId.value = id;
     backendName.value = name;
     backendBlocked.value = blocked;
-    if (active.value) {
+    backendSignature.value = signature;
+    httpPauseMs.value = kind === 'http' ? Math.max(0, Math.min(pauseMs, 10_000)) : 0;
+    if (wasActive) {
       rebuild();
       const loc = locateSentence(sentences.value, pos);
       index.value = loc.index < 0 ? 0 : loc.index;
       innerPos.value = loc.index < 0 ? 0 : loc.innerPos;
       if (wasPlaying) { state.value = 'playing'; speakCurrent(); }
     }
+    /**
+     * `#873` 切换反馈：只有「用户改设置引发的切换」才提示（`prevSig` 非空且变了）。
+     * 开朗读前的首次解析不打扰；切换本身已由上面的 `cancel()+speakCurrent()` 立即生效。
+     */
+    if (wasActive && prevSig && signature !== prevSig) {
+      const tail = wasPlaying ? '，从当前句继续' : '，继续朗读时生效';
+      if (blocked === 'disabled') noticeEngine(`所选引擎「${name || '未命名'}」未启用${tail}`);
+      else if (blocked === 'missing') noticeEngine(`默认朗读引擎已取消${tail}`);
+      else if (kind === 'http' && (prevKind !== 'http' || prevId !== id)) noticeEngine(`已切换到「${name || id}」${tail}`);
+      else if (kind === 'http') noticeEngine(`已应用「${name}」的新配置${tail}`);
+      else noticeEngine(prevKind === 'http' ? `已回到系统语音${tail}` : `朗读设置已更新${tail}`);
+    }
   }
 
-  /** 读设置页的 TTS 配置并切换后端（阅读页每次开朗读前调一次） */
+  /** 读设置页的 TTS 配置并切换后端（阅读页每次开朗读前调一次；设置页改完也会回灌） */
   let backendLoading: Promise<void> | null = null;
   function refreshTtsBackend(): Promise<void> {
     if (backendLoading) return backendLoading;
@@ -360,9 +399,11 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       try {
         const cfg = await getTtsConfig();
         const target = cfg.engines.find((e) => e.id === cfg.defaultEngineId);
+        const signature = ttsBackendSignature(cfg, target);
+        // 设置没变 ⇒ 不重建/不重启（打开阅读页时不会把正在念的句子打断）
+        if (backendSignature.value === signature) return;
         if (cfg.enabled) {
           if (target?.enabled) {
-            if (backend.value === 'http' && backendEngineId.value === target.id) return;
             applyEngine(
               createHttpTtsEngine({
                 engineId: target.id,
@@ -371,6 +412,9 @@ export const useReadAloudStore = defineStore('readAloud', () => {
               'http',
               target.id,
               target.name,
+              '',
+              signature,
+              target.pauseDuration ?? 0,
             );
           } else {
             applyEngine(
@@ -382,14 +426,15 @@ export const useReadAloudStore = defineStore('readAloud', () => {
               '',
               target?.name || '',
               target ? 'disabled' : 'missing',
+              signature,
             );
           }
           return;
         }
-        if (backend.value === 'http') applyEngine(createWebSpeechEngine(), 'web', '', '');
+        applyEngine(createWebSpeechEngine(), 'web', '', '', '', signature);
       } catch {
         // 旧服务端没有 `/api/tts/*`（或一时网络抖动）：回落系统语音，别把朗读入口变成死按钮
-        if (backend.value === 'http') applyEngine(createWebSpeechEngine(), 'web', '', '');
+        if (backend.value === 'http') applyEngine(createWebSpeechEngine(), 'web', '', '', '', backendSignature.value);
       }
     })();
     return backendLoading.finally(() => { backendLoading = null; });
@@ -405,10 +450,10 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     if (gapTimer) { clearTimeout(gapTimer); gapTimer = null; }
   }
 
-  /** `onEnd` 后的推进：先留 `gapMs` 的静默，再念下一段（0 = 紧接） */
+  /** `onEnd` 后的推进：先留静默，再念下一段（引擎级 `pauseDuration` 优先，0 = 全局 `gapMs`） */
   function scheduleAdvance(): void {
     clearGapTimer();
-    const ms = prefs.value.gapMs;
+    const ms = backend.value === 'http' && httpPauseMs.value > 0 ? httpPauseMs.value : prefs.value.gapMs;
     if (ms <= 0) { advance(); return; }
     gapTimer = setTimeout(() => {
       gapTimer = null;
@@ -732,7 +777,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   }
 
   return {
-    prefs, state, isPlaying, isPaused, active, sentences, index, innerPos, error,
+    prefs, state, isPlaying, isPaused, active, sentences, index, innerPos, error, engineNotice,
     currentText, currentPos, currentParagraph, rateLabel, timerMinutes, chaptersDone,
     usingHttpTts, engineLabel,
     play, pause, resume, stop, prevParagraph, nextParagraph, nextChapter, prevChapter,

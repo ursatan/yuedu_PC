@@ -107,10 +107,28 @@ async function parseError(r: Response): Promise<TtsApiError> {
   let message = `HTTP ${r.status}`;
   let detail = '';
   try {
-    const j = (await r.json()) as { error?: { code?: string; message?: string; detail?: string } };
-    code = String(j?.error?.code || code);
-    message = String(j?.error?.message || message);
-    detail = String(j?.error?.detail || '');
+    const j = (await r.json()) as {
+      error?: { code?: string; message?: string; detail?: string };
+      /** Fastify 自带错误体（`FST_ERR_CTP_EMPTY_JSON_BODY` 等）：不是 TTS 的业务码 */
+      statusCode?: number;
+      code?: string;
+      message?: string;
+    };
+    if (j?.error?.code) {
+      code = String(j.error.code);
+      message = String(j.error.message || message);
+      detail = String(j.error.detail || '');
+    } else if (j?.code || j?.message) {
+      /**
+       * ★ 不是 `/api/tts/*` 的业务错误（业务错误一定有 `error.code`）。
+       * 历史 bug：DELETE 带 `content-type: application/json` 但没 body ⇒ Fastify 400，
+       * 这里会落到 `TTS_HTTP_ERROR` ⇒ 文案变成「连不上引擎地址」，把请求格式错说成网络故障。
+       * 统一按 HTTP 状态码报，走 `TTS_HTTP_STATUS` 的「对方服务器返回错误（HTTP n）」文案。
+       */
+      code = 'TTS_HTTP_STATUS';
+      message = `HTTP ${r.status}`;
+      detail = `HTTP ${r.status}: ${String(j.message || j.code || '')}`;
+    }
   } catch {
     /* 响应不是 JSON（网关文本）：保留 HTTP 状态码即可 */
   }
@@ -118,12 +136,39 @@ async function parseError(r: Response): Promise<TtsApiError> {
 }
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(url, {
-    ...init,
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
-  });
+  /**
+   * ★ 只有真的带 body 的请求才发 `content-type: application/json`。
+   * Fastify 5 对「声明 JSON 但没有 body」的请求直接回 400（`FST_ERR_CTP_EMPTY_JSON_BODY`），
+   * 而 DELETE/GET 本就没有 body —— 之前统一加头导致「删引擎」被误报成连不上引擎。
+   */
+  const hasBody = init?.body != null && init.body !== '';
+  const headers = new Headers(init?.headers);
+  if (hasBody && !headers.has('content-type')) headers.set('content-type', 'application/json');
+  const r = await fetch(url, { ...init, headers });
   if (!r.ok) throw await parseError(r);
   return (await r.json()) as T;
+}
+
+/**
+ * 设置面 → 朗读后端的**变化指纹**（`#873`）。
+ *
+ * 只比 `engineId` 会漏掉三类必须重启的切换：换音色槽（`activeVoice`）、
+ * 引擎配置被编辑（`updatedAt`/`name`）、开关状态变化。
+ * 指纹相同 ⇒ 不重启动朗读（避免每次打开阅读页都从头念一遍）。
+ */
+export function ttsBackendSignature(
+  cfg: Pick<TtsConfigView, 'enabled' | 'dualVoice' | 'activeVoice' | 'defaultEngineId'>,
+  target: Pick<TtsEngineView, 'name' | 'enabled' | 'updatedAt'> | undefined,
+): string {
+  return [
+    cfg.enabled ? '1' : '0',
+    cfg.dualVoice ? '1' : '0',
+    cfg.activeVoice,
+    cfg.defaultEngineId,
+    target?.name ?? '',
+    target?.enabled ? '1' : '0',
+    target?.updatedAt ?? 0,
+  ].join('|');
 }
 
 /* ---------------- 设置面 ---------------- */
@@ -198,7 +243,7 @@ export function segmentForReadAloud(text: string): TtsReadSegment[] {
 
 const STRING_FIELDS = [
   'id', 'name', 'url', 'contentType', 'method', 'body', 'header', 'jsLib',
-  'loginUrl', 'concurrentRate', 'remark',
+  'loginUrl', 'loginUi', 'loginCheckJs', 'concurrentRate', 'remark',
 ] as const;
 
 /** 副音色槽（`#821`）的字符串字段：与主槽同名，不含 `loginUrl`/`concurrentRate`（引擎级） */
@@ -265,6 +310,13 @@ export function parseTtsEngineJson(
   }
   const timeout = Number(item.timeoutMs);
   if (Number.isFinite(timeout) && timeout > 0) out.timeoutMs = Math.round(timeout);
+  // `#873` 对齐上游 HttpTTS：段间静音 / Cookie 罐 / 登录表单（对象或数组都转成 JSON 串）
+  const pause = Number(item.pauseDuration);
+  if (Number.isFinite(pause) && pause > 0) out.pauseDuration = Math.round(pause);
+  if (item.enabledCookieJar === true) out.enabledCookieJar = true;
+  if (isObject(item.loginUi) || Array.isArray(item.loginUi)) {
+    out.loginUi = JSON.stringify(item.loginUi);
+  }
 
   // `#821` 副音色槽：canonical `secondary`，兼容别名 `voice2`；字段与主槽同名
   const voice2Raw = item.secondary ?? item.voice2;

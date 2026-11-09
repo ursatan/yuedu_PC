@@ -488,6 +488,11 @@ watch(() => al.usingHttpTts, checkEngine);
       {{ al.error || engineHint }}
     </div>
 
+    <!-- `#873` 设置页切换引擎后的即时反馈（几秒后自动消失，不占常驻空间） -->
+    <div v-if="al.engineNotice" class="al-note" data-al-notice>
+      {{ al.engineNotice }}
+    </div>
+
     <!-- 当前正在读的一句（截断显示，便于确认「它在念哪」） -->
     <div v-if="al.active" class="al-now" data-al-now :title="al.currentText">
       <span class="al-now-label">{{ al.isPlaying ? '正在读' : '已暂停' }}</span>
@@ -777,6 +782,10 @@ watch(() => al.usingHttpTts, checkEngine);
 .al-err {
   margin-bottom: 6px; padding: 5px 8px; border-radius: 6px;
   background: rgba(239, 93, 96, 0.14); color: #ff9a9c;
+}
+.al-note {
+  margin-bottom: 6px; padding: 5px 8px; border-radius: 6px;
+  background: rgba(99, 179, 237, 0.14); color: #8cc7f5;
 }
 
 /* ---------------------------------------------------------------------------

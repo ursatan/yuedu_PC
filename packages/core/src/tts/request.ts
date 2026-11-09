@@ -13,9 +13,17 @@ import { TTS_LIMITS } from './types';
 import { hasTtsTemplate, isTtsJsRule, parseTtsHeader } from './config';
 import { applyUrlRuleJs, optionToRequest, splitUrlOptions } from '../net/url-prep';
 
-/** 语速范围（上游 `speakSpeed` 是浮点倍率；超出范围按边界收） */
+/**
+ * 语速范围。
+ *
+ * ★ **对齐上游**：Legado 绑给脚本的 `speakSpeed` 是**整数**，取值
+ * `AppConfig.ttsSpeechRate + 5`（滑条 0~45 ⇒ 5~50，默认 10）。
+ * 本仓内部用倍率（`speechRateOf = (rate + 5) / 10` ⇒ 0.5~5.0），
+ * 所以在绑定前乘 10 取整 —— 否则 Baidu 那类
+ * `{{String((speakSpeed + 5) / 10 + 4)}}` 的引擎规则会算出完全错误的速度。
+ */
 export const TTS_SPEED_MIN = 0.5;
-export const TTS_SPEED_MAX = 2.0;
+export const TTS_SPEED_MAX = 5.0;
 export const TTS_SPEED_DEFAULT = 1.0;
 
 export interface TtsHttpRequest {
@@ -90,15 +98,20 @@ export async function buildTtsRequest(
   const speed = clampTtsSpeed(opts.speed);
   const bindings: Record<string, unknown> = {
     speakText,
-    speakSpeed: speed,
+    // 上游绑定值是整数 5~50（见文件头 TTS_SPEED_* 注释）
+    speakSpeed: Math.round(speed * 10),
     // 上游 `AnalyzeUrl` 也绑 `speakVolume`；本仓暂无音量参数，固定 1
     speakVolume: 1,
     baseUrl: '',
     result: '',
-    // 给脚本用的源桩（`jsLib` 里偶尔会读 `source.getKey()`）；不发网络、不读文件
+    // 给脚本用的源桩（`jsLib` 里偶尔会读 `source.getKey()` / `source.name`）；不发网络、不读文件
     source: {
       key: engine.id,
       getKey: () => engine.id,
+      name: engine.name,
+      url: engine.url,
+      contentType: engine.contentType ?? '',
+      concurrentRate: engine.concurrentRate ?? '',
       getHeaderMap: () => ({ ...parseTtsHeader(engine.header), ...(engine.headers ?? {}) }),
       get: () => '',
       getVariable: () => '',

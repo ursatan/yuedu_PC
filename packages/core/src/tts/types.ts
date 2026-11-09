@@ -37,6 +37,12 @@ export const TTS_LIMITS = {
   headerValue: 2000,
   /** `header` 原始串（JSON 或「K: V」逐行） */
   headerRaw: 8192,
+  /** Legado `pauseDuration`（段间静音，毫秒） */
+  pauseMax: 10000,
+  /** Legado `loginUi`（登录表单 JSON） */
+  loginUi: 8192,
+  /** Legado `loginCheckJs`（响应后校验脚本） */
+  loginCheckJs: 20000,
   /** 单次合成（= 一个朗读分段）的文本长度 */
   text: 5000,
   /** 分段接口的整段输入长度 */
@@ -116,7 +122,18 @@ export interface TtsEngineConfig {
   jsLib?: string;
   /** Legado `loginUrl`（**本轮只存不跑**：TTS 登录流程不在 B2 第一批范围） */
   loginUrl?: string;
-  /** Legado `concurrentRate`（**本轮只存不调度**：服务端不内置请求节奏器） */
+  /** Legado `loginUi`（登录表单 JSON / v2 脚本；本批只存+校验，登录窗后续） */
+  loginUi?: string;
+  /**
+   * Legado `loginCheckJs`：拿到响应后执行（受限沙箱）。
+   * 返回**非空字符串** ⇒ 视为响应不合格，该串作为失败原因（典型用途：识别「需要登录」页）。
+   */
+  loginCheckJs?: string;
+  /** Legado `pauseDuration`（0~10000ms）：段间静音；0/未设 ⇒ 用全局句间停顿 */
+  pauseDuration?: number;
+  /** Legado `enabledCookieJar`：该引擎的 Cookie 罐（默认 false） */
+  enabledCookieJar?: boolean;
+  /** Legado `concurrentRate`（`1/1500` = 每 1.5s 最多 1 次；`0`/空 = 不限） */
   concurrentRate?: string;
   /** 单请求超时（毫秒），缺省 15s */
   timeoutMs?: number;
@@ -168,7 +185,9 @@ export type TtsErrorCode =
   | 'TTS_HTTP_ERROR'
   | 'TTS_HTTP_STATUS'
   | 'TTS_CONTENT_TYPE'
-  | 'TTS_EMPTY_AUDIO';
+  | 'TTS_EMPTY_AUDIO'
+  // `#873` `loginCheckJs` 判定响应不合格（返回了非空字符串作为原因）
+  | 'TTS_LOGIN_CHECK';
 
 /** 配置校验失败码（`normalizeTtsEngine` 的 `error`，与请求失败码分开） */
 export type TtsConfigError =
@@ -185,6 +204,12 @@ export type TtsConfigError =
   | 'HEADER_TOO_LARGE'
   | 'TIMEOUT_INVALID'
   | 'ID_INVALID'
+  // `#873` 对齐上游 HttpTTS 的新增字段
+  | 'PAUSE_INVALID'
+  | 'LOGIN_UI_INVALID'
+  | 'LOGIN_UI_TOO_LARGE'
+  | 'LOGIN_CHECK_JS_TOO_LARGE'
+  | 'CONCURRENT_RATE_INVALID'
   // `#821` 副音色槽（消息里统一带「副音色」前缀，便于界面直接显示）
   | 'VOICE2_INVALID'
   | 'VOICE2_NAME_TOO_LONG'

@@ -76,6 +76,17 @@ function errText(e: unknown): string {
   return e instanceof TtsApiError ? e.message : `请求失败：${e instanceof Error ? e.message : String(e)}`;
 }
 
+/**
+ * `#873` 设置面 → 朗读后端的**即时回灌**。
+ *
+ * 之前只有阅读页「开朗读前」读一次配置 ⇒ 在设置页换默认引擎/开关/音色槽后，
+ * 正在念的仍是旧引擎，而且没有任何提示。这里每次保存/删除后立刻让 store 重读配置：
+ * 指纹变了就 `cancel()` 作废旧 utterance/预取，再按当前句位置重新开念，并给切换提示。
+ */
+function syncReader(): void {
+  void al.refreshTtsBackend();
+}
+
 async function load(silent = false): Promise<void> {
   if (!silent) loading.value = true;
   try {
@@ -94,6 +105,7 @@ async function setEnabled(v: boolean): Promise<void> {
   busy.value = true;
   try {
     cfg.value = (await saveTtsSettings({ enabled: v })).config;
+    syncReader();
     toast(v ? '在线朗读已打开（还需要选一条默认引擎）' : '在线朗读已关闭，朗读回到系统语音');
   } catch (e) {
     toast(`保存失败：${errText(e)}`, 'warn');
@@ -111,6 +123,7 @@ async function setDualVoice(v: boolean): Promise<void> {
   busy.value = true;
   try {
     cfg.value = (await saveTtsSettings({ dualVoice: v })).config;
+    syncReader();
     toast(v ? '双音色已开启：可在主音色 / 副音色之间切换' : '双音色已关闭：回到单音色（主音色）');
   } catch (e) {
     toast(`保存失败：${errText(e)}`, 'warn');
@@ -125,6 +138,7 @@ async function setVoiceSlot(slot: 'primary' | 'secondary'): Promise<void> {
   busy.value = true;
   try {
     cfg.value = (await saveTtsSettings({ activeVoice: slot })).config;
+    syncReader();
     toast(slot === 'secondary' ? '已切换到副音色' : '已切换到主音色');
   } catch (e) {
     toast(`切换失败：${errText(e)}`, 'warn');
@@ -138,6 +152,7 @@ async function setDefault(id: string): Promise<void> {
   busy.value = true;
   try {
     cfg.value = (await saveTtsSettings({ defaultEngineId: id })).config;
+    syncReader();
     const name = engines.value.find((e) => e.id === id)?.name;
     toast(name ? `默认朗读引擎：${name}` : '已取消默认朗读引擎');
   } catch (e) {
@@ -153,6 +168,7 @@ async function toggleEngine(e: TtsEngineView): Promise<void> {
   try {
     await saveTtsEngine({ ...e, enabled: !e.enabled });
     await load(true);
+    syncReader();
     toast(e.enabled ? `已停用「${e.name}」` : `已启用「${e.name}」`);
   } catch (err) {
     toast(`保存失败：${errText(err)}`, 'warn');
@@ -168,6 +184,7 @@ async function del(e: TtsEngineView): Promise<void> {
   try {
     await removeTtsEngine(e.id);
     await load(true);
+    syncReader();
     toast(`已删除「${e.name}」`);
   } catch (err) {
     toast(`删除失败：${errText(err)}`, 'warn');
@@ -177,12 +194,14 @@ async function del(e: TtsEngineView): Promise<void> {
 }
 
 function hasScript(e: TtsEngineView): boolean {
-  return !!e.jsRule || !!e.jsLib || (!!e.secondary && (e.secondary.url?.includes('@js:') === true || !!e.secondary.jsLib));
+  return !!e.jsRule || !!e.jsLib || !!e.loginCheckJs
+    || (!!e.secondary && (e.secondary.url?.includes('@js:') === true || !!e.secondary.jsLib));
 }
 function scriptText(e: TtsEngineView): string {
   const parts = [
     e.jsRule ? e.url : '',
     e.jsLib ?? '',
+    e.loginCheckJs ? `/* loginCheckJs */\n${e.loginCheckJs}` : '',
     e.secondary?.url && e.secondary.url.includes('@js:') ? e.secondary.url : '',
     e.secondary?.jsLib ?? '',
   ].filter(Boolean);
@@ -206,6 +225,7 @@ function openEdit(e: TtsEngineView): void {
 function onSaved(): void {
   dialog.value = { open: false, engine: null };
   void load(true);
+  syncReader();
   toast('朗读引擎已保存');
 }
 </script>
@@ -286,7 +306,7 @@ function onSaved(): void {
     <div class="tts-row">
       <div class="tts-info">
         <b>句间停顿</b>
-        <span>两段朗读之间留白 0~{{ GAP_MAX_MS }} ms，0 = 紧接；默认 {{ DEFAULT_GAP_MS }} ms。只影响停顿，不改音频内容。</span>
+        <span>两段朗读之间留白 0~{{ GAP_MAX_MS }} ms，0 = 紧接；默认 {{ DEFAULT_GAP_MS }} ms。引擎配了 `pauseDuration`（&gt;0）时优先用引擎值。</span>
       </div>
       <div class="tts-gap">
         <input
@@ -316,6 +336,10 @@ function onSaved(): void {
         <span v-if="e.jsRule" class="tag gold">@js</span>
         <span v-if="e.method === 'POST'" class="tag cy">POST</span>
         <span v-if="e.hasSecondary" class="tag green">副音色</span>
+        <span v-if="e.pauseDuration" class="tag cy">停顿 {{ e.pauseDuration }}ms</span>
+        <span v-if="e.concurrentRate" class="tag">限速 {{ e.concurrentRate }}</span>
+        <span v-if="e.enabledCookieJar" class="tag">Cookie</span>
+        <span v-if="e.loginUrl" class="tag">登录</span>
       </div>
       <div class="tts-url" :title="e.url">{{ e.url }}</div>
       <div v-if="e.remark" class="tts-remark">{{ e.remark }}</div>

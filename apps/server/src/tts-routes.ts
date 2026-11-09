@@ -99,6 +99,8 @@ export function registerTtsRoutes(app: FastifyInstance, deps: TtsRouteDeps): voi
     if (!id) return sendError(reply, 400, 'TTS_ENGINE_NOT_FOUND', '缺少 id');
     const ok = deps.store.removeEngine(id);
     if (!ok) return sendError(reply, 404, 'TTS_ENGINE_NOT_FOUND', `引擎不存在：${id}`);
+    // `#873` 连带清掉该引擎的 Cookie 罐/节奏状态（本地删除不依赖引擎在线）
+    deps.service.forgetEngine(id);
     return { ok: true };
   });
 

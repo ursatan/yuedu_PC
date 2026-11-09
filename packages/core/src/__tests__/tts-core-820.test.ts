@@ -15,6 +15,7 @@ import {
   normalizeTtsConfigFile,
   normalizeTtsEngine,
   normalizeTtsSettings,
+  parseTtsConcurrentRate,
   parseTtsHeader,
   resolveTtsAudioType,
   segmentTtsText,
@@ -41,7 +42,7 @@ test('normalizeTtsEngine：默认关 + 稳定 id + Legado 同名字段', () => {
     header: 'Authorization: Bearer k\nX-Trace: 1',
     jsLib: 'function f(){return 1}',
     loginUrl: 'https://api.test/login',
-    concurrentRate: '1/2s',
+    concurrentRate: '1/1500',
   });
   assert.equal(r.ok, true);
   if (!r.ok) return;
@@ -49,7 +50,7 @@ test('normalizeTtsEngine：默认关 + 稳定 id + Legado 同名字段', () => {
   assert.equal(r.engine.enabled, false, '没写 enabled ⇒ 必须关');
   assert.equal(r.engine.id, deriveTtsEngineId('本地 TTS', 'https://api.test/tts?text={{speakText}}'));
   assert.equal(parseTtsHeader(r.engine.header)['Authorization'], 'Bearer k');
-  assert.equal(r.engine.concurrentRate, '1/2s');
+  assert.equal(r.engine.concurrentRate, '1/1500');
   assert.equal(r.engine.loginUrl, 'https://api.test/login');
 
   const on = normalizeTtsEngine({ name: 'a', url: 'https://a.test/', enabled: true });
@@ -156,10 +157,10 @@ test('buildTtsRequest：{{}} 插值 + 语速钳制 + GET', async () => {
   const r = await buildTtsRequest(engine.engine, ' 你好 ', { speed: 9, evalJs });
   assert.equal(r.ok, true);
   if (!r.ok) return;
-  assert.equal(r.speed, 2, '语速上限 2.0');
+  assert.equal(r.speed, 5, '语速上限 5.0（对齐上游 ttsSpeechRate 0~45）');
   assert.equal(r.request.method, 'GET');
   assert.match(r.request.url, /text=%E4%BD%A0%E5%A5%BD/);
-  assert.match(r.request.url, /speed=2/);
+  assert.match(r.request.url, /speed=50/, 'speakSpeed 绑定必须是上游口径的整数 5~50');
 });
 
 test('buildTtsRequest：@js: 形态 + result 绑定', async () => {
@@ -220,11 +221,59 @@ test('buildTtsRequest：文本为空 / 过长 / JS 失败 / URL 非绝对 都有
   if (!bad.ok) assert.equal(bad.code, 'TTS_URL_INVALID');
 });
 
-test('clampTtsSpeed：0.5~2.0，非法回落 1.0', () => {
+test('clampTtsSpeed：0.5~5.0，非法回落 1.0', () => {
   assert.equal(clampTtsSpeed(undefined), 1);
   assert.equal(clampTtsSpeed(0.2), 0.5);
-  assert.equal(clampTtsSpeed(3), 2);
+  assert.equal(clampTtsSpeed(3), 3);
+  assert.equal(clampTtsSpeed(9), 5);
   assert.equal(clampTtsSpeed('x'), 1);
+});
+
+test('#873 对齐上游：pauseDuration / loginUi / loginCheckJs / enabledCookieJar / concurrentRate', () => {
+  const ok = normalizeTtsEngine({
+    name: 'align',
+    url: 'https://a.test/tts',
+    pauseDuration: 1200,
+    loginUi: '[{"name":"账号","type":"text"}]',
+    loginCheckJs: 'return ""',
+    enabledCookieJar: true,
+    concurrentRate: '1/1500',
+  });
+  assert.equal(ok.ok, true);
+  if (!ok.ok) return;
+  assert.equal(ok.engine.pauseDuration, 1200);
+  assert.equal(ok.engine.loginUi, '[{"name":"账号","type":"text"}]');
+  assert.equal(ok.engine.loginCheckJs, 'return ""');
+  assert.equal(ok.engine.enabledCookieJar, true);
+  assert.equal(ok.engine.concurrentRate, '1/1500');
+
+  // 默认关：Cookie 罐/段间静音都不能凭「看起来像」被打开
+  const def = normalizeTtsEngine({ name: 'plain', url: 'https://b.test/tts', enabled: 'true', enabledCookieJar: 'true' });
+  assert.equal(def.ok, true);
+  if (!def.ok) return;
+  assert.equal(def.engine.enabled, false);
+  assert.equal(def.engine.enabledCookieJar, undefined);
+  assert.equal(def.engine.pauseDuration, undefined);
+
+  const badPause = normalizeTtsEngine({ name: 'p', url: 'https://c.test/tts', pauseDuration: 20000 });
+  assert.equal(badPause.ok, false);
+  if (!badPause.ok) assert.equal(badPause.error, 'PAUSE_INVALID');
+
+  const badUi = normalizeTtsEngine({ name: 'u', url: 'https://d.test/tts', loginUi: 'not json' });
+  assert.equal(badUi.ok, false);
+  if (!badUi.ok) assert.equal(badUi.error, 'LOGIN_UI_INVALID');
+
+  const badRate = normalizeTtsEngine({ name: 'r', url: 'https://e.test/tts', concurrentRate: 'nope' });
+  assert.equal(badRate.ok, false);
+  if (!badRate.ok) assert.equal(badRate.error, 'CONCURRENT_RATE_INVALID');
+});
+
+test('#873 concurrentRate 解析：1/1500 与纯毫秒，非法给 null', () => {
+  assert.equal(parseTtsConcurrentRate('1/1500'), 1500);
+  assert.equal(parseTtsConcurrentRate('1500'), 1500);
+  assert.equal(parseTtsConcurrentRate('0'), 0);
+  assert.equal(parseTtsConcurrentRate(''), 0);
+  assert.equal(parseTtsConcurrentRate('nope'), null);
 });
 
 test('audio：魔术字节优先，其次上游/配置', () => {

@@ -120,6 +120,26 @@ function normalizeHeaders(raw: unknown): Record<string, string> | null {
   return out;
 }
 
+/**
+ * Legado `concurrentRate` → **两次请求的最小间隔（毫秒）**。
+ *
+ * 上游写法两种都收：`1/1500`（每 1.5s 最多 1 次）与纯毫秒 `1500`；`0` / 空 = 不限。
+ * 返回 `null` 表示格式非法（配置校验据此报 `CONCURRENT_RATE_INVALID`，不静默忽略）。
+ */
+export function parseTtsConcurrentRate(raw: unknown): number | null {
+  const s = asString(raw).trim();
+  if (!s) return 0;
+  const m = /^([0-9]{1,3})\s*\/\s*([0-9]{1,5})$/.exec(s);
+  if (m) {
+    const count = Number(m[1]);
+    const windowMs = Number(m[2]);
+    if (count === 0) return 0;
+    return Math.round(windowMs / Math.max(count, 1));
+  }
+  if (/^[0-9]{1,5}$/.test(s)) return Number(s);
+  return null;
+}
+
 /** `url` 静态形态校验（模板/脚本形态只要求「不是纯相对路径」，运行时再严判） */
 function urlShapeOk(url: string): boolean {
   if (isTtsJsRule(url) || hasTtsTemplate(url)) {
@@ -329,6 +349,38 @@ export function normalizeTtsEngine(input: unknown, existing?: TtsEngineConfig | 
     timeoutMs = Math.round(n);
   }
 
+  // `#873` 对齐上游 HttpTTS：pauseDuration / loginUi / loginCheckJs / concurrentRate
+  let pauseDuration: number | undefined;
+  if (it.pauseDuration != null) {
+    const n = Number(it.pauseDuration);
+    if (!Number.isFinite(n) || n < 0 || n > TTS_LIMITS.pauseMax) {
+      return fail('PAUSE_INVALID', `pauseDuration 必须在 0~${TTS_LIMITS.pauseMax} 毫秒之间`);
+    }
+    pauseDuration = Math.round(n);
+  }
+
+  const loginUi = asString(it.loginUi).trim();
+  if (loginUi) {
+    if (loginUi.length > TTS_LIMITS.loginUi) {
+      return fail('LOGIN_UI_TOO_LARGE', `loginUi 超过 ${TTS_LIMITS.loginUi} 字`);
+    }
+    try {
+      JSON.parse(loginUi);
+    } catch {
+      return fail('LOGIN_UI_INVALID', 'loginUi 必须是合法 JSON（上游登录表单定义）');
+    }
+  }
+
+  const loginCheckJs = asString(it.loginCheckJs);
+  if (loginCheckJs.length > TTS_LIMITS.loginCheckJs) {
+    return fail('LOGIN_CHECK_JS_TOO_LARGE', `loginCheckJs 超过 ${TTS_LIMITS.loginCheckJs} 字`);
+  }
+
+  const concurrentRate = asString(it.concurrentRate).trim();
+  if (concurrentRate && parseTtsConcurrentRate(concurrentRate) == null) {
+    return fail('CONCURRENT_RATE_INVALID', 'concurrentRate 只能是「1/1500」或毫秒数（0 = 不限）');
+  }
+
   const idRaw = asString(it.id).trim();
   if (idRaw && !/^[A-Za-z0-9_-]{1,64}$/.test(idRaw)) {
     return fail('ID_INVALID', 'id 只能包含字母/数字/下划线/连字符，最长 64');
@@ -352,6 +404,10 @@ export function normalizeTtsEngine(input: unknown, existing?: TtsEngineConfig | 
     ...(headerRaw ? { header: headerRaw } : {}),
     ...(jsLib ? { jsLib } : {}),
     ...(trimOrUndefined(it.loginUrl, 4096) ? { loginUrl: trimOrUndefined(it.loginUrl, 4096) } : {}),
+    ...(loginUi ? { loginUi } : {}),
+    ...(loginCheckJs.trim() ? { loginCheckJs } : {}),
+    ...(pauseDuration != null && pauseDuration > 0 ? { pauseDuration } : {}),
+    ...(it.enabledCookieJar === true ? { enabledCookieJar: true } : {}),
     ...(trimOrUndefined(it.concurrentRate, 64) ? { concurrentRate: trimOrUndefined(it.concurrentRate, 64) } : {}),
     ...(timeoutMs ? { timeoutMs } : {}),
     ...(trimOrUndefined(it.remark, 200) ? { remark: trimOrUndefined(it.remark, 200) } : {}),

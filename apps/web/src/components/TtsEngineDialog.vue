@@ -29,7 +29,11 @@ const form = reactive({
   header: props.engine?.header ?? '',
   jsLib: props.engine?.jsLib ?? '',
   loginUrl: props.engine?.loginUrl ?? '',
+  loginUi: props.engine?.loginUi ?? '',
+  loginCheckJs: props.engine?.loginCheckJs ?? '',
   concurrentRate: props.engine?.concurrentRate ?? '',
+  pauseDuration: props.engine?.pauseDuration ? String(props.engine.pauseDuration) : '',
+  enabledCookieJar: props.engine?.enabledCookieJar === true,
   timeoutMs: props.engine?.timeoutMs ? String(props.engine.timeoutMs) : '',
   remark: props.engine?.remark ?? '',
   enabled: props.engine?.enabled === true,
@@ -87,7 +91,11 @@ function applyPaste(): void {
   form.header = e.header ?? '';
   form.jsLib = e.jsLib ?? '';
   form.loginUrl = e.loginUrl ?? '';
+  form.loginUi = e.loginUi ?? '';
+  form.loginCheckJs = e.loginCheckJs ?? '';
   form.concurrentRate = e.concurrentRate ?? '';
+  form.pauseDuration = e.pauseDuration ? String(e.pauseDuration) : '';
+  form.enabledCookieJar = e.enabledCookieJar === true;
   form.timeoutMs = e.timeoutMs ? String(e.timeoutMs) : '';
   form.remark = e.remark ?? '';
   form.enabled = e.enabled === true;
@@ -154,7 +162,11 @@ async function submit(): Promise<void> {
       ...(keepHeaders.value && Object.keys(keepHeaders.value).length ? { headers: keepHeaders.value } : {}),
       ...(form.jsLib.trim() ? { jsLib: form.jsLib } : {}),
       ...(form.loginUrl.trim() ? { loginUrl: form.loginUrl.trim() } : {}),
+      ...(form.loginUi.trim() ? { loginUi: form.loginUi.trim() } : {}),
+      ...(form.loginCheckJs.trim() ? { loginCheckJs: form.loginCheckJs } : {}),
       ...(form.concurrentRate.trim() ? { concurrentRate: form.concurrentRate.trim() } : {}),
+      ...(form.pauseDuration.trim() ? { pauseDuration: Number(form.pauseDuration) } : {}),
+      ...(form.enabledCookieJar ? { enabledCookieJar: true } : {}),
       ...(form.timeoutMs.trim() ? { timeoutMs: Number(form.timeoutMs) } : {}),
       ...(form.remark.trim() ? { remark: form.remark.trim() } : {}),
       ...(v2 ? { secondary: v2 } : {}),
@@ -252,7 +264,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
         <!-- 脚本/高级配置默认折叠：用户主动展开才看到 -->
         <details class="tts-adv">
-          <summary>高级（jsLib / 登录地址 / 并发 / 备注）{{ form.jsLib.trim() ? ' · 含脚本' : '' }}</summary>
+          <summary>高级（jsLib / 登录 / 并发 / 段间静音 / 备注）{{ form.jsLib.trim() ? ' · 含脚本' : '' }}</summary>
           <label class="tts-field">
             <span>jsLib</span>
             <textarea v-model="form.jsLib" class="tts-input tts-code" rows="6" :maxlength="TTS_LIMITS.jsLib" placeholder="@js 前导脚本（默认折叠，不影响普通引擎）"></textarea>
@@ -260,13 +272,38 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <div class="tts-grid">
             <label class="tts-field">
               <span>loginUrl（只存不跑）</span>
-              <input v-model="form.loginUrl" class="tts-input" placeholder="Legado loginUrl" />
+              <input v-model="form.loginUrl" class="tts-input" placeholder="Legado loginUrl（登录窗后续接入）" />
             </label>
             <label class="tts-field">
-              <span>concurrentRate（只存不调度）</span>
-              <input v-model="form.concurrentRate" class="tts-input" placeholder="如 1/500" />
+              <span>concurrentRate（生效）</span>
+              <input v-model="form.concurrentRate" class="tts-input" placeholder="如 1/1500，0 = 不限" />
+            </label>
+            <label class="tts-field">
+              <span>pauseDuration（毫秒）</span>
+              <input
+                v-model="form.pauseDuration" class="tts-input" inputmode="numeric"
+                :placeholder="`0~${TTS_LIMITS.pauseMax}（0 = 用句间停顿）`"
+              />
             </label>
           </div>
+          <label class="tts-field">
+            <span>loginUi（登录表单 JSON，只存+校验）</span>
+            <textarea
+              v-model="form.loginUi" class="tts-input tts-code" rows="3" :maxlength="TTS_LIMITS.loginUi"
+              placeholder='如 [{"name":"账号","type":"text"},{"name":"密码","type":"password"}]'
+            ></textarea>
+          </label>
+          <label class="tts-field">
+            <span>loginCheckJs（响应后校验脚本）</span>
+            <textarea
+              v-model="form.loginCheckJs" class="tts-input tts-code" rows="4" :maxlength="TTS_LIMITS.loginCheckJs"
+              placeholder="检查 response.body / response.headers；返回非空字符串 = 该串作为失败原因；返回空 = 通过"
+            ></textarea>
+          </label>
+          <label class="tts-check">
+            <input v-model="form.enabledCookieJar" type="checkbox" />
+            启用引擎级 Cookie 罐（收响应 Set-Cookie，下次请求自动带上；按引擎隔离）
+          </label>
           <label class="tts-field">
             <span>备注</span>
             <input v-model="form.remark" class="tts-input" :maxlength="200" placeholder="给自己看的说明，不参与请求" />
