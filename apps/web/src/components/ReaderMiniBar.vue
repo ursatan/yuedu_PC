@@ -1,377 +1,359 @@
 <script setup lang="ts">
 /**
- * Web 端「小窗阅读 / 浮条 / 歌词窗」—— **同一套外壳，三种形态只传 mode 与内容源**。
+ * Web 端「小窗阅读（常规 / 条形）」与「歌词窗」—— **同一套外壳，只换内容源**。
  *
- * ## 承载（`surface`）
- * · `pip`  Document PiP：能脱离标签页、用户可拖边框改大小、位置由 UA 记忆；
- *   做不到（如实）：窗口透明、去掉浏览器画的标题栏、点击穿透。
- * · `page` 页内浮窗：不支持/被拒时自动降级（toast + 左上角「页内浮窗」小标），
- *   **只有页内条形档能点击穿透**。
+ * ## 承载：只走 Document PiP
+ * PiP 可脱离标签页、用户可拖边框缩放、位置由 UA 记忆。做不到（平台限制，如实）：
+ * 窗口透明、去掉浏览器标题栏、点击穿透。
+ * **页内浮窗/页内浮条已退役**：PiP 不可用时给一句可操作提示（toast）并关掉入口，
+ * 不静默降级成页内浮窗。
  *
- * ## 形态（`mode`）
- * `read` 正文（常规 420×320 / 迷你 240×180）、`bar` 条形、`lyrics` 歌词。
- * 条形与歌词**共用同一个三行视口**（当前行居中放大、前后行缩小、换行自动上移），
- * 推进节奏只由内容源与速度决定 —— 换行导致的行数变化不影响「一行一行」的节奏。
+ * ## 形态
+ * `read` 常规窗（自绘正文、竖直滚动）、`bar` 条形窗（三行整行推进）、
+ * `lyrics` 同一外壳的第二种内容源（跟随朗读）。两态可在工具条里互相切换，
+ * 切换时保留阅读位置（章不变 + 滚动比例/行锚点）。
  *
- * ## 复用（唯一实现）
- * 外壳 CSS / 工具栏按钮表 / 浮现判定 / 滚动条让位 / 字号字色偏好都在
- * `reader-float-shared.ts`；两种承载都由 `buildShell()` 生成同一份 DOM（`yf-*`）。
+ * ## 复用
+ * 按钮表、热区、速度、字号、字色、空态、按宽切行全部在 `reader-float-shared.ts`；
+ * 本文件只负责：开窗、喂内容、恢复位置、把那套 DOM 装进 PiP。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useReaderStore } from '../stores/reader';
 import { useReadAloudStore } from '../stores/read-aloud';
 import type { DesktopSmallTier } from '../desktop';
 import { toast } from '../toast';
 import {
+  BAR_H,
   DEFAULT_FONT_PX,
   FLOAT_CSS,
-  FLOAT_KEYS,
+  FLOAT_EMPTY,
   FLOAT_MIN_H,
   FLOAT_MIN_W,
+  FLOAT_PIP_TIPS,
+  FLOAT_TOOLS,
   FONT_COLORS,
   FONT_SIZES,
-  FLOAT_TOOLS,
   LYRICS_H,
+  READER_COLUMN_FALLBACK,
+  REGULAR_H,
+  REGULAR_W,
   SPEED_LABEL,
   SPEED_MS,
-  ensureFloatCss,
   loadFontColor,
   loadFontPx,
+  loadLyricsNeighbors,
+  loadSpeed,
   presentTool,
   saveFontColor,
   saveFontPx,
+  saveLyricsNeighbors,
+  saveSpeed,
   shouldRevealDock,
-  toolsForSurface,
+  splitParagraphs,
+  type FloatLine,
   type FloatMode,
-  type FloatSurface,
+  type FloatTier,
   type FloatToolId,
   type FloatToolState,
 } from './reader-float-shared';
 
 const props = defineProps<{ tier: DesktopSmallTier; mode?: 'read' | 'lyrics' }>();
-const emit = defineEmits<{ (e: 'close'): void; (e: 'tier', tier: DesktopSmallTier): void }>();
+const emit = defineEmits<{ (e: 'close'): void; (e: 'tier', tier: FloatTier): void }>();
 const r = useReaderStore();
 const al = useReadAloudStore();
 
 const isLyrics = computed(() => props.mode === 'lyrics');
-const isBar = computed(() => !isLyrics.value && props.tier === 'bar');
-/** 当前内容形态：条形与歌词走同一个三行视口 */
-const mode = computed<FloatMode>(() => (isLyrics.value ? 'lyrics' : isBar.value ? 'bar' : 'read'));
-
-const BAR_H = 140;
-const MARGIN = 8;
+/** 只有两态：常规 / 条形（`mini` 已取消，旧状态一律按常规） */
+const tier = computed<FloatTier>(() => (props.tier === 'bar' ? 'bar' : 'regular'));
+const mode = computed<FloatMode>(() => (isLyrics.value ? 'lyrics' : tier.value === 'bar' ? 'bar' : 'read'));
 
 /* ------------------------------------------------------------------ *
- * 位置 / 尺寸（页内浮窗；PiP 的尺寸由 UA 记）
- * ------------------------------------------------------------------ */
-interface FloatGeom { x: number; y: number; w: number; h: number; vw: number; vh: number }
-function loadGeom(): Record<string, FloatGeom> {
-  try {
-    const raw = localStorage.getItem(FLOAT_KEYS.geom);
-    const o = raw ? JSON.parse(raw) : null;
-    return o && typeof o === 'object' ? o as Record<string, FloatGeom> : {};
-  } catch { return {}; }
-}
-const allGeom = ref<Record<string, FloatGeom>>(loadGeom());
-const box = reactive<FloatGeom>({ x: 0, y: 0, w: 420, h: 320, vw: 1280, vh: 800 });
-function geomKey(): string { return isLyrics.value ? 'lyrics' : props.tier; }
-
-/* ------------------------------------------------------------------ *
- * 字号 / 字色（两种承载、四种形态共用这一份偏好）
+ * 偏好（两态 + 歌词共用这一份）
  * ------------------------------------------------------------------ */
 const fontPx = ref<number>(loadFontPx());
 const fontColor = ref<string>(loadFontColor());
-function cycleFont(delta: number): void {
-  const i = FONT_SIZES.indexOf(fontPx.value as 13);
-  const next = FONT_SIZES[Math.min(FONT_SIZES.length - 1, Math.max(0, (i < 0 ? 1 : i) + delta))] ?? DEFAULT_FONT_PX;
-  fontPx.value = next;
-  saveFontPx(next);
-}
-function cycleFontColor(): void {
-  const i = FONT_COLORS.findIndex((c) => c.v === fontColor.value);
-  const next = FONT_COLORS[(i + 1) % FONT_COLORS.length] ?? FONT_COLORS[0]!;
-  fontColor.value = next.v;
-  saveFontColor(next.v);
-}
-
-/* ------------------------------------------------------------------ *
- * 条形档承载形态（PiP / 页内；页内才能点击穿透）
- * ------------------------------------------------------------------ */
-function loadBarSurface(): FloatSurface {
-  return localStorage.getItem(FLOAT_KEYS.barSurface) === 'page' ? 'page' : 'pip';
-}
-const barSurface = ref<FloatSurface>(loadBarSurface());
-function setBarSurface(s: FloatSurface): void {
-  if (barSurface.value === s) return;
-  barSurface.value = s;
-  try { localStorage.setItem(FLOAT_KEYS.barSurface, s); } catch { /* ignore */ }
-}
-/** 该档是否走 PiP（歌词/常规/迷你固定走；条形按用户选择） */
-const usePip = computed(() => (isBar.value ? barSurface.value === 'pip' : true));
-
-/** 条形档宽度 = 阅读界面正文栏宽（拿不到退回 920） */
-function readingColumnWidth(): number {
-  const el = document.querySelector('.se-body .rd-content') as HTMLElement | null;
-  const w = el ? Math.round(el.getBoundingClientRect().width) : 0;
-  return w >= 200 ? w : 920;
-}
-function tierSize(): { w: number; h: number } {
-  const vw = window.innerWidth;
-  if (isLyrics.value) return { w: Math.min(720, Math.max(320, vw - 48)), h: LYRICS_H };
-  if (props.tier === 'bar') return { w: Math.min(readingColumnWidth(), Math.max(320, vw - 48)), h: BAR_H };
-  if (props.tier === 'mini') return { w: Math.min(240, Math.max(180, vw - 16)), h: Math.min(180, Math.max(140, window.innerHeight - 16)) };
-  return { w: Math.min(420, Math.max(260, vw - 16)), h: Math.min(320, Math.max(220, window.innerHeight - 16)) };
-}
-function clampBox(b: FloatGeom): FloatGeom {
-  const maxX = Math.max(MARGIN, window.innerWidth - b.w - MARGIN);
-  const maxY = Math.max(MARGIN, window.innerHeight - b.h - MARGIN);
-  return { ...b, x: Math.min(maxX, Math.max(MARGIN, Math.round(b.x))), y: Math.min(maxY, Math.max(MARGIN, Math.round(b.y))) };
-}
-function applyLayout(resetSize = false): void {
-  const def = tierSize();
-  const saved = allGeom.value[geomKey()];
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const fixedSize = isLyrics.value || props.tier === 'bar';
-  const w = fixedSize ? def.w : Math.min(Math.max(resetSize ? def.w : (saved?.w ?? def.w), FLOAT_MIN_W), vw - 16);
-  const h = fixedSize ? def.h : Math.min(Math.max(resetSize ? def.h : (saved?.h ?? def.h), FLOAT_MIN_H), vh - 16);
-  let x: number;
-  let y: number;
-  if (saved && saved.vw > 0 && saved.vh > 0) {
-    const rx = saved.x / Math.max(1, saved.vw - w);
-    const ry = saved.y / Math.max(1, saved.vh - h);
-    x = Math.round(rx * Math.max(0, vw - w));
-    y = Math.round(ry * Math.max(0, vh - h));
-  } else {
-    x = vw - w - 18;
-    y = vh - h - (isBar.value || isLyrics.value ? 96 : 24);
-  }
-  Object.assign(box, clampBox({ x, y, w, h, vw, vh }));
-  refreshBarWidth();
-}
-function persist(): void {
-  allGeom.value[geomKey()] = { ...box, vw: window.innerWidth, vh: window.innerHeight };
-  try { localStorage.setItem(FLOAT_KEYS.geom, JSON.stringify(allGeom.value)); } catch { /* ignore */ }
-}
-
-/* ------------------------------------------------------------------ *
- * 拖动 / 改尺寸（仅页内浮窗；PiP 由浏览器窗口负责）
- * ------------------------------------------------------------------ */
-let dragState: { pointerId: number; ox: number; oy: number; sx: number; sy: number; moved: boolean } | null = null;
-function startDrag(e: PointerEvent): void {
-  if (isBar.value && clickThrough.value) return;
-  if (e.button !== 0) return;
-  dragState = { pointerId: e.pointerId, ox: box.x, oy: box.y, sx: e.clientX, sy: e.clientY, moved: false };
-  (e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
-}
-let resizeState: { pointerId: number; sx: number; sy: number; sw: number; sh: number } | null = null;
-function startResize(e: PointerEvent): void {
-  if (e.button !== 0) return;
-  resizeState = { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, sw: box.w, sh: box.h };
-  (e.currentTarget as HTMLElement | null)?.setPointerCapture?.(e.pointerId);
-}
-function onPageMove(e: PointerEvent): void {
-  if (dragState && e.pointerId === dragState.pointerId) {
-    const nx = dragState.sx - e.clientX;
-    const ny = dragState.sy - e.clientY;
-    if (Math.abs(nx) + Math.abs(ny) > 2 && !dragState.moved) dragState.moved = true;
-    if (dragState.moved) {
-      const b = clampBox({ ...box, x: dragState.ox - nx, y: dragState.oy - ny });
-      box.x = b.x; box.y = b.y;
-    }
-    return;
-  }
-  if (resizeState && e.pointerId === resizeState.pointerId) {
-    const w = Math.min(Math.max(resizeState.sw + (e.clientX - resizeState.sx), FLOAT_MIN_W), window.innerWidth - 16);
-    const h = Math.min(Math.max(resizeState.sh + (e.clientY - resizeState.sy), FLOAT_MIN_H), window.innerHeight - 16);
-    box.w = Math.round(w); box.h = Math.round(h);
-    const b = clampBox({ ...box });
-    box.x = b.x; box.y = b.y;
-    return;
-  }
-  const rect = rootEl.value?.getBoundingClientRect();
-  if (rect) setDock(shouldRevealDock(e.clientY - rect.top));
-}
-function endPointer(e: PointerEvent): void {
-  if (dragState && e.pointerId === dragState.pointerId) {
-    if (dragState.moved) persist();
-    dragState = null;
-  }
-  if (resizeState && e.pointerId === resizeState.pointerId) {
-    persist();
-    resizeState = null;
-  }
-}
-/** 页内浮窗的按下路由：把手 → 改尺寸；正文顶部 22px / 条与歌词整块 → 拖动 */
-function onPageDown(e: PointerEvent): void {
-  const t = e.target as HTMLElement | null;
-  if (!t || t.closest('.yf-dock, .yf-toc')) return;
-  if (t.closest('.yf-grip')) { startResize(e); return; }
-  const rect = rootEl.value?.getBoundingClientRect();
-  const localY = rect ? e.clientY - rect.top : 0;
-  if (mode.value === 'read') {
-    if (localY <= 22) startDrag(e);
-    return;
-  }
-  startDrag(e);
-}
-
-/* ------------------------------------------------------------------ *
- * 滚动速度 / 点击穿透（持久化；穿透只对页内条形档生效）
- * ------------------------------------------------------------------ */
 const speed = ref<number>(loadSpeed());
-const clickThrough = ref<boolean>(loadClickThrough());
-function loadSpeed(): number {
-  const n = Number(localStorage.getItem(FLOAT_KEYS.speed));
-  return n === 1 || n === 3 ? n : 2;
-}
-function loadClickThrough(): boolean {
-  try { return localStorage.getItem(FLOAT_KEYS.clickThrough) !== '0'; } catch { return true; }
-}
-function cycleSpeed(): void {
-  speed.value = speed.value >= 3 ? 1 : speed.value + 1;
-  try { localStorage.setItem(FLOAT_KEYS.speed, String(speed.value)); } catch { /* ignore */ }
-  schedule();
-  applyView();
-}
-function toggleClickThrough(): void {
-  clickThrough.value = !clickThrough.value;
-  try { localStorage.setItem(FLOAT_KEYS.clickThrough, clickThrough.value ? '1' : '0'); } catch { /* ignore */ }
-  applyView();
-}
+const neighbors = ref<boolean>(loadLyricsNeighbors());
 
-/* ------------------------------------------------------------------ *
- * 内容：正文 / 条形行 / 歌词三行
- * ------------------------------------------------------------------ */
 const paragraphs = computed<string[]>(() => (r.displayParagraphs ?? r.chapter?.paragraphs ?? []) as string[]);
 const chapterLabel = computed(() => {
   const title = r.detail?.title || '阅读';
   const ch = r.chapter?.title || '';
   return ch ? `${title} · ${ch}` : title;
 });
-const prevText = computed(() => (al.index > 0 ? al.sentences[al.index - 1]?.text ?? '' : ''));
-const nextText = computed(() => al.sentences[al.index + 1]?.text ?? '');
-
-/* ---- 条形行：按**容器宽度**切（不再按固定 46 字切；CSS 仍允许换行，绝不裁字） ---- */
-let measureCtx: CanvasRenderingContext2D | null = null;
-function textWidth(s: string, px: number): number {
-  if (!measureCtx) {
-    const c = document.createElement('canvas');
-    measureCtx = c.getContext('2d');
-  }
-  if (!measureCtx) return s.length * px;
-  measureCtx.font = `650 ${px}px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif`;
-  return measureCtx.measureText(s).width;
-}
-/** 条形档可用宽度：宽度 − 左右内边距（12 + 5）− 常驻滚动条槽（15）− 页内浮窗边框（2） */
-const barInnerWidth = ref(700);
-function refreshBarWidth(): void {
-  barInnerWidth.value = Math.max(200, pipOn.value && pipWin ? pipWin.innerWidth - 32 : box.w - 34);
-}
-/** 从 `from` 起切出「装得进 maxW」的一段；返回片段与消费的字符数（至少 1 个字） */
-function takeByWidth(text: string, from: number, maxW: number, px: number): { chunk: string; len: number } {
-  let w = 0;
-  let i = from;
-  let lastBreak = -1;
-  for (; i < text.length; i += 1) {
-    const cw = textWidth(text[i]!, px);
-    if (w + cw > maxW && i > from) break;
-    w += cw;
-    if (/[ ,.!?;:，。、；：！？]/.test(text[i]!)) lastBreak = i;
-  }
-  let end = i;
-  // 英文整词更耐看：断点处如果还是个词中，尽量退回最近的分隔符（至少保留 1/3 段）
-  if (end < text.length && lastBreak >= from && lastBreak - from > (end - from) / 3) end = lastBreak + 1;
-  return { chunk: text.slice(from, end), len: end - from };
-}
-const barLines = computed<Array<{ text: string; start: number }>>(() => {
-  const out: Array<{ text: string; start: number }> = [];
-  const px = fontPx.value + 7; // 当前行字号（与 CSS 的 ffs+7 一致）
-  const maxW = Math.max(120, barInnerWidth.value - 2);
-  let pos = 0;
-  for (const raw of paragraphs.value) {
-    const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
-    if (!text) continue;
-    let i = 0;
-    while (i < text.length) {
-      const { chunk, len } = takeByWidth(text, i, maxW, px);
-      out.push({ text: chunk, start: pos + i });
-      i += len;
-      if (out.length >= 400) return out;
-    }
-    pos += text.length + 1;
-  }
-  return out;
-});
-/** 条形推进位置（用字符偏移做锚点 ⇒ 字号/宽度变化重切后不跳段） */
-const index = ref(0);
-let curStart = 0;
-let timer: ReturnType<typeof setTimeout> | null = null;
-const barCur = computed(() => barLines.value[index.value]?.text ?? '');
-const barPrev = computed(() => barLines.value[index.value - 1]?.text ?? '');
-const barNext = computed(() => barLines.value[index.value + 1]?.text ?? '');
-
-function clearTimer(): void {
-  if (timer) { clearTimeout(timer); timer = null; }
-}
-function schedule(): void {
-  clearTimer();
-  if (!isBar.value || !barLines.value.length || index.value >= barLines.value.length - 1) return;
-  timer = setTimeout(tick, SPEED_MS[speed.value] || SPEED_MS[2]);
-}
-/** 整行推进：**立即**换行（与歌词同一套），没有「先滚再变字号」的中间态 */
-function tick(): void {
-  timer = null;
-  const l = barLines.value;
-  if (!isBar.value || !l.length || index.value >= l.length - 1) return;
-  index.value += 1;
-  curStart = l[index.value]?.start ?? curStart;
-  applyLines(true);
-  if (index.value < l.length - 1) timer = setTimeout(tick, SPEED_MS[speed.value] || SPEED_MS[2]);
-}
-// 重切（字号/宽度/章节）后按字符锚点重新定位
-watch(chapterLabel, () => { curStart = 0; }, { flush: 'sync' });
-watch(barLines, () => {
-  const l = barLines.value;
-  if (!l.length) index.value = 0;
-  else {
-    const i = l.findIndex((x) => curStart < x.start + x.text.length);
-    index.value = i >= 0 ? i : l.length - 1;
-    if (index.value < 0) index.value = 0;
-  }
-  schedule();
-  applyLines();
-});
-watch(speed, () => { schedule(); });
 
 /* ------------------------------------------------------------------ *
- * 外壳（两种承载共用一份 DOM 构建）
+ * 位置（切换两态 / 字号变化时保留）
  * ------------------------------------------------------------------ */
+/** 常规窗滚动比例 0..1（由 scroll 监听维护） */
+let readRatio = 0;
+/** 条形档当前位置：字符锚点（重切后按它重新定位，不会跳段） */
+let barAnchor = 0;
+let barIndex = 0;
+let barLines: FloatLine[] = [];
+
+function currentRatio(): number {
+  if (mode.value === 'bar') return barLines.length ? barIndex / (barLines.length - 1) : 0;
+  return readRatio;
+}
+
+/* ------------------------------------------------------------------ *
+ * Document PiP
+ * ------------------------------------------------------------------ */
+type PipApi = { requestWindow?: (opts?: { width?: number; height?: number }) => Promise<Window> };
+function pipApi(): PipApi | undefined {
+  return (window as unknown as { documentPictureInPicture?: PipApi }).documentPictureInPicture;
+}
+
 interface ShellEls {
   wrap: HTMLElement;
+  readview: HTMLElement;
   chap: HTMLElement;
   text: HTMLElement;
-  lines: HTMLElement;
-  linePrev: HTMLElement;
-  lineCur: HTMLElement;
-  lineNext: HTMLElement;
+  linesView: HTMLElement;
+  track: HTMLElement;
+  rows: HTMLElement[];
   toc: HTMLElement;
   dock: HTMLElement;
   speedLabel: HTMLElement;
   tools: Array<{ id: FloatToolId; el: HTMLButtonElement }>;
-  fallback?: HTMLElement;
-  grip?: HTMLElement;
 }
-let refs: ShellEls | null = null;
-let currentSurface: FloatSurface | null = null;
-const dockOn = ref(false);
-const tocOn = ref(false);
-const pipFallback = ref('');
 
+let pipWin: Window | null = null;
+let shell: ShellEls | null = null;
+let dockOn = false;
+let tocOn = false;
+let pipNoticeShown = false;
+let barWidth = 700;
+let timer: ReturnType<typeof setTimeout> | null = null;
+let animToken = 0;
+let animTimer: ReturnType<typeof setTimeout> | null = null;
+/** 当前三行内容（推进动画要从「旧内容」推到「新内容」） */
+let lineState: LineState = { prev: '', cur: '', next: '', readChars: 0, showNeighbors: true };
+interface LineState { prev: string; cur: string; next: string; readChars: number; showNeighbors: boolean }
+
+function readingColumnWidth(): number {
+  const el = document.querySelector('.se-body .rd-content') as HTMLElement | null;
+  const w = el ? Math.round(el.getBoundingClientRect().width) : 0;
+  return w >= 200 ? w : READER_COLUMN_FALLBACK;
+}
+function tierSize(): { w: number; h: number } {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  if (isLyrics.value) return { w: Math.min(720, Math.max(320, vw - 48)), h: LYRICS_H };
+  if (tier.value === 'bar') return { w: Math.min(readingColumnWidth(), Math.max(320, vw - 48)), h: BAR_H };
+  return {
+    w: Math.min(REGULAR_W, Math.max(FLOAT_MIN_W, vw - 16)),
+    h: Math.min(REGULAR_H, Math.max(FLOAT_MIN_H, vh - 16)),
+  };
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls = ''): HTMLElementTagNameMap[K] {
+  const e = doc.createElement(tag);
+  if (cls) e.className = cls;
+  return e;
+}
+
+function buildShell(doc: Document): ShellEls {
+  const wrap = el(doc, 'div', `yf-wrap yf-${mode.value}`);
+  const readview = el(doc, 'div', 'yf-view yf-readview');
+  const body = el(doc, 'div', 'yf-body');
+  const chap = el(doc, 'div', 'yf-chap');
+  const text = el(doc, 'div', 'yf-text');
+  body.append(chap, text);
+  readview.appendChild(body);
+
+  const linesView = el(doc, 'div', 'yf-view yf-linesview');
+  const track = el(doc, 'div', 'yf-lines');
+  const rows = [
+    el(doc, 'p', 'yf-line-prev'),
+    el(doc, 'p', 'yf-line-cur'),
+    el(doc, 'p', 'yf-line-next'),
+  ];
+  track.append(...rows);
+  linesView.appendChild(track);
+
+  const toc = el(doc, 'div', 'yf-toc');
+
+  const dock = el(doc, 'div', 'yf-dock');
+  const speedLabel = el(doc, 'span', 'yf-speed');
+  dock.appendChild(speedLabel);
+  dock.appendChild(el(doc, 'span', 'yf-spacer'));
+  const tools: ShellEls['tools'] = [];
+  for (const t of FLOAT_TOOLS) {
+    const b = el(doc, 'button');
+    b.type = 'button';
+    b.setAttribute('data-yf-tool', t.id);
+    b.addEventListener('click', (e) => { e.preventDefault(); toolAction(t.id); });
+    dock.appendChild(b);
+    tools.push({ id: t.id, el: b });
+  }
+
+  wrap.append(readview, linesView, toc, dock);
+  return { wrap, readview, chap, text, linesView, track, rows, toc, dock, speedLabel, tools };
+}
+
+function pipBuild(win: Window, restoreRatio: number): void {
+  const doc = win.document;
+  doc.head.innerHTML = '';
+  const style = doc.createElement('style');
+  style.textContent = FLOAT_CSS;
+  doc.head.appendChild(style);
+  doc.title = isLyrics.value ? '歌词' : '小窗阅读';
+
+  // 主题内联样式从主文档搬过来（PiP 里没有应用的 scoped CSS）
+  const inline = document.documentElement.getAttribute('style');
+  if (inline) doc.documentElement.setAttribute('style', inline);
+  doc.documentElement.style.height = '100%';
+  doc.documentElement.style.margin = '0';
+  doc.body.innerHTML = '';
+  doc.body.style.margin = '0';
+  doc.body.style.height = '100%';
+  doc.body.style.overflow = 'hidden';
+  // PiP 表面本身不透明（平台限制）：直接铺主题底色
+  doc.body.style.background = 'var(--bg-1, #16161a)';
+  doc.body.style.color = 'var(--text-0, #eaeaea)';
+
+  dockOn = false;
+  tocOn = false;
+  lineState = { prev: '', cur: '', next: '', readChars: 0, showNeighbors: true };
+  shell = buildShell(doc);
+  doc.body.appendChild(shell.wrap);
+
+  const s = shell;
+  s.wrap.addEventListener('pointermove', (e) => {
+    if (tocOn) return;
+    if (mode.value === 'lyrics') { setDock(true); return; } // 歌词窗：整窗悬停（唯一例外）
+    setDock(shouldRevealDock(e.clientY));
+  });
+  s.wrap.addEventListener('pointerleave', () => setDock(false));
+  s.readview.addEventListener('scroll', () => {
+    const max = s.readview.scrollHeight - s.readview.clientHeight;
+    readRatio = max > 0 ? s.readview.scrollTop / max : 0;
+  });
+  win.addEventListener('resize', onPipResize);
+
+  barWidth = measureBarWidth();
+  applyView();
+  applyContent(restoreRatio);
+}
+
+/**
+ * 切行宽度 = **轨道内容盒实测宽度**（不是窗口宽度猜的）：
+ * `innerWidth - 32` 在 padding 变化/出现滚动条槽时会比真实可用宽度窄，
+ * 于是每行都短一截。这里直接量 `.yf-lines` 的 clientWidth 减去左右 padding。
+ */
+function measureBarWidth(): number {
+  const s = shell;
+  if (s) {
+    const cs = getComputedStyle(s.track);
+    const padL = parseFloat(cs.paddingLeft || '0') || 0;
+    const padR = parseFloat(cs.paddingRight || '0') || 0;
+    const w = s.track.clientWidth - padL - padR;
+    if (w >= 120) return w;
+  }
+  return Math.max(200, (pipWin?.innerWidth ?? window.innerWidth) - 32);
+}
+
+let resizeRaf = 0;
+function onPipResize(): void {
+  if (!pipWin) return;
+  if (resizeRaf) cancelAnimationFrame(resizeRaf);
+  resizeRaf = requestAnimationFrame(() => {
+    resizeRaf = 0;
+    const w = measureBarWidth();
+    if (w !== barWidth) {
+      barWidth = w;
+      if (mode.value === 'bar') rebuildBar();
+    }
+  });
+}
+
+let pipPending = false;
+async function openPip(restoreRatio: number): Promise<void> {
+  const api = pipApi();
+  if (!api?.requestWindow) {
+    if (!pipNoticeShown) { pipNoticeShown = true; toast(FLOAT_PIP_TIPS.missing, 'warn', 9000); }
+    emit('close');
+    return;
+  }
+  if (pipPending) return;
+  pipPending = true;
+  const prev = pipWin;
+  pipWin = null;
+  if (prev) { try { prev.close(); } catch { /* ignore */ } }
+  const size = tierSize();
+  try {
+    const req = api.requestWindow({ width: size.w, height: size.h });
+    const win = await Promise.race<Window | null>([
+      req,
+      new Promise<null>((res) => { setTimeout(() => res(null), 4000); }),
+    ]);
+    if (!win) {
+      void req.then((w) => { if (pipWin !== w) { try { w.close(); } catch { /* ignore */ } } }).catch(() => { /* ignore */ });
+      if (!pipNoticeShown) { pipNoticeShown = true; toast(FLOAT_PIP_TIPS.timeout, 'warn', 9000); }
+      emit('close');
+      return;
+    }
+    pipWin = win;
+    pipNoticeShown = false;
+    bindPipLifecycle(win);
+    pipBuild(win, restoreRatio);
+  } catch (e) {
+    const err = e as Error;
+    const tip = err?.name === 'NotAllowedError' ? FLOAT_PIP_TIPS.blocked : FLOAT_PIP_TIPS.missing;
+    if (!pipNoticeShown) { pipNoticeShown = true; toast(tip, 'warn', 9000); }
+    emit('close');
+  } finally {
+    pipPending = false;
+  }
+}
+
+function bindPipLifecycle(win: Window): void {
+  win.addEventListener('pagehide', () => {
+    if (pipWin !== win) return;
+    pipWin = null;
+    shell = null;
+    clearTimer();
+    emit('close');
+  });
+}
+
+function closePip(): void {
+  const w = pipWin;
+  pipWin = null;
+  shell = null;
+  clearTimer();
+  clearAnim();
+  try { w?.close(); } catch { /* ignore */ }
+}
+
+/* ------------------------------------------------------------------ *
+ * 外观 / 工具条
+ * ------------------------------------------------------------------ */
 function setDock(on: boolean): void {
-  if (dockOn.value === on) return;
-  dockOn.value = on;
-  refs?.wrap.classList.toggle('yf-dock-on', on);
+  if (dockOn === on) return;
+  dockOn = on;
+  shell?.wrap.classList.toggle('yf-dock-on', on);
+}
+
+function applyView(): void {
+  const s = shell;
+  if (!s) return;
+  const m = mode.value;
+  s.wrap.className = `yf-wrap yf-${m}${dockOn ? ' yf-dock-on' : ''}`;
+  s.wrap.style.setProperty('--yf-fs', `${fontPx.value}px`);
+  if (fontColor.value) s.wrap.style.setProperty('--yf-fg', fontColor.value);
+  else s.wrap.style.removeProperty('--yf-fg');
+  const st: FloatToolState = { mode: m, tier: tier.value, playing: al.isPlaying, neighbors: neighbors.value };
+  for (const { id, el: btn } of s.tools) {
+    const def = FLOAT_TOOLS.find((t) => t.id === id)!;
+    btn.hidden = !def.modes.includes(m);
+    const p = presentTool(def, st);
+    btn.textContent = p.icon;
+    btn.title = p.title;
+  }
+  s.speedLabel.textContent = `速度 ${SPEED_LABEL[speed.value] ?? SPEED_LABEL[2]}`;
 }
 
 function toolAction(id: FloatToolId): void {
@@ -382,10 +364,9 @@ function toolAction(id: FloatToolId): void {
     case 'fontDown': cycleFont(-1); break;
     case 'fontUp': cycleFont(1); break;
     case 'color': cycleFontColor(); break;
+    case 'tier': emit('tier', tier.value === 'bar' ? 'regular' : 'bar'); break;
     case 'speed': cycleSpeed(); break;
-    case 'lock': toggleClickThrough(); break;
-    case 'surface': setBarSurface(barSurface.value === 'pip' ? 'page' : 'pip'); break;
-    case 'tier': emit('tier', props.tier === 'mini' ? 'bar' : props.tier === 'bar' ? 'regular' : 'mini'); break;
+    case 'neighbors': toggleNeighbors(); break;
     case 'playPause':
       if (al.isPlaying) al.pause();
       else if (al.isPaused) al.resume();
@@ -393,423 +374,336 @@ function toolAction(id: FloatToolId): void {
       break;
     case 'sentencePrev': al.prevParagraph(); break;
     case 'sentenceNext': al.nextParagraph(); break;
-    case 'close': emit('close'); break;
     default: break;
   }
 }
 
-/** 同一份外壳：两种承载只差「根节点是不是页内浮窗」 */
-function buildShell(doc: Document, surface: FloatSurface): ShellEls {
-  const wrap = doc.createElement('div');
-  wrap.className = 'yf-wrap';
-
-  const read = doc.createElement('div');
-  read.className = 'yf-view yf-readview';
-  const body = doc.createElement('div');
-  body.className = 'yf-body';
-  const chap = doc.createElement('div');
-  chap.className = 'yf-chap';
-  const text = doc.createElement('div');
-  text.className = 'yf-text';
-  body.append(chap, text);
-  read.appendChild(body);
-
-  // 条形与歌词共用：三行视口（当前行居中放大、前后行缩小、换行自动上移）
-  const linesView = doc.createElement('div');
-  linesView.className = 'yf-view yf-linesview';
-  const lines = doc.createElement('div');
-  lines.className = 'yf-lines';
-  const linePrev = doc.createElement('p');
-  linePrev.className = 'yf-line-prev';
-  const lineCur = doc.createElement('p');
-  lineCur.className = 'yf-line-cur';
-  const lineNext = doc.createElement('p');
-  lineNext.className = 'yf-line-next';
-  lines.append(linePrev, lineCur, lineNext);
-  linesView.appendChild(lines);
-
-  const toc = doc.createElement('div');
-  toc.className = 'yf-toc';
-
-  const dock = doc.createElement('div');
-  dock.className = 'yf-dock';
-  const speedLabel = doc.createElement('span');
-  speedLabel.className = 'yf-speed';
-  dock.appendChild(speedLabel);
-
-  const tools: Array<{ id: FloatToolId; el: HTMLButtonElement }> = [];
-  for (const t of toolsForSurface(surface)) {
-    const b = doc.createElement('button');
-    b.type = 'button';
-    b.textContent = t.icon;
-    b.title = t.title;
-    b.setAttribute('data-yf-tool', t.id);
-    b.addEventListener('click', (e) => { e.preventDefault(); toolAction(t.id); });
-    dock.appendChild(b);
-    tools.push({ id: t.id, el: b });
-  }
-
-  wrap.append(read, linesView, toc, dock);
-
-  let fallback: HTMLElement | undefined;
-  let grip: HTMLElement | undefined;
-  if (surface === 'page') {
-    fallback = doc.createElement('div');
-    fallback.className = 'yf-fallback';
-    const drag = doc.createElement('div');
-    drag.className = 'yf-drag';
-    grip = doc.createElement('div');
-    grip.className = 'yf-grip';
-    wrap.append(fallback, drag, grip);
-  }
-  return { wrap, chap, text, lines, linePrev, lineCur, lineNext, toc, dock, speedLabel, tools, fallback, grip };
+function cycleFont(delta: number): void {
+  const i = FONT_SIZES.indexOf(fontPx.value as 13);
+  const next = FONT_SIZES[Math.min(FONT_SIZES.length - 1, Math.max(0, (i < 0 ? 1 : i) + delta))] ?? DEFAULT_FONT_PX;
+  const ratio = currentRatio();
+  fontPx.value = next;
+  saveFontPx(next);
+  applyView();
+  if (mode.value === 'read') applyRead(ratio);
+  else if (mode.value === 'bar') rebuildBar();
+  else applyLyrics(false);
 }
 
-const FLOAT_TOOL_BY_ID = new Map(FLOAT_TOOLS.map((t) => [t.id, t]));
-
-function applyView(): void {
-  const els = refs;
-  if (!els) return;
-  const m = mode.value;
-  els.wrap.className = `yf-wrap yf-${m}${dockOn.value ? ' yf-dock-on' : ''}`;
-  els.wrap.style.setProperty('--yf-fs', `${fontPx.value}px`);
-  if (fontColor.value) els.wrap.style.setProperty('--yf-fg', fontColor.value);
-  else els.wrap.style.removeProperty('--yf-fg');
-  const st: FloatToolState = {
-    mode: m, tier: props.tier, clickThrough: clickThrough.value,
-    barSurface: barSurface.value, playing: al.isPlaying, paused: al.isPaused,
-  };
-  for (const { id, el } of els.tools) {
-    const tool = FLOAT_TOOL_BY_ID.get(id);
-    if (!tool) continue;
-    el.style.display = tool.modes.includes(m) ? '' : 'none';
-    const p = presentTool(tool, st);
-    el.textContent = p.icon;
-    el.title = p.title;
-  }
-  els.speedLabel.textContent = `速度 ${SPEED_LABEL[speed.value] ?? '中'}`;
-  if (els.grip) els.grip.style.display = m === 'read' ? '' : 'none';
-  if (els.fallback) {
-    els.fallback.textContent = pipFallback.value ? '页内浮窗' : '';
-    els.fallback.title = pipFallback.value;
-    els.fallback.style.display = pipFallback.value ? '' : 'none';
-  }
+function cycleFontColor(): void {
+  const i = FONT_COLORS.findIndex((c) => c.v === fontColor.value);
+  const next = FONT_COLORS[(i + 1) % FONT_COLORS.length] ?? FONT_COLORS[0]!;
+  fontColor.value = next.v;
+  saveFontColor(next.v);
+  applyView();
 }
 
-function applyRead(): void {
-  const els = refs;
-  if (!els) return;
-  els.chap.textContent = chapterLabel.value;
+function cycleSpeed(): void {
+  speed.value = speed.value >= 3 ? 1 : speed.value + 1;
+  saveSpeed(speed.value);
+  applyView();
+  schedule();
+}
+
+function toggleNeighbors(): void {
+  neighbors.value = !neighbors.value;
+  saveLyricsNeighbors(neighbors.value);
+  applyView();
+  applyLyrics(false);
+}
+
+/* ------------------------------------------------------------------ *
+ * 内容
+ * ------------------------------------------------------------------ */
+function applyContent(restoreRatio?: number): void {
+  if (mode.value === 'read') applyRead(restoreRatio);
+  else if (mode.value === 'bar') rebuildBar(restoreRatio);
+  else applyLyrics(false);
+}
+
+function applyRead(ratio?: number): void {
+  const s = shell;
+  if (!s) return;
+  s.chap.textContent = chapterLabel.value;
+  s.text.textContent = '';
   const ps = paragraphs.value;
-  els.text.textContent = '';
   if (!ps.length) {
-    const empty = document.createElement('p');
-    empty.className = 'yf-empty';
-    empty.textContent = '正文加载中…';
-    els.text.appendChild(empty);
+    const p = el(s.text.ownerDocument, 'p', 'yf-empty');
+    p.textContent = FLOAT_EMPTY.read;
+    s.text.appendChild(p);
+  } else {
+    for (const t of ps) {
+      const p = el(s.text.ownerDocument, 'p');
+      p.textContent = t;
+      s.text.appendChild(p);
+    }
+  }
+  if (ratio !== undefined) {
+    requestAnimationFrame(() => {
+      const v = s.readview;
+      const max = v.scrollHeight - v.clientHeight;
+      v.scrollTop = max > 0 ? Math.round(ratio * max) : 0;
+      readRatio = ratio;
+    });
+  }
+}
+
+function locateByAnchor(): void {
+  if (!barLines.length) { barIndex = 0; return; }
+  let i = 0;
+  for (let k = 0; k < barLines.length; k += 1) {
+    if (barLines[k]!.start <= barAnchor) i = k;
+    else break;
+  }
+  barIndex = Math.min(Math.max(0, i), barLines.length - 1);
+  barAnchor = barLines[barIndex]!.start;
+}
+
+function rebuildBar(restoreRatio?: number): void {
+  barLines = splitParagraphs(paragraphs.value, barWidth, fontPx.value + 7);
+  if (restoreRatio !== undefined) {
+    barIndex = barLines.length ? Math.min(barLines.length - 1, Math.round(restoreRatio * (barLines.length - 1))) : 0;
+    if (barLines.length) barAnchor = barLines[barIndex]!.start;
+  } else {
+    locateByAnchor();
+  }
+  paintBar();
+  schedule();
+}
+
+function barState(): LineState {
+  const cur = barLines[barIndex];
+  return {
+    prev: barLines[barIndex - 1]?.text ?? '',
+    cur: cur?.text ?? FLOAT_EMPTY.bar,
+    next: barLines[barIndex + 1]?.text ?? '',
+    readChars: 0,
+    showNeighbors: true,
+  };
+}
+
+function paintBar(): void {
+  setLines(barState(), false);
+}
+
+function schedule(): void {
+  clearTimer();
+  if (!pipWin || mode.value !== 'bar' || !barLines.length || barIndex >= barLines.length - 1) return;
+  timer = setTimeout(tick, SPEED_MS[speed.value] || SPEED_MS[2]);
+}
+function clearTimer(): void {
+  if (timer) { clearTimeout(timer); timer = null; }
+}
+function tick(): void {
+  timer = null;
+  if (!pipWin || mode.value !== 'bar' || !barLines.length || barIndex >= barLines.length - 1) return;
+  barIndex += 1;
+  barAnchor = barLines[barIndex]!.start;
+  setLines(barState(), true);
+  if (barIndex < barLines.length - 1) timer = setTimeout(tick, SPEED_MS[speed.value] || SPEED_MS[2]);
+}
+
+function lyricsState(): LineState {
+  const i = al.index;
+  const showN = neighbors.value;
+  const cur = al.currentText;
+  return {
+    prev: showN && i > 0 ? (al.sentences[i - 1]?.text ?? '') : '',
+    cur: cur || FLOAT_EMPTY.lyrics,
+    next: showN ? (al.sentences[i + 1]?.text ?? '') : '',
+    // 空态占位（「等待朗读…」）不是朗读文本 ⇒ 不切已读段，否则占位文案会被画成半透明
+    readChars: cur ? al.innerPos : 0,
+    showNeighbors: showN,
+  };
+}
+
+function applyLyrics(animate: boolean): void {
+  setLines(lyricsState(), animate);
+}
+
+/* ------------------------------------------------------------------ *
+ * 三行视口：4 行轨道推进（新行从下方推入，旧行向上移出；动画后 DOM 只留三行）
+ * ------------------------------------------------------------------ */
+function setCur(elCur: HTMLElement, text: string, readChars: number): void {
+  elCur.textContent = '';
+  if (!text) return;
+  if (readChars > 0 && readChars < text.length) {
+    const doc = elCur.ownerDocument;
+    const a = el(doc, 'span', 'yf-read');
+    a.textContent = text.slice(0, readChars);
+    const b = el(doc, 'span');
+    b.textContent = text.slice(readChars);
+    elCur.append(a, b);
+  } else {
+    elCur.textContent = text;
+  }
+}
+
+/** 以轨道里第 `rowIdx` 行为中心，算出 translateY（含「不裁字」钳制） */
+function centerTarget(rowIdx: number): number {
+  const s = shell;
+  if (!s) return 0;
+  const row = s.track.children[rowIdx] as HTMLElement | undefined;
+  if (!row) return 0;
+  const viewH = s.linesView.clientHeight;
+  const trackH = s.track.offsetHeight;
+  const off = row.offsetTop;
+  const h = row.offsetHeight;
+  let t = viewH / 2 - (off + h / 2);
+  const lo = Math.min(0, viewH - trackH);
+  const hi = Math.max(0, viewH - trackH);
+  return Math.min(hi, Math.max(lo, t));
+}
+
+function trimTrack(): void {
+  const s = shell;
+  if (!s) return;
+  while (s.track.children.length > 3) s.track.removeChild(s.track.lastElementChild!);
+}
+
+function paint3(st: LineState): void {
+  const s = shell;
+  if (!s) return;
+  trimTrack();
+  const [r0, r1, r2] = s.rows as [HTMLElement, HTMLElement, HTMLElement];
+  r0.textContent = st.prev;
+  r0.className = 'yf-line-prev';
+  r0.style.display = st.showNeighbors ? '' : 'none';
+  setCur(r1, st.cur, st.readChars);
+  r1.className = 'yf-line-cur';
+  r2.textContent = st.next;
+  r2.className = 'yf-line-next';
+  r2.style.display = st.showNeighbors ? '' : 'none';
+  s.track.classList.remove('yf-line-anim');
+  s.track.style.transform = `translateY(${centerTarget(1)}px)`;
+}
+
+function clearAnim(): void {
+  animToken += 1;
+  if (animTimer) { clearTimeout(animTimer); animTimer = null; }
+}
+
+/**
+ * 推进：轨道临时变 4 行 → 整体上移一行 → 动画结束立刻压回 3 行（不累积 DOM）。
+ * 行高按实测（允许换行），字号恒定 ⇒ 换行不会让字号跳。
+ */
+function setLines(next: LineState, animate: boolean): void {
+  const s = shell;
+  if (!s) return;
+  if (!animate || !lineState.cur || !next.cur || !next.showNeighbors) {
+    clearAnim();
+    paint3(next);
+    lineState = next;
     return;
   }
-  for (const p of ps) {
-    const el = document.createElement('p');
-    el.textContent = p;
-    els.text.appendChild(el);
-  }
+  clearAnim();
+  const token = animToken;
+  const doc = s.track.ownerDocument;
+  // 起始态：DOM 仍是旧三行；临时补第 4 行（新 next）在下方，动画结束就删掉
+  const ghost = el(doc, 'p', 'yf-line-next');
+  ghost.textContent = next.next;
+  s.track.appendChild(ghost);
+  // 起始位置（旧 cur 居中）已由上一次 paint3 设好；目标：旧 next 居中
+  const target = centerTarget(2);
+  s.track.classList.add('yf-line-anim');
+  void s.track.offsetHeight;
+  s.track.style.transform = `translateY(${target}px)`;
+
+  const finish = (): void => {
+    if (token !== animToken) return;
+    animToken += 1;
+    if (animTimer) { clearTimeout(animTimer); animTimer = null; }
+    s.track.removeEventListener('transitionend', onEnd);
+    paint3(next);
+    lineState = next;
+  };
+  const onEnd = (e: TransitionEvent): void => { if (e.propertyName === 'transform') finish(); };
+  s.track.addEventListener('transitionend', onEnd);
+  animTimer = setTimeout(finish, 340);
 }
 
-/** 条形 / 歌词共用：换内容 + 同一套「整行上移」动画 */
-function fillLines(els: ShellEls, prev: string, cur: string, next: string, animate: boolean): void {
-  els.linePrev.textContent = prev;
-  els.lineCur.textContent = cur;
-  els.lineNext.textContent = next;
-  els.lines.classList.remove('yf-line-swap');
-  if (animate) {
-    void els.lines.offsetWidth; // 重排一次让动画重放
-    els.lines.classList.add('yf-line-swap');
-  }
-  // 换行后当前句可能超出视口（字号大 + 长句）⇒ 滚到可见，保证不出现半截字
-  els.lineCur.scrollIntoView?.({ block: 'nearest' });
+/** 只更新当前句的已读分段（innerPos 推进，不动位置） */
+function updateCurRead(): void {
+  const s = shell;
+  if (!s || mode.value !== 'lyrics') return;
+  if (!lineState.cur) return;
+  setCur(s.rows[1]!, lineState.cur, al.innerPos);
 }
 
-function applyLines(animate = false): void {
-  const els = refs;
-  if (!els) return;
-  const m = mode.value;
-  if (m === 'bar') {
-    fillLines(els, barPrev.value, barCur.value || (barLines.value.length ? '' : '（正文加载中…）'), barNext.value, animate);
-  } else if (m === 'lyrics') {
-    fillLines(els, prevText.value, al.currentText || '（等待朗读…）', nextText.value, animate);
-  }
-}
-
-function applyAll(): void {
-  applyView();
-  applyRead();
-  applyLines(false);
-  if (refs) {
-    refs.toc.classList.toggle('on', tocOn.value);
-    if (tocOn.value) fillToc();
-  }
-}
-
-/* ---- 目录 ---- */
+/* ------------------------------------------------------------------ *
+ * 目录
+ * ------------------------------------------------------------------ */
 function fillToc(): void {
-  const els = refs;
-  if (!els) return;
-  els.toc.textContent = '';
+  const s = shell;
+  if (!s) return;
+  s.toc.textContent = '';
   const chapters = (r.detail?.chapters ?? []) as Array<{ title?: string; payload?: unknown }>;
   if (!chapters.length) {
-    const empty = document.createElement('div');
-    empty.className = 'yf-toc-empty';
-    empty.textContent = '目录加载中…';
-    els.toc.appendChild(empty);
+    const p = el(s.toc.ownerDocument, 'p', 'yf-empty');
+    p.textContent = FLOAT_EMPTY.toc;
+    s.toc.appendChild(p);
     return;
   }
   chapters.forEach((ch, i) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = r.tocTitleAt(i) || ch.title || `第 ${i + 1} 章`;
-    if (i === r.chapterIdx) b.classList.add('cur');
-    b.addEventListener('click', () => {
-      tocOn.value = false;
-      els.toc.classList.remove('on');
+    const p = el(s.toc.ownerDocument, 'p');
+    p.textContent = r.tocTitleAt(i) || ch.title || `第 ${i + 1} 章`;
+    if (i === r.chapterIdx) p.classList.add('cur');
+    p.addEventListener('click', () => {
+      tocOn = false;
+      s.toc.classList.remove('on');
+      setDock(false);
       if (i !== r.chapterIdx) void r.openChapter({ title: ch.title ?? '', payload: ch.payload });
     });
-    els.toc.appendChild(b);
+    s.toc.appendChild(p);
   });
 }
 function toggleToc(): void {
-  if (!refs) return;
-  tocOn.value = !tocOn.value;
-  refs.toc.classList.toggle('on', tocOn.value);
-  if (tocOn.value) { fillToc(); setDock(false); }
+  const s = shell;
+  if (!s) return;
+  tocOn = !tocOn;
+  s.toc.classList.toggle('on', tocOn);
+  if (tocOn) { fillToc(); setDock(false); }
 }
 
 /* ------------------------------------------------------------------ *
- * Document PiP
+ * 生命周期 / 联动
  * ------------------------------------------------------------------ */
-type PipApi = { requestWindow?: (opts?: { width?: number; height?: number }) => Promise<Window> };
-function pipApi(): PipApi | undefined {
-  return (window as unknown as { documentPictureInPicture?: PipApi }).documentPictureInPicture;
-}
-const pipOn = ref(false);
-const pipPending = ref(false);
-let pipWin: Window | null = null;
+onMounted(() => { void openPip(0); });
+onBeforeUnmount(() => { closePip(); });
 
-function pipTheme(win: Window): void {
-  const inline = document.documentElement.getAttribute('style');
-  if (inline) win.document.documentElement.setAttribute('style', inline);
-}
-
-function pipBuild(win: Window): void {
-  const doc = win.document;
-  doc.head.innerHTML = '';
-  const st = doc.createElement('style');
-  st.textContent = FLOAT_CSS;
-  doc.head.appendChild(st);
-  pipTheme(win);
-  doc.title = '小窗阅读';
-  // html 也要给高度：body{height:100%} 在 html auto 时不生效 ⇒ 内容不会垂直居中、底部留白
-  doc.documentElement.style.height = '100%';
-  doc.documentElement.style.margin = '0';
-  doc.body.innerHTML = '';
-  doc.body.style.margin = '0';
-  doc.body.style.height = '100%';
-  doc.body.style.overflow = 'hidden';
-  // PiP 表面本身不透明（平台限制）：直接铺主题底色，别留白底
-  doc.body.style.background = 'var(--bg-1, #16161a)';
-  doc.body.style.color = 'var(--text-0, #eaeaea)';
-
-  dockOn.value = false;
-  currentSurface = 'pip';
-  refs = buildShell(doc, 'pip');
-  doc.body.appendChild(refs.wrap);
-
-  refs.wrap.addEventListener('pointermove', (e) => {
-    const t = e.target as HTMLElement | null;
-    if (t && t.closest('.yf-toc')) { setDock(false); return; }
-    setDock(shouldRevealDock(e.clientY));
-  });
-  refs.wrap.addEventListener('pointerleave', () => setDock(false));
-  win.addEventListener('resize', () => { refreshBarWidth(); });
-  refreshBarWidth();
-  applyAll();
-}
-
-function pipBindLifecycle(win: Window): void {
-  win.addEventListener('pagehide', () => {
-    if (pipWin !== win) return;
-    pipWin = null;
-    pipOn.value = false;
-    refs = null;
-    emit('close');
-  });
-}
-
-let pipNoticeShown = false;
-function pipNotifyFallback(): void {
-  if (pipNoticeShown) return;
-  pipNoticeShown = true;
-  toast(`已降级为页内浮窗：${pipFallback.value}`, 'warn');
-}
-
-async function pipRequest(): Promise<boolean> {
-  const api = pipApi();
-  if (!api?.requestWindow) {
-    pipFallback.value = '当前浏览器没有 Document PiP';
-    pipNotifyFallback();
-    return false;
-  }
-  const def = tierSize();
-  const prev = pipWin;
-  pipWin = null;
-  const req = api.requestWindow({ width: def.w, height: def.h });
-  try {
-    const win = await Promise.race<Window | null>([
-      req,
-      new Promise<null>((res) => { setTimeout(() => res(null), 4000); }),
-    ]);
-    if (!win) {
-      void req.then((w) => { if (pipWin !== w) { try { w.close(); } catch { /* ignore */ } } }).catch(() => { /* ignore */ });
-      pipFallback.value = '浏览器没有响应小窗请求';
-      pipNotifyFallback();
-      pipWin = prev;
-      return false;
-    }
-    pipWin = win;
-    pipOn.value = true;
-    pipFallback.value = '';
-    pipBindLifecycle(win);
-    pipBuild(win);
-    return true;
-  } catch (e) {
-    const err = e as Error;
-    pipFallback.value = err?.name === 'NotAllowedError'
-      ? '浏览器要求由页面内的点击发起小窗'
-      : `浏览器拒绝了小窗请求（${err?.name || 'Error'}）`;
-    pipNotifyFallback();
-    pipWin = prev;
-    return false;
-  }
-}
-
-function pipClose(): void {
-  const w = pipWin;
-  pipWin = null;
-  pipOn.value = false;
-  refs = null;
-  currentSurface = null;
-  try { w?.close(); } catch { /* ignore */ }
-}
-
-/* ------------------------------------------------------------------ *
- * 页内浮窗外壳
- * ------------------------------------------------------------------ */
-const rootEl = ref<HTMLElement | null>(null);
-function mountPageShell(): void {
-  const host = rootEl.value;
-  if (!host) return;
-  if (refs && currentSurface === 'page' && refs.wrap.parentElement === host) return;
-  ensureFloatCss(document);
-  host.textContent = '';
-  currentSurface = 'page';
-  refs = buildShell(document, 'page');
-  host.appendChild(refs.wrap);
-  host.addEventListener('pointermove', onPageMove);
-  host.addEventListener('pointerup', endPointer);
-  host.addEventListener('pointercancel', endPointer);
-  host.addEventListener('pointerleave', () => setDock(false));
-  host.addEventListener('pointerdown', onPageDown);
-  refreshBarWidth();
-  applyAll();
-}
-
-const rootStyle = computed(() => ({
-  left: `${box.x}px`,
-  top: `${box.y}px`,
-  width: `${box.w}px`,
-  height: `${box.h}px`,
-}));
-
-function onWindowResize(): void {
-  if (pipOn.value) return;
-  applyLayout();
-}
-
-/* ------------------------------------------------------------------ *
- * 启动 / 联动
- * ------------------------------------------------------------------ */
-watch(paragraphs, applyRead);
-watch(chapterLabel, () => {
-  applyRead();
-  if (tocOn.value) fillToc();
-});
-watch([() => props.tier, () => props.mode], async () => {
-  clearTimer();
-  curStart = 0;
-  index.value = 0;
-  applyLayout(true);
-  tocOn.value = false;
-  applyView();
-  applyLines(false);
-  schedule();
-  if (!usePip.value) { pipClose(); await nextTick(); mountPageShell(); return; }
-  if (pipOn.value) {
-    const ok = await pipRequest();
-    if (!ok) {
-      applyView();
-      applyRead();
-      applyLines(false);
-      toast('切档已生效（' + (props.tier === 'mini' ? '迷你' : props.tier === 'bar' ? '条形' : '常规') + '排版），但浏览器不允许在小窗内改尺寸——可直接拖小窗边框调整', 'warn');
-    }
-  } else {
-    void pipRequest();
-  }
-});
-watch(barSurface, () => {
-  if (!isBar.value) return;
-  clearTimer();
-  curStart = 0;
-  index.value = 0;
-  applyLayout(true);
-  schedule();
-  if (!usePip.value) { pipClose(); void nextTick(mountPageShell); return; }
-  void pipRequest();
-});
-watch([fontPx, fontColor], applyView);
-watch(prevText, () => applyLines(true));
-watch(nextText, () => applyLines(true));
-watch(() => al.currentText, () => applyLines(true));
-watch(() => [al.isPlaying, al.isPaused], applyView);
-watch([pipOn, pipPending], async () => {
-  await nextTick();
-  if (!pipOn.value && !pipPending.value) mountPageShell();
+// 两态切换：同一扇 PiP 重新请求尺寸（UA 原子替换），位置按比例保留
+watch(() => props.tier, (_nv, ov) => {
+  const wasBar = ov === 'bar';
+  const ratio = wasBar ? (barLines.length ? barIndex / (barLines.length - 1) : 0) : readRatio;
+  if (!pipWin) return;
+  void openPip(ratio);
 });
 
-onMounted(() => {
-  applyLayout();
-  window.addEventListener('resize', onWindowResize);
-  if (usePip.value) {
-    pipPending.value = true;
-    void pipRequest().finally(() => { pipPending.value = false; });
-  } else {
-    void nextTick(mountPageShell);
-  }
+watch(() => r.chapterIdx, () => {
+  barAnchor = 0;
+  barIndex = 0;
+  readRatio = 0;
+  if (pipWin) applyContent(0);
 });
-onBeforeUnmount(() => {
-  clearTimer();
-  window.removeEventListener('resize', onWindowResize);
-  pipClose();
+
+watch(paragraphs, () => { if (pipWin) applyContent(mode.value === 'read' ? readRatio : undefined); });
+
+watch(speed, () => { schedule(); });
+
+watch(() => [al.index, al.currentText] as const, () => {
+  if (mode.value !== 'lyrics' || !shell) return;
+  if (lyricsState().cur === lineState.cur) { updateCurRead(); return; }
+  applyLyrics(true);
 });
+
+watch(() => al.innerPos, () => { updateCurRead(); });
+
+watch(() => [al.isPlaying, al.isPaused] as const, () => { if (shell) applyView(); });
 </script>
 
+<!-- 本组件的 UI 全部画在 Document PiP 窗口里（命令式 DOM），页面侧不留任何东西；
+     这个空模板只是让 SFC 有一个合法的渲染入口。 -->
 <template>
-  <div
-    v-if="!pipOn && !pipPending"
-    ref="rootEl"
-    class="yf-root"
-    :class="{ 'yf-page-through': isBar && clickThrough }"
-    :style="rootStyle"
-    :data-float-tier="isLyrics ? 'lyrics' : tier"
-    :data-float-mode="mode"
-  />
+  <span style="display: none" aria-hidden="true" />
 </template>
+

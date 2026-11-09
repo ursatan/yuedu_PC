@@ -21,6 +21,8 @@ import ReadStylePanel from './ReadStylePanel.vue';
 // `#203`：朗读（TTS）浮条 —— 逻辑在 stores/read-aloud.ts，本组件只显示状态 + 转发动作
 import ReadAloudBar from './ReadAloudBar.vue';
 import { useReadAloudStore } from '../stores/read-aloud';
+// 小窗顶部热区高度：与浮条/桌面注入 CSS 共用 `float-geometry.json` 的同一数值
+import { DOCK_REVEAL_H } from './reader-float-shared';
 // 全局 Toast（操作反馈：已加书签 / 目录已更新 / 缓存进度…）
 import { toast } from '../toast';
 import { useSourcesStore } from '../stores/sources';
@@ -156,8 +158,8 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 // `#849` 「仿真」档 = 真卷曲：几何/光栅器在 utils/page-curl（降级链也在那里）
 import PageCurl from '../utils/page-curl/PageCurl.vue';
 import { paintTextPage, paintBackOf, type CurlPageStyle } from '../utils/page-curl/texture';
-// B18 小窗模式：桌面端走主进程单窗变形（两档：常规 420×320 / 迷你 240×180）；
-// Web 端 ①②③ 与歌词都优先 Document PiP（失败降级页内浮窗）；条形档可切回页内以保留点击穿透
+// B18 小窗模式：桌面端走主进程单窗变形（PC 侧两态收敛由桌面那一路做）；
+// Web 端常规 / 条形与歌词**只走 Document PiP**（页内浮条、页内浮窗已退役；PiP 不可用时明确提示、不降级）
 import {
   isDesktop, getSmallState, toggleSmallMode, setSmallWindowTier, onSmallStateChange,
   publishBarReading, getDesktopPrefs, setDesktopPrefs,
@@ -5232,7 +5234,7 @@ const smallMode = ref(false);
 const smallTier = ref<DesktopSmallTier>('regular');
 const smallBusy = ref(false);
 let offSmallState: (() => void) | null = null;
-/** 小窗档没有顶部标题栏：鼠标进入顶部 44px 才浮现控制条（含右上角关闭） */
+/** 小窗档没有顶部标题栏：鼠标进入顶部热区（高度见 DOCK_REVEAL_H）才浮现控制条（含右上角关闭） */
 const smallHeadHover = ref(false);
 /**
  * Web 端「小窗阅读」：与桌面端三档同口径（常规 420×320 / 迷你 240×180 / 条形 3 行）。
@@ -5254,7 +5256,7 @@ const smallEntryLabel = computed(() => '🪟 小窗阅读');
 const smallEntryHint = computed(() => (
   isDesktop()
     ? '进入小窗阅读（常规 420×320）；顶部控制条可切迷你 240×180 / 条形档，Esc 退出'
-    : '小窗阅读：①② 优先浏览器小窗（可脱离标签页、自行拖边框改大小，位置由浏览器记忆）；不支持时降级页内浮窗。三档（常规 420×320 / 迷你 240×180 / 条形 3 行），显示正文、不朗读'
+    : '小窗阅读（Web）：只保留两态「常规 / 条形」，都走 Document PiP（可脱离标签页、自行拖边框缩放，位置由浏览器记忆）；小窗内顶部热区（48px，横向全宽）浮现工具条，不朗读'
 ));
 /** 小窗内的档位切换按钮：常规 → 迷你 → 条形档（条形档切回常规由浮条自身的「↩」完成） */
 const smallTierButton = computed(() => {
@@ -5291,10 +5293,14 @@ function applySmallState(s: { small: boolean; tier?: DesktopSmallTier }): void {
   }
 }
 
-/** 小窗顶部热区：只有鼠标进入顶部 44px 才显露控制条（含关闭按钮） */
+/**
+ * 小窗顶部热区：按 Y 判定、横向不限（对齐 Web 浮条 `shouldRevealDock`）。
+ * 高度来自 `float-geometry.json` ⇒ 与桌面壳注入的标题栏最小高度是同一个值，
+ * 整条工具条（含最右 ✕）都在热区内，鼠标在条内任意位置移动都不收起。
+ */
 function onSmallMouseMove(e: MouseEvent): void {
   if (!smallMode.value) return;
-  smallHeadHover.value = e.clientY <= 44;
+  smallHeadHover.value = e.clientY <= DOCK_REVEAL_H;
 }
 function onSmallMouseLeave(): void {
   smallHeadHover.value = false;
@@ -5357,7 +5363,7 @@ onBeforeUnmount(() => {
 
 async function toggleSmallWindow(tier: 'regular' | 'bar' = 'regular'): Promise<void> {
   if (!isDesktop()) {
-    // Web：小窗阅读 ①② 走 Document PiP（失败则降级页内浮窗，由浮窗自行提示）；再点一次入口 = 关闭
+    // Web：小窗阅读只走 Document PiP（不可用由浮窗 toast 明确提示，不再降级页内浮窗）；再点一次入口 = 关闭
     if (webSmallOpen.value) { closeWebSmall(); return; }
     openWebSmall(tier);
     return;
@@ -5392,11 +5398,10 @@ async function toggleSmallWindow(tier: 'regular' | 'bar' = 'regular'): Promise<v
   }
 }
 
-/** 小窗内切档：常规 420×320 → 迷你 240×180 → 条形档（条形档退回常规由浮条自身完成） */
+/** 小窗内切档：Web 只有两态 —— 常规 ⇄ 条形（迷你已取消） */
 async function switchSmallTier(): Promise<void> {
   if (!isDesktop()) {
-    // Web 三档都在同一扇浮窗里循环（浮窗内部优先 Document PiP）
-    webSmallTier.value = webSmallTier.value === 'mini' ? 'bar' : webSmallTier.value === 'bar' ? 'regular' : 'mini';
+    webSmallTier.value = webSmallTier.value === 'bar' ? 'regular' : 'bar';
     return;
   }
   if (!smallMode.value || smallBusy.value) return;
@@ -5435,32 +5440,33 @@ async function closeFromButton(): Promise<void> {
   closeTopLayer();
 }
 
-/* ---------------- Web：小窗阅读（页内浮窗，三档） ---------------- */
+/* ---------------- Web：小窗阅读（只走 Document PiP，两态） ---------------- */
 /** 打开 Web 小窗阅读：这是正文阅读，不是听书面板 —— 进入即停朗读、收起朗读控制条 */
 function openWebSmall(tier: DesktopSmallTier): void {
   if (al.active) al.stop();
   alOpen.value = false;
-  webSmallTier.value = tier === 'bar' ? 'bar' : tier === 'mini' ? 'mini' : 'regular';
+  // 迷你态已取消：旧入口/旧状态一律按常规
+  webSmallTier.value = tier === 'bar' ? 'bar' : 'regular';
   webSmallOpen.value = true;
 }
 function closeWebSmall(): void {
   webSmallOpen.value = false;
 }
-/** 浮窗控制区里的「切档」按钮（常规 ⇄ 迷你 ⇄ 条形） */
+/** 浮窗控制区里的「切换」按钮（常规 ⇄ 条形） */
 function onWebFloatTier(tier: DesktopSmallTier): void {
-  webSmallTier.value = tier;
+  webSmallTier.value = tier === 'bar' ? 'bar' : 'regular';
 }
 
 /**
  * Web 端歌词浮窗：同一扇浮条的另一内容源（`mode='lyrics'` = 朗读当前句）。
- * 默认关闭、由用户主动开启；优先 Document PiP（小窗显示，三行完整不裁切），
- * 不支持/被拒时降级页内浮窗并明确提示。进入小窗阅读时自动让位（同一内容不叠两份）。
+ * 默认关闭、由用户主动开启；只走 Document PiP（小窗显示，三行完整不裁切），
+ * 不支持/被拒时给出可操作提示，**不降级页内浮窗**。进入小窗阅读时自动让位（同一内容不叠两份）。
  */
 function toggleWebLyricsFloat(): void {
   webLyricsOpen.value = !webLyricsOpen.value;
   try { localStorage.setItem(WEB_LYRICS_KEY, webLyricsOpen.value ? '1' : '0'); } catch { /* ignore */ }
   toast(webLyricsOpen.value
-    ? '已开启歌词浮窗：朗读时优先在浏览器小窗显示当前句；不支持时降级页内浮窗'
+    ? '已开启歌词浮窗：朗读时在浏览器小窗显示当前句'
     : '已关闭歌词浮窗', 'info', 8000);
 }
 
@@ -7719,8 +7725,8 @@ watch(
       @toggle-lyrics="toggleLyricsFloat"
       @lyrics-refresh="refreshLyricsFloatPref"
     />
-      <!-- B18 Web 小窗阅读：页内浮窗（三档），无边框、无标题栏；控制区鼠标移到右上角才浮现。
-           三档在同一扇浮窗内切换；歌词浮窗是同一组件的另一内容源（用户主动开启、默认关）。 -->
+      <!-- B18 Web 小窗阅读：只走 Document PiP（常规 / 条形两态，可互相切换，切换保留阅读位置）；
+           控制区鼠标进入顶部 48px 热区才浮现；歌词窗是同一组件的另一内容源（用户主动开启、默认关）。 -->
       <ReaderMiniBar
         v-if="webSmallOpen"
         :tier="webSmallTier"
@@ -9380,7 +9386,7 @@ watch(
   justify-content: flex-end;
 }
 /* ★ 用户 2026-11-08：三档小窗**不要顶部标题栏**。
-   控制条（含右上角「关闭」）默认完全收起；鼠标进入顶部 44px 热区才浮现。
+   控制条（含右上角「关闭」）默认完全收起；鼠标进入顶部热区（DOCK_REVEAL_H，按 Y、横向不限）才浮现。
    主进程同时把小窗的原生 titleBarOverlay 高设为 0 ⇒ 连系统标题栏也不占位。 */
 .se-mask.rd-small > .se-panel > .rd-head-dock { height: 12px; z-index: 30; }
 .se-mask.rd-small.rd-small-head-on > .se-panel > .rd-head-dock { height: auto; }
