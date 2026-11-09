@@ -250,10 +250,11 @@ function applyMainWindowChrome(small) {
 /**
  * 小窗态的**渲染层补丁**（只从桌面壳注入，不改 Web 源码）。
  *
- * ① **工具栏整宽可点**：小窗标题栏 `.se-head` 上下 padding 都是 12px + 按钮 24px ≈ 48px，
- *    而渲染层热区判定是 `clientY <= 44` ⇒ 底部约 4px 落在热区外，鼠标一贴到按钮下沿
- *    工具栏就收起（用户说的「点不到 A / 迷你 / 退出 / 关闭」）。把上下 padding 收到 8px，
- *    整条 40px 全部落在 44px 热区里，横向上本来就没有限制（热区只看 Y）。
+ * ① **工具栏整宽可点**：小窗顶部热区是**按 Y 判定、横向不限**（与 Web 侧
+ *    `reader-float-shared.ts` 的 `shouldRevealDock` 同一口径）。热区高度只有一处真源
+ *    —— `float-geometry.json` 的 `headZoneHeight`：Web 读它当阈值，这里读它当
+ *    `.se-head` 的最小高度 ⇒ 整条工具条（含最右的 ✕）都落在热区里，
+ *    鼠标在条内任意位置移动都不会收起，只有移出热区（Y 超界 / 离开窗口）才收。
  * ② **小窗可拖动**：热区浮现后把整条标题栏设为拖动区；按钮/输入控件标 `no-drag`
  *    （Windows 上 drag 区会吞鼠标事件，按钮必须排除）。位置仍由既有 `move`
  *    事件按档位落盘（`smallX/Y` ⇄ `miniX/Y`），无需新增存储。
@@ -263,9 +264,10 @@ function applyMainWindowChrome(small) {
  *    不再出现「关闭」+「✕」两种写法的重复观感。
  */
 const SMALL_WINDOW_CSS = [
+  // 标题栏最小高度 = 热区高度（同一个 json 值）⇒ 整条工具条都在热区内
   '.se-mask.rd-small > .se-panel > .rd-head-dock > .se-head {',
-  '  padding-top: 8px !important;',
-  '  padding-bottom: 8px !important;',
+  `  min-height: ${lib.FLOAT_HEAD_ZONE_H}px;`,
+  '  box-sizing: border-box;',
   '}',
   // 关闭：图标化 + 固定在整条工具栏最右端（与热区里其它按钮同一行，不再换行）
   '.se-mask.rd-small .se-head > [data-small-close] {',
@@ -586,6 +588,8 @@ function syncLyricsWindow() {
   const win = lyricsWin && !lyricsWin.isDestroyed() ? lyricsWin : createLyricsWindow();
   if (!win || win.isDestroyed()) return;
   if (!win.isVisible()) win.showInactive();
+  // 从条形档切回歌词时，穿透可能还停在 `reading` 的 true ⇒ 歌词形态必须始终可点
+  applyFloatClickThrough();
   sendLyricsUpdate();
 }
 
@@ -2211,7 +2215,7 @@ ipcMain.on('yuedu:lyrics-state', (_e, raw) => {
 });
 
 ipcMain.on('yuedu:lyrics-command', (_e, cmd) => {
-  const allowed = new Set(['prev', 'toggle', 'next']);
+  const allowed = new Set(['prev', 'toggle', 'next', 'chapterPrev', 'chapterNext']);
   if (!allowed.has(cmd)) return;
   try { mainWindow?.webContents.send('yuedu:lyrics-command', cmd); } catch { /* 主窗口还没起 */ }
 });
@@ -2529,6 +2533,28 @@ ipcMain.on('yuedu:float-panel', (_e, open) => {
     const y = Math.max(wa.y, b.y + b.height - height);
     lyricsApplyingBounds = true;
     lyricsWin.setBounds({ x: b.x, y, width: b.width, height });
+    setTimeout(() => { lyricsApplyingBounds = false; }, 300);
+  } catch { /* ignore */ }
+});
+
+/**
+ * 歌词长句按容器宽换行后，真实行数可能多于「三行」的静态估算。
+ * 渲染层量完内容高度后上报 ⇒ 底边不动、向上长，保证多行完整可见（不截断）。
+ * 设置面板敞着时不缩（面板自身另有一套加高逻辑）。
+ */
+ipcMain.on('yuedu:float-height', (_e, raw) => {
+  if (!lyricsWin || lyricsWin.isDestroyed() || floatMode !== 'lyrics' || floatPanelOpen) return;
+  const h = Math.round(Number(raw));
+  if (!Number.isFinite(h)) return;
+  // 下限与 `lyricsWindowHeight` 的最矮窗一致；上限防一条病态长句把歌词窗顶到屏幕外
+  const target = Math.max(48, Math.min(600, h));
+  try {
+    const b = lyricsWin.getBounds();
+    // 2px 死区：避免亚像素取整来回触发 setBounds
+    if (Math.abs(b.height - target) < 2) return;
+    const y = Math.max(0, b.y + b.height - target);
+    lyricsApplyingBounds = true;
+    lyricsWin.setBounds({ x: b.x, y, width: b.width, height: target });
     setTimeout(() => { lyricsApplyingBounds = false; }, 300);
   } catch { /* ignore */ }
 });

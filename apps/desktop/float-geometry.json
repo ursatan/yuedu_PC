@@ -1,4 +1,5 @@
 {
   "minWidth": 180,
-  "minHeight": 120
+  "minHeight": 120,
+  "headZoneHeight": 48
 }

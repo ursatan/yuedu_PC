@@ -739,7 +739,7 @@ test('★ 桌面歌词：暂停即隐藏、恢复即回来；锁屏/休眠隐藏
   assert.equal(lw.isVisible(), true, '唤醒后仍失焦 ⇒ 回来');
 });
 
-test('★ 桌面歌词：按钮命令白名单转发；「关闭」只关窗/落盘为关，不退出应用', () => {
+test('★ 桌面歌词：按钮命令白名单转发；「关闭」只关窗/落盘为关，不退出应用', async () => {
   const win = windows[0];
   const lw = lyricsWinOf();
   win.blur();
@@ -750,9 +750,24 @@ test('★ 桌面歌词：按钮命令白名单转发；「关闭」只关窗/落
   assert.deepEqual(win.webContents.sent.at(-1), { channel: 'yuedu:lyrics-command', args: ['next'] }, '下一句要转给主窗口的朗读状态机');
   for (const fn of listeners.get('ipc:yuedu:lyrics-command') || []) fn({}, 'toggle');
   assert.equal(win.webContents.sent.at(-1).args[0], 'toggle');
+  // ★ 2026-11-09：控制条新增上一章/下一章，也必须在白名单里
+  for (const fn of listeners.get('ipc:yuedu:lyrics-command') || []) fn({}, 'chapterPrev');
+  assert.equal(win.webContents.sent.at(-1).args[0], 'chapterPrev', '上一章要转给朗读状态机');
+  for (const fn of listeners.get('ipc:yuedu:lyrics-command') || []) fn({}, 'chapterNext');
+  assert.equal(win.webContents.sent.at(-1).args[0], 'chapterNext', '下一章要转给朗读状态机');
   // 白名单外的命令不转发（歌词窗被注入脚本时也拿不到额外能力）
   for (const fn of listeners.get('ipc:yuedu:lyrics-command') || []) fn({}, 'quit');
-  assert.equal(win.webContents.sent.at(-1).args[0], 'toggle', '非法命令必须被丢弃');
+  assert.equal(win.webContents.sent.at(-1).args[0], 'chapterNext', '非法命令必须被丢弃');
+
+  // ★ 2026-11-09：长句换行后按真实内容高度改窗 —— 底边不动、向上长
+  const beforeFit = lw.getBounds();
+  for (const fn of listeners.get('ipc:yuedu:float-height') || []) fn({}, 240);
+  const afterFit = lw.getBounds();
+  assert.equal(afterFit.height, 240, '窗口高度跟内容走');
+  assert.equal(afterFit.y + afterFit.height, beforeFit.y + beforeFit.height, '底边固定、向上长');
+  assert.equal(afterFit.width, beforeFit.width, '横向不动');
+  // 程序性 setBounds 的 300ms 防抖窗口过去再往下跑，别把后面的「用户拖动落盘」吞掉
+  await new Promise((r) => setTimeout(r, 320));
 
   win.webContents.sent.length = 0;
   for (const fn of listeners.get('ipc:yuedu:lyrics-close') || []) fn({});

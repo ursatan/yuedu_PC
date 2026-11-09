@@ -206,7 +206,7 @@ interface YueduBridge {
   getFloatSettings?(): Promise<{ ok: boolean; barSpeed: number; barSpeedMs: number; barClickThrough: boolean }>;
   /* ---- 桌面朗读歌词（仅 Electron；浏览器里没有这组方法） ---- */
   lyricsState(state: DesktopLyricsState): void;
-  onLyricsCommand(cb: (cmd: 'prev' | 'toggle' | 'next') => void): () => void;
+  onLyricsCommand(cb: (cmd: 'prev' | 'toggle' | 'next' | 'chapterPrev' | 'chapterNext') => void): () => void;
   onLyricsEnabled(cb: (enabled: boolean) => void): () => void;
   onOpenFiles(cb: (files: ShellOpenFile[]) => void): () => void;
   onSchemeUrl(cb: (url: string) => void): () => void;
@@ -468,6 +468,8 @@ function initLyricsPublisher(b: YueduBridge): void {
   b.onLyricsCommand((cmd) => {
     if (cmd === 'prev') al.prevParagraph();
     else if (cmd === 'next') al.nextParagraph();
+    else if (cmd === 'chapterPrev') al.prevChapter();
+    else if (cmd === 'chapterNext') al.nextChapter();
     else if (cmd === 'toggle') {
       if (al.state === 'playing') al.pause();
       else al.resume();

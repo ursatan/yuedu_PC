@@ -38,6 +38,15 @@ const FLOAT_MIN_SIZE = Object.freeze({
   width: FLOAT_GEOMETRY.minWidth,
   height: FLOAT_GEOMETRY.minHeight,
 });
+/**
+ * 小窗顶部**浮现热区高度**（与 Web 侧 `reader-float-shared.ts` 的 `DOCK_REVEAL_H` 同源）。
+ *
+ * 用户 2026-11-09：热区判定按 Y、横向不限，整条工具条的高度带都要在热区里 ——
+ * 桌面前一会话用「把标题栏 padding 压到 8px」去迁就渲染层的 44px，Web 侧共享常量又是 48，
+ * 三处数字各写一遍。现在只留 `float-geometry.json` 这一个值：Web 用它当阈值，
+ * 桌面注入的 CSS 用它当标题栏最小高度 ⇒ 鼠标在条内任意位置都不收起。
+ */
+const FLOAT_HEAD_ZONE_H = FLOAT_GEOMETRY.headZoneHeight;
 
 /* ------------------------------------------------------------------ *
  * 支持的本地书后缀
@@ -867,6 +876,7 @@ module.exports = {
   SMALL_BAR_SIZE,
   SMALL_BAR_MIN_SIZE,
   FLOAT_MIN_SIZE,
+  FLOAT_HEAD_ZONE_H,
   BAR_SPEED_MS,
   smallSizeForTier,
   clampWindowBounds,

@@ -31,4 +31,6 @@ contextBridge.exposeInMainWorld('yueduLyrics', {
   setPrefs: (patch) => ipcRenderer.send('yuedu:float-patch', patch),
   /** 设置面板开合 ⇒ 主进程临时加高窗口（歌词窗只有三行高，装不下面板） */
   panel: (open) => ipcRenderer.send('yuedu:float-panel', open === true),
+  /** 长句换行后的真实内容高度 ⇒ 主进程按它调整窗口（多行完整可见，不截断） */
+  fitHeight: (h) => ipcRenderer.send('yuedu:float-height', h === undefined ? 0 : h),
 });

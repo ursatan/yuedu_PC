@@ -380,6 +380,47 @@ test('★ 2026-11-08 浮条外观/拖动：背景色只收 #RRGGBB、拖动锁�
   assert.equal(bad.lyricsDragLocked, false);
 });
 
+test('★ 2026-11-09 小窗顶部热区：高度唯一真源 float-geometry.json（Web/桌面不再各写 44 与 48）', () => {
+  const geo = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'float-geometry.json'), 'utf8'));
+  assert.equal(lib.FLOAT_HEAD_ZONE_H, geo.headZoneHeight, '桌面主进程从 json 读热区高度');
+  const shared = fs.readFileSync(path.join(REPO_ROOT, 'apps/web/src/components/reader-float-shared.ts'), 'utf8');
+  assert.match(shared, /DOCK_REVEAL_H[^=]*=\s*floatGeometry\.headZoneHeight/, 'Web 阈值也从同一 json 派生');
+  const overlay = fs.readFileSync(path.join(REPO_ROOT, 'apps/web/src/components/ReaderOverlay.vue'), 'utf8');
+  assert.match(overlay, /smallHeadHover\.value = e\.clientY <= DOCK_REVEAL_H/, '小窗热区按 Y 判定要用共享常量');
+  assert.ok(!/clientY <= 44/.test(overlay), '不能残留写死的 44');
+  const main = fs.readFileSync(path.join(HERE, '..', 'main.js'), 'utf8');
+  assert.match(main, /min-height: \$\{lib\.FLOAT_HEAD_ZONE_H\}px/, '桌面注入的标题栏最小高度 = 热区高度');
+  assert.ok(!/padding-top: 8px/.test(main), '不再靠 8px padding 迁就 44，避免三处数字漂移');
+  // 按钮高度带必须整条落在热区里：标题栏上下 padding 12 + 按钮 24 = 48 ≤ 热区高度
+  assert.match(overlay, /\.se-head \{[\s\S]*?padding: 12px 16px;/, '标题栏上下 padding 仍是 12px');
+  const navRule = overlay.match(/\.se-mask\.rd-small \.rd-small-navbtn \{[\s\S]*?\}/)?.[0] || '';
+  assert.match(navRule, /height: 24px;/, '小窗导航按钮高 24px');
+  const btnBand = 12 * 2 + 24;
+  assert.ok(btnBand <= lib.FLOAT_HEAD_ZONE_H, `按钮高度带 ${btnBand}px 必须 ≤ 热区 ${lib.FLOAT_HEAD_ZONE_H}px`);
+  // 拖动区会吞鼠标事件 ⇒ 所有按钮/输入必须显式 no-drag（否则又会出现「点不到」）
+  assert.match(main, /rd-head-dock button,[\s\S]*?-webkit-app-region: no-drag;/);
+});
+
+test('★ 2026-11-09 桌面歌词窗：长句换行 / 同色系前后句 / 章节按钮 / 首帧可点', () => {
+  const html = fs.readFileSync(path.join(HERE, '..', 'lyrics.html'), 'utf8');
+  const js = fs.readFileSync(path.join(HERE, '..', 'lyrics.js'), 'utf8');
+  // ① 长句按容器宽换行（对齐 Web：white-space normal + overflow-wrap）
+  const lyLineRule = html.match(/\.ly-line\s*\{[\s\S]*?\}/)?.[0] || '';
+  assert.match(lyLineRule, /white-space: normal;/);
+  assert.match(lyLineRule, /overflow-wrap: anywhere;/);
+  assert.ok(!/text-overflow: ellipsis/.test(lyLineRule), '歌词行不能再靠省略号截断（条形档的 .bar-row 不受影响）');
+  // ② 前后句颜色由 --ly-text 现算的同色系降透明度（不再写死深灰）
+  assert.match(html, /\.ly-prev, \.ly-next\s*\{[\s\S]*?color: var\(--ly-dim\);/);
+  assert.match(js, /setProperty\('--ly-dim', textRgba\(prefs\.textColor, 0\.55\)\)/);
+  // ③ 控制条有上一章 / 下一章
+  assert.match(html, /data-cmd="chapterPrev"/);
+  assert.match(html, /data-cmd="chapterNext"/);
+  // ④ 首帧即可点：不再等 hover 才打开 pointer-events
+  assert.match(html, /\.ly-actions\s*\{[\s\S]*?pointer-events: auto;/);
+  // 换行后按真实内容高度请求改窗
+  assert.match(js, /window\.yueduLyrics\.fitHeight\(/);
+});
+
 test('normalizeLyricsState：IPC 另一头是网页上下文 ⇒ 字段逐个白名单，进度夹进当前句长度', () => {
   const s = lib.normalizeLyricsState({
     active: true, playing: true, paused: false, index: 3.4, innerPos: 999,

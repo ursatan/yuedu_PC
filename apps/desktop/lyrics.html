@@ -13,6 +13,8 @@
       --ly-text: #F2F2F2;
       --ly-read: #5B8DEF;
       --ly-muted: #9AA0A6;
+      /* 前后句 = 当前文字色的同色系降透明度（lyrics.js 按 --ly-text 现算，不写死灰） */
+      --ly-dim: rgba(242, 242, 242, 0.55);
       --ly-btn-bg: rgba(255, 255, 255, 0.10);
       --ly-btn-bg-hover: rgba(255, 255, 255, 0.20);
       --bar-row-h: 33.3333%;
@@ -60,18 +62,20 @@
       gap: 2px;
     }
 
+    /* 长句按容器宽度换行、多行完整可见（对齐 Web 端歌词：white-space: normal + overflow-wrap:anywhere） */
     .ly-line {
       margin: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: break-word;
       line-height: 1.35;
       opacity: 1;
     }
 
+    /* 前后句（已读过 / 将读）用当前文字色的同色系降透明度，不再固定成一个深灰 */
     .ly-prev, .ly-next {
       font-size: calc(var(--ly-font-size) * 0.62);
-      color: var(--ly-muted);
+      color: var(--ly-dim);
       min-height: calc(var(--ly-font-size) * 0.84);
     }
 
@@ -99,7 +103,10 @@
       /* 不画底色条：按钮各自带半透明底，视觉上不占一条横幅 */
       background: transparent;
       opacity: 0;
-      pointer-events: none;
+      /* ★ 不用 pointer-events:none 等 hover：歌词窗 `focusable:false`，首帧可能拿不到
+         第一个 hover 事件 ⇒ 右下角按钮「看不见/点不到」，切一次设置（窗口 resize）后才正常。
+         这里始终可命中，只把可见性交给 opacity。 */
+      pointer-events: auto;
       transition: opacity .18s ease;
     }
 
@@ -118,6 +125,8 @@
       border-radius: 7px;
       background: var(--ly-btn-bg);
       color: var(--ly-text);
+      font-size: 14px;
+      line-height: 1;
       opacity: 1;
       cursor: pointer;
       display: inline-flex;
@@ -319,6 +328,8 @@
 
   <!-- ★ 两组控制条都放在 body 下、**拖拽区之外**：Windows 的 app-region 会吞掉鼠标事件 -->
   <div class="ly-actions">
+    <button type="button" data-cmd="chapterPrev" title="上一章" aria-label="上一章">‹‹</button>
+    <button type="button" data-cmd="chapterNext" title="下一章" aria-label="下一章">››</button>
     <button type="button" data-cmd="prev" title="上一句" aria-label="上一句">
       <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zm3.5 7 10.5 7V5z"/></svg>
     </button>

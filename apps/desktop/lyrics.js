@@ -43,6 +43,9 @@
   let animating = false;
   /** 最近一次主进程下发的外观偏好（设置面板 & 拖动锁定都读它） */
   let prefsCache = null;
+  /** 设置面板是否敞着（敞着时主进程已临时加高，别再按正文高度缩回去） */
+  let settingsOpen = false;
+  let fitPending = false;
 
   /** `#RRGGBB` + alpha → `rgba(...)`；非法值退回默认底色（透明度只作用于背景） */
   function bgRgba(hex, alpha) {
@@ -58,6 +61,35 @@
     node.style.display = show ? '' : 'none';
   }
 
+  /**
+   * 按**真实内容高度**请求主进程调整歌词窗（长句换行后行数会变）。
+   * 只量可见行的 offsetHeight，不依赖 scrollHeight —— 后者不会比当前窗口矮，
+   * 内容变少时窗口永远缩不回去。窗口宽度不变 ⇒ 换行结果稳定，不会来回跳。
+   */
+  function requestFitHeight() {
+    if (mode !== 'lyrics' || settingsOpen || fitPending) return;
+    fitPending = true;
+    requestAnimationFrame(() => {
+      fitPending = false;
+      if (mode !== 'lyrics' || settingsOpen) return;
+      const cur = document.getElementById('lyCur');
+      const lines = [el.prev, cur, el.next].filter((node) => node && node.style.display !== 'none');
+      let h = 10 + 8 + 2; // .ly-card 上下 padding（10/8）+ 亚像素取整余量
+      if (lines.length > 1) h += (lines.length - 1) * 2; // flex gap: 2px
+      for (const node of lines) h += node.offsetHeight;
+      window.yueduLyrics.fitHeight(Math.ceil(h));
+    });
+  }
+
+  /** `#RRGGBB` + alpha → `rgba(...)`；非法值退回当前文字色默认值（只用于前后句的「同色系降透明」） */
+  function textRgba(hex, alpha) {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+    const a = Math.min(1, Math.max(0, Number(alpha)));
+    if (!m) return `rgba(242, 242, 242, ${Number.isFinite(a) ? a : 0.55})`;
+    const n = parseInt(m[1], 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${Number.isFinite(a) ? a : 0.55})`;
+  }
+
   /* ------------------------------------------------------------------ *
    * 外观（两种形态共用）
    * ------------------------------------------------------------------ */
@@ -70,6 +102,8 @@
     root.style.setProperty('--ly-font-size', `${prefs.fontSize}px`);
     root.style.setProperty('--ly-text', prefs.textColor);
     root.style.setProperty('--ly-read', prefs.readColor);
+    // 前后句颜色 = 当前文字色的同色系降透明度（改文字色时跟着变，不再写死深灰）
+    root.style.setProperty('--ly-dim', textRgba(prefs.textColor, 0.55));
     const anim = Math.min(900, Math.max(260, Math.round(speedMs * 0.55)));
     root.style.setProperty('--bar-anim-ms', `${anim}ms`);
     renderSettings(prefs);
@@ -136,6 +170,9 @@
       ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>'
       : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
     el.toggle.title = state.playing ? '暂停' : '继续';
+
+    // 长句换行后行数会变 ⇒ 让主进程按真实内容高度调整窗口（多行完整可见，不截断）
+    requestFitHeight();
   }
 
   /* ------------------------------------------------------------------ *
@@ -271,8 +308,10 @@
     btn.addEventListener('click', () => {
       const open = !el.settings?.classList.contains('on');
       el.settings?.classList.toggle('on', open);
-      // 三行高的歌词窗装不下面板：让主进程临时加高（关掉再缩回）
+      settingsOpen = open;
+      // 三行高的歌词窗装不下面板：让主进程临时加高（关掉再按内容缩回）
       window.yueduLyrics.panel(open);
+      if (!open) requestFitHeight();
     });
   });
 
