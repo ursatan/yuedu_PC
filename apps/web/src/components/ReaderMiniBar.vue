@@ -26,6 +26,8 @@ import {
   DEFAULT_FONT_PX,
   FLOAT_CSS,
   FLOAT_KEYS,
+  FLOAT_MIN_H,
+  FLOAT_MIN_W,
   FONT_COLORS,
   FONT_SIZES,
   FLOAT_TOOLS,
@@ -56,8 +58,6 @@ const isBar = computed(() => !isLyrics.value && props.tier === 'bar');
 /** 当前内容形态：条形与歌词走同一个三行视口 */
 const mode = computed<FloatMode>(() => (isLyrics.value ? 'lyrics' : isBar.value ? 'bar' : 'read'));
 
-const FLOAT_MIN_W = 180;
-const FLOAT_MIN_H = 120;
 const BAR_H = 140;
 const MARGIN = 8;
 

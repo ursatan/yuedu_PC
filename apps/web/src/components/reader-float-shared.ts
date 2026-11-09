@@ -14,9 +14,20 @@
  * PiP 窗口表面不透明（透明背景无效）、标题栏由浏览器绘制（去不掉）、PiP 里无法点击穿透。
  */
 import type { DesktopSmallTier } from '../desktop';
+import floatGeometry from '../../../desktop/float-geometry.json';
 
 export type FloatMode = 'read' | 'bar' | 'lyrics';
 export type FloatSurface = 'pip' | 'page';
+
+/* ------------------------------------------------------------------ *
+ * 几何下限（唯一真源：`apps/desktop/float-geometry.json`）
+ * ------------------------------------------------------------------ *
+ * 桌面主进程 `desktop-lib.js` `require` 的是**同一个文件**（`FLOAT_MIN_SIZE` 由它派生），
+ * Web 侧也从这里派生 ⇒ 改下限只改 json，两端同步，不会一端改了另一端不跟。
+ * ★ 不要在这里写 180/120 字面量。
+ */
+export const FLOAT_MIN_W: number = floatGeometry.minWidth;
+export const FLOAT_MIN_H: number = floatGeometry.minHeight;
 
 /* ------------------------------------------------------------------ *
  * 偏好：字号 / 字色（两种承载、四种形态共用这一份）
