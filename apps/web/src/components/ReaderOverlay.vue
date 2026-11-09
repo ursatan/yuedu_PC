@@ -179,7 +179,7 @@ import { ComicImageQueue, type ComicImgDim, type ComicImgStatus } from '../utils
 import { normalizePageAnim } from '../utils/reader-view-mode';
 // `#825` 分页：测量切页 + 只渲染当前页（及前后各一页）
 import { usePagedChapter } from '../composables/usePagedChapter';
-import type { MeasureInput, PageChunk } from '../utils/paged-layout';
+import { measureChapterPages, type MeasureInput, type PageChunk } from '../utils/paged-layout';
 // B1 阅读统计：只落前端本地日桶（不进服务端；存储取舍见 utils/read-stats.ts 头注释）
 import { addReadingMs } from '../utils/read-stats';
 // P1 `#863` 会话流水（服务端主存；visual/listen/auto 各自独立会话）
@@ -417,6 +417,8 @@ async function runPagedRebuild(force = false): Promise<boolean> {
   void nextTick(updateProgress);
   // `#845` 排队中的书签跳转：这一轮把页表建好了 ⇒ 现在落位（覆盖上面按锚点回位的结果）
   applyPendingPagedJump();
+  // 页表就绪（含字号/尺寸变化后的重建）⇒ 若正停在章首/章末页，顺手预热邻章纹理
+  scheduleCurlNeighborWarm(120);
   return true;
 }
 
@@ -621,6 +623,8 @@ interface CurlDragState {
   started: boolean;
   /** 章边界：页表里没有目标页，松手后才走跨章卷曲 */
   edge: boolean;
+  /** 章边界但**预载纹理已就绪**：拖拽过程直接起卷（跟手），松手后补切章 */
+  hop: boolean;
   lastX: number;
   lastAt: number;
   velocity: number;
@@ -792,6 +796,7 @@ function finishPageCurl(token: number): void {
     if (t >= 1 && t <= pageCount.value) { startPageCurl(pend, t); return; }
   }
   scheduleCurlWarm();
+  scheduleCurlNeighborWarm();
 }
 
 function abortCurl(): void {
@@ -827,6 +832,157 @@ function scheduleCurlWarm(): void {
       if (p >= 1 && p <= pageCount.value) curlTextureOf(p, geo, st.style, sig);
     }
   }, 220);
+}
+
+/**
+ * 跨章拖拽的**相邻章首屏/末屏**预载（用户 2026-11-09：跨章要能拖拽、跟手）。
+ *
+ * ## 为什么内容预载还不够
+ * `reader` store 会提前把后面几章**正文**取进内存/IndexedDB（`PRELOAD_MAX=8`），但**页表只量当前章**
+ * （`usePagedChapter` 只持有当前章的 `pages`）。于是章边界拖拽时拿不到「下一章首页」的切片，
+ * 只能等切章 + 重新排版完再播动画（旧实现的 `beginCurlHop`）。
+ *
+ * 这里在**落到章首/章末页时**提前把相邻章的页表量出来，只留首屏（dir=1）或末屏（dir=-1）的纹理；
+ * 拖拽起卷直接用这张纹理当正面/底板，松手后照常切章，等新章页表就绪再补完动画。
+ * 与 Legado 上游同构：`prevChapter/nextChapter` 是**已排好版**的 `TextChapter`，
+ * `nextPage()/prevPage()` 跨章时直接拿邻章首页/末页（见 `docs/ref/2026-11-07-reader-pagination-scroll-comic-research.md`）。
+ */
+interface CurlNeighborPage {
+  chIdx: number;
+  sig: string;
+  geo: { w: number; h: number; dpr: number };
+  tex: HTMLCanvasElement;
+}
+let curlNeighborNext: CurlNeighborPage | null = null;
+let curlNeighborPrev: CurlNeighborPage | null = null;
+let curlNeighborTimer = 0;
+
+function dropCurlNeighbor(): void {
+  curlNeighborNext = null;
+  curlNeighborPrev = null;
+  if (curlNeighborTimer) { window.clearTimeout(curlNeighborTimer); curlNeighborTimer = 0; }
+}
+
+/** 落到章首/章末页后延迟预热（留一帧给翻页收尾；不与在途卷曲抢纹理） */
+function scheduleCurlNeighborWarm(delay = 80): void {
+  if (!canCurlAnim() || curlOn.value || curlHop) return;
+  if (curlNeighborTimer) window.clearTimeout(curlNeighborTimer);
+  curlNeighborTimer = window.setTimeout(() => {
+    curlNeighborTimer = 0;
+    void warmCurlNeighbors();
+  }, delay);
+}
+
+async function warmCurlNeighbors(): Promise<void> {
+  if (!canCurlAnim() || curlOn.value || curlHop || !paged.ready.value) return;
+  if (curPage.value >= pageCount.value) void warmCurlNeighbor(1);
+  if (curPage.value <= 1) void warmCurlNeighbor(-1);
+}
+
+/** 量相邻章页表 → 只画首屏/末屏纹理（正文走 store 的预载，通常内存/磁盘命中） */
+async function warmCurlNeighbor(dir: -1 | 1): Promise<void> {
+  const fromIdx = r.chapterIdx;
+  const targetIdx = readableNeighborIdx(dir);
+  if (targetIdx === null) return;
+  const view = pageBodyEl.value?.querySelector<HTMLElement>('.se-paged-view');
+  if (!view) return;
+  const st = curlStyleOf(view);
+  if (!st) return;
+  const rect = view.getBoundingClientRect();
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  if (w < 40 || h < 40) return;
+  const geo = { w, h, dpr: Math.min(2, Math.max(1, window.devicePixelRatio || 1)) };
+  const sig = `${curlSig(st.sig, geo)}|n${targetIdx}`;
+  const slot = dir === 1 ? curlNeighborNext : curlNeighborPrev;
+  if (slot && slot.sig === sig) return;
+  const base = buildPagedInput();
+  if (!base) return;
+  let sec: Awaited<ReturnType<typeof r.loadNeighborChapter>>;
+  try {
+    sec = await r.loadNeighborChapter(targetIdx);
+  } catch {
+    return; // 卷标题 / 网络失败：保留旧缓存，拖拽时按原兜底走
+  }
+  if (!sec.paragraphs.length) return;
+  const layout = await measureChapterPages({
+    ...base,
+    chapterKey: `${r.sourceId ?? ''}|${targetIdx}|${sec.title}`,
+    paragraphs: sec.paragraphs,
+    title: { ...base.title, text: sec.title },
+  });
+  if (!layout || !layout.pages.length) return;
+  // 测量期间可能已换章 / 翻离边界 / 退出仿真档 ⇒ 结果作废（绝不覆盖正在用的纹理）
+  if (!canCurlAnim() || curlOn.value || r.chapterIdx !== fromIdx) return;
+  if (dir === 1 ? curPage.value < pageCount.value : curPage.value > 1) return;
+  const chunks = dir === 1 ? layout.pages[0] : layout.pages[layout.pages.length - 1];
+  if (!chunks?.length) return;
+  const hasTitle = chunks.some((c) => c.para < 0);
+  const tex = paintTextPage({
+    width: w,
+    height: h,
+    dpr: geo.dpr,
+    paragraphs: sec.paragraphs,
+    chunks,
+    title: hasTitle ? sec.title : null,
+    style: st.style,
+  });
+  const entry: CurlNeighborPage = { chIdx: targetIdx, sig, geo, tex };
+  if (dir === 1) curlNeighborNext = entry;
+  else curlNeighborPrev = entry;
+}
+
+/** 取当前有效的预载纹理（章节/版式/尺寸任一变化都会失配 ⇒ 返回 null 走旧兜底） */
+function curlNeighborOf(dir: -1 | 1): CurlNeighborPage | null {
+  const c = dir === 1 ? curlNeighborNext : curlNeighborPrev;
+  if (!c) return null;
+  const view = pageBodyEl.value?.querySelector<HTMLElement>('.se-paged-view');
+  if (!view) return null;
+  const st = curlStyleOf(view);
+  if (!st) return null;
+  const rect = view.getBoundingClientRect();
+  const geo = {
+    w: Math.max(1, Math.round(rect.width)),
+    h: Math.max(1, Math.round(rect.height)),
+    dpr: Math.min(2, Math.max(1, window.devicePixelRatio || 1)),
+  };
+  return c.sig === `${curlSig(st.sig, geo)}|n${c.chIdx}` ? c : null;
+}
+
+/**
+ * 章边界**拖拽起卷**：正面/底板直接取「当前页 + 预载的邻章首屏/末屏」，
+ * 不等切章完成 ⇒ 拖拽过程中就有卷曲、跟手。
+ */
+function prepareCurlHopDrag(dir: -1 | 1): boolean {
+  if (!canCurlAnim()) return false;
+  const nb = curlNeighborOf(dir);
+  const view = pageBodyEl.value?.querySelector<HTMLElement>('.se-paged-view');
+  const st = view ? curlStyleOf(view) : null;
+  if (!nb || !view || !st) return false;
+  const geo = nb.geo;
+  const sig = curlSig(st.sig, geo);
+  const cur = curlTextureOf(curPage.value, geo, st.style, sig);
+  if (!cur) return false;
+  curlWidth.value = geo.w;
+  curlHeight.value = geo.h;
+  curlDpr.value = geo.dpr;
+  curlDir.value = dir;
+  if (dir === 1) {
+    curlFront.value = cur; // 当前章末页被翻走
+    curlBack.value = paintBackOf(cur, { background: st.style.background });
+    curlNext.value = nb.tex; // 下一章首屏已在底下
+    curlProgress.value = 0;
+  } else {
+    curlFront.value = nb.tex; // 上一章末屏作为被翻回来的那一页
+    curlBack.value = paintBackOf(nb.tex, { background: st.style.background });
+    curlNext.value = cur; // 当前章首页在底下
+    curlProgress.value = 1;
+  }
+  curlTargetPage = 0;
+  curlMounted.value = true;
+  curlOn.value = true;
+  curlHop = { dir }; // 标记「跨章在途」：换章 watcher 不得撤掉覆盖层
+  return true;
 }
 
 /**
@@ -893,7 +1049,10 @@ function animateCurlHop(dir: -1 | 1, target: number): void {
   }
   curlTargetPage = target;
   curlHop = null; // 进入动画阶段：换章 watcher 可以正常收尾
-  runCurlAnim(dir === 1 ? 0 : 1, dir === 1 ? 1 : 0, CURL_MS, (token) => finishPageCurl(token));
+  // ★ 拖拽跨章时进度可能已过半：**从当前进度补完**，不再从 0/1 重头播（否则会「弹回去再翻」）
+  const from = Math.min(1, Math.max(0, curlProgress.value));
+  const to = dir === 1 ? 1 : 0;
+  runCurlAnim(from, to, Math.max(140, CURL_MS * Math.abs(to - from)), (token) => finishPageCurl(token));
 }
 
 function cancelCurlHop(): void {
@@ -916,7 +1075,7 @@ function onCurlPointerDown(e: PointerEvent): void {
   if (t?.closest('a, button, input, textarea, select, [contenteditable="true"], .rd-media')) return;
   curlDrag = {
     pointerId: e.pointerId, startX: e.clientX, startY: e.clientY,
-    dir: 1, started: false, edge: false,
+    dir: 1, started: false, edge: false, hop: false,
     lastX: e.clientX, lastAt: performance.now(), velocity: 0,
   };
 }
@@ -932,8 +1091,15 @@ function onCurlPointerMove(e: PointerEvent): void {
     d.dir = dx < 0 ? 1 : -1;
     d.started = true;
     const target = curPage.value + d.dir;
-    // 章边界：页表里还没有目标页 ⇒ 记下「拖出去了」，松手后再走跨章卷曲
-    if (target < 1 || target > pageCount.value) { d.edge = true; return; }
+    // 章边界：页表里没有目标页。**预载了邻章首屏/末屏就直接起卷（跟手）**；
+    // 没预载才退回旧行为（拖出去只记账，松手后再播完整动画）。
+    if (target < 1 || target > pageCount.value) {
+      if (!prepareCurlHopDrag(d.dir)) { d.edge = true; return; }
+      d.hop = true;
+      try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* 指针已释放 */ }
+      try { window.getSelection()?.removeAllRanges(); } catch { /* 无选区 */ }
+      return;
+    }
     if (!prepareCurl(d.dir, target)) { d.edge = true; return; }
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* 指针已释放 */ }
     try { window.getSelection()?.removeAllRanges(); } catch { /* 无选区 */ }
@@ -969,6 +1135,20 @@ function onCurlPointerUp(e: PointerEvent): void {
   const pulled = d.dir === 1 ? p : 1 - p;
   const fling = d.dir === 1 ? -d.velocity : d.velocity;
   const done = pulled > 0.28 || (fling > 0.6 && pulled > 0.06);
+  if (d.hop) {
+    if (done) {
+      // 覆盖层保持当前进度（不闪断）：切章 + 重新排版完成后由 `animateCurlHop` 从这里补完
+      if (d.dir === 1) void nextChapterPastEnd(true);
+      else void prevChapterToEnd(true);
+    } else {
+      // 没拖到位：弹回本页（邻章纹理丢弃，页码不动）
+      runCurlAnim(p, d.dir === 1 ? 0 : 1, Math.max(120, CURL_MS * pulled), () => {
+        curlHop = null;
+        curlOn.value = false;
+      });
+    }
+    return;
+  }
   if (done) {
     runCurlAnim(p, d.dir === 1 ? 1 : 0, Math.max(140, CURL_MS * (1 - pulled)), (token) => finishPageCurl(token));
   } else {
@@ -984,8 +1164,10 @@ watch(
   () => [r.chapterIdx, r.sourceId],
   () => {
     curlCache.clear();
+    dropCurlNeighbor();
     if (!curlOn.value || curlHop) return;
     abortCurl();
+    scheduleCurlNeighborWarm(360);
   },
 );
 
@@ -994,15 +1176,28 @@ watch(
   () => [pageAnim.value, pagedActive.value],
   () => {
     curlDrag = null;
+    dropCurlNeighbor();
     if (curlOn.value) { curlHop = null; abortCurl(); }
+    scheduleCurlNeighborWarm(360);
   },
 );
 
+// 落到章首/章末页 ⇒ 预热相邻章首屏/末屏纹理（拖拽跨章要「起卷就有画面」）
+watch(
+  () => [curPage.value, pageCount.value],
+  () => scheduleCurlNeighborWarm(),
+);
+
 /** 末页再往后 ⇒ 接下一章（滚动模式里 `fillViewport` 已有等价逻辑，分页是同一条边界） */
-async function nextChapterPastEnd(): Promise<void> {
+async function nextChapterPastEnd(fromDrag = false): Promise<void> {
   const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
-  if (!(r.chapter && r.chapterIdx < lastIdx) || curlHop) return;
-  const hop = beginCurlHop(1);
+  if (!(r.chapter && r.chapterIdx < lastIdx)) {
+    if (fromDrag && curlHop) cancelCurlHop();
+    return;
+  }
+  // `fromDrag`：拖拽已经在 `prepareCurlHopDrag` 里起卷并置好 `curlHop`，这里不得重入拦截
+  if (curlHop && !fromDrag) return;
+  const hop = curlHop ? true : beginCurlHop(1);
   const p = r.chOffset(1);
   if (!p) { if (hop) cancelCurlHop(); return; }
   if (!hop) { await p; return; } // 非仿真档：与旧逻辑一致（直接切章）
@@ -1047,18 +1242,21 @@ const pendingTailFor = ref<number | null>(null);
  * ③ `#832`：重建失败 / 阅读模式在加载中被切走时不再静默 `return` —— 给出明确 toast
  *    （「点了没反应」是用户报障的原始症状，静默分支不能留）。
  */
-async function prevChapterToEnd(): Promise<void> {
+async function prevChapterToEnd(fromDrag = false): Promise<void> {
   if (!r.chapter) return;
+  // `fromDrag`：拖拽已经在 `prepareCurlHopDrag` 里起卷并置好 `curlHop`
+  if (curlHop && !fromDrag) return;
   if (r.chapterIdx <= 0 || pendingTailFor.value !== null) {
     if (r.chapterIdx <= 0) {
       edgeFlash.value = -1;
       window.setTimeout(() => { edgeFlash.value = 0; }, 260);
       toast('已是第一页', 'info');
     }
+    if (fromDrag && curlHop) cancelCurlHop();
     return;
   }
   // 仿真档：先把旧章首页冻在覆盖层上，等上一章页表就绪后再播卷曲（不留「无动画直跳」）
-  const hop = beginCurlHop(-1);
+  const hop = curlHop ? true : beginCurlHop(-1);
   const p = r.chOffset(-1); // `openChapter` 会**同步**改 `chapterIdx`，正文异步到达
   const target = r.chapterIdx;
   if (!p) {
@@ -2170,20 +2368,24 @@ const comicPrevCh = ref<ComicChunk | null>(null);
 const comicNextCh = ref<ComicChunk | null>(null);
 const comicPrevLoading = ref(false);
 const comicNextLoading = ref(false);
-/** 拼接是否生效：只认**图片型**章节；`TEXT` / PDF 不参与；**分页模式下不拼邻章**（`#848`） */
-const comicMergeOn = computed(
-  () => !isPaged.value && isComic.value && !isPdfChapter.value && showImages.value && !r.chapter?.html,
-);
-/** 漫画/图片阅读**左右铺满**（用户 2026-11-09）：去掉 `.se-body` 与 `.rd-content` 的左右留白 */
-const comicFill = computed(
+/**
+ * 漫画图片列表是否成立：只认**图片型**章节；`TEXT` / PDF / HTML 正文不参与。
+ * ★ 分页模式（`viewMode='paged'`）虽然 `pagedActive` 恒假（漫画不进分页排版），
+ *   但正文仍要按图片渲染 —— 这里**不能**再夹 `!isPaged`，否则 `comicChunks` 为空 ⇒ 一张图都不挂。
+ */
+const comicVisible = computed(
   () => isComic.value && !isPdfChapter.value && showImages.value && !r.chapter?.html,
 );
+/** 拼接是否生效：**分页模式下不拼邻章**（`#848`），只渲染当前章 */
+const comicMergeOn = computed(() => !isPaged.value && comicVisible.value);
+/** 漫画/图片阅读**左右铺满**（用户 2026-11-09）：去掉 `.se-body` 与 `.rd-content` 的左右留白 */
+const comicFill = computed(() => comicVisible.value);
 const comicChunks = computed<ComicChunk[]>(() => {
-  if (!comicMergeOn.value) return [];
+  if (!comicVisible.value) return [];
   const out: ComicChunk[] = [];
-  if (comicPrevCh.value) out.push(comicPrevCh.value);
+  if (comicMergeOn.value && comicPrevCh.value) out.push(comicPrevCh.value);
   out.push({ chIdx: r.chapterIdx, title: r.displayTitle, images: r.chapter?.paragraphs ?? [] });
-  if (comicNextCh.value) out.push(comicNextCh.value);
+  if (comicMergeOn.value && comicNextCh.value) out.push(comicNextCh.value);
   return out;
 });
 
@@ -2222,8 +2424,8 @@ function onComicDomError(chIdx: number, i: number): void {
   comicQueue.markError(comicKey(chIdx, i));
 }
 
-/** 最近的非卷章节下标（拼接/交接跳过卷标题行，与 `chOffset` 同一口径） */
-function comicNeighborIdx(dir: -1 | 1): number | null {
+/** 最近的非卷章节下标（拼接/交接/跨章卷曲跳过卷标题行，与 `chOffset` 同一口径） */
+function readableNeighborIdx(dir: -1 | 1): number | null {
   const chs = r.detail?.chapters ?? [];
   let i = r.chapterIdx + dir;
   while (i >= 0 && i < chs.length && chs[i]?.isVolume) i += dir;
@@ -2267,7 +2469,7 @@ async function loadComicNeighbor(dir: -1 | 1): Promise<void> {
   if (!comicMergeOn.value) return;
   const loading = dir === -1 ? comicPrevLoading : comicNextLoading;
   if (loading.value) return;
-  const idx = comicNeighborIdx(dir);
+  const idx = readableNeighborIdx(dir);
   if (idx === null) return;
   const have = dir === -1 ? comicPrevCh.value : comicNextCh.value;
   if (have && have.chIdx === idx) return;
@@ -2325,7 +2527,8 @@ function teardownComicObserver(): void {
  */
 function setupComicObserver(): void {
   teardownComicObserver();
-  if (!comicMergeOn.value) return;
+  // ★ 判据用 `comicVisible`（不是 `comicMergeOn`）：分页模式不拼邻章，但当前章仍要预取图片
+  if (!comicVisible.value) return;
   const root = pageBodyEl.value;
   if (!root) return;
   const byCh = new Map<number, string[]>();
@@ -2583,7 +2786,8 @@ watch(comicViewerIdx, async () => {
 });
 
 function onComicDblClick(e: MouseEvent): void {
-  if (!comicMergeOn.value) return;
+  // ★ 分页模式下也要能开查看器（`comicMergeOn` 在分页模式恒假）
+  if (!comicVisible.value) return;
   e.preventDefault();
   e.stopPropagation();
   const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('.rd-imgwrap[data-cch]') ?? null;
