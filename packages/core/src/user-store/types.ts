@@ -248,8 +248,8 @@ export interface UserDataStore {
    * - 保留策略：顺手删除 `startAt` 早于 365 天的原始会话（聚合永久保留）。
    */
   appendReadSessions(sessions: ReadSession[]): Promise<{ inserted: number; skipped: number }>;
-  /** 原始会话（诊断/测试用；`start_at` 降序） */
-  listReadSessions(limit?: number): Promise<ReadSession[]>;
+  /** 原始会话（诊断/测试用；`start_at` 降序）；传 `bookUrl` 只取该书 */
+  listReadSessions(limit?: number, bookUrl?: string): Promise<ReadSession[]>;
   /** 看板快照（按日 / 按书 / 断点 / 平均单次 / 旧历史总额） */
   getReadStats(): Promise<ReadStatsSnapshot>;
 

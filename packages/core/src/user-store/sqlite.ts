@@ -567,6 +567,7 @@ ON CONFLICT(bookUrl) DO UPDATE SET deletedAt = MAX(book_tombstones.deletedAt, ex
      :startAt, :endAt, :totalMs, :effectiveMs, :readWords, :readPageCount, :mode,
      :startProgress, :endProgress, :tzOffsetMin, :createdAt)`,
   listReadSessions: 'SELECT * FROM read_session ORDER BY start_at DESC LIMIT ?',
+  listReadSessionsByBook: 'SELECT * FROM read_session WHERE book_url = ? ORDER BY start_at DESC LIMIT ?',
   pruneReadSessions: 'DELETE FROM read_session WHERE start_at < ?',
   listUserReadStat: 'SELECT * FROM user_read_stat ORDER BY day ASC',
   listBookReadStat: 'SELECT * FROM book_read_stat ORDER BY effective_ms DESC, last_read_at DESC',
@@ -1603,8 +1604,10 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
       return { inserted, skipped };
     },
 
-    async listReadSessions(limit = 200): Promise<ReadSession[]> {
-      return all(SQL.listReadSessions, Math.max(1, Math.min(2000, Math.floor(limit)))).map(rowToReadSession);
+    async listReadSessions(limit = 200, bookUrl?: string): Promise<ReadSession[]> {
+      const n = Math.max(1, Math.min(2000, Math.floor(limit)));
+      const rows = bookUrl ? all(SQL.listReadSessionsByBook, bookUrl, n) : all(SQL.listReadSessions, n);
+      return rows.map(rowToReadSession);
     },
 
     async getReadStats(): Promise<ReadStatsSnapshot> {

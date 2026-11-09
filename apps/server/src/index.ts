@@ -2568,6 +2568,21 @@ app.get('/api/user/read-stats', async (_req, reply) => {
   return store.getReadStats();
 });
 
+/**
+ * 会话流水（只读）：P2 看板的「阅读节奏」与「单书下钻」。
+ * `limit` 默认 200、上限 2000；`bookUrl` 精确过滤（该书日曲线 / 断点轨迹）。
+ */
+app.get<{ Querystring: { limit?: string; bookUrl?: string } }>('/api/user/read-sessions', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const raw = Number(req.query.limit ?? 200);
+  const limit = Number.isFinite(raw) ? Math.max(1, Math.min(2000, Math.floor(raw))) : 200;
+  const bookUrl = typeof req.query.bookUrl === 'string' && req.query.bookUrl.trim()
+    ? req.query.bookUrl.trim()
+    : undefined;
+  return { sessions: await store.listReadSessions(limit, bookUrl) };
+});
+
 /* ---------------- 全局阅读偏好 ---------------- */
 
 app.get('/api/user/prefs', async (_req, reply) => {
@@ -7905,7 +7920,15 @@ app.delete<{ Querystring: { host?: string } }>('/api/site-customize', async (req
 
 // `#820` B2 第一批：HTTP TTS 路由（`/api/tts/*`）。UI（设置项/播放按钮）留给后续会话。
 // 复用 `proxyHttp`（同一个加固 HttpClient：超时/体积/重定向护栏都在这一层）。
-registerTtsRoutes(app, { store: ttsStore, service: createTtsService({ store: ttsStore, http: proxyHttp }) });
+registerTtsRoutes(app, {
+  store: ttsStore,
+  service: createTtsService({
+    store: ttsStore,
+    http: proxyHttp,
+    // `#873` 引擎级 Cookie 罐（`enabledCookieJar` 才读写；落在 DATA_DIR 下）
+    cookieFile: path.join(DATA_DIR, 'tts-cookies.json'),
+  }),
+});
 
 /**
  * `#512` **详情分阶段（SSE）**：`info` 事件先到（书籍信息，无目录），`done` 带完整结果。

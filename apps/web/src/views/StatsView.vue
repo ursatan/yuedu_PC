@@ -22,9 +22,9 @@
  */
 import { computed, onMounted, ref } from 'vue';
 
-import type { ReadStatsSnapshot, UserReadStat } from '@yuedu/core/contract';
+import type { ReadSession, ReadStatsSnapshot, UserReadStat } from '@yuedu/core/contract';
 
-import { getReadStats, listReadRecords } from '../user-data';
+import { getReadStats, listReadRecords, listReadSessions } from '../user-data';
 import {
   VALID_DAY_MIN_SEC,
   recentDayRows,
@@ -36,10 +36,14 @@ import {
   PERIOD_LABELS,
   addDayKey,
   authorRows,
+  bookDailySeries,
   bookPeriodMs,
   dominantPeriod,
+  gapBuckets,
+  lengthBuckets,
   localDayKey,
   longestValidStreak,
+  recentSessions,
   weekdayPeriodRows,
   windowStats,
 } from '../utils/read-stats-p2';
@@ -50,6 +54,12 @@ const loading = ref(true);
 const offline = ref(false);
 /** 旧「历史总额」（毫秒）；`null` = 读不到 */
 const legacyFallbackMs = ref<number | null>(null);
+/** B1：最近会话流水（只读；服务端不可用时为空） */
+const sessions = ref<ReadSession[]>([]);
+/** B2：单书下钻（null = 未展开） */
+const drill = ref<{ bookUrl: string; bookName: string } | null>(null);
+const drillSessions = ref<ReadSession[]>([]);
+const drillLoading = ref(false);
 
 const today = new Date();
 const todayKey = localDayKey(today);
@@ -70,6 +80,12 @@ onMounted(async () => {
     } catch {
       legacyFallbackMs.value = null;
     }
+    return;
+  }
+  try {
+    sessions.value = await listReadSessions(200);
+  } catch {
+    sessions.value = [];
   }
 });
 
@@ -248,6 +264,65 @@ const authors = computed(() => {
   const max = Math.max(1, ...list.map((a) => a.effectiveMs));
   return list.map((a) => ({ ...a, pct: Math.round((a.effectiveMs / max) * 100) }));
 });
+
+/* ---- B1：会话节奏 / 最近会话 ---- */
+const gaps = computed(() => gapBuckets(sessions.value));
+const lengths = computed(() => lengthBuckets(sessions.value));
+const gapMax = computed(() => Math.max(1, ...gaps.value.map((r) => r.count)));
+const lengthMax = computed(() => Math.max(1, ...lengths.value.map((r) => r.count)));
+const latestSessions = computed(() => recentSessions(sessions.value, 10));
+
+function modeLabel(mode: ReadSession['mode']): string {
+  if (mode === 'listen') return '听书';
+  if (mode === 'auto') return '自动';
+  return '目视';
+}
+
+/* ---- B2：单书下钻 ---- */
+const drillSeries = computed(() =>
+  drill.value ? bookDailySeries(drillSessions.value, todayKey, 30) : [],
+);
+const drillPeak = computed(() => Math.max(1, ...drillSeries.value.map((p) => p.ms)));
+
+/** 章节轨迹：按首次进入排序、同章合并，取最近 10 个 */
+const drillTrack = computed(() => {
+  const sorted = [...drillSessions.value].sort((a, b) => a.startAt - b.startAt);
+  const map = new Map<number, { chapterIndex: number; chapterTitle: string; startAt: number; endAt: number }>();
+  for (const s of sorted) {
+    const cur = map.get(s.chapterIndex);
+    if (cur) cur.endAt = Math.max(cur.endAt, s.endAt);
+    else map.set(s.chapterIndex, {
+      chapterIndex: s.chapterIndex,
+      chapterTitle: s.chapterTitle,
+      startAt: s.startAt,
+      endAt: s.endAt,
+    });
+  }
+  return [...map.values()].sort((a, b) => a.startAt - b.startAt).slice(-10);
+});
+const drillRecent = computed(() => recentSessions(drillSessions.value, 8));
+
+async function openDrill(bookUrl: string, bookName: string): Promise<void> {
+  if (drill.value?.bookUrl === bookUrl) {
+    closeDrill();
+    return;
+  }
+  drill.value = { bookUrl, bookName };
+  drillSessions.value = [];
+  drillLoading.value = true;
+  try {
+    drillSessions.value = await listReadSessions(200, bookUrl);
+  } catch {
+    drillSessions.value = [];
+  } finally {
+    drillLoading.value = false;
+  }
+}
+
+function closeDrill(): void {
+  drill.value = null;
+  drillSessions.value = [];
+}
 
 /* ---- 格式化 ---- */
 function fmt(ms: number | null): string {
@@ -475,11 +550,66 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
       </div>
       <p v-if="listenRangeMs <= 0" class="st-empty">这个范围内还没有朗读记录。</p>
 
+      <div class="st-chart-head">
+        <h2>阅读节奏 <span class="st-dim">（最近 {{ sessions.length }} 条原始会话）</span></h2>
+        <span class="st-dim">间隔 = 下次开始 − 上次结束</span>
+      </div>
       <div class="st-split">
         <div class="st-panel">
-          <h2>按书 TOP <span class="st-dim">（目视有效）</span></h2>
+          <h2>两次阅读间隔</h2>
+          <ul class="st-hbars">
+            <li v-for="r in gaps" :key="r.key">
+              <div class="st-hbar-top">
+                <span>{{ r.label }}</span>
+                <span class="st-dim">{{ r.count }} 次</span>
+              </div>
+              <div class="st-hbar-track">
+                <i :style="{ width: `${(r.count / gapMax) * 100}%` }"></i>
+              </div>
+            </li>
+          </ul>
+        </div>
+        <div class="st-panel">
+          <h2>单次有效时长 <span class="st-dim">（目视）</span></h2>
+          <ul class="st-hbars">
+            <li v-for="r in lengths" :key="r.key">
+              <div class="st-hbar-top">
+                <span>{{ r.label }}</span>
+                <span class="st-dim">{{ r.count }} 次</span>
+              </div>
+              <div class="st-hbar-track">
+                <i :style="{ width: `${(r.count / lengthMax) * 100}%` }"></i>
+              </div>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="st-panel st-panel-wide">
+        <h2>最近会话 <span class="st-dim">（最近 10 条）</span></h2>
+        <ul v-if="latestSessions.length" class="st-sessions">
+          <li v-for="s in latestSessions" :key="s.sessionId">
+            <span class="st-mode" :class="`m-${s.mode}`">{{ modeLabel(s.mode) }}</span>
+            <span class="st-session-name" :title="`${s.bookName} · ${s.chapterTitle}`">
+              {{ s.bookName || s.bookUrl }} · {{ s.chapterTitle || `第 ${s.chapterIndex + 1} 章` }}
+            </span>
+            <span class="st-session-val">{{ fmt(s.effectiveMs) }}</span>
+            <span class="st-break-time">{{ fmtTime(s.startAt) }}</span>
+          </li>
+        </ul>
+        <p v-else class="st-empty">还没有可展示的会话流水。</p>
+      </div>
+
+      <div class="st-split">
+        <div class="st-panel">
+          <h2>按书 TOP <span class="st-dim">（目视有效 · 点书名下钻）</span></h2>
           <ul v-if="topBooks.length" class="st-list">
-            <li v-for="b in topBooks" :key="b.bookUrl">
+            <li
+              v-for="b in topBooks"
+              :key="b.bookUrl"
+              class="click"
+              @click="openDrill(b.bookUrl, b.bookName)"
+            >
               <div class="st-list-main">
                 <span class="st-list-name" :title="b.bookName">{{ b.bookName || b.bookUrl }}</span>
                 <span class="st-list-val">{{ fmt(b.effectiveMs) }}</span>
@@ -505,9 +635,14 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
         </div>
 
         <div class="st-panel">
-          <h2>断点 TOP5 <span class="st-dim">（最近读到的章节）</span></h2>
+          <h2>断点 TOP5 <span class="st-dim">（最近读到的章节 · 点书名下钻）</span></h2>
           <ul v-if="breakPoints.length" class="st-breaks">
-            <li v-for="b in breakPoints" :key="b.bookUrl + b.lastReadAt">
+            <li
+              v-for="b in breakPoints"
+              :key="b.bookUrl + b.lastReadAt"
+              class="click"
+              @click="openDrill(b.bookUrl, b.bookName)"
+            >
               <div class="st-list-main">
                 <span class="st-list-name" :title="b.bookName">{{ b.bookName || b.bookUrl }}</span>
                 <span class="st-break-time">{{ fmtTime(b.lastReadAt) }}</span>
@@ -534,6 +669,62 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
           </li>
         </ul>
         <p v-else class="st-empty">当前书目缺少作者信息。</p>
+      </div>
+
+      <div v-if="drill" class="st-panel st-panel-wide st-drill">
+        <div class="st-chart-head">
+          <h2>{{ drill.bookName || drill.bookUrl }} <span class="st-dim">（近 30 天 · 单书下钻）</span></h2>
+          <button type="button" class="st-close" @click="closeDrill">收起</button>
+        </div>
+
+        <p v-if="drillLoading" class="st-empty">读取会话…</p>
+        <template v-else>
+          <div class="st-chart drill">
+            <div
+              v-for="p in drillSeries"
+              :key="p.key"
+              class="st-col"
+              :title="`${p.key} · 目视有效 ${fmt(p.ms)}`"
+            >
+              <div class="st-track">
+                <div
+                  class="st-bar"
+                  :class="{ flat: p.ms <= 0 }"
+                  :style="{ height: barHeightOf(p.ms, drillPeak) }"
+                ></div>
+              </div>
+            </div>
+          </div>
+          <div class="st-axis">
+            <span>{{ shortKey(drillSeries[0]?.key ?? '') }}</span>
+            <span class="st-dim">按会话开始日归属（与主图切片口径可能差 1 天）</span>
+            <span>{{ shortKey(drillSeries[drillSeries.length - 1]?.key ?? '') }}</span>
+          </div>
+
+          <h3 class="st-drill-h">章节轨迹 <span class="st-dim">（按首次进入，最近 10 个章节）</span></h3>
+          <ul v-if="drillTrack.length" class="st-breaks">
+            <li v-for="c in drillTrack" :key="`${c.chapterIndex}-${c.startAt}`">
+              <div class="st-list-main">
+                <span class="st-list-name">第 {{ c.chapterIndex + 1 }} 章 · {{ c.chapterTitle || '未记录标题' }}</span>
+                <span class="st-break-time">{{ fmtTime(c.startAt) }}</span>
+              </div>
+            </li>
+          </ul>
+          <p v-else class="st-empty">这本书还没有可展示的会话。</p>
+
+          <h3 class="st-drill-h">最近会话 <span class="st-dim">（{{ drillRecent.length }} 条）</span></h3>
+          <ul v-if="drillRecent.length" class="st-sessions">
+            <li v-for="s in drillRecent" :key="s.sessionId">
+              <span class="st-mode" :class="`m-${s.mode}`">{{ modeLabel(s.mode) }}</span>
+              <span class="st-session-name">
+                第 {{ s.chapterIndex + 1 }} 章 · {{ s.chapterTitle || '未记录标题' }}
+              </span>
+              <span class="st-session-val">{{ fmt(s.effectiveMs) }}</span>
+              <span class="st-break-time">{{ fmtTime(s.startAt) }}</span>
+            </li>
+          </ul>
+          <p v-else class="st-empty">没有会话。</p>
+        </template>
       </div>
     </template>
 
@@ -982,6 +1173,121 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   color: var(--muted);
 }
 
+/* ---- P2 B1：节奏条 / 会话列表 ---- */
+.st-hbars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.st-hbar-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--text-1);
+}
+.st-hbar-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-3);
+}
+.st-hbar-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand) 70%, transparent);
+}
+.st-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.st-sessions li {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-1);
+}
+.st-mode {
+  justify-self: start;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--text-1);
+  background: var(--bg-3);
+}
+.st-mode.m-visual {
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+.st-mode.m-listen {
+  color: #8f7dff;
+  background: color-mix(in srgb, #9b8cff 18%, transparent);
+}
+.st-mode.m-auto {
+  color: var(--muted);
+  background: var(--bg-3);
+}
+.st-session-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-session-val {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-0);
+}
+
+/* ---- P2 B2：单书下钻 ---- */
+.st-list li.click,
+.st-breaks li.click {
+  cursor: pointer;
+  border-radius: 8px;
+}
+.st-list li.click:hover,
+.st-breaks li.click:hover {
+  background: var(--bg-3);
+}
+.st-drill {
+  border-color: color-mix(in srgb, var(--brand) 35%, var(--border));
+}
+.st-chart.drill {
+  height: 96px;
+}
+.st-axis .st-dim {
+  font-size: 11px;
+}
+.st-drill-h {
+  margin: 6px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-0);
+}
+.st-close {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-1);
+  font-size: 12px;
+  cursor: pointer;
+}
+.st-close:hover {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+
 @media (max-width: 720px) {
   .st-cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -995,6 +1301,9 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   }
   .st-compare-name {
     grid-column: 1 / -1;
+  }
+  .st-sessions li .st-break-time {
+    display: none;
   }
 }
 </style>

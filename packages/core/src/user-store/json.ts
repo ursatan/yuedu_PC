@@ -608,8 +608,9 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
       return { inserted, skipped };
     },
 
-    async listReadSessions(limit = 200): Promise<ReadSession[]> {
+    async listReadSessions(limit = 200, bookUrl?: string): Promise<ReadSession[]> {
       return [...doc.readSessions]
+        .filter((s) => !bookUrl || s.bookUrl === bookUrl)
         .sort((a, b) => b.startAt - a.startAt)
         .slice(0, Math.max(1, Math.min(2000, Math.floor(limit))));
     },

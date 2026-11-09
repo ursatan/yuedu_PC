@@ -314,6 +314,13 @@ export function getReadStats(): Promise<ReadStatsSnapshot> {
   return req('GET', '/read-stats');
 }
 
+/** 会话流水（只读）：阅读节奏 / 单书下钻；`bookUrl` 精确过滤 */
+export function listReadSessions(limit = 200, bookUrl?: string): Promise<ReadSession[]> {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (bookUrl) qs.set('bookUrl', bookUrl);
+  return reqList<ReadSession>(`/read-sessions?${qs}`, 'sessions');
+}
+
 // ---- 字典规则（`#189`：上服务端 ⇒ 5173 与 3000 同源同数据） ----
 
 export function listDictRules(): Promise<DictRule[]> {

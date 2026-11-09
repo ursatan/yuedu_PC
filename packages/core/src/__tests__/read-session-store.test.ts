@@ -189,6 +189,11 @@ async function conformance(store: UserDataStore): Promise<void> {
   const s5 = rows.find((x) => x.sessionId === 's5')!;
   assert.equal(s5.effectiveMs, 60_000, '有效时长不得超过总时长');
 
+  // B2 单书下钻：bookUrl 过滤只取该书，且排序/limit 同时生效
+  const bookBRows = await store.listReadSessions(20, BOOK_B);
+  assert.deepEqual(bookBRows.map((x) => x.sessionId).sort(), ['s3', 's4']);
+  assert.equal((await store.listReadSessions(1, BOOK_A))[0]!.sessionId, 's1', '书 A 最近一条是跨日会话 s1');
+
   // 书架行不被统计表污染（两张表独立）
   assert.equal(await store.countBooks(), 0);
   await store.upsertBook({ ...emptyShelfBook(cst(2026, 11, 1, 8)), bookUrl: BOOK_A, name: '书 A' });
