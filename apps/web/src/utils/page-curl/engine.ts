@@ -78,7 +78,11 @@ export interface CurlEngineOptions {
   renderer?: CurlRendererName | 'auto';
   /** [列, 行]；默认 [20, 10] */
   grid?: [number, number];
-  /** 圆柱半径 / 页宽，默认 0.075（≈ 一枚硬币厚的折边；越大越像「厚纸卷」） */
+  /**
+   * 圆柱半径 / 页宽，默认 **0.12**（用户 2026-11-09：0.075 观感像薄纸，
+   * 折角要有肉眼可见的「卷曲厚度」）。Canvas2D 与 WebGL 共用同一个 R，
+   * 只改这一处即可保证两个光栅器的几何一致。
+   */
   radiusRatio?: number;
   /** 透视焦距（px），默认 1500 */
   focal?: number;
@@ -281,7 +285,7 @@ export class PageCurlEngine {
     this.opts = {
       layout: options.layout,
       grid: this.grid,
-      radiusRatio: options.radiusRatio ?? 0.075,
+      radiusRatio: options.radiusRatio ?? 0.12,
       focal: options.focal ?? 1500,
       tilt: this.tilt,
       maxDpr: this.maxDpr,

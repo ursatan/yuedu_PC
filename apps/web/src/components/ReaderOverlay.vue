@@ -607,6 +607,25 @@ let curlToken = 0;
 /** 卷曲期间的「下一次翻页」：最多排队一次 */
 let curlPendingDir: -1 | 1 | 0 = 0;
 let curlWarmTimer = 0;
+/** 跨章卷曲在途（旧章画面冻在覆盖层上，等新章页表就绪再播；见 `beginCurlHop`） */
+let curlHop: { dir: -1 | 1 } | null = null;
+
+/** 「仿真」档的手势拖拽状态（pointerdown 起、越过 10px 死区才真正起卷） */
+interface CurlDragState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  dir: -1 | 1;
+  started: boolean;
+  /** 章边界：页表里没有目标页，松手后才走跨章卷曲 */
+  edge: boolean;
+  lastX: number;
+  lastAt: number;
+  velocity: number;
+}
+let curlDrag: CurlDragState | null = null;
+/** 最近一次拖拽结束时刻：紧随其后的 click 不能再触发一次翻页 */
+let curlDragEndAt = 0;
 
 function reducedMotionNow(): boolean {
   return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -697,8 +716,11 @@ function curlTextureOf(
   return tex;
 }
 
-/** 起手翻页：建两张纹理 + 一张纸背，交给 `PageCurl` 逐帧驱动 */
-function startPageCurl(dir: -1 | 1, target: number): boolean {
+/**
+ * 建纹理并把覆盖层亮起（**不启动动画**）：点击翻页、手势拖拽、跨章卷曲共用这一步。
+ * 返回 false 表示当前页表/样式还拿不到纹理（例如章边界），调用方走各自的兜底。
+ */
+function prepareCurl(dir: -1 | 1, target: number): boolean {
   const view = pageBodyEl.value?.querySelector<HTMLElement>('.se-paged-view');
   if (!view) return false;
   const st = curlStyleOf(view);
@@ -728,19 +750,29 @@ function startPageCurl(dir: -1 | 1, target: number): boolean {
   curlProgress.value = dir === 1 ? 0 : 1;
   curlMounted.value = true;
   curlOn.value = true;
+  return true;
+}
 
+/** smoothstep 驱动进度；`onDone(token)` 仅在本次动画仍有效时回调 */
+function runCurlAnim(from: number, to: number, ms: number, onDone: (token: number) => void): void {
   const token = ++curlToken;
   curlStartAt = performance.now();
   if (curlRaf) cancelAnimationFrame(curlRaf);
   const tick = (now: number): void => {
     if (token !== curlToken) return;
-    const t = Math.min(1, Math.max(0, (now - curlStartAt) / CURL_MS));
-    const e = t * t * (3 - 2 * t); // smoothstep：起手不急、收尾不撞
-    curlProgress.value = dir === 1 ? e : 1 - e;
-    if (t >= 1) { finishPageCurl(token); return; }
+    const t = Math.min(1, Math.max(0, (now - curlStartAt) / Math.max(1, ms)));
+    const e = t * t * (3 - 2 * t); // 起手不急、收尾不撞
+    curlProgress.value = from + (to - from) * e;
+    if (t >= 1) { onDone(token); return; }
     curlRaf = requestAnimationFrame(tick);
   };
   curlRaf = requestAnimationFrame(tick);
+}
+
+/** 起手翻页：建纹理后按 CURL_MS 走到终态，交给 `PageCurl` 逐帧驱动 */
+function startPageCurl(dir: -1 | 1, target: number): boolean {
+  if (!prepareCurl(dir, target)) return false;
+  runCurlAnim(dir === 1 ? 0 : 1, dir === 1 ? 1 : 0, CURL_MS, (token) => finishPageCurl(token));
   return true;
 }
 
@@ -765,6 +797,8 @@ function abortCurl(): void {
   if (curlRaf) { cancelAnimationFrame(curlRaf); curlRaf = 0; }
   curlOn.value = false;
   curlPendingDir = 0;
+  curlHop = null;
+  curlDrag = null;
 }
 
 /**
@@ -793,19 +827,191 @@ function scheduleCurlWarm(): void {
   }, 220);
 }
 
-// 换章 / 换档 / 退出分页：卷曲在途就立刻作废（否则旧页的 canvas 会盖住新章节）
+/**
+ * 跨章卷曲「起手」：先把**旧章当前页**冻在覆盖层上（此刻新章还没取到）。
+ * dir=1 时旧页当正面（进度 0 铺满）；dir=-1 时旧页当底板（进度 1 铺满）。
+ */
+function beginCurlHop(dir: -1 | 1): boolean {
+  if (!canCurlAnim() || curlOn.value || curlHop) return false;
+  const view = pageBodyEl.value?.querySelector<HTMLElement>('.se-paged-view');
+  if (!view) return false;
+  const st = curlStyleOf(view);
+  if (!st) return false;
+  const rect = view.getBoundingClientRect();
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  if (w < 40 || h < 40) return false;
+  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  const geo = { w, h, dpr };
+  const cur = curlTextureOf(curPage.value, geo, st.style, curlSig(st.sig, geo));
+  if (!cur) return false;
+
+  curlWidth.value = w;
+  curlHeight.value = h;
+  curlDpr.value = dpr;
+  curlDir.value = dir;
+  curlProgress.value = dir === 1 ? 0 : 1;
+  if (dir === 1) {
+    curlFront.value = cur;
+    curlBack.value = paintBackOf(cur, { background: st.style.background });
+    curlNext.value = null;
+  } else {
+    curlFront.value = null;
+    curlBack.value = null;
+    curlNext.value = cur;
+  }
+  curlTargetPage = 0;
+  curlMounted.value = true;
+  curlOn.value = true;
+  curlHop = { dir };
+  return true;
+}
+
+/** 新章页表就绪后：补另一页纹理，再用**同一套**卷曲动画收尾（不是无动画直跳） */
+function animateCurlHop(dir: -1 | 1, target: number): void {
+  if (!curlHop) return;
+  const view = pageBodyEl.value?.querySelector<HTMLElement>('.se-paged-view');
+  const st = view ? curlStyleOf(view) : null;
+  if (!view || !st) { cancelCurlHop(); gotoPage(target); return; }
+  const rect = view.getBoundingClientRect();
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  const geo = { w, h, dpr };
+  const tex = curlTextureOf(target, geo, st.style, curlSig(st.sig, geo));
+  if (!tex) { cancelCurlHop(); gotoPage(target); return; }
+  curlWidth.value = w;
+  curlHeight.value = h;
+  curlDpr.value = dpr;
+  if (dir === 1) {
+    curlNext.value = tex;
+  } else {
+    curlFront.value = tex;
+    curlBack.value = paintBackOf(tex, { background: st.style.background });
+  }
+  curlTargetPage = target;
+  curlHop = null; // 进入动画阶段：换章 watcher 可以正常收尾
+  runCurlAnim(dir === 1 ? 0 : 1, dir === 1 ? 1 : 0, CURL_MS, (token) => finishPageCurl(token));
+}
+
+function cancelCurlHop(): void {
+  curlHop = null;
+  abortCurl();
+}
+
+function canCurlAnim(): boolean {
+  return pagedActive.value && pageAnim.value === 2 && !reducedMotionNow();
+}
+
+// —— 「仿真」档手势拖拽：与点击共用正文区，所以先给死区、只认横向，并压掉拖后 click ——
+
+function onCurlPointerDown(e: PointerEvent): void {
+  if (!canCurlAnim() || curlOn.value || curlHop) return;
+  if (!e.isPrimary) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const t = e.target as HTMLElement | null;
+  // 链接/表单/媒体等交互元素上不抢手势
+  if (t?.closest('a, button, input, textarea, select, [contenteditable="true"], .rd-media')) return;
+  curlDrag = {
+    pointerId: e.pointerId, startX: e.clientX, startY: e.clientY,
+    dir: 1, started: false, edge: false,
+    lastX: e.clientX, lastAt: performance.now(), velocity: 0,
+  };
+}
+
+function onCurlPointerMove(e: PointerEvent): void {
+  const d = curlDrag;
+  if (!d || d.pointerId !== e.pointerId) return;
+  const dx = e.clientX - d.startX;
+  const dy = e.clientY - d.startY;
+  if (!d.started) {
+    // 10px 死区：普通的点按（点击翻页）不受影响；纵向滑动也不当成翻页
+    if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+    d.dir = dx < 0 ? 1 : -1;
+    d.started = true;
+    const target = curPage.value + d.dir;
+    // 章边界：页表里还没有目标页 ⇒ 记下「拖出去了」，松手后再走跨章卷曲
+    if (target < 1 || target > pageCount.value) { d.edge = true; return; }
+    if (!prepareCurl(d.dir, target)) { d.edge = true; return; }
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* 指针已释放 */ }
+    try { window.getSelection()?.removeAllRanges(); } catch { /* 无选区 */ }
+  }
+  if (d.edge) return;
+  const w = Math.max(1, curlWidth.value);
+  const p = Math.min(1, Math.max(0, Math.abs(dx) / w));
+  curlProgress.value = d.dir === 1 ? p : 1 - p;
+  const now = performance.now();
+  const dt = now - d.lastAt;
+  if (dt > 0) d.velocity = (e.clientX - d.lastX) / dt;
+  d.lastX = e.clientX;
+  d.lastAt = now;
+  if (e.cancelable) e.preventDefault();
+}
+
+function onCurlPointerUp(e: PointerEvent): void {
+  const d = curlDrag;
+  if (!d || d.pointerId !== e.pointerId) return;
+  curlDrag = null;
+  if (!d.started) return;
+  curlDragEndAt = performance.now();
+  if (d.edge) {
+    const dx = e.clientX - d.startX;
+    if (Math.abs(dx) >= 40) {
+      if (d.dir === 1) void nextChapterPastEnd();
+      else void prevChapterToEnd();
+    }
+    return;
+  }
+  const p = curlProgress.value;
+  // 已翻过的比例（两个方向同一口径）；再叠一个「甩」的判据，短促快拖也能翻过去
+  const pulled = d.dir === 1 ? p : 1 - p;
+  const fling = d.dir === 1 ? -d.velocity : d.velocity;
+  const done = pulled > 0.28 || (fling > 0.6 && pulled > 0.06);
+  if (done) {
+    runCurlAnim(p, d.dir === 1 ? 1 : 0, Math.max(140, CURL_MS * (1 - pulled)), (token) => finishPageCurl(token));
+  } else {
+    // 没拖到位：按原路弹回，页码不动
+    runCurlAnim(p, d.dir === 1 ? 0 : 1, Math.max(120, CURL_MS * pulled), () => {
+      curlOn.value = false;
+    });
+  }
+}
+
+// 换章 / 换源：**跨章卷曲自己引起的换章除外**（旧页 canvas 要盖着新章等页表就绪）
 watch(
-  () => [r.chapterIdx, r.sourceId, pageAnim.value, pagedActive.value],
+  () => [r.chapterIdx, r.sourceId],
   () => {
     curlCache.clear();
-    if (curlOn.value) abortCurl();
+    if (!curlOn.value || curlHop) return;
+    abortCurl();
+  },
+);
+
+// 换档 / 退出分页：任何在途动画（含跨章）立刻作废，否则旧页 canvas 会盖住新章节
+watch(
+  () => [pageAnim.value, pagedActive.value],
+  () => {
+    curlDrag = null;
+    if (curlOn.value) { curlHop = null; abortCurl(); }
   },
 );
 
 /** 末页再往后 ⇒ 接下一章（滚动模式里 `fillViewport` 已有等价逻辑，分页是同一条边界） */
 async function nextChapterPastEnd(): Promise<void> {
   const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
-  if (r.chapter && r.chapterIdx < lastIdx) void r.chOffset(1);
+  if (!(r.chapter && r.chapterIdx < lastIdx) || curlHop) return;
+  const hop = beginCurlHop(1);
+  const p = r.chOffset(1);
+  if (!p) { if (hop) cancelCurlHop(); return; }
+  if (!hop) { await p; return; } // 非仿真档：与旧逻辑一致（直接切章）
+  await p;
+  await nextTick();
+  if (r.detailErr) { cancelCurlHop(); return; }
+  paged.cancel();
+  let built = await runPagedRebuild();
+  if (!built) built = await runPagedRebuild();
+  if (!built || !pagedActive.value) { cancelCurlHop(); return; }
+  animateCurlHop(1, 1); // 下一章落点 = 首页
 }
 
 /**
@@ -849,9 +1055,12 @@ async function prevChapterToEnd(): Promise<void> {
     }
     return;
   }
+  // 仿真档：先把旧章首页冻在覆盖层上，等上一章页表就绪后再播卷曲（不留「无动画直跳」）
+  const hop = beginCurlHop(-1);
   const p = r.chOffset(-1); // `openChapter` 会**同步**改 `chapterIdx`，正文异步到达
   const target = r.chapterIdx;
   if (!p) {
+    if (hop) cancelCurlHop();
     // `#832` 上游在第 1 章首页明确提示「没有上一页」⇒ 这里也不能静默
     edgeFlash.value = -1;
     window.setTimeout(() => { edgeFlash.value = 0; }, 260);
@@ -860,9 +1069,10 @@ async function prevChapterToEnd(): Promise<void> {
   }
   pendingTailFor.value = target; // 加载态 + 防重入（重复点不会叠请求）
   await p;                       // 成功 / 失败都会 resolve（失败写 `detailErr`）
-  if (pendingTailFor.value !== target) return; // 期间切了模式 / 换了章
+  if (pendingTailFor.value !== target) { if (hop) cancelCurlHop(); return; } // 期间切了模式 / 换了章
   if (r.chapterIdx !== target || r.detailErr) {
     pendingTailFor.value = null;
+    if (hop) cancelCurlHop();
     toast(r.detailErr ? '上一章加载失败，请重试' : '上一章不可读', 'warn');
     return;
   }
@@ -871,12 +1081,14 @@ async function prevChapterToEnd(): Promise<void> {
   paged.cancel();
   let built = await runPagedRebuild();
   if (!built) built = await runPagedRebuild(); // 被更晚的一次重建取代 ⇒ 再收一次，避免把旧页数当末页
-  if (pendingTailFor.value !== target || r.chapterIdx !== target) return;
+  if (pendingTailFor.value !== target || r.chapterIdx !== target) { if (hop) cancelCurlHop(); return; }
   pendingTailFor.value = null;
   // `#832` 不允许「点了没反应」：重建失败 / 模式已切走都要有明确反馈
-  if (!pagedActive.value) { toast('阅读模式已切换，本次「上一章」翻页已取消', 'info'); return; }
-  if (!built) { toast('上一章排版失败，请再点一次', 'warn'); return; }
-  gotoPage(pageCount.value); // 落点 = 上一章最后一页（页数此时必须是新章的）
+  if (!pagedActive.value) { if (hop) cancelCurlHop(); toast('阅读模式已切换，本次「上一章」翻页已取消', 'info'); return; }
+  if (!built) { if (hop) cancelCurlHop(); toast('上一章排版失败，请再点一次', 'warn'); return; }
+  // 落点 = 上一章最后一页（页数此时必须是新章的）；仿真档用同一套卷曲收尾
+  if (hop) animateCurlHop(-1, pageCount.value);
+  else gotoPage(pageCount.value);
 }
 
 /**
@@ -3446,6 +3658,8 @@ function onPageScroll(): void {
 function onPageAreaClick(e: MouseEvent): void {
   // `#811`：详情页共用 `.se-body` ⇒ 只认「真的在阅读」的分页，否则详情页点击会被当成翻页
   if (!pagedActive.value) return;
+  // 手势拖拽结束后紧跟的 click 不能再触发一次翻页（拖拽本身已经决定了结果）
+  if (performance.now() - curlDragEndAt < 350) return;
   // 拖动选区（划线）结束的 click 也会冒到这里 ⇒ 有选区就不翻页
   if (typeof window.getSelection === 'function' && !window.getSelection()?.isCollapsed) return;
   const t = e.target as HTMLElement | null;
@@ -6638,7 +6852,13 @@ watch(
               allowfullscreen referrerpolicy="no-referrer" title="正文"
             ></iframe>
           </div>
-          <div v-else-if="pagedActive" class="se-paged-view" :key="'pg-' + r.chapterIdx">
+          <div
+            v-else-if="pagedActive" class="se-paged-view" :key="'pg-' + r.chapterIdx"
+            @pointerdown="onCurlPointerDown"
+            @pointermove="onCurlPointerMove"
+            @pointerup="onCurlPointerUp"
+            @pointercancel="onCurlPointerUp"
+          >
             <!-- `#825` 只渲染当前页（及前后各一页）：翻页改页码 → 每页 `translateX` 跟着变，
                  由 CSS 过渡完成动画。**没有滚动、没有列、没有 inline 尺寸**。 -->
             <div class="se-paged-track">
@@ -8075,6 +8295,8 @@ watch(
   margin: 0 auto;
   overflow: hidden;
 }
+/* 仿真档（pageAnim=2）的横向拖拽：touch 下只放行纵向，否则浏览器会把横拖当成 pan 抢走 */
+.se-body.se-paged-2 .se-paged-view { touch-action: pan-y; }
 .se-paged-track { position: absolute; inset: 0; }
 .se-paged-page {
   position: absolute;
