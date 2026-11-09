@@ -1960,6 +1960,10 @@ const comicNextLoading = ref(false);
 const comicMergeOn = computed(
   () => !isPaged.value && isComic.value && !isPdfChapter.value && showImages.value && !r.chapter?.html,
 );
+/** 漫画/图片阅读**左右铺满**（用户 2026-11-09）：去掉 `.se-body` 与 `.rd-content` 的左右留白 */
+const comicFill = computed(
+  () => isComic.value && !isPdfChapter.value && showImages.value && !r.chapter?.html,
+);
 const comicChunks = computed<ComicChunk[]>(() => {
   if (!comicMergeOn.value) return [];
   const out: ComicChunk[] = [];
@@ -2091,6 +2095,7 @@ function resetComicMerge(): void {
   comicPointers.clear();
   comicDrag = null;
   comicPinch = null;
+  comicViewerOpen.value = false;
 }
 
 let comicObserver: IntersectionObserver | null = null;
@@ -2281,11 +2286,94 @@ async function setComicZoom(z: number, anchor = true): Promise<void> {
   if (Math.abs(dy) >= 2) body.scrollTop += dy;
 }
 
+/* ==================== 双击 → 满视窗大图查看器（用户 2026-11-09） ====================
+ * 旧的「双击在阅读界面内 1x↔3x」会把超出部分裁掉，看不到完整图；改成浏览器式大图浮层：
+ * 满视窗 + 左右各一枚切换按钮 + 底部缩略图条；关闭只撤浮层，**不改滚动位置**。 */
+
+interface ComicViewerItem {
+  chIdx: number;
+  i: number;
+  url: string;
+}
+
+const comicViewerOpen = ref(false);
+const comicViewerList = ref<ComicViewerItem[]>([]);
+const comicViewerIdx = ref(0);
+
+/** 已加载的地址优先；还没预取到的图直接用候选表第一项，浮层里独立加载，不占阅读队列 */
+function comicViewerSrc(chIdx: number, i: number, p: string): string {
+  const loaded = comicUrlOf(chIdx, i);
+  if (loaded) return loaded;
+  return comicCandidates(p)[0] ?? '';
+}
+
+/** 打开浮层并定位到被双击的那张（`target` 可为空 ⇒ 落在本章第一张） */
+function openComicViewerFrom(target: HTMLElement | null): void {
+  const list: ComicViewerItem[] = [];
+  let hit = 0;
+  for (const c of comicChunks.value) {
+    c.images.forEach((p, i) => {
+      if (target && target.dataset['cch'] === String(c.chIdx) && target.dataset['ci'] === String(i)) {
+        hit = list.length;
+      }
+      list.push({ chIdx: c.chIdx, i, url: comicViewerSrc(c.chIdx, i, p) });
+    });
+  }
+  if (!list.length) return;
+  comicViewerList.value = list;
+  comicViewerIdx.value = hit;
+  comicViewerOpen.value = true;
+}
+
+function comicViewerGo(delta: -1 | 1): void {
+  const next = comicViewerIdx.value + delta;
+  if (next < 0 || next >= comicViewerList.value.length) return;
+  comicViewerIdx.value = next;
+}
+
+function closeComicViewer(): void {
+  comicViewerOpen.value = false;
+}
+
+/** 浮层独占键盘：←/→ 切图，Esc 关闭（capture 阶段，先于阅读层的 Esc 栈） */
+function onComicViewerKey(e: KeyboardEvent): void {
+  if (!comicViewerOpen.value) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    closeComicViewer();
+    return;
+  }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    e.stopPropagation();
+    comicViewerGo(e.key === 'ArrowLeft' ? -1 : 1);
+  }
+}
+
+watch(comicViewerOpen, async (on) => {
+  if (on) {
+    window.addEventListener('keydown', onComicViewerKey, true);
+    await nextTick();
+    document.querySelector<HTMLElement>('.rd-cv-thumb.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    return;
+  }
+  window.removeEventListener('keydown', onComicViewerKey, true);
+});
+
+// 缩略图条跟随当前页：切图后把选中项滚进可视区（不改变主滚动位置）
+watch(comicViewerIdx, async () => {
+  if (!comicViewerOpen.value) return;
+  await nextTick();
+  document.querySelector<HTMLElement>('.rd-cv-thumb.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+});
+
 function onComicDblClick(e: MouseEvent): void {
   if (!comicMergeOn.value) return;
   e.preventDefault();
   e.stopPropagation();
-  void setComicZoom(comicZoom.value > 1 ? 1 : COMIC_ZOOM_MAX);
+  const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('.rd-imgwrap[data-cch]') ?? null;
+  openComicViewerFrom(target);
 }
 
 function onComicPointerDown(e: PointerEvent): void {
@@ -2344,7 +2432,7 @@ function onComicPointerUp(e: PointerEvent): void {
 }
 
 onMounted(() => { void nextTick(setupComicObserver); });
-onBeforeUnmount(() => { teardownComicObserver(); comicQueue.reset(); });
+onBeforeUnmount(() => { teardownComicObserver(); comicQueue.reset(); window.removeEventListener('keydown', onComicViewerKey, true); });
 // 浮层开/关：关闭时立即取消在飞请求（不再为看不见的图占带宽），打开时补挂一次。
 // ⚠️ 必须 `reset()` 而不是 `cancelAll()`：后者保留状态表，勾住 `loading` 的图重开后
 //    会因「已加载中」被去重掉，永远不再发起请求（首版踩过的坑）。
@@ -6410,6 +6498,7 @@ watch(
           'se-html': isHtmlChapter,
           'se-inf-scroll': infiniteActive,
           'se-comic-merge': comicMergeOn,
+          'se-comic-fill': comicFill,
           [`se-paged-${pageAnim}`]: pagedActive,
           'se-flip-fwd': pagedActive && flip?.dir === 1,
           'se-flip-back': pagedActive && flip?.dir === -1,
@@ -7426,6 +7515,44 @@ watch(
         @close="webLyricsOpen = false"
         @tier="() => {}"
       />
+      <!-- 漫画双击 → 满视窗大图查看器（用户 2026-11-09）：左右切换 + 底部缩略图；
+           关闭只撤本层，阅读滚动位置保持不变 -->
+      <div
+        v-if="comicViewerOpen"
+        class="rd-comic-viewer"
+        role="dialog" aria-modal="true" aria-label="大图查看"
+        @click.self="closeComicViewer()"
+        @wheel.prevent
+      >
+        <button class="rd-cv-close" title="关闭（Esc）" @click="closeComicViewer()">✕</button>
+        <button
+          class="rd-cv-nav rd-cv-prev" title="上一张（←）"
+          :disabled="comicViewerIdx <= 0" @click.stop="comicViewerGo(-1)"
+        >‹</button>
+        <div class="rd-cv-stage">
+          <img
+            v-if="comicViewerList[comicViewerIdx]"
+            :src="comicViewerList[comicViewerIdx].url" alt=""
+            draggable="false"
+          />
+        </div>
+        <button
+          class="rd-cv-nav rd-cv-next" title="下一张（→）"
+          :disabled="comicViewerIdx >= comicViewerList.length - 1" @click.stop="comicViewerGo(1)"
+        >›</button>
+        <div class="rd-cv-bar">
+          <span class="rd-cv-count">{{ comicViewerIdx + 1 }} / {{ comicViewerList.length }}</span>
+          <div class="rd-cv-strip">
+            <button
+              v-for="(it, k) in comicViewerList" :key="it.chIdx + ':' + it.i"
+              class="rd-cv-thumb" :class="{ on: k === comicViewerIdx }"
+              :title="`第 ${k + 1} 张`" @click.stop="comicViewerIdx = k"
+            >
+              <img :src="it.url" alt="" loading="lazy" draggable="false" />
+            </button>
+          </div>
+        </div>
+      </div>
       <!-- #490 退出「读过正文但没进书架」的书：问一句要不要加入书架 -->
     <div v-if="askShelf" class="rd-ask-mask" @click.self="onAskShelfNo">
       <div class="rd-ask" role="dialog" aria-modal="true">
@@ -7573,6 +7700,17 @@ watch(
    的 16）一致 —— 否则页眉文字与正文文字的左右边缘差 4px，视觉上「页眉没跟正文对齐」。
    `flex:1; min-height:0` 不能少（下方追加的朗读浮条会被顶出浮层外，`#203` 踩过）。 */
 .se-body { padding: 14px 16px; overflow: auto; flex: 1; min-height: 0; }
+/* 用户 2026-11-09：漫画/图片阅读要**左右铺满** —— 右缘一直铺到滚动条左缘。
+   去掉 `.se-body` 的左右 padding、`.rd-content` 的左右边距与 918px 限宽；
+   文字 / HTML / PDF 仍按上面的统一口径（只认 `se-comic-fill`）。 */
+.se-body.se-comic-fill { padding-left: 0; padding-right: 0; }
+.se-body.se-comic-fill > .rd-content {
+  max-width: none;
+  margin-left: 0;
+  margin-right: 0;
+  padding-left: 0;
+  padding-right: 0;
+}
 /* `#833` 无限滚动：关闭浏览器原生滚动锚定 —— 我们自己按「当前章 offsetTop 差值」补偿，
    两套锚定同时生效会互相抵消/过冲（`reader` 的同一条经验）。 */
 .se-body.se-inf-scroll { overflow-anchor: none; }
@@ -8314,6 +8452,67 @@ watch(
 .rd-comic.zoomed { overflow-x: auto; overflow-y: hidden; touch-action: none; cursor: grab; }
 .rd-comic.zoomed .rd-imgwrap { flex: 0 0 auto; width: calc(100% * var(--rd-comic-zoom, 1)); }
 .rd-comic.zoomed .rd-imgwrap img { width: 100%; }
+/* 双击 → 满视窗大图查看器（用户 2026-11-09）：
+   铺满窗口（只留导航/缩略图所需边距），点击空白关，底部缩略图条可跳转。 */
+.rd-comic-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 9200;
+  background: rgba(0, 0, 0, 0.94);
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+}
+.rd-cv-stage {
+  position: absolute;
+  inset: 12px 76px 104px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.rd-cv-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  user-select: none;
+  /* 图片自己吃点击 ⇒ 点图不关；点图四周的空白才落到根节点（`@click.self`）关闭 */
+  pointer-events: auto;
+}
+.rd-cv-close {
+  position: absolute; right: 14px; top: 14px; z-index: 2;
+  width: 38px; height: 38px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12); color: #fff; border: 1px solid rgba(255, 255, 255, 0.28);
+  font-size: 18px; line-height: 1; cursor: pointer;
+}
+.rd-cv-close:hover { background: rgba(255, 255, 255, 0.22); }
+.rd-cv-nav {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 2;
+  width: 48px; height: 96px;
+  background: rgba(255, 255, 255, 0.1); color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 10px;
+  font-size: 30px; line-height: 1; cursor: pointer;
+}
+.rd-cv-nav:hover:not(:disabled) { background: rgba(255, 255, 255, 0.24); }
+.rd-cv-nav:disabled { opacity: 0.28; cursor: default; }
+.rd-cv-prev { left: 12px; }
+.rd-cv-next { right: 12px; }
+.rd-cv-bar {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+  background: rgba(0, 0, 0, 0.62);
+  padding: 6px 12px 10px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.rd-cv-count { color: rgba(255, 255, 255, 0.75); font-size: 12px; line-height: 1.6; }
+.rd-cv-strip { display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; height: 66px; padding-bottom: 2px; }
+.rd-cv-thumb {
+  flex: none; padding: 0; height: 100%; background: #111;
+  border: 2px solid transparent; border-radius: 4px; cursor: pointer;
+}
+.rd-cv-thumb.on { border-color: var(--accent, #4c8bf5); }
+.rd-cv-thumb img { height: 100%; width: auto; display: block; object-fit: contain; }
 /* 正文区颜色改由内联 `readerStyleVars` 提供（见 `#145` 的 CSS 注释），此处不再有 .rd-dark / .rd-sepia */
 /* ⚠️ `#164`：这里**曾**有一条 `.rd-content p { margin: 0 0 14px; text-indent: 2em }`。
    它与上面的同选择器规则**权重相同且在后**，把 `--rd-ps` / `--rd-indent` 整个压掉
