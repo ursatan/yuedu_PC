@@ -158,11 +158,12 @@ export const FLOAT_CSS = `
   .yf-wrap { position: relative; height: 100%; overflow: hidden; --yf-sbw: 15px; --yf-gap: 5px; }
   .yf-root .yf-wrap { flex: 1; height: auto; min-height: 0; }
   .yf-view { display: none; height: 100%; box-sizing: border-box; }
-  .yf-wrap.yf-read .yf-view.yf-readview { display: block; }
+  .yf-wrap.yf-read .yf-view.yf-readview { display: block; overflow-y: auto;
+    padding: 22px var(--yf-gap) 16px; scrollbar-gutter: stable; overscroll-behavior: contain; }
   .yf-wrap.yf-bar .yf-view.yf-linesview,
   .yf-wrap.yf-lyrics .yf-view.yf-linesview { display: flex; flex-direction: column; justify-content: safe center; }
-  .yf-body { overflow-y: auto; padding: 22px var(--yf-gap) 16px; scrollbar-gutter: stable;
-    overscroll-behavior: contain; font-size: var(--yf-fs, 15px); line-height: 1.9; }
+  /* 滚动容器必须是有确定高度的 view（body 高度 auto 会撑开后被 wrap 裁掉 ⇒ 无滚动条） */
+  .yf-body { font-size: var(--yf-fs, 15px); line-height: 1.9; }
   .yf-chap { margin-bottom: 8px; font-size: 12px; color: var(--muted, #9a9aa2);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .yf-text p { margin: 0 0 .7em; font-size: var(--yf-fs, 15px); line-height: 1.9; text-align: justify;
