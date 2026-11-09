@@ -2314,6 +2314,33 @@ export const useReaderStore = defineStore('reader', () => {
   /** `#675` 在途取正文的控制器（新开一章/换书时 abort 上一次） */
   let contentAbort: AbortController | null = null;
 
+  /** `#489` 阅读回写的在途去重（同一章连续重开只排一次） */
+  const readCacheWrites = new Set<string>();
+
+  /**
+   * `#489` **读过即缓存**（对齐上游：正文加载成功后 `BookHelp.saveContent`）。
+   *
+   * - 只在 `read` 模式、网络取回且正文非空时调用；缓存命中路径无需重写。
+   * - 用 `requestIdleCallback` 把写盘排到渲染/翻页之后，正文展示不被 IndexedDB 序列化拖住；
+   *   不支持时退化为 `setTimeout(0)`。失败静默（缓存尽力而为）。
+   * - 写盘成功后 `putCachedChapter` 会发 `chapter-cache` 事件 ⇒ 开着的目录实时消云朵。
+   * - 这些章**不登记**到预缓存窗口（`windowKeys`）⇒ 窗口滑动只删窗口自己补的章，读过的章保留。
+   */
+  function scheduleReadCacheWrite(
+    sid: string,
+    payload: unknown,
+    data: Parameters<typeof putCachedChapter>[2],
+  ): void {
+    const k = chapterKey(sid, payload);
+    if (readCacheWrites.has(k)) return;
+    readCacheWrites.add(k);
+    const run = (): void => {
+      void putCachedChapter(sid, payload, data).finally(() => readCacheWrites.delete(k));
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1500 });
+    else setTimeout(run, 0);
+  }
+
   async function openChapter(ch: { title: string; payload: unknown }, opts: { cache?: 'read' | 'refresh' | 'write' } = {}) {
     const seq = ++chapterSeq;
     /**
@@ -2450,6 +2477,24 @@ export const useReaderStore = defineStore('reader', () => {
       } else {
         detailErr.value = '';
         saveProgress(ch);
+      }
+      /**
+       * `#489` **读过即缓存**：`read` 模式网络取回成功后异步回写（对齐上游 `WebBook` 的
+       * `BookHelp.saveContent`）。放空闲帧、不 await ⇒ 正文先上屏，写盘不拖滚动/翻页；
+       * 写成功由 `putCachedChapter` 发事件，目录开着时立即消掉这一章的云朵。
+       */
+      if (mode === 'read' && hasContent) {
+        scheduleReadCacheWrite(sourceId.value, ch.payload, {
+          ...(r.title ? { title: r.title } : {}),
+          paragraphs: r.paragraphs ?? [],
+          ...(r.html ? { html: r.html } : {}),
+          ...(r.htmlBaseUrl ? { htmlBaseUrl: r.htmlBaseUrl } : {}),
+          uiMarks: r.uiMarks ?? [],
+          ...(r.subContent ? { subContent: r.subContent } : {}),
+          ...(r.imageStyle ? { imageStyle: r.imageStyle } : {}),
+          ...(r.imageDecode !== undefined ? { imageDecode: r.imageDecode } : {}),
+          ...(r.media ? { media: r.media } : {}),
+        });
       }
       /**
        * `#670` **刷新成功要回写缓存**：用户点「刷新正文」的动机就是「这一章坏了」，
@@ -2663,11 +2708,25 @@ export const useReaderStore = defineStore('reader', () => {
   const PRELOAD_MAX = 8;
   const preloadBuf = new Map<string, Awaited<ReturnType<typeof getCachedChapter>>>();
 
-  async function fetchAndCacheChapter(ch: { title: string; payload: unknown }): Promise<void> {
-    const r = await fetchContent(sourceId.value, it0.value?.payload, ch);
+  /**
+   * 预抓一章并落盘。
+   *
+   * `ctx` 由窗口调用方**捕获当时**的 `sourceId` / 书 payload / 书键传入 —— 抓取是异步的，
+   * 期间用户可能切书；若继续读 `sourceId.value`，旧书正文会被写进新书的键空间
+   * （`sourceId|payload` 前缀变了 ⇒ 新书目录凭空多出缓存、旧书反倒没有）。
+   * `stale()` 为真时连内存缓冲都不写，返回前直接丢弃这次结果。
+   */
+  async function fetchAndCacheChapter(
+    ch: { title: string; payload: unknown },
+    ctx?: { sid: string; bookPayload: unknown; stale?: () => boolean },
+  ): Promise<void> {
+    const sid = ctx?.sid ?? sourceId.value;
+    const bookPayload = ctx?.bookPayload ?? it0.value?.payload;
+    const r = await fetchContent(sid, bookPayload, ch);
+    if (ctx?.stale?.()) return;
     // `#669` 顺手进内存缓冲（切章同步可读）
     try {
-      const k = chapterKey(sourceId.value, ch.payload);
+      const k = chapterKey(sid, ch.payload);
       preloadBuf.set(k, {
         title: r.title ?? ch.title,
         paragraphs: r.paragraphs ?? [],
@@ -2692,7 +2751,8 @@ export const useReaderStore = defineStore('reader', () => {
      * 不写 ⇒ 下一轮窗口还会再试；写了 ⇒ 永远命中空缓存、再也不会重试。
      */
     if (!(r.paragraphs?.length || r.html || r.media?.url)) return;
-    await putCachedChapter(sourceId.value, ch.payload, {
+    if (ctx?.stale?.()) return;
+    await putCachedChapter(sid, ch.payload, {
       ...(r.title ? { title: r.title } : {}),
       paragraphs: r.paragraphs ?? [],
       // `#308`：HTML 正文同 `openChapter`，一并落缓存
@@ -2740,14 +2800,13 @@ export const useReaderStore = defineStore('reader', () => {
   let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
-   * 维护「当前章之后 N 章」的正文缓存窗口。
+   * 维护正文预取窗口：**当前章前 2 章 + 之后 N 章**（书架 N=20 / 非书架固定 3）。
    *
-   * 用户口径（5-5）：*默认保持 20 章未读章节正文缓存，随阅读进度继续向后缓存，保持缓存章节数*。
-   * 所以每次滑动都做两件事：
-   *   ① **删**：窗口外的、**且是本窗口持有的**键（`windowKeys`/`meta.precacheKeys`）——
-   *      只删自己管的，**绝不碰用户点「⬇ 缓存」手动缓存的那批**；
-   *   ② **补**：窗口内还没缓存的章，逐个抓（先 `hasCachedChapter` 跳过，省流量）。并发 2，够快也不打源站。
-   * 只在**书架里的书**上跑（用户明确说「书架内书籍」）。
+   * 用户口径（5-5）：*默认保持 20 章未读章节正文缓存，随阅读进度继续向后缓存*；
+   * 2026-11-09 对齐上游后补两处：回跳方向也预取 2 章、**不再自动删除**任何预取章。
+   *
+   * 每次滑动只做一件事：**补** —— 窗口内还没缓存的章逐个抓（`hasCachedChapter` 先跳过，省流量），
+   * 并发 2，够快也不打源站。删除已取消（上游从不删预取章），磁盘只增不减，见函数内说明。
    */
   async function prefetchWindow(): Promise<void> {
     const chs = detail.value?.chapters ?? [];
@@ -2757,6 +2816,22 @@ export const useReaderStore = defineStore('reader', () => {
     // 用户在设置里关掉了预缓存（0）⇒ 书架书与非书架书都不再后台抓
     if (precacheCount.value <= 0) return;
     /**
+     * `#489` **换书代次**：把「窗口计算时」的书源 / 书 payload / 书键捕获下来，
+     * 抓回来的正文只有仍属于同一本书时才允许写盘。
+     *
+     * 不做这件事的后果：预取是异步的，用户在抓取途中切书 ⇒ 旧书正文被写进新书的键空间
+     * （`sourceId|payload` 前缀都变了）：新书目录凭空多出「已缓存」，旧书反倒丢掉刚抓到的章。
+     * `precacheSeq` 每次维护窗口都递增（作废上一轮 worker），`currentKey` 变化同样视为过期。
+     */
+    const sid = sourceId.value;
+    const bookPayload = it0.value?.payload;
+    const my = ++precacheSeq;
+    /**
+     * 只按**书身份**判过期：同一本书里新一轮窗口把上一轮 worker 停掉（`precacheSeq`）是正常的，
+     * 但上一轮**已经抓到手**的正文仍然有效，不该白白丢掉再重拉一次（那会白打源站）。
+     */
+    const stale = (): boolean => currentKey.value !== key || sourceId.value !== sid;
+    /**
      * `#489` 书架里的书按用户设置的窗口（默认 20）；**没进书架、只是点开阅读的**按
      * `PRECACHE_GUEST`（3 章）小窗口跟随。判据复用 `hasInShelf`（**同一判据只写一处**，
      * 它还负责排除 `notShelf` 的观影历史行）。
@@ -2765,37 +2840,48 @@ export const useReaderStore = defineStore('reader', () => {
     const n = inShelf ? precacheCount.value : PRECACHE_GUEST;
 
     const cur = chapterIdx.value;
-    const win = chs
+    /** 前向窗口：当前章之后 N 章（书架 20 / 非书架 3，参数不动） */
+    const forward = chs
       .slice(cur + 1, cur + 1 + n)
       .filter((c) => !c.isVolume)
-      .map((c) => ({ ch: c, k: chapterKey(sourceId.value, c.payload) }));
-    const winSet = new Set(win.map((x) => x.k));
+      .map((c) => ({ ch: c, k: chapterKey(sid, c.payload) }));
+    /**
+     * `#489` **向后预取**（对齐上游 `dur-2 .. dur-min(5,N)`）：往回翻也应该是热的。
+     * 上游窗口本来就含当前章前 2 章；本仓前向 20 章是用户 5-5 定的、不动，只额外补这 2 章。
+     * 命中已缓存时 `hasCachedChapter` 会跳过 ⇒ 正常顺序阅读不会因此多打源站请求。
+     */
+    const BACK_N = 2;
+    const backward = chs
+      .slice(Math.max(0, cur - BACK_N), cur)
+      .filter((c) => !c.isVolume)
+      .map((c) => ({ ch: c, k: chapterKey(sid, c.payload) }));
+    const win = [...backward, ...forward];
 
     /**
-     * `#516` **已读章节不删**（用户 2026-10-19 实测报障）：
-     * 旧口径是 `prev - winSet` 全删 —— 而窗口本身只含「当前章之后 N 章」，于是**每翻一章，
-     * 刚读过的章节就掉出窗口被删掉**。用户读到第 8 章、缓存了 9/10/11，回看第 8 章时
-     * 8 已经没了 ⇒ 只能重新网络拉取 ⇒ 撞 13txt 的 CF（HTTP 403）⇒「正文加载失败」。
+     * `#489` **不删预取章**（对齐上游：上游从不删预取缓存）。
      *
-     * 用户口径：**已读的不清**（有缓存读缓存，没有才重新拉）。
-     * 所以删除时排除「已读章节」（目录里 `cur` 之前的部分）。
+     * 旧口径会把「回跳后落在窗口外且未读」的章删掉（`#516` 后是刻意取舍：用离线命中率换磁盘）。
+     * 现在只维护窗口清单（供「清理本书缓存」用），**不做任何自动删除**。
+     *
+     * ⚠️ 磁盘影响：正文缓存只增不减 —— 读过的、预取过的章都会留在盘上，
+     * 直到用户手动「清理本书缓存」或在「设置 → 缓存治理」清理正文。不做 LRU / TTL / 配额强删。
      */
-    const readKeys = new Set(
-      chs.slice(0, cur + 1).filter((c) => !c.isVolume).map((c) => chapterKey(sourceId.value, c.payload)),
-    );
-    const prev = windowKeys.get(key) ?? (await getBookMeta(key))?.precacheKeys ?? [];
-    const drop = prev.filter((k) => !winSet.has(k) && !readKeys.has(k));
-    if (drop.length) await deleteCachedByKeys(drop);
-    windowKeys.set(key, [...winSet]);
-    void setPrecacheKeys(key, [...winSet]);
+    windowKeys.set(key, win.map((x) => x.k));
+    void setPrecacheKeys(key, win.map((x) => x.k));
 
     const todo: typeof win = [];
     for (const w of win) {
       if (!(await hasCachedChapter(w.k))) todo.push(w);
     }
-    if (!todo.length) return;
+    if (!todo.length) {
+      // 本轮作废了上一轮（`precacheSeq` 已递增）却没有要抓的章 ⇒ 由这里收尾，
+      // 否则上一轮的 `finally` 因代次不符不再复位，设置页会永远停在「后台缓存中」。
+      if (precacheState.value.running) {
+        precacheState.value = { running: false, bookKey: key, done: 0, total: 0 };
+      }
+      return;
+    }
 
-    const my = ++precacheSeq;
     precacheState.value = { running: true, bookKey: key, done: 0, total: todo.length };
     let next = 0;
     const worker = async (): Promise<void> => {
@@ -2805,7 +2891,7 @@ export const useReaderStore = defineStore('reader', () => {
         const t = todo[i];
         if (!t) return;
         try {
-          await fetchAndCacheChapter(t.ch);
+          await fetchAndCacheChapter(t.ch, { sid, bookPayload, stale });
         } catch {
           /* 单章失败不影响其它（源站抖动/章节需要登录等）——不静默改全局状态 */
         }
@@ -3303,16 +3389,29 @@ export const useReaderStore = defineStore('reader', () => {
    * 新口径：用**目录里的每章 payload 算键**逐个删（键 = `sourceId|payload`），
    * 有则删、无则跳过 —— 这才是「清理该书籍缓存」的语义。
    */
-  async function clearBookCache(b: ShelfBook): Promise<number> {
+  async function clearBookCache(
+    b: ShelfBook,
+    /**
+     * 目录**当时**的章节（可选）。非书架书不会 `putBookMeta`（见 `loadDetail` 的 `inShelf` 判据），
+     * 只靠本地 meta 会算不出键 ⇒ 「清理本书」对没收藏的书永远返回 0。详情页清缓存时把
+     * 内存里的目录传进来即可（同一份章节，键口径与预取/下载一致）。
+     */
+    extraChapters?: Array<{ payload: unknown; isVolume?: boolean }>,
+  ): Promise<number> {
     const key = b.key ?? itemKey(b.sourceId, b.payload);
     const meta = await getBookMeta<ReaderDetail>(key);
-    const chs = (meta?.detail?.chapters ?? []) as Array<{ payload: unknown; isVolume?: boolean }>;
+    const chs = [
+      ...((meta?.detail?.chapters ?? []) as Array<{ payload: unknown; isVolume?: boolean }>),
+      ...(extraChapters ?? []),
+    ];
     const keys = new Set<string>([
       ...(windowKeys.get(key) ?? []),
       ...(meta?.precacheKeys ?? []),
       ...chs.filter((c) => !c.isVolume).map((c) => chapterKey(b.sourceId, c.payload)),
     ]);
     const removed = keys.size ? await deleteCachedByKeys([...keys]) : 0;
+    // 内存预载也要作废：否则清完再从内存命中，看起来像「没清掉」
+    for (const k of keys) preloadBuf.delete(k);
     windowKeys.delete(key);
     await deleteBookMeta(key);
     return removed;
@@ -3327,7 +3426,8 @@ export const useReaderStore = defineStore('reader', () => {
       sourceId: sourceId.value,
       payload: (it0.value?.payload ?? {}) as unknown,
     } as unknown as ShelfBook;
-    return clearBookCache(b);
+    const chs = (detail.value?.chapters ?? []).filter((c) => !c.isVolume);
+    return clearBookCache(b, chs);
   }
 
   /** 批量移出书架（顺带清本地化缓存，不留残渣） */

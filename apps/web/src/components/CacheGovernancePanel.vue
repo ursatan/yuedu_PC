@@ -13,6 +13,13 @@
       「⬇ 离线缓存」，自动淘汰等于删掉你的离线内容。
     </p>
 
+    <!-- 写盘失败可见化：此前配额不足只会表现为「预缓存突然不灵」，用户无从知道原因 -->
+    <p v-if="writeFail.count > 0" class="cache-banner err" data-cache-write-fail>
+      正文缓存写入失败 <b>{{ writeFail.count }}</b> 次（最后一次：{{ writeFail.last }}<template v-if="writeFail.lastAt"> · {{ fmtTime(writeFail.lastAt) }}</template>）。
+      浏览器存储配额可能不足：可在下方「正文」行点「清理该类」释放空间，或清理不需要的离线缓存后再读。
+      阅读不受影响 —— 只是这些章不会进离线缓存，下次仍要联网取。
+    </p>
+
     <div class="setting-row cache-total">
       <div class="setting-info">
         <b>服务端缓存总量</b>
@@ -71,6 +78,7 @@
 import { computed, onMounted, ref } from 'vue';
 import {
   browserCacheUsage,
+  chapterCacheWriteFailures,
   clearBookMetaCache,
   clearChapterCache,
 } from '../utils/chapter-cache';
@@ -109,6 +117,16 @@ const browserUsage = ref<Record<'toc' | 'content', { items: number; bytes: numbe
   toc: { items: 0, bytes: 0 },
   content: { items: 0, bytes: 0 },
 });
+
+/** 正文缓存写盘失败（浏览器配额不足等）；清理正文后归零（见 chapter-cache.ts） */
+const writeFail = ref(chapterCacheWriteFailures());
+function fmtTime(ms: number): string {
+  try {
+    return new Date(ms).toLocaleTimeString();
+  } catch {
+    return '';
+  }
+}
 
 const serverRows = computed(() => rows.value.filter((r) => r.storage === 'server'));
 const serverBytes = computed(() => serverRows.value.reduce((n, r) => n + used(r).bytes, 0));
@@ -173,6 +191,7 @@ async function refresh(): Promise<void> {
     console.warn('[cache-governance] 浏览器缓存统计失败', e);
   } finally {
     loadingBrowser.value = false;
+    writeFail.value = chapterCacheWriteFailures();
   }
 }
 

@@ -28,6 +28,33 @@ const STORE_BOOKS = 'books';
 /** `#207` 整本下载任务（键 = 书键；只存**可序列化**的任务快照，不存目录） */
 const STORE_DOWNLOADS = 'downloads';
 
+/**
+ * **正文缓存变更通知**（对齐上游 `EventBus.SAVE_CONTENT`）。
+ *
+ * 上游目录的「未缓存云朵」靠 `BookHelp.saveContent` 保存成功后发事件、`ChapterListFragment`
+ * 增量更新；本仓所有写盘都走 `putCachedChapter`（阅读/刷新/预缓存/整本下载），
+ * 所以事件放在这里发一次即可，消费方不用去每个写入点各挂一遍。
+ */
+export interface ChapterCacheChange {
+  add?: string[];
+  remove?: string[];
+}
+
+const CACHE_EVENT = 'yuedu:chapter-cache-changed';
+
+function emitChapterCacheChange(change: ChapterCacheChange): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<ChapterCacheChange>(CACHE_EVENT, { detail: change }));
+}
+
+/** 订阅正文缓存变更；返回退订函数（`onBeforeUnmount` 里调） */
+export function onChapterCacheChange(cb: (change: ChapterCacheChange) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const listener = (e: Event): void => cb((e as CustomEvent<ChapterCacheChange>).detail);
+  window.addEventListener(CACHE_EVENT, listener);
+  return () => window.removeEventListener(CACHE_EVENT, listener);
+}
+
 export interface CachedChapter {
   title?: string;
   paragraphs: string[];
@@ -124,40 +151,97 @@ export function isErrorChapterText(text: string | undefined): boolean {
   return ERROR_CHAPTER_TEXTS.includes(t) || ERROR_CHAPTER_PREFIX_RE.test(t);
 }
 
+/**
+ * **写盘失败审计**（用户 2026-11-09：「预缓存突然不灵了」却无从知道原因）。
+ *
+ * 只记账、不阻断阅读：失败仍然静默降级为「在线读」，但设置页「缓存治理」会显示
+ * 「正文缓存写入失败 N 次 + 最后一次原因」并给清理建议。计数是**本次会话**口径，
+ * 清理正文缓存（`clearChapterCache` / 全部清理）后归零。
+ */
+let writeFailCount = 0;
+let writeFailLast = '';
+let writeFailLastAt = 0;
+
+export interface ChapterCacheWriteFailure {
+  count: number;
+  /** 最后一次失败原因（人话，不含堆栈） */
+  last: string;
+  /** 最后一次失败时间（毫秒） */
+  lastAt: number;
+}
+
+export function chapterCacheWriteFailures(): ChapterCacheWriteFailure {
+  return { count: writeFailCount, last: writeFailLast, lastAt: writeFailLastAt };
+}
+
+function noteWriteFailure(reason: string): void {
+  writeFailCount += 1;
+  writeFailLast = reason;
+  writeFailLastAt = Date.now();
+  // 控制台留痕便于排查（配额不足最常见的报错是 QuotaExceededError）
+  console.warn('[chapter-cache] 正文缓存写入失败：', reason);
+}
+
 export async function putCachedChapter(sourceId: string, payload: unknown, data: Omit<CachedChapter, 'at'>): Promise<void> {
   // `D1`：错误文案（正文或标题）一律不落库 —— 否则会「毒化」这一章的缓存
   if (isErrorChapterText(data.title)) return;
   if ((data.paragraphs ?? []).some((p) => isErrorChapterText(p))) return;
+  const key = chapterKey(sourceId, payload);
   try {
     const db = await openDb();
-    await new Promise<void>((resolve) => {
+    const wrote = await new Promise<boolean>((resolve) => {
       const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put({ ...data, at: Date.now() }, chapterKey(sourceId, payload));
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
+      tx.objectStore(STORE).put({ ...data, at: Date.now() }, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
     });
-  } catch {
-    /* 配额/隐私模式：忽略（离线缓存是尽力而为） */
+    // 只有真正落盘成功才通知（上游也只在 saveContent 成功后发 SAVE_CONTENT）
+    if (wrote) emitChapterCacheChange({ add: [key] });
+    else noteWriteFailure('IndexedDB 事务未完成（常见原因：浏览器存储配额不足 / 存储被禁用）');
+  } catch (e) {
+    noteWriteFailure(e instanceof Error ? e.message : String(e));
   }
 }
 
-/** 清空一个 store，返回被清的条数（隐私模式/异常时按 0 处理） */
+/**
+ * 清空一个 store，返回被清的条数（隐私模式/异常时按 0 处理）。
+ *
+ * ★ 清正文库（`STORE`）时**必须逐键通知**：目录云朵的显隐完全靠 `chapter-cache` 事件维持，
+ *   `store.clear()` 本身不产生事件 ⇒ 清理后目录里已缓存的章仍不带云朵（用户会以为没清掉）。
+ *   先把键扫出来再 clear，事务成功后发 `remove`（与 `deleteCachedByKeys` 同一个通道）。
+ */
 async function clearStore(name: string): Promise<number> {
   try {
     const db = await openDb();
     return await new Promise<number>((resolve) => {
       const tx = db.transaction(name, 'readwrite');
       const store = tx.objectStore(name);
-      const req = store.count();
-      let n = 0;
+      const removed: string[] = [];
+      const req = store.openKeyCursor();
       req.onsuccess = () => {
-        n = Number(req.result) || 0;
-        store.clear();
+        const cur = req.result;
+        if (!cur) {
+          store.clear();
+          return;
+        }
+        removed.push(String(cur.key));
+        cur.continue();
       };
-      tx.oncomplete = () => resolve(n);
-      tx.onerror = () => resolve(n);
-      tx.onabort = () => resolve(n);
+      req.onerror = () => { /* 由 tx 兜底 */ };
+      const done = (): void => {
+        if (name === STORE) {
+          if (removed.length) emitChapterCacheChange({ remove: removed });
+          // 清理后配额已释放，失败计数也随之归零（否则提示会一直挂着）
+          writeFailCount = 0;
+          writeFailLast = '';
+          writeFailLastAt = 0;
+        }
+        resolve(removed.length);
+      };
+      tx.oncomplete = done;
+      tx.onerror = done;
+      tx.onabort = done;
     });
   } catch {
     return 0;
@@ -227,6 +311,46 @@ export async function browserCacheUsage(): Promise<{ toc: BrowserCacheUsage; con
   };
 }
 
+/**
+ * **某一本书**的正文缓存用量（章数 + 估算字节）—— 详情页「🧹 清缓存」旁显示。
+ *
+ * `keys` 用这本书目录里每章的 `chapterKey` 传进来（同 `clearBookCache` 的键口径），
+ * 只统计这本书自己的条目：正文库是多书共用一个 store，按 `sourceId` 前缀统计会把同源其它书算进来。
+ */
+export async function chapterCacheUsageOf(keys: Iterable<string>): Promise<BrowserCacheUsage> {
+  const want = new Set(keys);
+  if (!want.size) return { items: 0, bytes: 0 };
+  const encoder = new TextEncoder();
+  try {
+    const db = await openDb();
+    return await new Promise<BrowserCacheUsage>((resolve) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const req = tx.objectStore(STORE).openCursor();
+      let items = 0;
+      let bytes = 0;
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) {
+          resolve({ items, bytes });
+          return;
+        }
+        if (want.has(String(cur.key))) {
+          items += 1;
+          try {
+            bytes += encoder.encode(JSON.stringify(cur.value)).byteLength;
+          } catch {
+            /* 单条序列化失败只影响这一条的估算 */
+          }
+        }
+        cur.continue();
+      };
+      req.onerror = () => resolve({ items, bytes });
+    });
+  } catch {
+    return { items: 0, bytes: 0 };
+  }
+}
+
 /** 清「目录缓存」（书籍详情 + 目录本地化）；不动阅读进度/书签/书架 */
 export async function clearBookMetaCache(): Promise<number> {
   return clearStore(STORE_BOOKS);
@@ -292,6 +416,41 @@ export async function cachedChapterKeys(sourceId: string): Promise<Set<string>> 
   return keys;
 }
 
+/**
+ * `#489` 音频书的「已缓存章节键」—— 最接近上游 `AudioCacheKey` / `AudioCacheManager` 的判定。
+ *
+ * 上游（`ChapterListAdapter.kt` 196-202、`AudioCacheKey.kt`、`ChapterListFragment.kt` 214-238）：
+ * 音频缓存是**独立目录里的音频文件**，键 = `chapter.url`（空则 `chapter.title`）的 MD5-16；
+ * 目录按 `bookUrl` 扫出已缓存键；缓存状态就绪前先按「已缓存」显示，避免整屏云朵闪一下。
+ *
+ * ⚠️ 本仓差异：音频走 `<video>` **流式播放**，不落音频字节（m3u8 还涉及分片），
+ * 没有可扫描的音频文件目录；这里把「已下载到正文库、且带 `media.url`」的章节视作音频缓存，
+ * 即 `stores/downloads` 的音频下载结果。语义是「已缓存播放地址」，**不等于可离线播放**。
+ */
+export async function cachedAudioChapterKeys(sourceId: string): Promise<Set<string>> {
+  const keys = new Set<string>();
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE, 'readonly');
+      const req = tx.objectStore(STORE).openCursor();
+      const prefix = `${sourceId}|`;
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) { resolve(); return; }
+        const k = String(cur.key);
+        const rec = cur.value as CachedChapter | undefined;
+        if (k.startsWith(prefix) && rec?.media?.url) keys.add(k);
+        cur.continue();
+      };
+      req.onerror = () => resolve();
+    });
+  } catch {
+    /* 隐私模式/配额异常 ⇒ 当作「还没有音频缓存」 */
+  }
+  return keys;
+}
+
 /** 清空某本书的缓存 */
 export async function clearCached(sourceId: string): Promise<number> {
   try {
@@ -301,15 +460,20 @@ export async function clearCached(sourceId: string): Promise<number> {
       const store = tx.objectStore(STORE);
       const req = store.openKeyCursor();
       const prefix = `${sourceId}|`;
-      let n = 0;
+      const removed: string[] = [];
       req.onsuccess = () => {
         const cur = req.result;
         if (!cur) return;
-        if (String(cur.key).startsWith(prefix)) { store.delete(cur.key); n += 1; }
+        const k = String(cur.key);
+        if (k.startsWith(prefix)) { store.delete(cur.key); removed.push(k); }
         cur.continue();
       };
-      tx.oncomplete = () => resolve(n);
-      tx.onerror = () => resolve(n);
+      tx.oncomplete = () => {
+        // 与 `deleteCachedByKeys` 同一通道：目录开着时云朵要跟着恢复
+        if (removed.length) emitChapterCacheChange({ remove: removed });
+        resolve(removed.length);
+      };
+      tx.onerror = () => resolve(removed.length);
     });
   } catch {
     return 0;
@@ -411,13 +575,16 @@ export async function deleteCachedByKeys(keys: readonly string[]): Promise<numbe
   if (!keys.length) return 0;
   try {
     const db = await openDb();
-    return await new Promise<number>((resolve) => {
+    const n = await new Promise<number>((resolve) => {
       const tx = db.transaction(STORE, 'readwrite');
       const store = tx.objectStore(STORE);
       for (const k of keys) store.delete(k);
       tx.oncomplete = () => resolve(keys.length);
       tx.onerror = () => resolve(0);
     });
+    // 目录云朵要跟着「掉出窗口」重新出现（与写入同一个通知通道）
+    if (n) emitChapterCacheChange({ remove: [...keys] });
+    return n;
   } catch {
     return 0;
   }
