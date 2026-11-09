@@ -826,7 +826,7 @@ function realExePath() {
  */
 function packagedOnlyGuard(what) {
   if (app.isPackaged) return null;
-  return `开发态不注册${what}：注册表/启动项里会写成 electron.exe（双击 txt / 开机后起不来本应用）。请用打包版（release\\YueDu-portable.exe），或命令行验证：electron . 你的书.txt`;
+  return `开发态不注册${what}：注册表/启动项里会写成 electron.exe（双击 txt / 开机后起不来本应用）。请用打包版（release 目录里的 YueDu.exe），或命令行验证：electron . 你的书.txt`;
 }
 
 function runReg(args) {
@@ -1680,6 +1680,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 860,
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     // 正常主窗最小尺寸；浮窗阅读是独立窗，不改主窗尺寸
     minWidth: lib.NORMAL_MIN_SIZE.width,
     minHeight: lib.NORMAL_MIN_SIZE.height,

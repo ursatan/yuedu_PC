@@ -66,13 +66,10 @@
     ],
     "win": {
       "icon": "assets/icon.png",
+      "signAndEditExecutable": false,
       "target": [
-        "portable",
         "zip"
       ]
-    },
-    "portable": {
-      "artifactName": "YueDu-portable.exe"
     }
   }
 }
