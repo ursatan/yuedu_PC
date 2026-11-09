@@ -126,11 +126,11 @@ async function loadLyricsPrefs(): Promise<void> {
     const res = await getDesktopPrefs();
     const pref = res?.prefs;
     if (!pref) return;
-    const n = Number(pref.lyricsFontSize);
+    const n = Number(pref.floatFontSize);
     if (Number.isFinite(n)) lyricsFont.value = Math.min(40, Math.max(14, n));
-    const a = Number(pref.lyricsBgOpacity);
+    const a = Number(pref.floatBgOpacity);
     if (Number.isFinite(a)) lyricsOpacity.value = Math.min(1, Math.max(0, a));
-    lyricsNeighbors.value = pref.lyricsShowNeighbors !== false;
+    lyricsNeighbors.value = pref.floatShowNeighbors !== false;
   } catch { /* 旧外壳/读取失败：保留默认值，不打断朗读 */ }
   finally { lyricsPrefsLoading = false; }
 }
@@ -144,11 +144,11 @@ async function patchLyricsPrefs(patch: Partial<DesktopPrefs>): Promise<void> {
   }
 }
 
-function onLyricsOpacityChange(): void { void patchLyricsPrefs({ lyricsBgOpacity: lyricsOpacity.value }); }
+function onLyricsOpacityChange(): void { void patchLyricsPrefs({ floatBgOpacity: lyricsOpacity.value }); }
 function onLyricsNeighborsChange(e: Event): void {
   const on = (e.target as HTMLInputElement).checked === true;
   lyricsNeighbors.value = on;
-  void patchLyricsPrefs({ lyricsShowNeighbors: on });
+  void patchLyricsPrefs({ floatShowNeighbors: on });
 }
 
 // 设置面板一开就刷新开关真源；歌词开着才去加载响应设置（用户原话：歌词开启时才加载）
@@ -640,7 +640,7 @@ watch(() => al.usingHttpTts, checkEngine);
               max="40"
               step="1"
               v-model.number="lyricsFont"
-              @change="patchLyricsPrefs({ lyricsFontSize: lyricsFont })"
+              @change="patchLyricsPrefs({ floatFontSize: lyricsFont })"
             />
             <span class="al-set-num">{{ lyricsFont }}</span>
           </label>

@@ -6,18 +6,30 @@
   <title>悦读 · 浮条</title>
   <style>
     :root {
-      --ly-bg-opacity: 0.72;
+      --float-bg-opacity: 0.72;
       /* 背景色 + 透明度由 lyrics.js 合成（透明度只作用于背景，文字/图标不透明） */
-      --ly-bg-rgba: rgba(12, 14, 18, 0.72);
-      --ly-font-size: 22px;
-      --ly-text: #F2F2F2;
-      --ly-read: #5B8DEF;
-      --ly-muted: #9AA0A6;
-      /* 前后句 = 当前文字色的同色系降透明度（lyrics.js 按 --ly-text 现算，不写死灰） */
-      --ly-dim: rgba(242, 242, 242, 0.55);
-      --ly-btn-bg: rgba(255, 255, 255, 0.10);
-      --ly-btn-bg-hover: rgba(255, 255, 255, 0.20);
+      --float-bg-rgba: rgba(12, 14, 18, 0.72);
+      --float-font-size: 22px;
+      --float-text: #F2F2F2;
+      --float-accent: #5B8DEF;
+      --float-muted: #9AA0A6;
+      /* 前后句 = 当前文字色的同色系降透明度（lyrics.js 按 --float-text 现算，不写死灰） */
+      --float-dim: rgba(242, 242, 242, 0.55);
+      --float-btn-bg: rgba(255, 255, 255, 0.10);
+      --float-btn-bg-hover: rgba(255, 255, 255, 0.20);
       --bar-row-h: 33.3333%;
+      /* 字号/行高一律整数像素（小数会让 Chromium 走次像素排版 ⇒ 发虚）。
+         由 lyrics.js 按 --float-font-size 现算并落到下面这些变量上，只作用于三条行。 */
+      --fl-fs-cur: 22px;
+      --fl-fs-adj: 16px;
+      --fl-fs-read: 16px;
+      --fl-fs-bar: 15px;
+      --fl-lh-cur: 30px;
+      --fl-lh-adj: 22px;
+      --fl-lh-read: 28px;
+      --fl-lh-bar: 20px;
+      /* 颜色浮层高度：打开时正文/三行让位，不让面板压住可读区域 */
+      --fl-panelh: 0px;
     }
 
     html, body {
@@ -37,24 +49,104 @@
     /* ★ 整块不再用 `-webkit-app-region: drag` 拖动：Windows 的拖拽区会吞掉鼠标事件，
        按钮「看得见、点不到」就是这么来的（用户 2026-11-08）。
        改为渲染层自己算屏幕增量 → IPC → 主进程 setBounds（见 lyrics.js / main.js）。 */
-    .ly-card, .bar-card {
+    .fl-card, .bar-card {
       position: relative;
       box-sizing: border-box;
       height: 100%;
       border-radius: 14px;
       /* 透明度只作用于背景：文字/图标颜色一律不透明 */
-      background: var(--ly-bg-rgba);
+      background: var(--float-bg-rgba);
       overflow: hidden;
     }
 
+    /* 三态共用同一份颜色浮层：面板不参与下面的「按形态隐藏」 */
     body[data-mode="lyrics"] .bar-card,
     body[data-mode="lyrics"] .bar-controls,
-    body[data-mode="reading"] .ly-card,
-    body[data-mode="reading"] .ly-actions,
-    body[data-mode="reading"] .ly-settings { display: none; }
+    body[data-mode="lyrics"] .rd-card,
+    body[data-mode="lyrics"] .rd-controls,
+    body[data-mode="bar"] .fl-card,
+    body[data-mode="bar"] .fl-actions,
+    body[data-mode="bar"] .rd-card,
+    body[data-mode="bar"] .rd-controls,
+    body[data-mode="regular"] .fl-card,
+    body[data-mode="regular"] .fl-actions,
+    body[data-mode="regular"] .bar-card,
+    body[data-mode="regular"] .bar-controls { display: none; }
+
+    /* 浮层打开：内容视口让出底部高度（面板不压正文/三行） */
+    body.fl-panel-on .fl-card,
+    body.fl-panel-on .rd-card,
+    body.fl-panel-on .bar-card { height: calc(100% - var(--fl-panelh, 0px)); }
+
+    /* ---------------- 常规形态（自绘正文，可滚动） ---------------- */
+    .rd-card {
+      padding: 30px 14px 34px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .rd-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--float-muted);
+      flex: 0 0 auto;
+    }
+
+    .rd-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      font-size: var(--fl-fs-read);
+      line-height: var(--fl-lh-read);
+      color: var(--float-text);
+      user-select: text;
+      -webkit-user-select: text;
+      scrollbar-width: thin;
+      scrollbar-color: var(--float-btn-bg-hover) transparent;
+    }
+
+    .rd-body p { margin: 0 0 0.72em; }
+    .rd-body p:last-child { margin-bottom: 0; }
+
+    .rd-controls {
+      position: absolute;
+      top: 4px;
+      right: 6px;
+      z-index: 3;
+      display: flex;
+      gap: 2px;
+      opacity: 0;
+      transition: opacity 0.14s;
+    }
+
+    body[data-mode="regular"]:hover .rd-controls,
+    body[data-mode="regular"] .rd-controls:focus-within { opacity: 1; }
+
+    .rd-controls button {
+      border: 0;
+      border-radius: 7px;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      background: var(--float-btn-bg);
+      color: var(--float-text);
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      -webkit-app-region: no-drag;
+    }
+
+    .rd-controls button:hover { background: var(--float-btn-bg-hover); }
 
     /* ---------------- 歌词形态（既有行为） ---------------- */
-    .ly-card {
+    .fl-card {
       padding: 10px 14px 8px;
       display: flex;
       flex-direction: column;
@@ -63,36 +155,37 @@
     }
 
     /* 长句按容器宽度换行、多行完整可见（对齐 Web 端歌词：white-space: normal + overflow-wrap:anywhere） */
-    .ly-line {
+    .fl-line {
       margin: 0;
       white-space: normal;
       overflow-wrap: anywhere;
       word-break: break-word;
-      line-height: 1.35;
       opacity: 1;
     }
 
     /* 前后句（已读过 / 将读）用当前文字色的同色系降透明度，不再固定成一个深灰 */
-    .ly-prev, .ly-next {
-      font-size: calc(var(--ly-font-size) * 0.62);
-      color: var(--ly-dim);
-      min-height: calc(var(--ly-font-size) * 0.84);
+    .fl-prev, .fl-next {
+      font-size: var(--fl-fs-adj);
+      line-height: var(--fl-lh-adj);
+      color: var(--float-dim);
+      min-height: var(--fl-lh-adj);
     }
 
-    .ly-cur {
-      font-size: var(--ly-font-size);
+    .fl-cur {
+      font-size: var(--fl-fs-cur);
+      line-height: var(--fl-lh-cur);
       font-weight: 600;
-      color: var(--ly-text);
-      min-height: calc(var(--ly-font-size) * 1.35);
+      color: var(--float-text);
+      min-height: var(--fl-lh-cur);
     }
 
-    .ly-read { color: var(--ly-read); }
-    .ly-unread { color: var(--ly-text); }
+    .fl-read { color: var(--float-accent); }
+    .fl-unread { color: var(--float-text); }
 
     /* ★ 控制条是 body 的直接子元素，**不在任何拖拽区里**（拖拽改为手动 IPC，见上）。
        默认完全透明；鼠标进入窗口才浮现，四个按钮直接悬在半透明圆角小方块上，
        不再画一条「悦读浮条」式的深色横条（用户 2026-11-08：多余）。 */
-    .ly-actions {
+    .fl-actions {
       position: absolute;
       right: 10px;
       bottom: 6px;
@@ -111,20 +204,20 @@
     }
 
     /* 鼠标进入窗口（文字区 / 按钮区）就浮现 */
-    body:hover .ly-actions,
-    .ly-actions:hover {
+    body:hover .fl-actions,
+    .fl-actions:hover {
       opacity: 1;
       pointer-events: auto;
     }
 
-    .ly-actions button {
+    .fl-actions button {
       width: 28px;
       height: 28px;
       padding: 0;
       border: 0;
       border-radius: 7px;
-      background: var(--ly-btn-bg);
-      color: var(--ly-text);
+      background: var(--float-btn-bg);
+      color: var(--float-text);
       font-size: 14px;
       line-height: 1;
       opacity: 1;
@@ -134,69 +227,91 @@
       justify-content: center;
     }
 
-    .ly-actions button:hover { background: var(--ly-btn-bg-hover); }
-    .ly-actions button:active { background: rgba(255, 255, 255, 0.28); }
-    .ly-actions svg { width: 15px; height: 15px; fill: currentColor; pointer-events: none; }
+    .fl-actions button:hover { background: var(--float-btn-bg-hover); }
+    .fl-actions button:active { background: rgba(255, 255, 255, 0.28); }
+    .fl-actions svg { width: 15px; height: 15px; fill: currentColor; pointer-events: none; }
 
-    /* ---------------- 浮条设置面板（字号 / 文字色 / 背景色 / 透明度 / 拖动锁定） ---------------- */
-    .ly-settings {
+    /* ---------------- 颜色/外观浮层（三态共用同一份 DOM） ----------------
+     * 贴底浮出、整宽；打开时正文/三行按 --fl-panelh 让位（见 body.fl-panel-on）。
+     * Esc / 点空白关闭；不遮住可读区域。 */
+    .fl-settings {
       position: absolute;
-      right: 10px;
-      bottom: 40px;
-      z-index: 3;
-      width: 224px;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 5;
       box-sizing: border-box;
-      padding: 10px;
-      border-radius: 10px;
-      background: rgba(10, 12, 16, 0.92);
-      color: var(--ly-text);
+      padding: 7px 10px;
+      border-radius: 10px 10px 0 0;
+      border-top: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(8, 10, 14, 0.94);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
+      color: var(--float-text);
       font-size: 12px;
       line-height: 1.2;
       display: none;
-      flex-direction: column;
-      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 14px;
     }
 
-    .ly-settings.on { display: flex; }
+    .fl-settings.on { display: flex; }
 
-    .ly-set-row {
+    .fl-set-row {
       display: flex;
       align-items: center;
       gap: 6px;
     }
 
-    .ly-set-row > .ly-set-label {
-      flex: 0 0 52px;
-      color: var(--ly-muted);
+    .fl-set-row > .fl-set-label {
+      flex: 0 0 auto;
+      color: var(--float-muted);
+      font-size: 11px;
+      margin-right: 2px;
     }
 
-    .ly-set-row button {
+    .fl-set-row button {
       min-width: 26px;
       height: 24px;
       padding: 0 6px;
       border: 0;
       border-radius: 6px;
-      background: var(--ly-btn-bg);
-      color: var(--ly-text);
+      background: var(--float-btn-bg);
+      color: var(--float-text);
       font-size: 12px;
       cursor: pointer;
     }
 
-    .ly-set-row button:hover { background: var(--ly-btn-bg-hover); }
+    .fl-set-row button:hover { background: var(--float-btn-bg-hover); }
 
-    .ly-set-row input[type="range"] {
+    .fl-set-row input[type="range"] {
       flex: 1;
       min-width: 0;
-      accent-color: var(--ly-read);
+      accent-color: var(--float-accent);
     }
 
-    .ly-swatches {
+    /* 自定义取色：与 5 个预设并列，任意 #rrggbb 都写回同一份 prefs */
+    .fl-set-row input[type="color"] {
+      width: 22px;
+      height: 18px;
+      padding: 0;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.32);
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .fl-set-row input[type="color"]::-webkit-color-swatch-wrapper { padding: 1px; }
+    .fl-set-row input[type="color"]::-webkit-color-swatch { border: none; border-radius: 3px; }
+
+    .fl-swatches {
       display: flex;
       gap: 5px;
       flex-wrap: wrap;
     }
 
-    .ly-swatches button {
+    .fl-swatches button {
       width: 18px;
       height: 18px;
       min-width: 18px;
@@ -206,11 +321,15 @@
       box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
     }
 
-    .ly-swatches button.sel { border-color: var(--ly-read); }
+    .fl-swatches button.sel { border-color: var(--float-accent); }
+    /* 「跟随主题」：半黑半白示意（桌面映射为默认文字/底色） */
+    .fl-swatches button.fl-sw-default {
+      background: linear-gradient(135deg, #2b2d33 0 50%, #d9dbe1 50% 100%);
+    }
 
     /* 未锁定 ⇒ 整块可拖（抓手光标）；锁定 ⇒ 普通光标 */
-    body:not(.ly-locked) .ly-card { cursor: grab; }
-    .ly-dragging, .ly-dragging .ly-card { cursor: grabbing; }
+    body:not(.fl-locked) .fl-card { cursor: grab; }
+    .fl-dragging, .fl-dragging .fl-card { cursor: grabbing; }
 
     /* ---------------- 条形档（阅读正文流） -----------------------------
      * 视口 = 3 行：上一行 / 当前行 / 下一行；轨道多放一行让「向上滚动」连续。
@@ -238,31 +357,40 @@
       transition: transform var(--bar-anim-ms, 900ms) cubic-bezier(.33, .05, .24, 1);
     }
 
+    /* 按宽折行（同歌词三行）；行高在 4 行等分轨道里固定，换行不会把行推走。
+       ★ 字号/行高与 transform 跑同一条时间轴：推进时颜色+字号一起过渡，收尾压回 3 行不跳。 */
     .bar-row {
       flex: 0 0 25%;
       box-sizing: border-box;
       display: flex;
       align-items: center;
+      justify-content: center;
       padding: 0 6px;
-      white-space: nowrap;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: break-word;
       overflow: hidden;
-      text-overflow: ellipsis;
-      line-height: 1.3;
-      font-size: calc(var(--ly-font-size) * 0.66);
-      color: var(--ly-muted);
+      text-align: center;
+      line-height: var(--fl-lh-bar);
+      font-size: var(--fl-fs-bar);
+      color: var(--float-muted);
+      transition: font-size var(--bar-anim-ms, 900ms) cubic-bezier(.33, .05, .24, 1),
+        line-height var(--bar-anim-ms, 900ms) cubic-bezier(.33, .05, .24, 1),
+        color var(--bar-anim-ms, 900ms) cubic-bezier(.33, .05, .24, 1);
     }
 
     .bar-row.is-cur {
-      font-size: var(--ly-font-size);
+      font-size: var(--fl-fs-cur);
+      line-height: var(--fl-lh-cur);
       font-weight: 600;
-      color: var(--ly-read);
+      color: var(--float-accent);
     }
 
-    .bar-empty { color: var(--ly-muted); font-size: calc(var(--ly-font-size) * 0.7); }
+    .bar-empty { color: var(--float-muted); font-size: var(--fl-fs-bar); }
 
     .bar-controls {
       -webkit-app-region: no-drag;
-      /* 与 .ly-actions 同理：body 直接子元素，脱离拖拽区 ⇒ 点得到 */
+      /* 与 .fl-actions 同理：body 直接子元素，脱离拖拽区 ⇒ 点得到 */
       position: absolute;
       right: 8px;
       top: 6px;
@@ -295,8 +423,8 @@
       min-width: 26px;
       height: 24px;
       padding: 0 6px;
-      background: var(--ly-btn-bg);
-      color: var(--ly-text);
+      background: var(--float-btn-bg);
+      color: var(--float-text);
       font-size: 12px;
       line-height: 1;
       cursor: pointer;
@@ -306,17 +434,31 @@
       -webkit-app-region: no-drag;
     }
 
-    .bar-controls button:hover { background: var(--ly-btn-bg-hover); }
+    .bar-controls button:hover { background: var(--float-btn-bg-hover); }
     .bar-controls button:active { background: rgba(255, 255, 255, 0.28); }
-    .bar-controls .bar-label { font-size: 11px; color: var(--ly-muted); padding: 0 2px; }
+    .bar-controls .bar-label { font-size: 11px; color: var(--float-muted); padding: 0 2px; }
   </style>
 </head>
 <body data-mode="lyrics">
   <!-- 歌词形态：朗读当前句（既有行为，不回归） -->
-  <div class="ly-card">
-    <div class="ly-line ly-prev" id="lyPrev"></div>
-    <div class="ly-line ly-cur" id="lyCur"><span class="ly-read" id="lyRead"></span><span class="ly-unread" id="lyUnread"></span></div>
-    <div class="ly-line ly-next" id="lyNext"></div>
+  <div class="fl-card">
+    <div class="fl-line fl-prev" id="flPrev"></div>
+    <div class="fl-line fl-cur" id="flCur"><span class="fl-read" id="flRead"></span><span class="fl-unread" id="flUnread"></span></div>
+    <div class="fl-line fl-next" id="flNext"></div>
+  </div>
+
+  <!-- 常规形态：自绘正文（可滚动），窗口尺寸由用户拖拽 -->
+  <div class="rd-card" data-rd-card>
+    <div class="rd-meta"><span id="rdTitle"></span><span id="rdCount"></span></div>
+    <div class="rd-body" id="rdBody"></div>
+  </div>
+
+  <div class="rd-controls" data-rd-controls>
+    <button type="button" data-rd="chapterPrev" title="上一章" aria-label="上一章">‹‹</button>
+    <button type="button" data-rd="chapterNext" title="下一章" aria-label="下一章">››</button>
+    <button type="button" data-act="settings" title="外观设置（文字 / 背景 / 字号）" aria-label="外观设置">⚙</button>
+    <button type="button" data-rd="mode" title="切换为条形" aria-label="切换为条形">▤</button>
+    <button type="button" data-rd="close" title="退出小窗阅读，恢复正常窗口" aria-label="关闭">✕</button>
   </div>
 
   <!-- 阅读形态：正文流（不朗读）。当前行大字，前后行小字，整体向上滚动 -->
@@ -327,13 +469,13 @@
   </div>
 
   <!-- ★ 两组控制条都放在 body 下、**拖拽区之外**：Windows 的 app-region 会吞掉鼠标事件 -->
-  <div class="ly-actions">
+  <div class="fl-actions">
     <button type="button" data-cmd="chapterPrev" title="上一章" aria-label="上一章">‹‹</button>
     <button type="button" data-cmd="chapterNext" title="下一章" aria-label="下一章">››</button>
     <button type="button" data-cmd="prev" title="上一句" aria-label="上一句">
       <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zm3.5 7 10.5 7V5z"/></svg>
     </button>
-    <button type="button" data-cmd="toggle" title="播放/暂停" aria-label="播放/暂停" id="lyToggle">
+    <button type="button" data-cmd="toggle" title="播放/暂停" aria-label="播放/暂停" id="flToggle">
       <svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>
     </button>
     <button type="button" data-cmd="next" title="下一句" aria-label="下一句">
@@ -348,34 +490,37 @@
   </div>
 
   <!-- 浮条设置面板：与设置页读写**同一份** prefs（不另开第二套配置） -->
-  <div class="ly-settings" data-settings>
-    <div class="ly-set-row">
-      <span class="ly-set-label">字号</span>
+  <div class="fl-settings" data-settings>
+    <div class="fl-set-row">
+      <span class="fl-set-label">字号</span>
       <button type="button" data-set="font-" title="减小字号">A−</button>
-      <span id="lyFontVal">22</span>
+      <span id="flFontVal">22</span>
       <button type="button" data-set="font+" title="增大字号">A+</button>
     </div>
-    <div class="ly-set-row">
-      <span class="ly-set-label">文字颜色</span>
-      <div class="ly-swatches" data-swatches="text"></div>
+    <div class="fl-set-row">
+      <span class="fl-set-label">文字</span>
+      <div class="fl-swatches" data-swatches="text"></div>
+      <input type="color" data-picker="text" title="自定义文字颜色" aria-label="自定义文字颜色" />
     </div>
-    <div class="ly-set-row">
-      <span class="ly-set-label">背景颜色</span>
-      <div class="ly-swatches" data-swatches="bg"></div>
+    <div class="fl-set-row">
+      <span class="fl-set-label">背景</span>
+      <div class="fl-swatches" data-swatches="bg"></div>
+      <input type="color" data-picker="bg" title="自定义背景颜色" aria-label="自定义背景颜色" />
     </div>
-    <div class="ly-set-row">
-      <span class="ly-set-label">透明度</span>
-      <input type="range" min="0" max="1" step="0.05" id="lyOpacity" />
-      <span id="lyOpacityVal">72%</span>
+    <div class="fl-set-row">
+      <span class="fl-set-label">透明度</span>
+      <input type="range" min="0" max="1" step="0.05" id="flOpacity" />
+      <span id="flOpacityVal">72%</span>
     </div>
-    <div class="ly-set-row">
-      <button type="button" data-set="lock" id="lyLockBtn" title="锁定后整块歌词不再随鼠标拖动">🔓 拖动未锁定</button>
+    <div class="fl-set-row">
+      <button type="button" data-set="lock" id="flLockBtn" title="锁定后整块浮窗不再随鼠标拖动">🔓 拖动未锁定</button>
     </div>
   </div>
 
   <div class="bar-controls" data-bar-controls>
     <span class="bar-label" id="barSpeedLabel">中</span>
     <button type="button" data-bar="speed" title="切换滚动速度（慢 / 中 / 快）" aria-label="切换滚动速度">⏱</button>
+    <button type="button" data-act="settings" title="外观设置（文字 / 背景 / 字号）" aria-label="外观设置">⚙</button>
     <button type="button" data-bar="click-through" id="barIgnoreBtn" title="点击穿透：开" aria-label="点击穿透">🔒</button>
     <button type="button" data-bar="tier" title="切回小窗·常规" aria-label="切回小窗·常规">↩</button>
     <button type="button" data-bar="close" title="退出条形阅读，恢复正常窗口" aria-label="关闭">✕</button>

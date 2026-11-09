@@ -47,6 +47,11 @@ const FLOAT_MIN_SIZE = Object.freeze({
  * 桌面注入的 CSS 用它当标题栏最小高度 ⇒ 鼠标在条内任意位置都不收起。
  */
 const FLOAT_HEAD_ZONE_H = FLOAT_GEOMETRY.headZoneHeight;
+/** 字色 / 背景色预设表（与 Web `FONT_COLORS` / `BG_COLORS` 同源，避免两端各写五组十六进制） */
+const FLOAT_PALETTE = Object.freeze({
+  text: FLOAT_GEOMETRY.palette.text,
+  bg: FLOAT_GEOMETRY.palette.bg,
+});
 
 /* ------------------------------------------------------------------ *
  * 支持的本地书后缀
@@ -93,30 +98,26 @@ const MAX_BOOK_BYTES = 256 * 1024 * 1024;
  *   在 Windows 上等价 `Control+Shift+Y`。
  */
 /**
- * B18 小窗模式（三态语义，用户 2026-11-08 澄清）：
- *  ① 正常窗：默认 1280×860，下限 420×320；
- *  ② 小窗·常规：420×320（不是下限，是小窗模式的一档）；
- *  ③ 小窗·迷你：240×180（小窗模式的另一档）。
- *
- * ★ 两档分别落盘（`smallX/Y/W/H` 与 `miniX/Y/W/H`），切换档位时按各自记录恢复；
- *   模式本身仍**不落盘** ⇒ 重启回正常窗。
- * ★ 窗口下限**随档位切换**：小窗常规 420×320 ⇄ 小窗迷你 240×180；
- *   迷你档若沿用常规下限，240×180 会被抬回去（上游踩过的坑）。
+ * 浮窗两态（用户 2026-11-09 拍板：四态 → 两态，取消迷你档）。
+ *  ① 常规：420×320（不是下限，是浮窗的一档；用户可缩到 FLOAT_MIN_SIZE 180×120）；
+ *  ② 条形：920×140（≈三行歌词观感，宽度跟随阅读面板，最宽 920）。
+ * ★ 两态都是**独立无边框浮窗**（不再拿主窗变形），主窗进小窗时直接 hide()。
+ * ★ 两态几何分别落盘（`floatRegularX/Y/W/H` 与 `floatBarX/Y/W/H`）；
+ *   形态本身**不落盘** ⇒ 重启回正常主窗。
  */
-const SMALL_REGULAR_SIZE = Object.freeze({ width: 420, height: 320 });
-const SMALL_MINI_SIZE = Object.freeze({ width: 240, height: 180 });
+const FLOAT_REGULAR_SIZE = Object.freeze({ width: 420, height: 320 });
 /**
- * 小窗·条形档（第三档）。
+ * 条形档。
  *
  * ★ 高度按「歌词条」观感取 140（约三行：上一行 / 当前行 / 下一行）；
  *   宽度默认 920 = 阅读面板的既有最大宽度（`ReaderOverlay` 的 `.se-panel` 是 `min(920px, 100%)`），
  *   即用户说的「宽度与阅读界面宽度相同」。进入时若主窗更窄，取主窗内容宽度。
  * ★ 条形档是独立浮窗（复用歌词窗的 OS 级置顶无边框技术），**不随主窗变形**。
  */
-const SMALL_BAR_SIZE = Object.freeze({ width: 920, height: 140 });
-const SMALL_BAR_MIN_SIZE = Object.freeze({ width: 320, height: 100 });
-/** 正常窗下限沿用小窗常规档尺寸（用户说可保留） */
-const NORMAL_MIN_SIZE = SMALL_REGULAR_SIZE;
+const FLOAT_BAR_SIZE = Object.freeze({ width: 920, height: 140 });
+const FLOAT_BAR_MIN_SIZE = Object.freeze({ width: 320, height: 100 });
+/** 正常主窗下限（与小窗无关；浮窗默认尺寸恰好同值） */
+const NORMAL_MIN_SIZE = Object.freeze({ width: 420, height: 320 });
 
 /**
  * 条形档滚动速度：1 慢 / 2 中 / 3 快（毫秒 = 每行向上滚动一次的时间）。
@@ -139,51 +140,85 @@ const DEFAULT_PREFS = Object.freeze({
    * 默认也是关（用户显式开启后才出现）。入口只在 Electron 的设置页，Web 端不显示。
    */
   lyricsEnabled: false,
-  lyricsFontSize: 22,
-  lyricsTextColor: '#F2F2F2',
-  lyricsReadColor: '#5B8DEF',
-  /** 背景色（#RRGGBB）；透明度另由 `lyricsBgOpacity` 叠加，文字/图标永远不透明 */
-  lyricsBgColor: '#0C0E12',
+  /* ---- 浮窗外观：歌词 / 常规 / 条形三态共用同一份（用户 2026-11-09：「同一套主体」） ---- */
+  floatFontSize: 22,
+  floatTextColor: '#F2F2F2',
+  /** 背景色（#RRGGBB）；透明度另由 `floatBgOpacity` 叠加，文字/图标永远不透明 */
+  floatBgColor: '#0C0E12',
   /** 0~1；只作用于背景，文字/图标永远不透明 */
-  lyricsBgOpacity: 0.72,
-  lyricsShowNeighbors: true,
+  floatBgOpacity: 0.72,
+  /** 歌词形态：显示上一句 / 下一句 */
+  floatShowNeighbors: true,
   /**
-   * 拖动锁定：浮条默认整块可拖；锁定后忽略拖动（防止误拖挡住正文）。
-   * 开关在浮条自己的设置面板里（与设置页共用同一份偏好）。
+   * 拖动锁定：浮窗默认整块可拖；锁定后忽略拖动（防止误拖挡住正文）。
+   * 开关在浮窗自己的设置面板里（与设置页共用同一份偏好）。
    */
-  lyricsDragLocked: false,
-  /** 上次拖动后的屏幕坐标（DIP）；null = 用主屏底部居中的默认位置 */
-  lyricsX: null,
-  lyricsY: null,
+  floatDragLocked: false,
+  /** 歌词形态上次拖动后的屏幕坐标（DIP）；null = 主屏底部居中的默认位置 */
+  floatLyricsX: null,
+  floatLyricsY: null,
   /**
-   * B18 小窗模式两档几何（只在对应档位下记录）。
-   *
-   * ★ 刻意**不持久化模式/当前档位**：重启回正常窗（用户决定），只记住下一次进入
-   *   各档时的位置与尺寸；正常窗几何每次启动仍是 `createWindow()` 的默认值。
-   * ★ 四值都可能是 null ⇒ 用该档默认尺寸（常规 420×320 / 迷你 240×180）居中。
+   * 常规形态几何（独立浮窗，不再是主窗变形）。
+   * ★ 四值都可能为 null ⇒ 用默认尺寸（420×320）在当前显示器居中。
    */
-  smallX: null,
-  smallY: null,
-  smallW: null,
-  smallH: null,
-  miniX: null,
-  miniY: null,
-  miniW: null,
-  miniH: null,
+  floatRegularX: null,
+  floatRegularY: null,
+  floatRegularW: null,
+  floatRegularH: null,
   /**
-   * B18 条形档几何与行为（第三档）。
-   * ★ 条形档是独立浮窗，只有位置/尺寸/速度/穿透四项需要记住；
-   *   内容与正文同步由阅读页实时推送，不落盘。
+   * 条形形态几何与行为。
+   * ★ 条形档只有位置/尺寸/速度/穿透四项需要记住；内容与正文同步由阅读页实时推送，不落盘。
    */
-  barX: null,
-  barY: null,
-  barW: null,
-  barH: null,
+  floatBarX: null,
+  floatBarY: null,
+  floatBarW: null,
+  floatBarH: null,
   /** 1 慢 / 2 中 / 3 快（见 `BAR_SPEED_MS`） */
-  barSpeed: 2,
-  /** 默认穿透：浮条不挡阅读，鼠标移入右上角控制区时才临时接收点击 */
-  barClickThrough: true,
+  floatSpeed: 2,
+  /** 仅条形：默认穿透（不挡阅读），鼠标移入交互区时才临时接收点击 */
+  floatClickThrough: true,
+  /**
+   * 仅常规：默认**不穿透**（穿透会漏滚轮、也无法选字）。
+   * 与条形的 `floatClickThrough` 是两个独立开关 —— 行为语义不同，各有唯一写入方。
+   */
+  floatRegularClickThrough: false,
 });
+
+/** v2 偏好结构版本；`normalizePrefs` 单入口迁移，落盘一次后不再重复迁移 */
+const PREFS_VERSION = 2;
+
+/**
+ * v1 → v2 键映射（用户 2026-11-09 认可）。
+ * ★ 只搬「新键不存在」的项：新键优先，避免覆盖手改。
+ * ★ `lyricsEnabled` 不在表内：它是设置页 UI 字段名，保持原名以免波及 Web 侧读写。
+ * ★ `lyricsReadColor` 静默丢弃（已读行改用文字色降透明，强调色降级为壳内常量）。
+ */
+const PREFS_V1_MAP = Object.freeze({
+  lyricsFontSize: 'floatFontSize',
+  lyricsTextColor: 'floatTextColor',
+  lyricsBgColor: 'floatBgColor',
+  lyricsBgOpacity: 'floatBgOpacity',
+  lyricsShowNeighbors: 'floatShowNeighbors',
+  lyricsDragLocked: 'floatDragLocked',
+  lyricsX: 'floatLyricsX',
+  lyricsY: 'floatLyricsY',
+  smallX: 'floatRegularX',
+  smallY: 'floatRegularY',
+  smallW: 'floatRegularW',
+  smallH: 'floatRegularH',
+  barX: 'floatBarX',
+  barY: 'floatBarY',
+  barW: 'floatBarW',
+  barH: 'floatBarH',
+  barSpeed: 'floatSpeed',
+  barClickThrough: 'floatClickThrough',
+});
+
+/** 需要静默丢弃的旧键（删功能/改名，不算用户写坏值，不产生 warning） */
+const LEGACY_SILENT_KEYS = Object.freeze(['lyricsReadColor']);
+
+/** 迷你档几何：形态取消 ⇒ 丢弃；只有真的记过坐标才提示一句 */
+const LEGACY_MINI_KEYS = Object.freeze(['miniX', 'miniY', 'miniW', 'miniH']);
 
 const PREF_KEYS = Object.freeze(Object.keys(DEFAULT_PREFS));
 
@@ -216,8 +251,31 @@ function normalizeAccelerator(raw) {
  * 未知键**丢掉**（不原样回写）：手改错一个键名不该让它永久住在文件里。
  */
 function normalizePrefs(raw) {
-  const src = raw && typeof raw === 'object' ? raw : {};
+  const source = raw && typeof raw === 'object' ? raw : {};
   const warnings = [];
+
+  /**
+   * v1 → v2 单入口迁移（用户 2026-11-09 认可）：
+   *  · 只有 `prefsVersion` 缺失/低于 2 才搬值；落盘一次后不再重复；
+   *  · **新键优先** —— 旧键只在「新键不存在」时补位，不覆盖手改；
+   *  · 旧键一律从源对象删除 ⇒ 不回写、也不会被当成「未知配置项」告警；
+   *  · `lyricsReadColor` 静默丢弃（功能已并入文字色降透明）；
+   *  · `miniX/Y/W/H` 丢弃；真的记过坐标时给一句提示。
+   */
+  const src = { ...source };
+  if (Number(src.prefsVersion) !== PREFS_VERSION) {
+    for (const [oldKey, newKey] of Object.entries(PREFS_V1_MAP)) {
+      if (!(newKey in src) && (oldKey in src)) src[newKey] = src[oldKey];
+    }
+    if (LEGACY_MINI_KEYS.some((k) => Number.isFinite(Number(src[k])))) {
+      warnings.push('迷你档已取消 ⇒ 已忽略旧的 miniX / miniY / miniW / miniH 几何记录');
+    }
+  }
+  for (const oldKey of Object.keys(PREFS_V1_MAP)) delete src[oldKey];
+  for (const oldKey of LEGACY_SILENT_KEYS) delete src[oldKey];
+  for (const oldKey of LEGACY_MINI_KEYS) delete src[oldKey];
+  delete src.prefsVersion;
+
   const prefs = { ...DEFAULT_PREFS };
 
   // 布尔项从 DEFAULT_PREFS **按类型推出来**（不是再抄一份名单 —— 加了新布尔项忘了同步名单
@@ -234,30 +292,29 @@ function normalizePrefs(raw) {
     else warnings.push(`快捷键 ${JSON.stringify(src.shortcut)} 不合法（要写成 Control+Shift+Y 这类带修饰键的组合）⇒ 已用默认值 ${DEFAULT_PREFS.shortcut}`);
   }
 
-  /* ---- 桌面歌词：数值 / 颜色 / 坐标（不是布尔，单独校验） ---- */
-  if ('lyricsFontSize' in src) {
-    const v = Number(src.lyricsFontSize);
-    if (Number.isFinite(v) && v >= 14 && v <= 40) prefs.lyricsFontSize = Math.round(v);
-    else warnings.push(`lyricsFontSize 需要 14~40 的数字，读到 ${JSON.stringify(src.lyricsFontSize)} ⇒ 已用默认值 ${DEFAULT_PREFS.lyricsFontSize}`);
+  /* ---- 浮窗：数值 / 颜色 / 坐标（不是布尔，单独校验） ---- */
+  if ('floatFontSize' in src) {
+    const v = Number(src.floatFontSize);
+    if (Number.isFinite(v) && v >= 14 && v <= 40) prefs.floatFontSize = Math.round(v);
+    else warnings.push(`floatFontSize 需要 14~40 的数字，读到 ${JSON.stringify(src.floatFontSize)} ⇒ 已用默认值 ${DEFAULT_PREFS.floatFontSize}`);
   }
 
   for (const [key, fallback] of [
-    ['lyricsTextColor', DEFAULT_PREFS.lyricsTextColor],
-    ['lyricsReadColor', DEFAULT_PREFS.lyricsReadColor],
-    ['lyricsBgColor', DEFAULT_PREFS.lyricsBgColor],
+    ['floatTextColor', DEFAULT_PREFS.floatTextColor],
+    ['floatBgColor', DEFAULT_PREFS.floatBgColor],
   ]) {
     if (!(key in src)) continue;
     if (typeof src[key] === 'string' && /^#[0-9a-fA-F]{6}$/.test(src[key])) prefs[key] = src[key].toUpperCase();
     else warnings.push(`${key} 需要 #RRGGBB，读到 ${JSON.stringify(src[key])} ⇒ 已用默认值 ${fallback}`);
   }
 
-  if ('lyricsBgOpacity' in src) {
-    const v = Number(src.lyricsBgOpacity);
-    if (Number.isFinite(v) && v >= 0 && v <= 1) prefs.lyricsBgOpacity = Math.round(v * 100) / 100;
-    else warnings.push(`lyricsBgOpacity 需要 0~1 的数字，读到 ${JSON.stringify(src.lyricsBgOpacity)} ⇒ 已用默认值 ${DEFAULT_PREFS.lyricsBgOpacity}`);
+  if ('floatBgOpacity' in src) {
+    const v = Number(src.floatBgOpacity);
+    if (Number.isFinite(v) && v >= 0 && v <= 1) prefs.floatBgOpacity = Math.round(v * 100) / 100;
+    else warnings.push(`floatBgOpacity 需要 0~1 的数字，读到 ${JSON.stringify(src.floatBgOpacity)} ⇒ 已用默认值 ${DEFAULT_PREFS.floatBgOpacity}`);
   }
 
-  for (const key of ['lyricsX', 'lyricsY', 'smallX', 'smallY', 'miniX', 'miniY', 'barX', 'barY']) {
+  for (const key of ['floatLyricsX', 'floatLyricsY', 'floatRegularX', 'floatRegularY', 'floatBarX', 'floatBarY']) {
     if (!(key in src)) continue;
     if (src[key] === null) { prefs[key] = null; continue; }
     const v = Number(src[key]);
@@ -266,16 +323,16 @@ function normalizePrefs(raw) {
   }
 
   /**
-   * 小窗几何下限 = **FLOAT_MIN_SIZE**（与 Web 端小窗同一取值，见 `float-geometry.json`）。
-   * ★ 下限不是该档默认尺寸：默认仍 420×320 / 240×180，但用户可以手动缩到 180×120。
+   * 浮窗几何下限：
+   * · 常规 = `FLOAT_MIN_SIZE`（180×120，与 Web 端同一份 `float-geometry.json`）；
+   * · 条形 = 320×100。
+   * ★ 下限不是默认尺寸：常规默认仍 420×320，用户可手动缩到 180×120。
    */
   for (const [key, min] of [
-    ['smallW', FLOAT_MIN_SIZE.width],
-    ['smallH', FLOAT_MIN_SIZE.height],
-    ['miniW', FLOAT_MIN_SIZE.width],
-    ['miniH', FLOAT_MIN_SIZE.height],
-    ['barW', SMALL_BAR_MIN_SIZE.width],
-    ['barH', SMALL_BAR_MIN_SIZE.height],
+    ['floatRegularW', FLOAT_MIN_SIZE.width],
+    ['floatRegularH', FLOAT_MIN_SIZE.height],
+    ['floatBarW', FLOAT_BAR_MIN_SIZE.width],
+    ['floatBarH', FLOAT_BAR_MIN_SIZE.height],
   ]) {
     if (!(key in src)) continue;
     if (src[key] === null) { prefs[key] = null; continue; }
@@ -284,15 +341,17 @@ function normalizePrefs(raw) {
     else warnings.push(`${key} 需要 ${min}~10000 的数字或 null，读到 ${JSON.stringify(src[key])} ⇒ 已用默认值 null`);
   }
 
-  if ('barSpeed' in src) {
-    const v = Number(src.barSpeed);
-    if (Number.isFinite(v) && v >= 1 && v <= 3) prefs.barSpeed = Math.round(v);
-    else warnings.push(`barSpeed 需要 1~3（1 慢 / 2 中 / 3 快），读到 ${JSON.stringify(src.barSpeed)} ⇒ 已用默认值 ${DEFAULT_PREFS.barSpeed}`);
+  if ('floatSpeed' in src) {
+    const v = Number(src.floatSpeed);
+    if (Number.isFinite(v) && v >= 1 && v <= 3) prefs.floatSpeed = Math.round(v);
+    else warnings.push(`floatSpeed 需要 1~3（1 慢 / 2 中 / 3 快），读到 ${JSON.stringify(src.floatSpeed)} ⇒ 已用默认值 ${DEFAULT_PREFS.floatSpeed}`);
   }
 
   for (const k of Object.keys(src)) {
     if (!PREF_KEYS.includes(k)) warnings.push(`忽略无法识别的配置项 ${k}`);
   }
+  // 结构与迁移标记一起落盘：下一次读取直接走 v2，不再重复迁移
+  prefs.prefsVersion = PREFS_VERSION;
   return { prefs, warnings };
 }
 
@@ -649,8 +708,8 @@ function lyricsShouldShow(s) {
     s.playing === true &&
     s.hasContent === true &&
     s.screenLocked !== true &&
-    // B18：小窗模式（常规档/迷你档都算）与桌面歌词是**同一内容的两份投影** ⇒ 一律不弹
-    s.small !== true
+    // 阅读浮窗（常规/条形）与桌面歌词是**同一内容的两份投影** ⇒ 一律不弹
+    s.floatReading !== true
   );
 }
 
@@ -675,7 +734,7 @@ function clampLyricsBounds(bounds, workArea) {
  * · 当前行 `font-size = F`、`line-height: 1.35` ⇒ `1.35F`
  * · 前后行 `font-size = 0.62F`、`line-height: 1.35`、`min-height: 0.84F` ⇒ `0.84F`
  * · 卡片 `padding: 10px 14px 8px` ⇒ 上下共 18px
- * ⇒ `height = 1.35F + 2×0.84F + 18`（`lyricsShowNeighbors=false` 时只有当前行）。
+ * ⇒ `height = 1.35F + 2×0.84F + 18`（`floatShowNeighbors=false` 时只有当前行）。
  * 字号在设置页可改（14~40），窗口高度随之重算 —— 字号变了高度不变会截字。
  */
 function lyricsWindowHeight(fontSize, showNeighbors) {
@@ -694,19 +753,19 @@ function lyricsBoundsFromPrefs(prefs, workArea) {
     : { x: 0, y: 0, width: 1280, height: 800 };
   const size = {
     width: LYRICS_WINDOW_SIZE.width,
-    height: lyricsWindowHeight(prefs?.lyricsFontSize, prefs?.lyricsShowNeighbors !== false),
+    height: lyricsWindowHeight(prefs?.floatFontSize, prefs?.floatShowNeighbors !== false),
   };
-  const x = Number.isFinite(prefs?.lyricsX)
-    ? prefs.lyricsX
+  const x = Number.isFinite(prefs?.floatLyricsX)
+    ? prefs.floatLyricsX
     : wa.x + Math.round((wa.width - size.width) / 2);
-  const y = Number.isFinite(prefs?.lyricsY)
-    ? prefs.lyricsY
+  const y = Number.isFinite(prefs?.floatLyricsY)
+    ? prefs.floatLyricsY
     : wa.y + wa.height - size.height - 72;
   return clampLyricsBounds({ x, y, ...size }, wa);
 }
 
 /* ------------------------------------------------------------------ *
- * B18 迷你窗几何（纯判定；窗口操作在 main.js）
+ * 浮窗两态几何（纯判定；窗口操作在 main.js）
  * ------------------------------------------------------------------ */
 
 /**
@@ -718,7 +777,7 @@ function clampWindowBounds(bounds, workArea, minSize) {
   const wa = workArea && typeof workArea === 'object'
     ? workArea
     : { x: 0, y: 0, width: 1280, height: 800 };
-  const min = minSize && typeof minSize === 'object' ? minSize : SMALL_MINI_SIZE;
+  const min = minSize && typeof minSize === 'object' ? minSize : FLOAT_MIN_SIZE;
   const maxW = Math.max(1, Math.round(Number(wa.width) || 1280));
   const maxH = Math.max(1, Math.round(Number(wa.height) || 800));
   const width = Math.min(maxW, Math.max(Math.round(Number(min.width) || 1), Math.round(Number(bounds?.width) || min.width)));
@@ -730,67 +789,58 @@ function clampWindowBounds(bounds, workArea, minSize) {
   return { x, y, width, height };
 }
 
-/** 档位 → 默认尺寸；未知档位按常规档处理（不抛错，避免一条坏状态把窗口卡死） */
-function smallSizeForTier(tier) {
-  if (tier === 'mini') return SMALL_MINI_SIZE;
-  if (tier === 'bar') return SMALL_BAR_SIZE;
-  return SMALL_REGULAR_SIZE;
-}
-
 /**
- * 小窗某档的目标矩形：有该档记录用记录，没有就**在当前显示器居中**（`workArea` 由调用方按当前窗口取）。
- * 下限 = `FLOAT_MIN_SIZE`（180×120，与 Web 端小窗一致）——**不是**该档默认尺寸：
- * 常规档默认仍 420×320、迷你档 240×180，但用户手动拖小后落盘值可低到 180×120。
+ * 常规态目标矩形：有 `floatRegularX/Y/W/H` 记录就用记录，否则**在当前显示器居中**。
+ * 下限 = `FLOAT_MIN_SIZE`（180×120，与 Web 端共用 `float-geometry.json`）——
+ * **不是**默认尺寸 420×320，用户可以手动缩到 180×120。
  */
-function smallBoundsFromPrefs(prefs, workArea, tier) {
-  const normalized = tier === 'mini' ? 'mini' : 'regular';
-  const prefix = normalized === 'mini' ? 'mini' : 'small';
-  const size = smallSizeForTier(normalized);
-  const width = Number.isFinite(prefs?.[`${prefix}W`]) ? prefs[`${prefix}W`] : size.width;
-  const height = Number.isFinite(prefs?.[`${prefix}H`]) ? prefs[`${prefix}H`] : size.height;
+function floatRegularBoundsFromPrefs(prefs, workArea) {
+  const size = FLOAT_REGULAR_SIZE;
+  const width = Number.isFinite(prefs?.floatRegularW) ? prefs.floatRegularW : size.width;
+  const height = Number.isFinite(prefs?.floatRegularH) ? prefs.floatRegularH : size.height;
   const wa = workArea && typeof workArea === 'object'
     ? workArea
     : { x: 0, y: 0, width: 1280, height: 800 };
-  const x = Number.isFinite(prefs?.[`${prefix}X`])
-    ? prefs[`${prefix}X`]
+  const x = Number.isFinite(prefs?.floatRegularX)
+    ? prefs.floatRegularX
     : wa.x + Math.round((wa.width - width) / 2);
-  const y = Number.isFinite(prefs?.[`${prefix}Y`])
-    ? prefs[`${prefix}Y`]
+  const y = Number.isFinite(prefs?.floatRegularY)
+    ? prefs.floatRegularY
     : wa.y + Math.round((wa.height - height) / 2);
   return clampWindowBounds({ x, y, width, height }, wa, FLOAT_MIN_SIZE);
 }
 
 /**
- * 条形档的目标矩形（独立浮窗）。
+ * 条形态目标矩形（独立浮窗）。
  *
  * · 默认宽度 = `preferredWidth`（主窗内容宽度，最宽 920 —— 阅读面板本来就只有 920）；
- *   没有主窗宽度时用 `SMALL_BAR_SIZE.width`。**用户拖拽/缩放过宽高后以落盘值为准**。
- * · 默认位置：主屏底部居中（和歌词窗同一套「不挡正文」的落点）。
- * · 下限 `SMALL_BAR_MIN_SIZE`（320×100），宽高都夹进工作区。
+ *   没有主窗宽度时用 `FLOAT_BAR_SIZE.width`。**用户拖拽/缩放过宽高后以落盘值为准**。
+ * · 默认位置：当前屏底部居中（和歌词窗同一套「不挡正文」的落点）。
+ * · 下限 `FLOAT_BAR_MIN_SIZE`（320×100），宽高都夹进工作区。
  */
-function barBoundsFromPrefs(prefs, workArea, preferredWidth) {
+function floatBarBoundsFromPrefs(prefs, workArea, preferredWidth) {
   const wa = workArea && typeof workArea === 'object'
     ? workArea
     : { x: 0, y: 0, width: 1280, height: 800 };
   const wantedWidth = Number.isFinite(preferredWidth) && preferredWidth > 0
     ? preferredWidth
-    : SMALL_BAR_SIZE.width;
-  const width = Number.isFinite(prefs?.barW) ? prefs.barW : Math.round(wantedWidth);
-  const height = Number.isFinite(prefs?.barH) ? prefs.barH : SMALL_BAR_SIZE.height;
-  const x = Number.isFinite(prefs?.barX)
-    ? prefs.barX
+    : FLOAT_BAR_SIZE.width;
+  const width = Number.isFinite(prefs?.floatBarW) ? prefs.floatBarW : Math.round(wantedWidth);
+  const height = Number.isFinite(prefs?.floatBarH) ? prefs.floatBarH : FLOAT_BAR_SIZE.height;
+  const x = Number.isFinite(prefs?.floatBarX)
+    ? prefs.floatBarX
     : wa.x + Math.round((wa.width - width) / 2);
-  const y = Number.isFinite(prefs?.barY)
-    ? prefs.barY
+  const y = Number.isFinite(prefs?.floatBarY)
+    ? prefs.floatBarY
     : wa.y + wa.height - height - 72;
-  return clampWindowBounds({ x, y, width, height }, wa, SMALL_BAR_MIN_SIZE);
+  return clampWindowBounds({ x, y, width, height }, wa, FLOAT_BAR_MIN_SIZE);
 }
 
 /**
- * 阅读页推送的「条形档正文流」→ 主进程可安全转发的白名单结构。
+ * 阅读页推送的正文流（常规 / 条形共用）→ 主进程可安全转发的白名单结构。
  * 和 `normalizeLyricsState` 同理：IPC 另一头是网页上下文，字段可能缺或超长。
  */
-function normalizeBarReadingState(raw) {
+function normalizeFloatReadingState(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
   const lines = Array.isArray(src.lines)
@@ -869,18 +919,18 @@ module.exports = {
   clampLyricsBounds,
   lyricsWindowHeight,
   lyricsBoundsFromPrefs,
-  // B18 小窗模式（纯判定；Electron 侧的窗口变形在 main.js）
+  // 浮窗两态（纯判定；Electron 侧的窗口操作在 main.js）
   NORMAL_MIN_SIZE,
-  SMALL_REGULAR_SIZE,
-  SMALL_MINI_SIZE,
-  SMALL_BAR_SIZE,
-  SMALL_BAR_MIN_SIZE,
+  FLOAT_REGULAR_SIZE,
+  FLOAT_BAR_SIZE,
+  FLOAT_BAR_MIN_SIZE,
   FLOAT_MIN_SIZE,
   FLOAT_HEAD_ZONE_H,
+  FLOAT_PALETTE,
   BAR_SPEED_MS,
-  smallSizeForTier,
+  PREFS_VERSION,
   clampWindowBounds,
-  smallBoundsFromPrefs,
-  barBoundsFromPrefs,
-  normalizeBarReadingState,
+  floatRegularBoundsFromPrefs,
+  floatBarBoundsFromPrefs,
+  normalizeFloatReadingState,
 };

@@ -65,21 +65,21 @@ contextBridge.exposeInMainWorld('yuedu', {
    */
   toggleFullscreen: () => ipcRenderer.invoke('yuedu:fullscreen'),
 
-  /* ---- B18 小窗模式（仅 Electron；Web 端用 Document PiP / 页内浮条） ---- */
-  /** 当前小窗态 + 档位 + 尺寸；阅读页挂载时对齐一次 */
-  getSmallState: () => ipcRenderer.invoke('yuedu:small-get'),
-  /** `mode` 省略 = 切换；true=进入小窗·常规；false=退出小窗 */
-  toggleSmall: (mode) => ipcRenderer.invoke('yuedu:small-toggle', mode),
-  /** 小窗三档切换：'regular'（420×320） / 'mini'（240×180） / 'bar'（条形阅读） */
-  setSmallTier: (tier) => ipcRenderer.invoke('yuedu:small-tier', tier),
-  /** 主进程几何操作后广播（点 X 退出小窗等场景也要让界面跟着变） */
-  onSmallState: (cb) => subscribe('yuedu:small-state', cb),
-
-  /* ---- B18 条形档（阅读正文流 → 与歌词窗同一扇浮窗） ---- */
-  /** 阅读页把当前章节的正文行推给浮条（条形档）；主进程归一后转发 */
+  /* ---- 浮窗阅读（常规 / 条形）：独立无边框窗，主窗 hide + 浮窗显示 ---- */
+  /** 取当前浮窗运行态（`{open, mode, width, height, speed, clickThrough…}`） */
+  getFloatState: () => ipcRenderer.invoke('yuedu:float-get'),
+  /** `mode` 省略 = 切换；'regular' = 常规；'bar' = 条形；false = 退出 */
+  toggleFloat: (mode) => ipcRenderer.invoke('yuedu:float-open', mode),
+  /** 浮窗内切形态：'regular' | 'bar' */
+  setFloatMode: (mode) => ipcRenderer.invoke('yuedu:float-mode', mode),
+  /** 退出浮窗阅读（浮窗 hide + 主窗 show） */
+  closeFloat: () => ipcRenderer.invoke('yuedu:float-close'),
+  /** 主进程几何/形态变化后广播（点 ✕ 退出、切形态等场景也要让界面跟着变） */
+  onFloatState: (cb) => subscribe('yuedu:float-state', cb),
+  /** 阅读页把当前章节正文流推给浮窗（常规 = 分片正文；条形 = 轨道行） */
   floatReading: (state) => ipcRenderer.send('yuedu:float-reading', state),
-  /** 条形档的滚动速度 / 穿透偏好（浮条自身也从更新里拿到，这里供设置页/维护用） */
-  getFloatSettings: () => ipcRenderer.invoke('yuedu:float-settings-get'),
+  /** 浮窗内点击目录/章节/跳转 → 主窗阅读页执行 */
+  onFloatCommand: (cb) => subscribe('yuedu:float-command', cb),
 
   /* ---- 桌面朗读歌词（仅 Electron；Web 端没有这组桥） ---- */
   /**

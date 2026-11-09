@@ -39,31 +39,30 @@ export interface DesktopPrefs {
   shortcutEnabled: boolean;
   shortcut: string;
   trayHintShown: boolean;
-  /* ---- 桌面朗读歌词（仅 Electron；Web 端不读取这些字段） ---- */
+  /* ---- 浮窗（仅 Electron）：歌词 / 常规 / 条形三态共用一份外观 ---- */
   lyricsEnabled: boolean;
-  lyricsFontSize: number;
-  lyricsTextColor: string;
-  lyricsReadColor: string;
-  lyricsBgOpacity: number;
-  lyricsShowNeighbors: boolean;
-  lyricsX: number | null;
-  lyricsY: number | null;
-  /* ---- B18 小窗两档几何（只记录对应档位；不暴露给设置页） ---- */
-  smallX?: number | null;
-  smallY?: number | null;
-  smallW?: number | null;
-  smallH?: number | null;
-  miniX?: number | null;
-  miniY?: number | null;
-  miniW?: number | null;
-  miniH?: number | null;
-  /* ---- B18 条形档几何 / 速度 / 穿透 ---- */
-  barX?: number | null;
-  barY?: number | null;
-  barW?: number | null;
-  barH?: number | null;
-  barSpeed?: number;
-  barClickThrough?: boolean;
+  floatFontSize: number;
+  floatTextColor: string;
+  floatBgColor: string;
+  floatBgOpacity: number;
+  floatShowNeighbors: boolean;
+  floatDragLocked: boolean;
+  floatLyricsX?: number | null;
+  floatLyricsY?: number | null;
+  /* ---- 浮窗两态几何（不暴露给设置页；只记录对应形态） ---- */
+  floatRegularX?: number | null;
+  floatRegularY?: number | null;
+  floatRegularW?: number | null;
+  floatRegularH?: number | null;
+  floatBarX?: number | null;
+  floatBarY?: number | null;
+  floatBarW?: number | null;
+  floatBarH?: number | null;
+  floatSpeed?: number;
+  /** 仅条形：默认穿透 */
+  floatClickThrough?: boolean;
+  /** 仅常规：默认不穿透（穿透会漏滚轮、无法选字） */
+  floatRegularClickThrough?: boolean;
 }
 
 /** B18 小窗模式的三个档：常规 420×320 / 迷你 240×180 / 条形阅读 */

@@ -145,6 +145,9 @@ function makeElectronStub(ctx) {
     isFullScreen() { return this._fullscreen === true; }
     setFullScreen(v) { this._fullscreen = !!v; }
     setMinimumSize(w, h) { this._minSize = { width: w, height: h }; }
+    setResizable(v) { this._resizable = !!v; }
+    /** 点击穿透：`(ignore, {forward})` 两参都要记，断言「条形默认穿透、常规默认不穿透」 */
+    setIgnoreMouseEvents(v, opts) { this._ignore = { v: !!v, opts: opts || null }; }
     isMaximized() { return this._maximized === true; }
     maximize() { this._maximized = true; }
     unmaximize() { this._maximized = false; }
@@ -384,8 +387,8 @@ test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () =
     'yuedu:open-local-book', 'yuedu:file-assoc-set', 'yuedu:auto-launch-set', 'yuedu:toggle-window',
     // `D4` F11 全屏
     'yuedu:fullscreen',
-    // B18 小窗模式（查询 + 切换 + 两档）
-    'yuedu:small-get', 'yuedu:small-toggle', 'yuedu:small-tier',
+    // B18 浮窗阅读（独立无边框窗，两态：常规 / 条形）
+    'yuedu:float-get', 'yuedu:float-open', 'yuedu:float-mode', 'yuedu:float-close',
     // `#347` 导入链接协议（注册 + 只读查询）
     'yuedu:protocol-assoc-set', 'yuedu:protocol-assoc-get',
     // `#453` 内嵌真浏览器（开/挂/收/导航/执行/状态/关）+ `#456` cookie 读口
@@ -395,6 +398,10 @@ test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () =
   ];
   for (const ch of need) assert.ok(handlers.has(ch), `缺 IPC handle：${ch}`);
   assert.ok((listeners.get('ipc:yuedu:renderer-ready') || []).length > 0, '缺 yuedu:renderer-ready 的 on 监听');
+  // 浮窗的「渲染层 → 主进程」单向口子（正文流 / hover 接管 / 按钮命令 / 几何与外观）
+  for (const ch of ['yuedu:float-reading', 'yuedu:float-hover', 'yuedu:float-command', 'yuedu:float-move', 'yuedu:float-patch', 'yuedu:float-panel', 'yuedu:float-height', 'yuedu:float-focusable']) {
+    assert.ok((listeners.get('ipc:' + ch) || []).length > 0, `缺 IPC on 监听：${ch}`);
+  }
 });
 
 test('★ `D4` F11 全屏：每次按主窗口实时值取反，并如实回报', async () => {
@@ -407,69 +414,80 @@ test('★ `D4` F11 全屏：每次按主窗口实时值取反，并如实回报'
   assert.equal(win.isFullScreen(), false, '第二次调用必须退出全屏');
 });
 
-test('★ B18 小窗模式：常规 420×320 ⇄ 迷你 240×180 两档，分档落盘、退出恢复正常几何', async () => {
+test('★ B18 浮窗阅读两态：常规 / 条形都是独立无边框窗，主窗 hide/show 且几何不被碰，分形态落盘', async () => {
   const win = windows[0];
-  // 先给一个「正常窗」几何（默认 1280×860 在桩里是 0,0 起）
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   win.setBounds({ x: 100, y: 80, width: 1100, height: 700 });
+  const mainBefore = win.getBounds();
 
-  // 进小窗 ⇒ 默认常规档 420×320
-  const entered = await handlers.get('yuedu:small-toggle')(null, true);
+  // 进入常规 ⇒ 主窗 hide、浮窗 showInactive，默认 420×320 居中
+  const entered = await handlers.get('yuedu:float-open')(null, 'regular');
   assert.equal(entered.ok, true);
-  assert.equal(entered.small, true);
-  assert.equal(entered.tier, 'regular');
-  assert.deepEqual({ width: entered.width, height: entered.height }, { width: 420, height: 320 });
-  // ★ 2026-11-08：小窗最小宽高统一为 FLOAT_MIN_SIZE（180×120，与 Web 端小窗共用一份
-  //   `float-geometry.json`）；默认尺寸仍是该档的 420×320。
-  assert.deepEqual(win._minSize, { width: 180, height: 120 }, '常规档下限 180×120（与 Web 一致）');
-  assert.equal(win._alwaysOnTop.v, true, '小窗必须置顶');
+  assert.equal(entered.open, true);
+  assert.equal(entered.mode, 'regular');
+  assert.equal(win.isVisible(), false, '进入浮窗阅读必须隐藏主窗（不再拿主窗变形）');
+  const fw = lyricsWinOf();
+  assert.ok(fw, '浮窗必须是独立的 BrowserWindow');
+  assert.equal(fw.opts.frame, false);
+  assert.equal(fw.opts.transparent, true);
+  assert.equal(fw.opts.alwaysOnTop, true);
+  assert.equal(fw.opts.skipTaskbar, true);
+  assert.equal(fw.opts.focusable, false, '常规态也不抢焦点');
+  assert.equal(fw.isVisible(), true);
+  assert.deepEqual({ width: fw.getBounds().width, height: fw.getBounds().height }, { width: 420, height: 320 }, '常规默认 420×320');
+  assert.deepEqual(fw._minSize, { width: 180, height: 120 }, '常规下限 180×120（与 Web 共用 float-geometry.json）');
+  assert.deepEqual(win.getBounds(), mainBefore, '主窗几何全程不被碰');
+  // 穿透两键：常规默认不穿透（穿透会漏滚轮、无法选字）
+  assert.equal(fw._ignore.v, false, '常规默认不穿透');
+  assert.deepEqual(fw._ignore.opts, { forward: true }, '即使不穿透也带 forward（切形态时不用重建窗口）');
 
-  // 常规档拖动 ⇒ 250ms 后只写 smallX/Y/W/H
-  win.setBounds({ x: 640, y: 360, width: 500, height: 360 });
-  await new Promise((r) => setTimeout(r, 320));
+  // 程序性 setBounds 的 300ms 保护窗过去后，再模拟用户拖动/缩放
+  await sleep(320);
+  fw.setBounds({ x: 640, y: 360, width: 500, height: 360 });
+  await sleep(320);
   let onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
   assert.deepEqual(
-    { x: onDisk.smallX, y: onDisk.smallY, w: onDisk.smallW, h: onDisk.smallH },
+    { x: onDisk.floatRegularX, y: onDisk.floatRegularY, w: onDisk.floatRegularW, h: onDisk.floatRegularH },
     { x: 640, y: 360, w: 500, h: 360 },
-    '常规档几何必须落盘',
+    '常规几何必须落盘',
   );
 
-  // 切迷你档 ⇒ 240×180，下限切换，且不能覆盖常规档几何
-  const mini = await handlers.get('yuedu:small-tier')(null, 'mini');
-  assert.equal(mini.tier, 'mini');
-  assert.deepEqual({ width: mini.width, height: mini.height }, { width: 240, height: 180 });
-  assert.deepEqual(win._minSize, { width: 180, height: 120 }, '迷你档下限同样是 180×120（不再锁 240×180）');
-  win.setBounds({ x: 900, y: 500, width: 300, height: 200 });
-  await new Promise((r) => setTimeout(r, 320));
+  // 切条形 ⇒ 同一扇窗换内容源，按条形态几何；常规几何不得被污染
+  const bar = await handlers.get('yuedu:float-mode')(null, 'bar');
+  assert.equal(bar.open, true);
+  assert.equal(bar.mode, 'bar');
+  assert.equal(windows.filter((w) => /lyrics\.html$/.test(String(w.url))).length, 1, '两态共用同一扇浮窗');
+  assert.deepEqual({ width: fw.getBounds().width, height: fw.getBounds().height }, { width: 920, height: 140 }, '条形态默认 920×140');
+  assert.deepEqual(fw._minSize, { width: 320, height: 100 }, '条形态下限 320×100');
+  assert.equal(fw._ignore.v, true, '条形态默认穿透');
+  onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.equal(onDisk.floatRegularW, 500, '切形态前必须先把常规几何落盘');
+
+  await sleep(320);
+  fw.setBounds({ x: 300, y: 200, width: 1000, height: 160 });
+  await sleep(320);
   onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
   assert.deepEqual(
-    { x: onDisk.miniX, y: onDisk.miniY, w: onDisk.miniW, h: onDisk.miniH },
-    { x: 900, y: 500, w: 300, h: 200 },
-    '迷你档几何必须落盘',
+    { x: onDisk.floatBarX, y: onDisk.floatBarY, w: onDisk.floatBarW, h: onDisk.floatBarH },
+    { x: 300, y: 200, w: 1000, h: 160 },
+    '条形态几何必须落盘',
   );
-  assert.deepEqual(
-    { x: onDisk.smallX, w: onDisk.smallW, h: onDisk.smallH },
-    { x: 640, w: 500, h: 360 },
-    '迷你档刷新不得污染常规档',
-  );
+  assert.equal(onDisk.floatRegularX, 640, '条形态刷新不得污染常规几何');
 
-  // 切回常规档 ⇒ 按常规档记录恢复（500×360），下限回 420×320
-  const back = await handlers.get('yuedu:small-tier')(null, 'regular');
-  assert.equal(back.tier, 'regular');
-  assert.deepEqual({ x: back.width, y: back.height }, { x: 500, y: 360 });
-  assert.deepEqual({ x: win.getBounds().x, y: win.getBounds().y }, { x: 640, y: 360 });
-  assert.deepEqual(win._minSize, { width: 180, height: 120 }, '切回后下限仍是 180×120');
-
-  // 退出小窗 ⇒ 恢复进入前的正常几何；两档记录都保留
-  const exited = await handlers.get('yuedu:small-toggle')(null, false);
-  assert.equal(exited.small, false);
-  assert.deepEqual({ x: win.getBounds().x, y: win.getBounds().y, width: win.getBounds().width, height: win.getBounds().height }, {
-    x: 100, y: 80, width: 1100, height: 700,
-  }, '必须恢复进入小窗前的正常几何');
-  assert.deepEqual(win._minSize, { width: 420, height: 320 }, '退出后下限回正常窗');
-  assert.equal(win._alwaysOnTop.v, false, '退出后取消置顶');
+  // 退出 ⇒ 浮窗 hide、主窗 show（几何原样，因为从未被改过）
+  const exited = await handlers.get('yuedu:float-close')(null);
+  assert.equal(exited.open, false);
+  assert.equal(fw.isVisible(), false, '退出必须收起浮窗');
+  assert.equal(win.isVisible(), true, '退出必须把主窗叫回来');
+  assert.deepEqual(win.getBounds(), mainBefore, '主窗几何没被改过 ⇒ 直接回来');
+  assert.equal(fw._resizable, false, '退出后回歌词形态：不可缩放');
+  assert.deepEqual(fw._minSize, { width: 320, height: 48 }, '歌词形态最小尺寸');
   onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
-  assert.equal(onDisk.smallW, 500, '退出后常规档记录仍在');
-  assert.equal(onDisk.miniW, 300, '退出后迷你档记录仍在');
+  assert.equal(onDisk.floatBarW, 1000, '退出后条形态记录仍在');
+  assert.equal(onDisk.floatRegularW, 500, '退出后常规几何记录仍在');
+  assert.equal(onDisk.floatMode, undefined, '形态本身不落盘（重启回正常主窗）');
+  assert.equal(onDisk.smallX, undefined, 'mini/small 几何键已彻底删除');
+  assert.equal(onDisk.miniX, undefined, 'mini/small 几何键已彻底删除');
 });
 
 /**
@@ -684,7 +702,8 @@ test('★ 桌面歌词：默认关；开着 + 朗读中即显示（与主窗焦�
   emitState();
   // 默认偏好是关的 ⇒ 朗读中也不该冒出置顶窗
   assert.equal(JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8')).lyricsEnabled, false, '默认必须是关');
-  assert.equal(lyricsWinOf(), undefined, '开关关着时不许建歌词窗');
+  // 两态/歌词共用同一扇浮窗 ⇒ 窗口可能已经存在（上一条用例建过），但**不许显示**
+  assert.ok(!lyricsWinOf() || lyricsWinOf().isVisible() === false, '开关关着时不许显示歌词窗');
 
   const r = await handlers.get('yuedu:desktop-prefs-set')(null, { lyricsEnabled: true });
   assert.equal(r.prefs.lyricsEnabled, true);
@@ -790,18 +809,18 @@ test('★ 桌面歌词：拖动位置落盘；「重置位置」回默认且不�
   lw.setBounds({ x: 300, y: 200, width: 720, height: 180 });
   await new Promise((r) => setTimeout(r, 320));
   let onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
-  assert.equal(onDisk.lyricsX, 300);
-  assert.equal(onDisk.lyricsY, 200);
+  assert.equal(onDisk.floatLyricsX, 300);
+  assert.equal(onDisk.floatLyricsY, 200);
 
   // 重置 ⇒ 回到底部居中；这次 setBounds 属于程序性移动，不能把 null 又写回成坐标
-  const r = await handlers.get('yuedu:desktop-prefs-set')(null, { lyricsX: null, lyricsY: null });
-  assert.equal(r.prefs.lyricsX, null);
+  const r = await handlers.get('yuedu:desktop-prefs-set')(null, { floatLyricsX: null, floatLyricsY: null });
+  assert.equal(r.prefs.floatLyricsX, null);
   // 高度跟着字号（22px ⇒ 88），不再固定 180 ⇒ 底边留 72 时 y = 800 - 88 - 72
   assert.deepEqual(lw.getBounds(), { x: 280, y: 640, width: 720, height: 88 });
   await new Promise((r) => setTimeout(r, 320));
   onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
-  assert.equal(onDisk.lyricsX, null, '程序性 setBounds 不许被当成用户拖动');
-  assert.equal(onDisk.lyricsY, null);
+  assert.equal(onDisk.floatLyricsX, null, '程序性 setBounds 不许被当成用户拖动');
+  assert.equal(onDisk.floatLyricsY, null);
 });
 
 test('★ 2026-11-08 浮条：整块可拖（增量 IPC）/ 拖动锁定 / 设置面板开合 / 外观写回同一份 prefs', async () => {
@@ -820,22 +839,22 @@ test('★ 2026-11-08 浮条：整块可拖（增量 IPC）/ 拖动锁定 / 设�
   assert.deepEqual(lw.getBounds(), { x: 340, y: 170, width: 720, height: 88 }, '按增量移动');
   await sleep(320);
   let onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
-  assert.equal(onDisk.lyricsX, 340, '拖动位置仍由既有 move 事件落盘');
-  assert.equal(onDisk.lyricsY, 170);
+  assert.equal(onDisk.floatLyricsX, 340, '拖动位置仍由既有 move 事件落盘');
+  assert.equal(onDisk.floatLyricsY, 170);
 
   // ② 拖动锁定：主进程直接拒绝（渲染层判断只是省一次 IPC）
-  send('yuedu:float-patch', { lyricsDragLocked: true });
+  send('yuedu:float-patch', { floatDragLocked: true });
   send('yuedu:float-move', { dx: 100, dy: 100 });
   assert.deepEqual(lw.getBounds(), { x: 340, y: 170, width: 720, height: 88 }, '锁定后纹丝不动');
-  assert.equal((await handlers.get('yuedu:desktop-status')()).prefs.lyricsDragLocked, true, '锁定开关落盘');
+  assert.equal((await handlers.get('yuedu:desktop-status')()).prefs.floatDragLocked, true, '锁定开关落盘');
 
   // ③ 外观：背景色/透明度/字号写回同一份 prefs；字号变化 ⇒ 窗高按三行重算、底边不动
   const nextH = lib.lyricsWindowHeight(30, true);
-  send('yuedu:float-patch', { lyricsBgColor: '#1B1B1F', lyricsBgOpacity: 0.4, lyricsFontSize: 30 });
+  send('yuedu:float-patch', { floatBgColor: '#1B1B1F', floatBgOpacity: 0.4, floatFontSize: 30 });
   const s = await handlers.get('yuedu:desktop-status')();
-  assert.equal(s.prefs.lyricsBgColor, '#1B1B1F');
-  assert.equal(s.prefs.lyricsBgOpacity, 0.4);
-  assert.equal(s.prefs.lyricsFontSize, 30);
+  assert.equal(s.prefs.floatBgColor, '#1B1B1F');
+  assert.equal(s.prefs.floatBgOpacity, 0.4);
+  assert.equal(s.prefs.floatFontSize, 30);
   assert.deepEqual(lw.getBounds(), { x: 340, y: 170 + 88 - nextH, width: 720, height: nextH }, '底边不动，向上长');
 
   // ④ 设置面板开合：临时加高 168，关掉缩回（歌词窗本身装不下面板）

@@ -29,8 +29,10 @@ contextBridge.exposeInMainWorld('yueduLyrics', {
   moveBy: (dx, dy) => ipcRenderer.send('yuedu:float-move', { dx, dy }),
   /** 浮条设置面板：外观/拖动开关（与设置页共用同一份 prefs） */
   setPrefs: (patch) => ipcRenderer.send('yuedu:float-patch', patch),
-  /** 设置面板开合 ⇒ 主进程临时加高窗口（歌词窗只有三行高，装不下面板） */
-  panel: (open) => ipcRenderer.send('yuedu:float-panel', open === true),
+  /** 设置面板开合 ⇒ 主进程按实测面板高度临时加高（歌词窗只有三行高，装不下面板） */
+  panel: (open, height) => ipcRenderer.send('yuedu:float-panel', { open: open === true, height: Number(height) || 0 }),
+  /** 原生取色器需要窗口可聚焦；选完立刻恢复 focusable:false */
+  focusable: (on) => ipcRenderer.send('yuedu:float-focusable', on === true),
   /** 长句换行后的真实内容高度 ⇒ 主进程按它调整窗口（多行完整可见，不截断） */
   fitHeight: (h) => ipcRenderer.send('yuedu:float-height', h === undefined ? 0 : h),
 });

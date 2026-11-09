@@ -58,7 +58,7 @@ test('normalizeAccelerator：去掉空格、原样保留合法组合，挡掉注
 test('normalizePrefs：空/垃圾输入 ⇒ 全默认值，且不产生噪音告警', () => {
   for (const bad of [undefined, null, 0, 'x', [], true]) {
     const { prefs, warnings } = normalizePrefs(bad);
-    assert.deepEqual(prefs, { ...DEFAULT_PREFS });
+    assert.deepEqual(prefs, { ...DEFAULT_PREFS, prefsVersion: lib.PREFS_VERSION });
     assert.deepEqual(warnings, [], `${JSON.stringify(bad)} 不该报未知键`);
   }
 });
@@ -331,53 +331,122 @@ test('regArgsFor 能吃下协议计划的每一条 op（与文件关联共用同
 
 /* ---------------- 桌面朗读歌词（纯判定） ---------------- */
 
+test('★ 偏好迁移 v1→v2：旧键整体搬到 float*，prefsVersion 落盘、旧键清零', () => {
+  const { prefs, warnings } = normalizePrefs({
+    prefsVersion: 1,
+    lyricsFontSize: 30,
+    lyricsTextColor: '#aabbcc',
+    lyricsReadColor: '#5B8DEF',
+    lyricsBgColor: '#1B1B1F',
+    lyricsBgOpacity: 0.35,
+    lyricsShowNeighbors: false,
+    lyricsDragLocked: true,
+    lyricsX: 120,
+    lyricsY: 340,
+    smallX: 10, smallY: 20, smallW: 460, smallH: 340,
+    barX: 30, barY: 40, barW: 900, barH: 150,
+    barSpeed: 3,
+    barClickThrough: false,
+  });
+  assert.equal(prefs.prefsVersion, lib.PREFS_VERSION);
+  assert.equal(prefs.floatFontSize, 30);
+  assert.equal(prefs.floatTextColor, '#AABBCC');
+  assert.equal(prefs.floatBgColor, '#1B1B1F');
+  assert.equal(prefs.floatBgOpacity, 0.35);
+  assert.equal(prefs.floatShowNeighbors, false);
+  assert.equal(prefs.floatDragLocked, true);
+  assert.equal(prefs.floatLyricsX, 120);
+  assert.equal(prefs.floatLyricsY, 340);
+  assert.equal(prefs.floatRegularX, 10);
+  assert.equal(prefs.floatRegularY, 20);
+  assert.equal(prefs.floatRegularW, 460);
+  assert.equal(prefs.floatRegularH, 340);
+  assert.equal(prefs.floatBarX, 30);
+  assert.equal(prefs.floatBarY, 40);
+  assert.equal(prefs.floatBarW, 900);
+  assert.equal(prefs.floatBarH, 150);
+  assert.equal(prefs.floatSpeed, 3);
+  assert.equal(prefs.floatClickThrough, false);
+  // 只迁到条形；常规仍保持自己的默认 false（不能顺手也置 true）
+  assert.equal(prefs.floatRegularClickThrough, false);
+  // 已读色静默丢弃（不产生告警），旧键不残留
+  assert.equal(prefs.floatReadColor, undefined);
+  assert.equal(prefs.lyricsReadColor, undefined);
+  assert.equal(prefs.smallX, undefined);
+  assert.ok(!warnings.some((w) => w.includes('lyrics')), '旧键不能再报「未知配置项」');
+});
+
+test('★ 偏好迁移幂等：v2 再读不重复迁移、零告警', () => {
+  const first = normalizePrefs({ lyricsFontSize: 26, smallW: 500, barSpeed: 1 }).prefs;
+  const second = normalizePrefs({ ...first }).prefs;
+  assert.deepEqual(second, first);
+  const third = normalizePrefs({ ...first, floatFontSize: 28 }).prefs;
+  assert.equal(third.floatFontSize, 28, '新键优先，不被旧键覆盖');
+});
+
+test('★ 偏好迁移隔离：一个坏旧值只影响该项，其余键全部保留', () => {
+  const { prefs, warnings } = normalizePrefs({
+    lyricsFontSize: 'oops',
+    lyricsBgColor: '#112233',
+    smallX: 12.6,
+  });
+  assert.equal(prefs.floatFontSize, lib.DEFAULT_PREFS.floatFontSize);
+  assert.equal(prefs.floatBgColor, '#112233');
+  assert.equal(prefs.floatRegularX, 13);
+  assert.ok(warnings.some((w) => w.includes('floatFontSize')));
+  // 迷你几何取消：给一句提示，但不算错误，其它键不受影响
+  const mini = normalizePrefs({ miniX: 100, miniY: 200 });
+  assert.ok(mini.warnings.some((w) => w.includes('迷你档已取消')));
+  assert.equal(mini.prefs.miniX, undefined);
+});
+
 test('歌词默认关：首次不弹置顶窗；外观字段有安全默认值', () => {
   const { prefs } = normalizePrefs({});
   assert.equal(prefs.lyricsEnabled, false, '默认必须是关（系统级置顶窗的打扰更大）');
-  assert.equal(prefs.lyricsFontSize, 22);
-  assert.equal(prefs.lyricsTextColor, '#F2F2F2');
-  assert.equal(prefs.lyricsReadColor, '#5B8DEF');
-  assert.equal(prefs.lyricsBgOpacity, 0.72);
-  assert.equal(prefs.lyricsShowNeighbors, true);
-  assert.equal(prefs.lyricsX, null);
-  assert.equal(prefs.lyricsY, null);
+  assert.equal(prefs.floatFontSize, 22);
+  assert.equal(prefs.floatTextColor, '#F2F2F2');
+  assert.equal(prefs.floatBgColor, '#0C0E12');
+  assert.equal(prefs.floatBgOpacity, 0.72);
+  assert.equal(prefs.floatShowNeighbors, true);
+  assert.equal(prefs.floatLyricsX, null);
+  assert.equal(prefs.floatLyricsY, null);
 });
 
 test('歌词外观归一：字号超出 14~40 回落默认、颜色只收 #RRGGBB、透明度只收 0~1、坐标取整/null', () => {
   const { prefs, warnings } = normalizePrefs({
-    lyricsFontSize: 99,
-    lyricsTextColor: 'red',
-    lyricsReadColor: '#5b8def',
-    lyricsBgOpacity: 2,
-    lyricsX: 12.6,
-    lyricsY: 'oops',
+    floatFontSize: 99,
+    floatTextColor: 'red',
+    floatBgColor: '#1b1b1f',
+    floatBgOpacity: 2,
+    floatLyricsX: 12.6,
+    floatLyricsY: 'oops',
   });
-  assert.equal(prefs.lyricsFontSize, 22, '超出范围回落默认并告警（与其它坏值同一口径）');
-  assert.equal(prefs.lyricsTextColor, '#F2F2F2', '非法颜色回落默认');
-  assert.equal(prefs.lyricsReadColor, '#5B8DEF', '合法颜色统一大写');
-  assert.equal(prefs.lyricsBgOpacity, 0.72, '超出 0~1 回落默认');
-  assert.equal(prefs.lyricsX, 13, '坐标取整');
-  assert.equal(prefs.lyricsY, null);
+  assert.equal(prefs.floatFontSize, 22, '超出范围回落默认并告警（与其它坏值同一口径）');
+  assert.equal(prefs.floatTextColor, '#F2F2F2', '非法颜色回落默认');
+  assert.equal(prefs.floatBgColor, '#1B1B1F', '合法颜色统一大写');
+  assert.equal(prefs.floatBgOpacity, 0.72, '超出 0~1 回落默认');
+  assert.equal(prefs.floatLyricsX, 13, '坐标取整');
+  assert.equal(prefs.floatLyricsY, null);
   assert.ok(warnings.length >= 4, `非法值必须留告警，不静默：${JSON.stringify(warnings)}`);
-  // 边界内的合法值要原样留下（12.6 已经是合法数字；再验一个正常值）
-  const ok = normalizePrefs({ lyricsFontSize: 30, lyricsBgOpacity: 0.35 }).prefs;
-  assert.equal(ok.lyricsFontSize, 30);
-  assert.equal(ok.lyricsBgOpacity, 0.35);
-  assert.equal(ok.lyricsTextColor, '#F2F2F2');
+  // 边界内的合法值要原样留下
+  const ok = normalizePrefs({ floatFontSize: 30, floatBgOpacity: 0.35 }).prefs;
+  assert.equal(ok.floatFontSize, 30);
+  assert.equal(ok.floatBgOpacity, 0.35);
+  assert.equal(ok.floatTextColor, '#F2F2F2');
 });
 
-test('★ 2026-11-08 浮条外观/拖动：背景色只收 #RRGGBB、拖动锁定只收 boolean、下限与 Web 共用一份', () => {
+test('★ 2026-11-08 浮窗外观/拖动：拖动锁定只收 boolean、穿透两键各自独立', () => {
   const { prefs } = normalizePrefs({});
-  assert.equal(prefs.lyricsBgColor, '#0C0E12', '背景色有安全默认值');
-  assert.equal(prefs.lyricsDragLocked, false, '默认不锁定拖动');
-  assert.deepEqual(lib.FLOAT_MIN_SIZE, { width: 180, height: 120 }, '与 apps/desktop/float-geometry.json 一致（Web 端小窗同值）');
-  // 浮条设置面板写入：合法值留、非法值回落
-  const ok = normalizePrefs({ lyricsBgColor: '#1b1b1f', lyricsDragLocked: true }).prefs;
-  assert.equal(ok.lyricsBgColor, '#1B1B1F', '合法颜色统一大写');
-  assert.equal(ok.lyricsDragLocked, true);
-  const bad = normalizePrefs({ lyricsBgColor: '#fff', lyricsDragLocked: 'yes' }).prefs;
-  assert.equal(bad.lyricsBgColor, '#0C0E12');
-  assert.equal(bad.lyricsDragLocked, false);
+  assert.equal(prefs.floatDragLocked, false, '默认不锁定拖动');
+  assert.equal(prefs.floatClickThrough, true, '条形默认穿透');
+  assert.equal(prefs.floatRegularClickThrough, false, '常规默认不穿透（否则漏滚轮）');
+  assert.deepEqual(lib.FLOAT_MIN_SIZE, { width: 180, height: 120 }, '与 apps/desktop/float-geometry.json 一致（Web 端同值）');
+  const ok = normalizePrefs({ floatDragLocked: true, floatClickThrough: false, floatRegularClickThrough: true }).prefs;
+  assert.equal(ok.floatDragLocked, true);
+  assert.equal(ok.floatClickThrough, false);
+  assert.equal(ok.floatRegularClickThrough, true);
+  const bad = normalizePrefs({ floatDragLocked: 'yes' }).prefs;
+  assert.equal(bad.floatDragLocked, false);
 });
 
 test('★ 2026-11-09 小窗顶部热区：高度唯一真源 float-geometry.json（Web/桌面不再各写 44 与 48）', () => {
@@ -388,8 +457,10 @@ test('★ 2026-11-09 小窗顶部热区：高度唯一真源 float-geometry.json
   const overlay = fs.readFileSync(path.join(REPO_ROOT, 'apps/web/src/components/ReaderOverlay.vue'), 'utf8');
   assert.match(overlay, /smallHeadHover\.value = e\.clientY <= DOCK_REVEAL_H/, '小窗热区按 Y 判定要用共享常量');
   assert.ok(!/clientY <= 44/.test(overlay), '不能残留写死的 44');
+  // ★ 2026-11-09：主窗变形链整链删除 ⇒ 桌面不再往主窗注入小窗 CSS（热区只在渲染层用）
   const main = fs.readFileSync(path.join(HERE, '..', 'main.js'), 'utf8');
-  assert.match(main, /min-height: \$\{lib\.FLOAT_HEAD_ZONE_H\}px/, '桌面注入的标题栏最小高度 = 热区高度');
+  assert.ok(!/rd-head-dock/.test(main), '主窗变形 CSS 已删，不该再有 rd-head-dock 选择器');
+  assert.ok(!/min-height: \$\{lib\.FLOAT_HEAD_ZONE_H\}px/.test(main), '不再注入标题栏最小高度（浮窗自己画工具条）');
   assert.ok(!/padding-top: 8px/.test(main), '不再靠 8px padding 迁就 44，避免三处数字漂移');
   // 按钮高度带必须整条落在热区里：标题栏上下 padding 12 + 按钮 24 = 48 ≤ 热区高度
   assert.match(overlay, /\.se-head \{[\s\S]*?padding: 12px 16px;/, '标题栏上下 padding 仍是 12px');
@@ -397,28 +468,91 @@ test('★ 2026-11-09 小窗顶部热区：高度唯一真源 float-geometry.json
   assert.match(navRule, /height: 24px;/, '小窗导航按钮高 24px');
   const btnBand = 12 * 2 + 24;
   assert.ok(btnBand <= lib.FLOAT_HEAD_ZONE_H, `按钮高度带 ${btnBand}px 必须 ≤ 热区 ${lib.FLOAT_HEAD_ZONE_H}px`);
-  // 拖动区会吞鼠标事件 ⇒ 所有按钮/输入必须显式 no-drag（否则又会出现「点不到」）
-  assert.match(main, /rd-head-dock button,[\s\S]*?-webkit-app-region: no-drag;/);
 });
 
 test('★ 2026-11-09 桌面歌词窗：长句换行 / 同色系前后句 / 章节按钮 / 首帧可点', () => {
   const html = fs.readFileSync(path.join(HERE, '..', 'lyrics.html'), 'utf8');
   const js = fs.readFileSync(path.join(HERE, '..', 'lyrics.js'), 'utf8');
   // ① 长句按容器宽换行（对齐 Web：white-space normal + overflow-wrap）
-  const lyLineRule = html.match(/\.ly-line\s*\{[\s\S]*?\}/)?.[0] || '';
+  const lyLineRule = html.match(/\.fl-line\s*\{[\s\S]*?\}/)?.[0] || '';
   assert.match(lyLineRule, /white-space: normal;/);
   assert.match(lyLineRule, /overflow-wrap: anywhere;/);
   assert.ok(!/text-overflow: ellipsis/.test(lyLineRule), '歌词行不能再靠省略号截断（条形档的 .bar-row 不受影响）');
-  // ② 前后句颜色由 --ly-text 现算的同色系降透明度（不再写死深灰）
-  assert.match(html, /\.ly-prev, \.ly-next\s*\{[\s\S]*?color: var\(--ly-dim\);/);
-  assert.match(js, /setProperty\('--ly-dim', textRgba\(prefs\.textColor, 0\.55\)\)/);
+  // ② 前后句颜色由 --float-text 现算的同色系降透明度（不再写死深灰）
+  assert.match(html, /\.fl-prev, \.fl-next\s*\{[\s\S]*?color: var\(--float-dim\);/);
+  assert.match(js, /setProperty\('--float-dim', textRgba\(prefs\.textColor, 0\.55\)\)/);
   // ③ 控制条有上一章 / 下一章
   assert.match(html, /data-cmd="chapterPrev"/);
   assert.match(html, /data-cmd="chapterNext"/);
   // ④ 首帧即可点：不再等 hover 才打开 pointer-events
-  assert.match(html, /\.ly-actions\s*\{[\s\S]*?pointer-events: auto;/);
+  assert.match(html, /\.fl-actions\s*\{[\s\S]*?pointer-events: auto;/);
   // 换行后按真实内容高度请求改窗
   assert.match(js, /window\.yueduLyrics\.fitHeight\(/);
+});
+
+test('★ 2026-11-09 字号/行高整数：不再用小数倍数，字号只挂在三类行上', () => {
+  const html = fs.readFileSync(path.join(HERE, '..', 'lyrics.html'), 'utf8');
+  const js = fs.readFileSync(path.join(HERE, '..', 'lyrics.js'), 'utf8');
+  // 旧的 `calc(var(--float-font-size) * 0.62/0.66/0.72)` 会把字号算成 13.64px 这种小数 ⇒ 发虚
+  assert.ok(!/\*\s*0\.(62|66|72)\)/.test(html), '字号不能再走小数倍数');
+  assert.ok(!/line-height:\s*1\.(3|35|72)\b/.test(html), '行高必须落成整数 px（1.35/1.72/1.3 都会产生小数）');
+  for (const v of ['--fl-fs-cur', '--fl-fs-adj', '--fl-fs-read', '--fl-fs-bar', '--fl-lh-cur', '--fl-lh-adj', '--fl-lh-read', '--fl-lh-bar']) {
+    assert.ok(html.includes(v), `缺整数外观变量 ${v}`);
+  }
+  assert.match(html, /\.fl-cur\s*\{[^}]*font-size:\s*var\(--fl-fs-cur\)/);
+  assert.match(html, /\.fl-prev,\s*\.fl-next\s*\{[^}]*font-size:\s*var\(--fl-fs-adj\)/);
+  assert.match(html, /\.rd-body\s*\{[^}]*font-size:\s*var\(--fl-fs-read\)/);
+  assert.match(html, /\.bar-row\s*\{[^}]*font-size:\s*var\(--fl-fs-bar\)/);
+  // 现算时四舍五入（22px 字配 30px 行高，不会出现「字比行高大」）
+  assert.match(js, /Math\.round\(fs \* 1\.35\)/);
+  assert.match(js, /Math\.round\(Number\(prefs\.fontSize\) \|\| 22\)/);
+});
+
+test('★ 2026-11-09 色盘：5 预设双端同源 + 自定义取色 + 三态共用浮层 + Esc/空白关闭', () => {
+  const geo = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'float-geometry.json'), 'utf8'));
+  assert.equal(geo.palette.text.length, 5);
+  assert.equal(geo.palette.bg.length, 5);
+  assert.equal(geo.palette.text[0].v, '');
+  assert.equal(geo.palette.bg[0].v, '');
+  // Web 与桌面不再各写一份十六进制表
+  const shared = fs.readFileSync(path.join(REPO_ROOT, 'apps/web/src/components/reader-float-shared.ts'), 'utf8');
+  assert.match(shared, /FONT_COLORS[^=]*=\s*floatGeometry\.palette\.text/);
+  assert.match(shared, /BG_COLORS[^=]*=\s*floatGeometry\.palette\.bg/);
+  assert.deepEqual({ text: lib.FLOAT_PALETTE.text, bg: lib.FLOAT_PALETTE.bg }, geo.palette);
+  const html = fs.readFileSync(path.join(HERE, '..', 'lyrics.html'), 'utf8');
+  assert.match(html, /data-picker="text"/);
+  assert.match(html, /data-picker="bg"/);
+  // 面板不再按形态隐藏（旧实现 bar/regular 直接 display:none）
+  assert.ok(!/body\[data-mode="(bar|regular)"\][^{]*\.fl-settings/.test(html), '三态必须共用同一份面板');
+  assert.match(html, /\.fl-settings \{[^}]*bottom: 0/s, '面板贴底浮出');
+  assert.match(html, /body\.fl-panel-on \.rd-card/, '面板打开时正文让位');
+  const js = fs.readFileSync(path.join(HERE, '..', 'lyrics.js'), 'utf8');
+  assert.match(js, /e\.key !== 'Escape'/);
+  assert.match(js, /closest\('\.fl-settings'\)/);
+  assert.match(js, /fl-panel-on/);
+  assert.match(js, /focusable\(true\)/, '原生取色器要临时解除 focusable:false');
+});
+
+test('★ 2026-11-09 滚动动画：transform 与字号共用时长，角色在滑动起点切换，收尾不跳', () => {
+  const html = fs.readFileSync(path.join(HERE, '..', 'lyrics.html'), 'utf8');
+  const js = fs.readFileSync(path.join(HERE, '..', 'lyrics.js'), 'utf8');
+  assert.match(html, /\.bar-track\.slide\s*\{[^}]*transition:\s*transform var\(--bar-anim-ms/s);
+  assert.match(html, /\.bar-row\s*\{[^}]*transition:\s*font-size var\(--bar-anim-ms/s);
+  assert.match(html, /cubic-bezier\(\.33,\s*\.05,\s*\.24,\s*1\)/);
+  // 先换角色，再让轨道滑动 ⇒ 同帧起；动画结束才重建 DOM（可见三行位置不变 ⇒ 不跳）
+  const tick = js.slice(js.indexOf('function tick()'), js.indexOf('function updateIgnoreLabel'));
+  const swap = tick.indexOf("rows[2].classList.add('is-cur')");
+  const slide = tick.indexOf("classList.add('slide')");
+  assert.ok(swap > 0 && slide > swap, '必须在 classList.add("slide") 之前换 is-cur');
+  assert.match(tick, /renderRows\(\)/);
+});
+
+test('★ 2026-11-09 已读色：边界做锚点 + 按语速时间外推，落后不回拨', () => {
+  const js = fs.readFileSync(path.join(HERE, '..', 'lyrics.js'), 'utf8');
+  assert.match(js, /prog\.pos \+ \(performance\.now\(\) - prog\.at\) \* prog\.rate/);
+  assert.match(js, /Math\.max\(lastInnerPos, est\)/, '取 max ⇒ 边界落后时不回拨');
+  assert.match(js, /pos >= prog\.chars/, '锚点只在新边界不落后时校准');
+  assert.match(js, /prog\.rate = prog\.rate \* 0\.6 \+ r2 \* 0\.4/, '按观测到的边界间隔校准语速');
 });
 
 test('normalizeLyricsState：IPC 另一头是网页上下文 ⇒ 字段逐个白名单，进度夹进当前句长度', () => {
@@ -447,9 +581,9 @@ test('★ lyricsShouldShow：单一出口——开关 / 朗读中 / 非暂停 / 
   // 用户 2026-11-08 拍板：歌词窗是浮条的一种模式，用户主动开启 ⇒ 主窗有焦点也显示
   assert.equal(lib.lyricsShouldShow({ ...base, focused: true }), true, '主窗有焦点仍显示（开关是用户主动开的）');
   assert.equal(lib.lyricsShouldShow({ ...base, screenLocked: true }), false, '锁屏/休眠必须隐藏');
-  // B18：小窗模式（两档都算）也不弹（同一内容有两份投影）
-  assert.equal(lib.lyricsShouldShow({ ...base, small: true }), false, '小窗模式必须隐藏桌面歌词');
-  assert.equal(lib.lyricsShouldShow({ ...base, small: false }), true);
+  // 浮窗阅读（常规/条形）与歌词是同一内容的两份投影
+  assert.equal(lib.lyricsShouldShow({ ...base, floatReading: true }), false, '浮窗阅读必须隐藏桌面歌词');
+  assert.equal(lib.lyricsShouldShow({ ...base, floatReading: false }), true);
   assert.equal(lib.lyricsShouldShow(null), false);
 });
 
@@ -471,73 +605,74 @@ test('★ lyricsWindowHeight：高度 = 三行文字 + 上下 padding，随字�
 
 test('lyricsBoundsFromPrefs：默认底部居中留 72px；高度按字号自动算；多显示器/分辨率变化时夹回工作区', () => {
   const wa = { x: 100, y: 50, width: 1280, height: 800 };
-  const d = lib.lyricsBoundsFromPrefs({ lyricsX: null, lyricsY: null }, wa);
+  const d = lib.lyricsBoundsFromPrefs({ floatLyricsX: null, floatLyricsY: null }, wa);
   assert.deepEqual(d, { x: 100 + 280, y: 50 + 800 - 88 - 72, width: 720, height: 88 });
   // 字号 30 ⇒ 同一位置但更高
-  const big = lib.lyricsBoundsFromPrefs({ lyricsX: null, lyricsY: null, lyricsFontSize: 30 }, wa);
+  const big = lib.lyricsBoundsFromPrefs({ floatLyricsX: null, floatLyricsY: null, floatFontSize: 30 }, wa);
   assert.equal(big.height, lib.lyricsWindowHeight(30, true));
   // 坐标落在副屏（已拔掉）⇒ 夹回主屏内，不许整窗跑到屏幕外
-  const off = lib.lyricsBoundsFromPrefs({ lyricsX: 5000, lyricsY: -300 }, wa);
+  const off = lib.lyricsBoundsFromPrefs({ floatLyricsX: 5000, floatLyricsY: -300 }, wa);
   assert.equal(off.x, 100 + (1280 - 720));
   assert.equal(off.y, 50);
   assert.deepEqual(lib.clampLyricsBounds({ x: 0, y: 0, width: 720, height: 180 }, wa), { x: 100, y: 50, width: 720, height: 180 });
 });
 
-test('★ B18 smallBoundsFromPrefs：两档默认尺寸分别居中（小窗常规 420×320 / 迷你 240×180），记录互不串档', () => {
+test('★ 浮窗常规态：默认 420×320 居中、记录值优先、越界夹回，下限 FLOAT_MIN_SIZE 180×120（不等于默认尺寸）', () => {
   const wa = { x: 100, y: 50, width: 1280, height: 800 };
-  // 常规档：取 smallX/Y/W/H，默认 420×320
-  assert.deepEqual(lib.smallBoundsFromPrefs({}, wa, 'regular'), {
-    x: 100 + (1280 - 420) / 2, y: 50 + (800 - 320) / 2, width: 420, height: 320,
+  assert.deepEqual(lib.floatRegularBoundsFromPrefs({}, wa), {
+    x: 100 + Math.round((1280 - 420) / 2),
+    y: 50 + Math.round((800 - 320) / 2),
+    width: 420,
+    height: 320,
   });
-  // 迷你档：取 miniX/Y/W/H，默认 240×180
-  assert.deepEqual(lib.smallBoundsFromPrefs({}, wa, 'mini'), {
-    x: 100 + (1280 - 240) / 2, y: 50 + (800 - 180) / 2, width: 240, height: 180,
-  });
-  // 各档记录值生效且不串档
-  assert.deepEqual(lib.smallBoundsFromPrefs({ smallX: 300, smallY: 200, smallW: 460, smallH: 340, miniX: 900, miniY: 500 }, wa, 'regular'), {
+  // 记录值生效
+  assert.deepEqual(lib.floatRegularBoundsFromPrefs({ floatRegularX: 300, floatRegularY: 200, floatRegularW: 460, floatRegularH: 340 }, wa), {
     x: 300, y: 200, width: 460, height: 340,
   });
-  assert.deepEqual(lib.smallBoundsFromPrefs({ smallX: 300, smallY: 200, miniX: 700, miniY: 400, miniW: 300, miniH: 200 }, wa, 'mini'), {
-    x: 700, y: 400, width: 300, height: 200,
-  });
-  // 越界坐标夹回；小于下限（FLOAT_MIN_SIZE 180×120）的尺寸被抬回下限
-  // ★ 2026-11-08：下限不再等于该档默认尺寸 —— 常规档记录 300×200 原样保留（旧实现会抬回 420×320）
-  assert.deepEqual(lib.smallBoundsFromPrefs({ smallX: 5000, smallY: -500, smallW: 300, smallH: 200 }, wa, 'regular'), {
+  // 越界坐标夹回；小于下限（180×120）的尺寸被抬回下限
+  // ★ 下限不是默认尺寸 —— 记录 300×200 原样保留（旧实现会抬回 420×320）
+  assert.deepEqual(lib.floatRegularBoundsFromPrefs({ floatRegularX: 5000, floatRegularY: -500, floatRegularW: 300, floatRegularH: 200 }, wa), {
     x: 100 + 1280 - 300, y: 50, width: 300, height: 200,
   });
-  assert.deepEqual(lib.smallBoundsFromPrefs({ miniX: 5000, miniY: -500, miniW: 120, miniH: 90 }, wa, 'mini'), {
+  assert.deepEqual(lib.floatRegularBoundsFromPrefs({ floatRegularX: 5000, floatRegularY: -500, floatRegularW: 120, floatRegularH: 90 }, wa), {
     x: 100 + 1280 - 180, y: 50, width: 180, height: 120,
   });
+  // 默认落点跟随工作区原点（多显示器负坐标不能让窗口跑到主屏去）
+  const wa2 = { x: -1920, y: -100, width: 1920, height: 1080 };
+  const d2 = lib.floatRegularBoundsFromPrefs({}, wa2);
+  assert.equal(d2.x, -1920 + Math.round((1920 - 420) / 2));
+  assert.equal(d2.y, -100 + Math.round((1080 - 320) / 2));
 });
 
-test('normalizePrefs：两档小窗几何只收合法数字，坏值回落 null 并告警', () => {
-  const ok = normalizePrefs({ smallX: 12.6, smallY: null, smallW: 460, smallH: 340, miniX: 13.4, miniW: 320, miniH: 240 });
-  assert.equal(ok.prefs.smallX, 13);
-  assert.equal(ok.prefs.smallY, null);
-  assert.equal(ok.prefs.smallW, 460);
-  assert.equal(ok.prefs.smallH, 340);
-  assert.equal(ok.prefs.miniX, 13);
-  assert.equal(ok.prefs.miniW, 320);
-  assert.equal(ok.prefs.miniH, 240);
+test('normalizePrefs：浮窗两态几何只收合法数字，坏值回落 null 并告警', () => {
+  const ok = normalizePrefs({ floatRegularX: 12.6, floatRegularY: null, floatRegularW: 460, floatRegularH: 340, floatBarX: 13.4, floatBarW: 320, floatBarH: 240 });
+  assert.equal(ok.prefs.floatRegularX, 13);
+  assert.equal(ok.prefs.floatRegularY, null);
+  assert.equal(ok.prefs.floatRegularW, 460);
+  assert.equal(ok.prefs.floatRegularH, 340);
+  assert.equal(ok.prefs.floatBarX, 13);
+  assert.equal(ok.prefs.floatBarW, 320);
+  assert.equal(ok.prefs.floatBarH, 240);
   assert.equal(ok.warnings.length, 0);
 
-  // 两档下限统一为 FLOAT_MIN_SIZE（180×120，见 apps/desktop/float-geometry.json）
-  // ★ 2026-11-08：400×320 不再算非法 —— 用户可以把小窗手动缩到 180×120
-  const bad = normalizePrefs({ smallW: 170, smallH: 'x', miniW: 100, miniH: 'x' });
-  assert.equal(bad.prefs.smallW, null);
-  assert.equal(bad.prefs.smallH, null);
-  assert.equal(bad.prefs.miniW, null);
-  assert.equal(bad.prefs.miniH, null);
+  // 常规下限 = FLOAT_MIN_SIZE（180×120，见 apps/desktop/float-geometry.json）
+  // 条形下限 = 320×100
+  // ★ 400×320 不再算非法 —— 用户可以把常规浮窗手动缩到 180×120
+  const bad = normalizePrefs({ floatRegularW: 170, floatRegularH: 'x', floatBarW: 100, floatBarH: 'x' });
+  assert.equal(bad.prefs.floatRegularW, null);
+  assert.equal(bad.prefs.floatRegularH, null);
+  assert.equal(bad.prefs.floatBarW, null);
+  assert.equal(bad.prefs.floatBarH, null);
   assert.equal(bad.warnings.length, 4);
-  assert.ok(bad.warnings.some((w) => w.includes('smallW')));
-  assert.ok(bad.warnings.some((w) => w.includes('smallH')));
-  assert.ok(bad.warnings.some((w) => w.includes('miniW')));
-  assert.ok(bad.warnings.some((w) => w.includes('miniH')));
+  assert.ok(bad.warnings.some((w) => w.includes('floatRegularW')));
+  assert.ok(bad.warnings.some((w) => w.includes('floatRegularH')));
+  assert.ok(bad.warnings.some((w) => w.includes('floatBarW')));
+  assert.ok(bad.warnings.some((w) => w.includes('floatBarH')));
 });
 
-test('★ B18 条形档：默认宽 920（与阅读面板同宽）高 140、底部居中；记录值优先且夹回工作区', () => {
+test('★ 浮窗条形态：默认宽 920（与阅读面板同宽）高 140、底部居中；记录值优先且夹回工作区，下限 320×100', () => {
   const wa = { x: 100, y: 50, width: 1280, height: 800 };
-  const d = lib.barBoundsFromPrefs({}, wa, 920);
+  const d = lib.floatBarBoundsFromPrefs({}, wa, 920);
   assert.deepEqual(d, {
     x: 100 + (1280 - 920) / 2,
     y: 50 + 800 - 140 - 72,
@@ -545,22 +680,24 @@ test('★ B18 条形档：默认宽 920（与阅读面板同宽）高 140、底�
     height: 140,
   });
   // 主窗更窄时按主窗内容宽度（不超过 920）
-  assert.equal(lib.barBoundsFromPrefs({}, wa, 700).width, 700);
+  assert.equal(lib.floatBarBoundsFromPrefs({}, wa, 700).width, 700);
   // 用户记录值优先
-  assert.deepEqual(lib.barBoundsFromPrefs({ barX: 300, barY: 200, barW: 1000, barH: 160 }, wa, 920), {
+  assert.deepEqual(lib.floatBarBoundsFromPrefs({ floatBarX: 300, floatBarY: 200, floatBarW: 1000, floatBarH: 160 }, wa, 920), {
     x: 300, y: 200, width: 1000, height: 160,
   });
   // 越界夹回；小于条形档下限被抬回
-  const clamped = lib.barBoundsFromPrefs({ barX: 5000, barY: -500, barW: 200, barH: 60 }, wa, 920);
+  const clamped = lib.floatBarBoundsFromPrefs({ floatBarX: 5000, floatBarY: -500, floatBarW: 200, floatBarH: 60 }, wa, 920);
   assert.equal(clamped.width, 320);
   assert.equal(clamped.height, 100);
   assert.equal(clamped.x, 100 + 1280 - 320);
   assert.equal(clamped.y, 50);
-  assert.equal(lib.smallSizeForTier('bar').width, lib.SMALL_BAR_SIZE.width);
+  // 默认尺寸常量与字面值一致（防「测试跟着实现一起漂」）
+  assert.deepEqual({ ...lib.FLOAT_BAR_SIZE }, { width: 920, height: 140 });
+  assert.deepEqual({ ...lib.FLOAT_BAR_MIN_SIZE }, { width: 320, height: 100 });
 });
 
-test('★ normalizeBarReadingState：正文行去空/截断/夹取，坏值不抛错', () => {
-  const s = lib.normalizeBarReadingState({
+test('★ normalizeFloatReadingState：正文行去空/截断/夹取，坏值不抛错', () => {
+  const s = lib.normalizeFloatReadingState({
     title: '第一章', chapterLabel: '1/10',
     lines: ['  第一行  ', '', 42, 'x'.repeat(400), '第二行'],
     index: 99,
@@ -568,25 +705,29 @@ test('★ normalizeBarReadingState：正文行去空/截断/夹取，坏值不�
   assert.deepEqual(s.lines, ['  第一行  ', 'x'.repeat(300), '第二行']);
   assert.equal(s.index, 2, '越界 index 夹到最后一行');
   assert.equal(s.total, 3);
-  const empty = lib.normalizeBarReadingState(null);
+  assert.equal(typeof s.updatedAt, 'number');
+  const empty = lib.normalizeFloatReadingState(null);
   assert.deepEqual(empty.lines, []);
   assert.equal(empty.index, 0);
 });
 
-test('normalizePrefs：条形档速度 / 穿透 / 几何归一', () => {
-  const ok = normalizePrefs({ barSpeed: 3, barClickThrough: false, barX: 10.4, barW: 1000, barH: 150 });
-  assert.equal(ok.prefs.barSpeed, 3);
-  assert.equal(ok.prefs.barClickThrough, false);
-  assert.equal(ok.prefs.barX, 10);
-  assert.equal(ok.prefs.barW, 1000);
-  assert.equal(ok.prefs.barH, 150);
-  const bad = normalizePrefs({ barSpeed: 9, barClickThrough: 'yes', barW: 100, barH: 'x' });
-  assert.equal(bad.prefs.barSpeed, lib.DEFAULT_PREFS.barSpeed);
-  assert.equal(bad.prefs.barClickThrough, lib.DEFAULT_PREFS.barClickThrough);
-  assert.equal(bad.prefs.barW, null);
-  assert.equal(bad.prefs.barH, null);
-  assert.ok(bad.warnings.some((w) => w.includes('barSpeed')));
-  assert.ok(bad.warnings.some((w) => w.includes('barClickThrough')));
+test('normalizePrefs：浮窗速度 / 两态穿透 / 条形态几何归一', () => {
+  const ok = normalizePrefs({ floatSpeed: 3, floatClickThrough: false, floatRegularClickThrough: true, floatBarX: 10.4, floatBarW: 1000, floatBarH: 150 });
+  assert.equal(ok.prefs.floatSpeed, 3);
+  assert.equal(ok.prefs.floatClickThrough, false);
+  assert.equal(ok.prefs.floatRegularClickThrough, true);
+  assert.equal(ok.prefs.floatBarX, 10);
+  assert.equal(ok.prefs.floatBarW, 1000);
+  assert.equal(ok.prefs.floatBarH, 150);
+  const bad = normalizePrefs({ floatSpeed: 9, floatClickThrough: 'yes', floatRegularClickThrough: 'no', floatBarW: 100, floatBarH: 'x' });
+  assert.equal(bad.prefs.floatSpeed, lib.DEFAULT_PREFS.floatSpeed);
+  assert.equal(bad.prefs.floatClickThrough, lib.DEFAULT_PREFS.floatClickThrough);
+  assert.equal(bad.prefs.floatRegularClickThrough, lib.DEFAULT_PREFS.floatRegularClickThrough);
+  assert.equal(bad.prefs.floatBarW, null);
+  assert.equal(bad.prefs.floatBarH, null);
+  assert.ok(bad.warnings.some((w) => w.includes('floatSpeed')));
+  assert.ok(bad.warnings.some((w) => w.includes('floatClickThrough')));
+  assert.ok(bad.warnings.some((w) => w.includes('floatRegularClickThrough')));
 });
 
 /* ---------------- 桌面歌词开关优先级链（env > 旗标 > 偏好 > 默认） ---------------- */

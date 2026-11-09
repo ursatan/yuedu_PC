@@ -2442,9 +2442,9 @@ watch(section, (s) => {
               <b>桌面朗读歌词浮窗</b>
               <span>
                 朗读时另开一个置顶浮窗，显示「上一句 / 当前句 / 下一句」与当前句进度。
-                它和「条形档」是<b>同一扇浮条</b>的两种内容源：这里控制朗读当前句，条形档显示正文流（不朗读）。
+                它和「条形档」是<b>同一扇浮窗</b>的两种内容源：这里控制朗读当前句，条形档显示正文流（不朗读）。
                 窗口高度按字号自动等于<b>三行文字</b>；鼠标移入文字区才浮现控制条（带模糊底色），可拖动位置。
-                开启后<b>朗读中就出现</b>（不再要求主窗失焦）；暂停朗读、进入小窗或锁屏即隐藏。
+                开启后<b>朗读中就出现</b>（不再要求主窗失焦）；暂停朗读、进入浮窗阅读或锁屏即隐藏。
                 首次打开默认关闭 —— 系统级置顶窗的打扰比「找不到入口」更大。
                 入口在「朗读控制条 → 设置面板 → 歌词浮窗」，其下「歌词响应设置」只在歌词开启后加载
                 （Web 端为页内浮窗，无系统级置顶），不用再回来翻设置。
@@ -2470,22 +2470,15 @@ watch(section, (s) => {
                 字号
                 <input
                   type="number" min="14" max="40" step="1" style="width: 64px"
-                  data-desk-lyrics-font :value="desk.prefs.lyricsFontSize"
-                  @change="patchDesktop({ lyricsFontSize: Number(($event.target as HTMLInputElement).value) })"
+                  data-desk-lyrics-font :value="desk.prefs.floatFontSize"
+                  @change="patchDesktop({ floatFontSize: Number(($event.target as HTMLInputElement).value) })"
                 />
               </label>
               <label class="rr-global">
                 文字
                 <input
-                  type="color" data-desk-lyrics-text-color :value="desk.prefs.lyricsTextColor"
-                  @change="patchDesktop({ lyricsTextColor: ($event.target as HTMLInputElement).value })"
-                />
-              </label>
-              <label class="rr-global">
-                已读
-                <input
-                  type="color" data-desk-lyrics-read-color :value="desk.prefs.lyricsReadColor"
-                  @change="patchDesktop({ lyricsReadColor: ($event.target as HTMLInputElement).value })"
+                  type="color" data-desk-lyrics-text-color :value="desk.prefs.floatTextColor"
+                  @change="patchDesktop({ floatTextColor: ($event.target as HTMLInputElement).value })"
                 />
               </label>
             </div>
@@ -2494,13 +2487,13 @@ watch(section, (s) => {
           <div v-if="desk.prefs.lyricsEnabled" class="setting-row">
             <div class="setting-info">
               <b>背景透明度</b>
-              <span>{{ Math.round(desk.prefs.lyricsBgOpacity * 100) }}% —— 越低越透（文字不受影响）</span>
+              <span>{{ Math.round(desk.prefs.floatBgOpacity * 100) }}% —— 越低越透（文字不受影响）</span>
             </div>
             <div class="setting-input" style="display: flex; gap: 8px; align-items: center">
               <input
                 type="range" min="0" max="100" step="1" style="width: 180px"
-                data-desk-lyrics-bg-opacity :value="Math.round(desk.prefs.lyricsBgOpacity * 100)"
-                @change="patchDesktop({ lyricsBgOpacity: Number(($event.target as HTMLInputElement).value) / 100 })"
+                data-desk-lyrics-bg-opacity :value="Math.round(desk.prefs.floatBgOpacity * 100)"
+                @change="patchDesktop({ floatBgOpacity: Number(($event.target as HTMLInputElement).value) / 100 })"
               />
             </div>
           </div>
@@ -2513,11 +2506,11 @@ watch(section, (s) => {
             <div class="setting-input" style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap">
               <label class="rr-global">
                 <input
-                  type="checkbox" data-desk-lyrics-neighbors :checked="desk.prefs.lyricsShowNeighbors"
-                  @change="patchDesktop({ lyricsShowNeighbors: ($event.target as HTMLInputElement).checked })"
+                  type="checkbox" data-desk-lyrics-neighbors :checked="desk.prefs.floatShowNeighbors"
+                  @change="patchDesktop({ floatShowNeighbors: ($event.target as HTMLInputElement).checked })"
                 />显示
               </label>
-              <button class="btn sm" data-desk-lyrics-reset-pos @click="patchDesktop({ lyricsX: null, lyricsY: null })">重置位置</button>
+              <button class="btn sm" data-desk-lyrics-reset-pos @click="patchDesktop({ floatLyricsX: null, floatLyricsY: null })">重置位置</button>
             </div>
           </div>
 
