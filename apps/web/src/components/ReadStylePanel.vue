@@ -29,8 +29,8 @@ import {
   addUserPreset, loadUserPresets, removeUserPreset, saveUserPresets, updateUserPreset,
   type UserPreset,
 } from '../utils/read-style-user-presets';
-// `#224` 视图模式（滚动/分页）+ 翻页动画档位文案（`PageAnim.kt:9-17`）
-import { READER_VIEW_MODES, PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
+// `#224` 翻页动画档位文案（`PageAnim.kt:9-17`）
+import { PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
 // `#249` 内置背景图清单（14 张照抄上游 `assets/bg/`）+ 取值解析 + 本机图片体积上限
 import { READER_BG_IMAGES, isBuiltinBgId, MAX_LOCAL_BG_BYTES } from '../utils/reader-bg';
 
@@ -528,12 +528,6 @@ type FieldDef =
       key: ReadStyleKey | 'chineseConverterType';
       label: string;
       options: readonly { value: string; label: string }[];
-      /**
-       * `#224` **只在分页视图下可用**（如「翻页动画」）。
-       * 滚动模式下置灰 + 给出说明，而不是隐藏 ——
-       * 隐藏的话用户会以为这个设置不存在，下次切到分页又突然出现。
-       */
-      disableInScrollView?: boolean;
     }
   | { kind: 'bool'; key: ReadStyleKey | 'chineseConverterType'; label: string }
   | { kind: 'color'; key: ReadStyleKey | 'chineseConverterType'; label: string; nullable?: boolean }
@@ -653,11 +647,8 @@ const SECTIONS: Section[] = [
   {
     key: 'anim',
     label: '动画',
-    note: '★ **两个概念分开**：上面「视图模式」决定**要不要分页**（`#224` 新增，本仓 Web 此前只有滚动）；'
-      + '下面「翻页动画」决定**分页时怎么翻**，档位照抄上游 `PageAnim.kt:9-17`'
-      + '（覆盖 / 滑动 / 仿真 / 滚动 / 无动画）。⚠️ 滚动模式下翻页动画不参与，界面会置灰说明。',
     fields: [
-      { kind: 'sel', key: 'pageAnim', label: '翻页动画', options: PAGE_ANIM_FIELD_OPTIONS, disableInScrollView: true },
+      { kind: 'sel', key: 'pageAnim', label: '翻页动画', options: PAGE_ANIM_FIELD_OPTIONS },
     ],
     // `#224` 视图模式**不进契约**（上游没这个开关，本仓自有的「这台机器怎么读」）⇒
     // 走 `utils/reader-view-mode.ts` 的 localStorage，与 navMode / discoverViewMode 同类。
@@ -729,33 +720,19 @@ const TABS = TAB_ORDER.map((k) => SECTIONS_BY_KEY.get(k)).filter((s): s is Secti
 const activeSection = ref<string>('layout');
 const activeDef = computed(() => TABS.find((s) => s.key === activeSection.value) ?? TABS[0]!);
 /**
- * 「动画」Tab 下的两个子 tab（用户 2026-11-09）：`滚动模式`（无限滚动 + 自动滚动）/
- * `分页模式`（翻页动画 + 自动翻页）。**只分组设置项**，真正的视图模式仍由上面的
- * 「视图模式」决定；切视图模式时子 tab 自动跟过去，避免「在滚动档里找翻页动画」。
+ * 「动画」Tab 的内容分支（用户 2026-11-09 收口）：**只跟随视图模式这一份偏好**。
+ * 滚动 ⇒ 无限滚动 + 自动滚动；分页 ⇒ 翻页动画 + 自动翻页。
+ * ★ 不再有独立子 tab 状态：之前「按钮选了分页、子 tab 还停在滚动」可以互相打架。
  */
-const animTab = ref<'scroll' | 'paged'>(reader.viewMode === 'paged' ? 'paged' : 'scroll');
-watch(
-  () => reader.viewMode,
-  (m) => { animTab.value = m === 'paged' ? 'paged' : 'scroll'; },
-);
+const animTab = computed<'scroll' | 'paged'>(() => (reader.viewMode === 'paged' ? 'paged' : 'scroll'));
 const activeFields = computed(() => {
   const def = activeDef.value;
-  // 滚动模式子 tab 里不显示「翻页动画」（它只对分页生效，已由提示文字说明）
-  if (def.key === 'anim' && animTab.value === 'scroll') {
+  // 分页专属项（翻页动画）在滚动模式下**不显示**（而不是显示后置灰）
+  if (def.key === 'anim' && reader.viewMode !== 'paged') {
     return def.fields.filter((f) => f.key !== 'pageAnim');
   }
   return def.fields;
 });
-
-/**
- * `#224` 这个字段在**当前视图模式下不参与渲染**吗（⇒ 置灰 + tooltip 说明）。
- *
- * 为什么要「置灰」而不是「隐藏」：隐藏的话用户会以为这个设置不存在，
- * 下次切到分页它又突然出现 ⇒ 像是 bug。置灰 + 一句话说明才是「它在，只是现在不生效」。
- */
-function isFieldDisabled(f: FieldDef): boolean {
-  return f.kind === 'sel' && !!f.disableInScrollView && reader.viewMode !== 'paged';
-}
 
 function valueOf(k: string): unknown {
   if (k === 'chineseConverterType') return reader.prefs.chineseConverterType;
@@ -897,53 +874,43 @@ function onColorInput(k: string, e: Event): void {
         `#224` **视图模式**（滚动 / 分页）—— 本仓 Web 此前只有滚动，`pageAnim` 的其它档位
         是「假设置」。视图模式**不进契约**（上游没这个开关），落 localStorage，
         读写与白名单校验全在 `utils/reader-view-mode.ts`。
-        ★ 放在字段循环**之前**：它是「要不要分页」的先决条件，翻页动画依赖它。
+        ★ 用户 2026-11-09 收口：原来这里是【滚动 / 分页】两个按钮 + 下方「滚动模式 / 分页模式」
+          两个子 tab，两层在控制同一件事，能出现「按钮选了分页、子 tab 还停在滚动」的对立组合。
+          ⇒ 收成**一个滑块开关**，唯一状态就是 `reader.viewMode`（切换即生效并落盘），
+          下面的设置按它切换显示。
       -->
-      <div v-if="activeDef.viewMode" class="rsp-row rsp-viewmode">
-        <span class="rsp-lab" title="滚动 = 整章连续下滑（既有行为）；分页 = 一屏一页，左右翻页">视图模式</span>
-        <div class="rsp-seg" role="radiogroup" data-view-seg>
+      <div v-if="activeDef.viewMode" class="rsp-row rsp-viewmode" data-view-mode-row>
+        <span class="rsp-label" title="滚动 = 整章连续下滑；分页 = 一屏一页，点正文左右两侧翻页">视图模式</span>
+        <div class="rsp-vm">
+          <span class="rsp-vm-cap" :class="{ on: reader.viewMode === 'scroll' }">滚动</span>
           <button
-            v-for="m in READER_VIEW_MODES" :key="m"
-            type="button"
-            class="rsp-seg-btn" :class="{ on: reader.viewMode === m }"
-            :data-view="m" :aria-pressed="reader.viewMode === m"
-            :title="m === 'paged' ? '一屏一页：点正文左右两侧翻页，←/→ 也能翻' : '整章连续下滑（既有行为）'"
-            @click="reader.setViewMode(m)"
-          >{{ m === 'scroll' ? '滚动' : '分页' }}</button>
+            type="button" class="rsp-vm-track" :class="{ on: reader.viewMode === 'paged' }"
+            role="switch" :aria-checked="reader.viewMode === 'paged'"
+            :title="reader.viewMode === 'paged' ? '当前：分页（点击切到滚动）' : '当前：滚动（点击切到分页）'"
+            data-view-mode-switch @click="reader.setViewMode(reader.viewMode === 'paged' ? 'scroll' : 'paged')"
+          ><span class="rsp-vm-knob"></span></button>
+          <span class="rsp-vm-cap" :class="{ on: reader.viewMode === 'paged' }">分页</span>
         </div>
       </div>
-      <div v-if="activeDef.viewMode && animTab === 'paged' && reader.viewMode === 'paged'" class="rsp-hint">
+      <div v-if="activeDef.viewMode && reader.viewMode === 'paged'" class="rsp-hint">
         分页模式下：<b>点正文左侧/右侧</b>翻页，<b>← / →</b> 同效，翻到末页自动接下一章。
         页眉/页脚模板里的 <code>{页码}</code> <code>{总页数}</code> 会显示真实页码。
-      </div>
-      <!-- 用户 2026-11-09：滚动相关设置与分页相关设置分成两个子 tab（只分组，不改视图模式） -->
-      <div v-if="activeDef.viewMode" class="rsp-subtabs" role="tablist" data-anim-tabs>
-        <button
-          type="button" class="rsp-subtab" :class="{ on: animTab === 'scroll' }"
-          role="tab" :aria-selected="animTab === 'scroll'" data-anim-tab="scroll"
-          @click="animTab = 'scroll'"
-        >滚动模式</button>
-        <button
-          type="button" class="rsp-subtab" :class="{ on: animTab === 'paged' }"
-          role="tab" :aria-selected="animTab === 'paged'" data-anim-tab="paged"
-          @click="animTab = 'paged'"
-        >分页模式</button>
       </div>
       <!--
         `#833` **无限滚动**（只在滚动模式下生效；默认关）。
         ★ 与视图模式同一处（用户口径）——两者都属于「怎么往下看」。
-        ★ `2026-11-09` 起只在「滚动模式」子 tab 显示（分页子 tab 里没有它的语义）。
+        ★ `2026-11-09` 起只在滑块为「滚动」时显示（分页里没有它的语义）。
       -->
       <div v-if="activeDef.viewMode && animTab === 'scroll'" class="rsp-row rsp-infinite" data-infinite-row>
-        <span class="rsp-lab" title="滚动到章末附近自动加载下一章并接续；向上滚到章首也会加载上一章并保持阅读位置。默认关。">无限滚动</span>
+        <span class="rsp-label" title="滚动到章末附近自动加载下一章并接续；向上滚到章首也会加载上一章并保持阅读位置。默认关。">无限滚动</span>
         <button
           type="button" class="rsp-toggle" :class="{ on: reader.infiniteScroll }"
-          :disabled="blocked || reader.viewMode !== 'scroll'"
-          :title="reader.viewMode !== 'scroll' ? '只在「滚动」视图下生效' : (reader.infiniteScroll ? '已开启：跨章连续滚动' : '已关闭：章末即停（默认）')"
+          :disabled="blocked"
+          :title="reader.infiniteScroll ? '已开启：跨章连续滚动' : '已关闭：章末即停（默认）'"
           data-infinite-toggle @click="reader.setInfiniteScroll(!reader.infiniteScroll)"
         >{{ reader.infiniteScroll ? '开' : '关' }}</button>
       </div>
-      <div v-if="activeDef.viewMode && animTab === 'scroll' && reader.viewMode === 'scroll' && reader.infiniteScroll" class="rsp-hint" data-infinite-hint>
+      <div v-if="activeDef.viewMode && animTab === 'scroll' && reader.infiniteScroll" class="rsp-hint" data-infinite-hint>
         已开启：向下滚到章末会自动接下一章；向上滚到章首也会加载上一章（阅读位置不会跳）。
         加载失败会就地给出重试入口。
       </div>
@@ -1203,8 +1170,7 @@ function onColorInput(k: string, e: Event): void {
             <button
               v-for="o in f.options" :key="o.value"
               class="rsp-btn" :class="{ on: String(valueOf(f.key)) === o.value }"
-              :disabled="blocked || isFieldDisabled(f)" @click="applyValue(f.key, o.value)"
-              :title="isFieldDisabled(f) ? '滚动模式下不参与渲染 —— 切到「分页」后生效' : undefined"
+              :disabled="blocked" @click="applyValue(f.key, o.value)"
             >{{ o.label }}</button>
           </div>
         </template>
@@ -1387,20 +1353,28 @@ function onColorInput(k: string, e: Event): void {
   margin: 4px 0 10px; padding: 8px 10px; border-radius: 6px;
   background: var(--bg-2); font-size: 12.5px; line-height: 1.6;
 }
-/* 「动画」Tab 的两个子 tab（滚动模式 / 分页模式） */
-.rsp-subtabs {
-  flex: none;
-  display: flex; gap: 6px;
-  margin: 2px 0 10px; padding: 3px;
-  background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px;
+/* 视图模式滑块开关（用户 2026-11-09：替代原来的两个按钮 + 两个子 tab） */
+.rsp-vm { display: flex; align-items: center; gap: 8px; }
+.rsp-vm-cap {
+  font-size: 12px; color: var(--muted); cursor: default;
+  transition: color 0.12s, font-weight 0.12s;
 }
-.rsp-subtab {
-  flex: 1; padding: 7px 10px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--muted); font-size: 12.5px; cursor: pointer;
-  transition: background 0.12s, color 0.12s;
+.rsp-vm-cap.on { color: var(--brand); font-weight: 700; }
+.rsp-vm-track {
+  position: relative; flex: none;
+  width: 44px; height: 24px; padding: 0;
+  border-radius: 999px; border: 1px solid var(--border-strong);
+  background: var(--bg-3); cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
 }
-.rsp-subtab:hover { color: var(--text-0); }
-.rsp-subtab.on { background: var(--bg-0, #fff); color: var(--brand); font-weight: 700; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+.rsp-vm-track.on { background: var(--brand); border-color: var(--brand); }
+.rsp-vm-knob {
+  position: absolute; top: 2px; left: 2px;
+  width: 18px; height: 18px; border-radius: 999px;
+  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s;
+}
+.rsp-vm-track.on .rsp-vm-knob { transform: translateX(20px); }
 .rsp-cats {
   flex: none;
   display: flex; gap: 6px; flex-wrap: wrap;
