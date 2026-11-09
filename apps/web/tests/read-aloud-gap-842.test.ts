@@ -28,7 +28,8 @@ const memory = new Map<string, string>();
 function setup() {
   setActivePinia(createPinia());
   const reader = useReaderStore();
-  reader.chapter = { title: '测试章', paragraphs: ['甲。乙。丙。'] } as never;
+  // 本文件只测「句间停顿」：章标题留空，避免开播时多出一条标题 utterance 干扰计数
+  reader.chapter = { title: '', paragraphs: ['甲。乙。丙。'] } as never;
   const al = useReadAloudStore();
   const engine = createFakeEngine();
   al.__setEngine(engine);

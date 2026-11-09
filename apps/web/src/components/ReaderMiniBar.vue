@@ -80,10 +80,14 @@ const speed = ref<number>(loadSpeed());
 const neighbors = ref<boolean>(loadLyricsNeighbors());
 
 const paragraphs = computed<string[]>(() => (r.displayParagraphs ?? r.chapter?.paragraphs ?? []) as string[]);
+/**
+ * 当前章标题 —— **与朗读 / 朗读控制条同一处**（`read-aloud.chapterTitle`，取自 `reader.displayTitle`，
+ * 简繁转换后的显示标题）。条形首行、歌词窗标题行、常规窗页眉都用它，不再各拼一份。
+ */
+const chapterTitle = computed(() => al.chapterTitle);
 const chapterLabel = computed(() => {
   const title = r.detail?.title || '阅读';
-  const ch = r.chapter?.title || '';
-  return ch ? `${title} · ${ch}` : title;
+  return chapterTitle.value ? `${title} · ${chapterTitle.value}` : title;
 });
 
 /* ------------------------------------------------------------------ *
@@ -138,7 +142,17 @@ let animTimer: ReturnType<typeof setTimeout> | null = null;
 let animBusy = false;
 /** 当前三行内容（推进动画要从「旧内容」推到「新内容」） */
 let lineState: LineState = { prev: '', cur: '', next: '', readChars: 0, showNeighbors: true };
-interface LineState { prev: string; cur: string; next: string; readChars: number; showNeighbors: boolean }
+interface LineState {
+  prev: string;
+  cur: string;
+  next: string;
+  readChars: number;
+  showNeighbors: boolean;
+  /** 该行是不是章节标题行（条形 / 歌词共用同一套轨道，只加一个字色类） */
+  prevTitle?: boolean;
+  curTitle?: boolean;
+  nextTitle?: boolean;
+}
 
 function readingColumnWidth(): number {
   const el = document.querySelector('.se-body .rd-content') as HTMLElement | null;
@@ -566,7 +580,13 @@ function locateByAnchor(): void {
 }
 
 function rebuildBar(restoreRatio?: number): void {
-  barLines = splitParagraphs(paragraphs.value, barWidth, fontPx.value + 7);
+  /**
+   * 章节标题 = 条形的**第一行**（用户 2026-11-10：条形态只加载正文、没有标题）。
+   * 标题行 `start = -1`：不参与正文锚点；与正文行一起走同一套三行轨道 / 按宽折行 / 4 行动画。
+   */
+  const body = splitParagraphs(paragraphs.value, barWidth, fontPx.value + 7);
+  const title = chapterTitle.value;
+  barLines = title ? [{ text: title, start: -1, title: true }, ...body] : body;
   if (restoreRatio !== undefined) {
     barIndex = barLines.length ? Math.min(barLines.length - 1, Math.round(restoreRatio * (barLines.length - 1))) : 0;
     if (barLines.length) barAnchor = barLines[barIndex]!.start;
@@ -578,13 +598,18 @@ function rebuildBar(restoreRatio?: number): void {
 }
 
 function barState(): LineState {
+  const prev = barLines[barIndex - 1];
   const cur = barLines[barIndex];
+  const next = barLines[barIndex + 1];
   return {
-    prev: barLines[barIndex - 1]?.text ?? '',
+    prev: prev?.text ?? '',
     cur: cur?.text ?? FLOAT_EMPTY.bar,
-    next: barLines[barIndex + 1]?.text ?? '',
+    next: next?.text ?? '',
     readChars: 0,
     showNeighbors: true,
+    prevTitle: !!prev?.title,
+    curTitle: !!cur?.title,
+    nextTitle: !!next?.title,
   };
 }
 
@@ -594,7 +619,8 @@ function paintBar(): void {
 
 function schedule(): void {
   clearTimer();
-  if (!pipWin || mode.value !== 'bar' || !barLines.length || barIndex >= barLines.length - 1) return;
+  // 末行也要排一次：停满一个档位后由 tick 触发自动续章（与朗读 / 歌词的自动下一章同语义）
+  if (!pipWin || mode.value !== 'bar' || !barLines.length) return;
   timer = setTimeout(tick, SPEED_MS[speed.value] || SPEED_MS[2]);
 }
 function clearTimer(): void {
@@ -602,24 +628,70 @@ function clearTimer(): void {
 }
 function tick(): void {
   timer = null;
-  if (!pipWin || mode.value !== 'bar' || !barLines.length || barIndex >= barLines.length - 1) return;
+  if (!pipWin || mode.value !== 'bar' || !barLines.length) return;
+  if (barIndex >= barLines.length - 1) {
+    // 下一章正文还没到位（只剩标题行）：先等一档，别把「空章」当读完 ⇒ 否则会连跳几章
+    if (!paragraphs.value.length) { schedule(); return; }
+    // 触发点：末行已经完整停满一个 SPEED_MS（所以它不会被「跳过」，也不会卡死在末行）
+    void advanceBarChapter();
+    return;
+  }
   barIndex += 1;
   barAnchor = barLines[barIndex]!.start;
   setLines(barState(), true);
-  if (barIndex < barLines.length - 1) timer = setTimeout(tick, SPEED_MS[speed.value] || SPEED_MS[2]);
+  schedule();
+}
+
+/** 自动续章防重入：一次只发一个切章请求（切章成功后由 chapterIdx watcher 重排到首行） */
+let barAdvancing = false;
+/** 条形末行 → 下一章：走与工具条「下一章」同一个入口（跳过卷标题行、最后一章返回 undefined） */
+async function advanceBarChapter(): Promise<void> {
+  if (barAdvancing) return;
+  if (!pipWin || mode.value !== 'bar') return;
+  const from = r.chapterIdx;
+  // 已是最后一章（`chOffset` 越界返回 undefined）：停在末行，不再排定时器
+  const req = r.chOffset(1);
+  if (!req) return;
+  barAdvancing = true;
+  try {
+    await req;
+  } finally {
+    barAdvancing = false;
+  }
+  // 开章失败（网络 / 源报错）时 chapterIdx 不变 ⇒ 隔一档重试，别让条形死在末行
+  if (pipWin && mode.value === 'bar' && r.chapterIdx === from) schedule();
 }
 
 function lyricsState(): LineState {
   const i = al.index;
   const showN = neighbors.value;
   const cur = al.currentText;
+  const title = al.chapterTitle;
+  const inTitle = al.speakingTitle;
+  /**
+   * 章节标题也进**同一条三行轨道**（用户 2026-11-10：歌词窗没有标题）：
+   * · 正在念标题 ⇒ 标题就是当前行，下一行是正文第一句（不是第二句）；
+   * · 标题念完、正文第一句 ⇒ 标题落到上一行（小号/半透明，带标题字色）；
+   * · 之后随朗读推进自然滚出，不额外占行、不破坏 4 行动画。
+   */
+  const prev = !showN ? ''
+    : inTitle ? ''
+      : i === 0 && title ? title
+        : (al.sentences[i - 1]?.text ?? '');
+  const next = !showN ? ''
+    : inTitle ? (al.sentences[0]?.text ?? '')
+      : (al.sentences[i + 1]?.text ?? '');
   return {
-    prev: showN && i > 0 ? (al.sentences[i - 1]?.text ?? '') : '',
+    prev,
     cur: cur || FLOAT_EMPTY.lyrics,
-    next: showN ? (al.sentences[i + 1]?.text ?? '') : '',
-    // 空态占位（「等待朗读…」）不是朗读文本 ⇒ 不切已读段，否则占位文案会被画成半透明
-    readChars: cur ? al.innerPos : 0,
+    next,
+    // 空态占位（「等待朗读…」）不是朗读文本 ⇒ 不切已读段，否则占位文案会被画成半透明；
+    // 标题行也不切（标题是整行，不做「已读半透明」）
+    readChars: cur && !inTitle ? al.innerPos : 0,
     showNeighbors: showN,
+    prevTitle: showN && !inTitle && i === 0 && !!title,
+    curTitle: inTitle && !!title,
+    nextTitle: false,
   };
 }
 
@@ -667,18 +739,23 @@ function trimTrack(): void {
   while (s.track.children.length > 3) s.track.removeChild(s.track.lastElementChild!);
 }
 
+/** 标题行只多一个字色/字重类；字号/行高仍由 prev/cur/next 决定（不破坏轨道几何） */
+function lineClass(base: string, isTitle?: boolean): string {
+  return isTitle ? `${base} yf-line-title` : base;
+}
+
 function paint3(st: LineState): void {
   const s = shell;
   if (!s) return;
   trimTrack();
   const [r0, r1, r2] = s.rows as [HTMLElement, HTMLElement, HTMLElement];
   r0.textContent = st.prev;
-  r0.className = 'yf-line-prev';
+  r0.className = lineClass('yf-line-prev', st.prevTitle);
   r0.style.display = st.showNeighbors ? '' : 'none';
   setCur(r1, st.cur, st.readChars);
-  r1.className = 'yf-line-cur';
+  r1.className = lineClass('yf-line-cur', st.curTitle);
   r2.textContent = st.next;
-  r2.className = 'yf-line-next';
+  r2.className = lineClass('yf-line-next', st.nextTitle);
   r2.style.display = st.showNeighbors ? '' : 'none';
   s.track.classList.remove('yf-line-anim');
   s.track.style.transform = `translateY(${centerTarget(1)}px)`;
@@ -713,7 +790,7 @@ function setLines(next: LineState, animate: boolean): void {
   const token = animToken;
   const doc = s.track.ownerDocument;
   // 起始态：DOM 仍是旧三行；临时补第 4 行（新 next）在下方，动画结束就删掉
-  const ghost = el(doc, 'p', 'yf-line-next');
+  const ghost = el(doc, 'p', lineClass('yf-line-next', next.nextTitle));
   ghost.textContent = next.next;
   s.track.appendChild(ghost);
   // 起始位置（旧 cur 居中）已由上一次 paint3 设好；先把这一帧落定
@@ -723,9 +800,10 @@ function setLines(next: LineState, animate: boolean): void {
   const h0 = s.rows[0]!.offsetHeight;
   const h3 = ghost.offsetHeight;
   s.track.classList.add('yf-line-anim');
-  s.rows[0]!.className = 'yf-line-prev';
-  s.rows[1]!.className = 'yf-line-prev'; // 旧 cur 缩小
-  s.rows[2]!.className = 'yf-line-cur';  // 新 cur 放大（内容此刻才进中间位）
+  // 三行此刻装的仍是**旧内容** ⇒ 标题类按旧 `lineState` 取，不能按新状态取
+  s.rows[0]!.className = lineClass('yf-line-prev', lineState.prevTitle);
+  s.rows[1]!.className = lineClass('yf-line-prev', lineState.curTitle); // 旧 cur 缩小
+  s.rows[2]!.className = lineClass('yf-line-cur', lineState.nextTitle); // 新 cur 放大（内容此刻才进中间位）
   animBusy = true;
 
   // 目标 = 动画最后一帧（4 行、字号已到终值）把新 cur 顶到视口中心所需的 translateY
@@ -879,7 +957,7 @@ watch(paragraphs, () => { if (pipWin) applyContent(mode.value === 'read' ? readR
 
 watch(speed, () => { schedule(); });
 
-watch(() => [al.index, al.currentText] as const, () => {
+watch(() => [al.index, al.currentText, al.speakingTitle] as const, () => {
   if (mode.value !== 'lyrics' || !shell) return;
   resetProgress();
   if (lyricsState().cur === lineState.cur) return;

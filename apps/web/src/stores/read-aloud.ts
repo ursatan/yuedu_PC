@@ -242,6 +242,15 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   const index = ref(0);
   /** 句内已读到的偏移（= 上游 `paragraphStartPos`；暂停后从这里续读） */
   const innerPos = ref(0);
+  /**
+   * 当前章标题（**与阅读页页眉同一处**：`reader.displayTitle` —— 简繁转换后的显示标题）。
+   * 歌词窗 / 朗读控制条 / 条形窗都用这一份，不再各自去拼 `detail.title + chapter.title`。
+   */
+  const chapterTitle = computed(() => (reader.displayTitle ?? '').trim());
+  /** 本章标题是否已经念过（换章 / 停止 / 复位后清零 ⇒ 每章只在开头念一次） */
+  const titleSpoken = ref(false);
+  /** 正在念章节标题（界面据此把标题当作「当前行」显示） */
+  const speakingTitle = ref(false);
   /** 本次播放已读完的章数（章节停用） */
   const chaptersDone = ref(0);
   /** 定时剩余毫秒（0 = 未设） */
@@ -268,8 +277,9 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   const isPaused = computed(() => state.value === 'paused');
   const active = computed(() => state.value !== 'idle');
 
-  /** 当前朗读的句子文本（界面显示「正在读：…」） */
-  const currentText = computed(() => sentences.value[index.value]?.text ?? '');
+  /** 当前朗读的句子文本（界面显示「正在念：…」；念标题阶段就是标题） */
+  const currentText = computed(() =>
+    (speakingTitle.value ? chapterTitle.value : '') || (sentences.value[index.value]?.text ?? ''));
   /** 当前句的**章内字符偏移**（与正文渲染同一坐标系 ⇒ 可直接给滚动/高亮用） */
   const currentPos = computed(() => {
     const s = sentences.value[index.value];
@@ -468,6 +478,8 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     state.value = 'idle';
     index.value = 0;
     innerPos.value = 0;
+    titleSpoken.value = false;
+    speakingTitle.value = false;
     sentences.value = [];
     timerRemainMs.value = 0;
     /**
@@ -499,6 +511,45 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       void nextChapter(true);
       return;
     }
+    /**
+     * 每章开头先念**章节标题**（用户 2026-11-10：朗读/歌词都缺标题）。
+     * 标题不属于正文（不占 `buildChapterText` 的字符偏移），所以**单独一条 utterance**：
+     * 念完再进第一句，`currentText`/歌词窗在标题期间把标题当当前行，天然复用三行轨道。
+     * `titleSpoken` 保证每章只念一次；换章 / 停止 / 复位时清掉。
+     *
+     * ★ 上游依据（`F:\legado`）：`TextChapterLayout` 把标题排成独立的 `title:*` 段落项，
+     *   且标题文字同样 append 进章文本（`stringBuilder.append(lineText)`），
+     *   `ParagraphSpeechQueue.build` 只过滤图片/空白/纯标点 ⇒ **标题会作为正文前的第一段被念**。
+     *   但上游是「按当前进度位置起播」（`ParagraphPosition.findItemIndex(items, position)`），
+     *   所以只有**从章首起播**才念标题；从中间段落起播（「朗读本段」）不回头念，这里按同一口径。
+     */
+    if (!titleSpoken.value) {
+      const atChapterStart = index.value === 0 && innerPos.value === 0;
+      const title = atChapterStart ? chapterTitle.value : '';
+      if (title) {
+        speakingTitle.value = true;
+        engine.speak(title, {
+          rate: speechRateOf(prefs.value.rate, prefs.value.followSystem),
+          voiceId: prefs.value.voiceId,
+          onStart: () => { error.value = ''; },
+          onBoundary: () => { /* 标题按整行高亮，不需要词级进度 */ },
+          onEnd: () => {
+            speakingTitle.value = false;
+            titleSpoken.value = true;
+            speakCurrent();
+          },
+          onError: (msg) => {
+            speakingTitle.value = false;
+            error.value = `朗读出错：${msg}`;
+            pause();
+          },
+        });
+        return;
+      }
+      // 本章没有标题，或本次是从章中间起播（标题已在身后）⇒ 别为它反复进这个分支
+      titleSpoken.value = true;
+    }
+    speakingTitle.value = false;
     // 向前找第一句「有内容且不是纯标点」的；同时它就是新的 `index`
     let i = Math.max(0, Math.min(index.value, list.length - 1));
     let text = sliceFromInnerPos(list[i]!);
@@ -640,6 +691,8 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     if (state.value !== 'playing') return;
     clearGapTimer();
     engine.cancel();
+    // 标题这条 utterance 也被取消了 ⇒ 不再处于「正在念标题」；恢复时从头念标题（titleSpoken 仍为 false）
+    speakingTitle.value = false;
     clearTimers();
     state.value = 'paused';
   }
@@ -655,6 +708,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   /** 上一段 / 下一段（段 = 句，对齐上游 `prevParagraph`/`nextParagraph`） */
   function prevParagraph(): void {
     if (!sentences.value.length) return;
+    if (speakingTitle.value) return; // 已在章首（标题就是本章第一行）
     const i = prevSpeakableIndex(sentences.value, index.value - 1);
     if (i < 0) return;
     index.value = i;
@@ -663,6 +717,13 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   }
   function nextParagraph(): void {
     if (!sentences.value.length) return;
+    // 正在念标题：标题不是正文句 ⇒「下一句」= 进入本章第一句（不是跳过第一句）
+    if (speakingTitle.value) {
+      titleSpoken.value = true;
+      speakingTitle.value = false;
+      if (state.value === 'playing') { engine.cancel(); speakCurrent(); }
+      return;
+    }
     const i = nextSpeakableIndex(sentences.value, index.value + 1);
     if (i < 0) { void nextChapter(true); return; }
     index.value = i;
@@ -690,6 +751,8 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     sentences.value = [];
     index.value = 0;
     innerPos.value = 0;
+    titleSpoken.value = false; // 新章 ⇒ 标题重新念
+    speakingTitle.value = false;
     await reader.openChapter(chs[target]!);
     rebuild();
     if (wasPlaying) { state.value = 'playing'; speakCurrent(); }
@@ -745,6 +808,8 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     sentences.value = [];
     index.value = 0;
     innerPos.value = 0;
+    titleSpoken.value = false;
+    speakingTitle.value = false;
     chaptersDone.value = 0;
     error.value = '';
   }
@@ -757,6 +822,8 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       const wasPlaying = state.value === 'playing';
       clearGapTimer();
       if (wasPlaying) engine.cancel();
+      titleSpoken.value = false; // 章内容换了（换章 / 简繁转换）⇒ 标题重新念
+      speakingTitle.value = false;
       rebuild();
       const first = nextSpeakableIndex(sentences.value, 0);
       index.value = first < 0 ? 0 : first;
@@ -778,6 +845,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
 
   return {
     prefs, state, isPlaying, isPaused, active, sentences, index, innerPos, error, engineNotice,
+    chapterTitle, titleSpoken, speakingTitle,
     currentText, currentPos, currentParagraph, rateLabel, timerMinutes, chaptersDone,
     usingHttpTts, engineLabel,
     play, pause, resume, stop, prevParagraph, nextParagraph, nextChapter, prevChapter,

@@ -195,7 +195,13 @@ export function shouldRevealDock(offsetY: number): boolean {
  * · 每个行记录 `start`（在拼接全文中的字符偏移），字号/宽度变化后按锚点重定位；
  * · **一个字符都不会丢**：单字超宽也整字带入该行。
  */
-export interface FloatLine { text: string; start: number }
+export interface FloatLine {
+  text: string;
+  /** 在拼接全文中的字符偏移；**章节标题行 = -1**（标题不属于正文，不参与锚点定位） */
+  start: number;
+  /** 章节标题行（条形 / 歌词共用同一套三行轨道，只换字重与字色以示区分） */
+  title?: boolean;
+}
 
 let measureCtx: CanvasRenderingContext2D | null = null;
 function ctx(): CanvasRenderingContext2D | null {
@@ -288,6 +294,8 @@ export const FLOAT_CSS = `
     color: var(--yf-fg, var(--text-0, #eaeaea)); }
   .yf-line-cur .yf-read { opacity: .55; }
   .yf-line-ghost { visibility: hidden; }
+  /* 章节标题行（条形 / 歌词同一套轨道）：不改行高，只换字重与字色 */
+  .yf-lines p.yf-line-title { font-weight: 700; color: var(--float-accent, #7aa2f7); }
 
   /* 工具条：横向全宽、48px 高度带；默认隐藏，带内移动不收回 */
   .yf-dock { position: absolute; left: 0; right: 0; top: 0; z-index: 3; box-sizing: border-box;
