@@ -27,6 +27,13 @@
  *     12MB PDF（实测 `getDocument` 11~18s）。
  * 现在的策略：doc 跨章复用、页面**进入视口才渲染**、canvas 像素预算封顶、单页渲染加
  * 看门狗（超时取消并给出「继续渲染」入口），避免一页巨图把整台机器拖死。
+ *
+ * ## 2026-11-10 补充：巨图在解码前拦截
+ * 看门狗只能「事后取消」——pdf.js 在 `getOperatorList` 阶段就已按原始像素解码图片，
+ * 取消时内存已经吃掉（这解释了为何 8GB 机器会整机停摆百秒）。
+ * 因此 `getDocument` 增加 `maxImageSize = 36M px`：超过的嵌入图在解码前直接跳过，
+ * 事故页（7×78M px）从「24s + 3.6GB」降到约 0.7s；白底页会显示「内容可能已跳过」提示。
+ * 取消时还会 `destroy()` 文档 + worker，立刻归还已解码内存（下一页重新打开文档）。
  */
 
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
@@ -43,7 +50,7 @@ const props = defineProps<{
 const host = ref<HTMLElement | null>(null);
 /** 每页的状态：待渲染 / 绘制中 / 完成 / 失败 / 超大图暂停（失败带原因，铁律 3） */
 type PageState = {
-  status: 'idle' | 'loading' | 'ok' | 'err' | 'heavy';
+  status: 'idle' | 'loading' | 'ok' | 'err' | 'heavy' | 'skipped';
   error?: string;
   /** 页宽高比（宽/高），用于渲染前占位，避免整章高度塌成 0 */
   ratio?: number;
@@ -54,8 +61,15 @@ const preparing = ref(false);
 /** 已绘制完成的 canvas（`shallowRef`：canvas 元素不需要深层响应式） */
 const canvases = shallowRef<(HTMLCanvasElement | null)[]>([]);
 
-/** 单页 canvas 像素预算（约 4.2M px ≈ 16.8MB RGBA），防止高分屏把整章画爆 */
-const MAX_PAGE_PIXELS = 4_200_000;
+/** 单页 canvas 像素预算（约 3M px ≈ 12MB RGBA），防止高分屏把整章画爆 */
+const MAX_PAGE_PIXELS = 3_000_000;
+/**
+ * 单张嵌入图的最大像素数：超过它的图在 pdf.js **解码前**就被跳过（`maxImageSize`）。
+ * 事故页由 7 张 `7440×10524`（≈78M px）JPEG 拼成，Chromium 会按原始像素解码，
+ * 单张 RGBA ≈ 313MB、整页实测 3.6GB / 99s —— 8GB 机器会直接卡死（实测整机停摆 110s）。
+ * 36M px 以内（≈600dpi A4 扫描 34.8M）仍正常渲染，只拦真正病态的超大拼图。
+ */
+const MAX_IMAGE_PIXELS = 36_000_000;
 /** 单页渲染看门狗：超过该时长先取消，交给用户决定是否继续（巨图页实测 99s/3.6GB） */
 const PAGE_RENDER_BUDGET_MS = 8000;
 
@@ -79,21 +93,30 @@ async function getPdfjs() {
   return mod;
 }
 
-async function ensureDoc(): Promise<unknown> {
-  if (doc && loadedFileUrl === props.fileUrl) return doc;
-  const pdfjs = await getPdfjs();
-  if (doc) {
+/** 销毁文档句柄 + 其 worker（卡死页取消后调用，立刻归还几 GB 解码内存） */
+async function resetDoc(): Promise<void> {
+  const old = doc;
+  doc = null;
+  loadedFileUrl = '';
+  if (old) {
     try {
-      await doc.destroy();
+      await old.destroy();
     } catch {
       /* 销毁失败无所谓 */
     }
-    doc = null;
   }
+}
+
+async function ensureDoc(): Promise<unknown> {
+  if (doc && loadedFileUrl === props.fileUrl) return doc;
+  const pdfjs = await getPdfjs();
+  await resetDoc();
   doc = await (pdfjs as { getDocument: (o: unknown) => { promise: Promise<unknown> } }).getDocument({
     url: props.fileUrl,
     // 逐页请求（`range` 端点是 Fastify 静态文件，未开 range ⇒ 整本取；这里不启用 range 分块）
     disableAutoFetch: false,
+    // 超大嵌入图在解码前直接跳过：这是「一页巨图拖死整机」的唯一预防手段
+    maxImageSize: MAX_IMAGE_PIXELS,
   }).promise;
   loadedFileUrl = props.fileUrl;
   return doc;
@@ -181,6 +204,29 @@ function setState(i: number, patch: Partial<PageState>): void {
 }
 
 /**
+ * 采样判断这一页是不是「白底无墨」。
+ * `maxImageSize` 会在**解码前**丢掉超大图（防止 3.6GB 卡死），代价是这类页只剩白底 ——
+ * 采样 24×24，如果完全没有非白像素就当成「超大扫描图已跳过」，给用户明确提示而不是一片白。
+ */
+function isBlankCanvas(canvas: HTMLCanvasElement): boolean {
+  try {
+    const g = document.createElement('canvas');
+    g.width = 24;
+    g.height = 24;
+    const x = g.getContext('2d', { willReadFrequently: true });
+    if (!x) return false;
+    x.drawImage(canvas, 0, 0, 24, 24);
+    const d = x.getImageData(0, 0, 24, 24).data;
+    for (let k = 0; k < d.length; k += 4) {
+      if (d[k + 3]! > 8 && (d[k]! < 245 || d[k + 1]! < 245 || d[k + 2]! < 245)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 画一页。
  * @param force 用户点「仍然渲染」时为 true：不加看门狗（巨图页可能要 100s+，由用户自己确认）
  */
@@ -230,12 +276,20 @@ async function renderOne(i: number, force: boolean): Promise<void> {
       if (timer) window.clearTimeout(timer);
     }
     if (seq !== loadSeq) return;
+    // 整页白底 ⇒ 该页的超大扫描图在解码前被 maxImageSize 跳过（否则会占数 GB）
+    if (isBlankCanvas(canvas)) {
+      setState(i, { status: 'skipped' });
+      return;
+    }
     canvases.value = canvases.value.map((c, k) => (k === i ? canvas : c));
     setState(i, { status: 'ok' });
   } catch (e) {
     if (seq !== loadSeq) return;
     // 看门狗取消 ⇒ 多半是超大图页（Chromium 下 pdf.js 按原始像素解码 JPEG）
     if ((e as { name?: string })?.name === 'RenderingCancelledException') {
+      // 取消不会停掉 worker 里已开始的图片解码（可能已占数 GB）——销毁 doc/worker 立刻归还内存，
+      // 下一页渲染时 ensureDoc 会重新打开文档（本地 12MB，实测 1~2s）。
+      void resetDoc();
       setState(i, { status: 'heavy' });
       return;
     }
@@ -334,6 +388,10 @@ const anyErr = computed(() => states.value.find((s) => s.status === 'err')?.erro
         <p class="pdf-page-heavy-sub">这类页面在浏览器里会按原始像素解码，实测可占数 GB 内存、耗时约 1~2 分钟。</p>
         <button type="button" class="pdf-page-heavy-btn" @click="renderOne(i, true)">仍然渲染这一页</button>
       </div>
+      <div v-else-if="st.status === 'skipped'" class="pdf-page-heavy">
+        <p>第 {{ pages[i]! + 1 }} 页没有可显示的内容。</p>
+        <p class="pdf-page-heavy-sub">若原文是整页扫描图，其中的超大图片可能已被安全跳过：这类图在浏览器里按原始像素解码，实测单页峰值约 3.6GB、耗时 1~2 分钟，低内存机器会整机失去响应。</p>
+      </div>
       <div v-else-if="st.status === 'err'" class="pdf-page-err">{{ st.error }}</div>
     </div>
     <p v-if="anyErr && states.every((s) => s.status !== 'ok')" class="pdf-hint">
@@ -349,9 +407,10 @@ const anyErr = computed(() => states.value.find((s) => s.status === 'err')?.erro
 .pdf-page.loading { min-height: 40vh; justify-content: center; background: transparent; }
 .pdf-page-canvas { display: block; max-width: 100%; }
 .pdf-page-load { display: flex; align-items: center; gap: 8px; opacity: 0.75; font-size: 13px; padding: 24px 0; }
-.pdf-page-heavy { max-width: 560px; padding: 24px 16px; text-align: center; font-size: 13px; line-height: 1.7; opacity: 0.85; }
+/* PDF 纸张底色恒为白，提示文字固定用深灰，避免跟随阅读器主题变浅后看不清 */
+.pdf-page-heavy { max-width: 560px; margin: auto 0; padding: 24px 16px; color: #444; text-align: center; font-size: 13px; line-height: 1.7; }
 .pdf-page-heavy p { margin: 0 0 8px; }
-.pdf-page-heavy-sub { opacity: 0.7; font-size: 12px; }
+.pdf-page-heavy-sub { color: #777; font-size: 12px; }
 .pdf-page-heavy-btn {
   margin-top: 6px; padding: 6px 14px; font-size: 13px; cursor: pointer;
   border: 1px solid currentColor; border-radius: 6px; background: transparent; color: inherit;

@@ -2184,13 +2184,40 @@ export const useReaderStore = defineStore('reader', () => {
        *   ⇒ 落进段落分支显示成一串 URL 文本。
        */
       ...(book?.kind ? { kind: book.kind } : {}),
-      chapters: rows.map((c) => ({ title: c.title, payload: localChapterId(c.index) })),
+      chapters: rows.map((c) => ({ title: c.title, payload: localChapterId(c.index, shelfKey) })),
     } as ReaderDetail;
   }
 
-  /** 本地书某一章在前端侧的 payload（取正文要用 `index`） */
-  function localChapterId(index: number): { index: number } {
-    return { index };
+  /**
+   * 本地书某一章在前端侧的 payload（取正文只用 `index`）。
+   *
+   * ★ 2026-11-10 修「一次导入两本 PDF，打开任意一本都是同一本的内容」：
+   *   正文离线缓存的键是 `chapterKey(sourceId, payload)` = `loc_book|{"index":0}` ——
+   *   本地书的 `sourceId` 恒为 `loc_book`，只带 `index` 的 payload 在**所有本地书之间完全相同**
+   *   ⇒ 两本书的第 0 章共用同一条缓存 ⇒ 打开 B 命中的是 A 的正文（PDF 更明显：页标记里的
+   *   `bookUrl` 也是 A 的，整本章都是 A 的页）。
+   *   把书键一并放进 payload（它会参与缓存键序列化）⇒ 每本书的每章键唯一。
+   *   取正文只读 `index`（见 `utils/book-fetch.ts`），多带这个字段不影响任何调用方。
+   */
+  function localChapterId(index: number, bookKey: string): { index: number; book: string } {
+    return { index, book: encodeItemKey(bookKey) };
+  }
+
+  /**
+   * 旧缓存（`books` store 里的详情/目录）是修复前写下的：本地书章节 payload 只有 `{ index }`。
+   * 打开时补上书本键，否则**旧缓存里的章节仍会串书**（缓存是本地优先读取的）。
+   * 返回是否发生了迁移（调用方据此回写一次）。
+   */
+  function migrateLocalChapterPayloads(chapters: Array<{ payload: unknown }>, bookKey: string): boolean {
+    let changed = false;
+    for (const c of chapters) {
+      const p = (c.payload ?? {}) as { index?: unknown; book?: unknown };
+      if (typeof p.index === 'number' && !p.book) {
+        c.payload = localChapterId(p.index, bookKey);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /** 详情取数统一口：本地书 → 本地通道；其余 → 引擎 */
@@ -3301,6 +3328,10 @@ export const useReaderStore = defineStore('reader', () => {
       if (!opts.force) {
         const local = await getBookMeta<ReaderDetail>(key);
         if (local?.detail?.chapters?.length) {
+          // 本地书旧缓存的章节 payload 缺书本键 ⇒ 补上并落盘（否则仍会命中别的本地书的正文缓存）
+          if (isLocalBookSource(b.sourceId) && migrateLocalChapterPayloads(local.detail.chapters, key)) {
+            void putBookMeta(key, local.detail);
+          }
           detail.value = mergeDetail(detail.value, local.detail);
           detailFromCache.value = true;
           used = true;
