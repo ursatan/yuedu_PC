@@ -28,6 +28,8 @@
  * 结构扫描给出的页数也未必对 ⇒ 检测到 `/Encrypt` 直接报「不支持加密 PDF」。
  */
 
+import { inflateSync } from 'node:zlib';
+
 /** 上游 `PdfFile.PAGE_SIZE = 10`：每章页数 */
 export const PDF_PAGE_SIZE = 10;
 
@@ -89,6 +91,62 @@ function countPageObjects(s: string): number {
   return n;
 }
 
+/**
+ * 取出所有 **对象流**（`/Type /ObjStm`）解压后的内容（`#PDF-ObjStm`）。
+ *
+ * PDF 1.5+ 允许把 Catalog / PageTree / Page 等非流对象**压缩进对象流**，此时
+ * 原始字节里只剩 `1 0 obj <</Type /ObjStm ...>> stream ...`，`/Type /Pages`、`/Count`
+ * 一个都扫不到（症状就是「单页结构化 PDF 读不出页数」）。
+ * 这里按对象头逐个定位 ObjStm、用 `/Length` 切流、`inflate` 后返回明文供正则复用。
+ *
+ * 只处理 `FlateDecode`（含无 Filter 的裸文本）：其它滤镜在数页数场景里极罕见，
+ * 解不开就跳过（宁可继续尝试别的对象流，也不在这里抛错）。
+ */
+function objectStreamTexts(buf: Uint8Array, s: string): string[] {
+  const out: string[] = [];
+  const hdr = /\b\d+\s+\d+\s+obj\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = hdr.exec(s))) {
+    const bodyAt = m.index + m[0].length;
+    const streamAt = s.indexOf('stream', bodyAt);
+    if (streamAt < 0) continue;
+    // `endobj` 出现在 `stream` 之前 ⇒ 这是个没有流体的对象，跳过
+    const endobjAt = s.indexOf('endobj', bodyAt);
+    if (endobjAt >= 0 && endobjAt < streamAt) continue;
+    const dict = s.slice(bodyAt, streamAt);
+    if (!/\/Type\s*\/ObjStm\b/.test(dict)) continue;
+
+    let p = streamAt + 'stream'.length;
+    if (s[p] === '\r') p++;
+    if (s[p] === '\n') p++;
+
+    let len = -1;
+    // `/Length 12 0 R` 是间接引用，不能把 12 当成字节长度
+    if (!/\/Length\s+\d+\s+\d+\s+R/.test(dict)) {
+      const lm = /\/Length\s+(\d+)/.exec(dict);
+      if (lm) len = Number.parseInt(lm[1]!, 10);
+    }
+    if (!(len >= 0)) {
+      const end = s.indexOf('endstream', p);
+      if (end < 0) continue;
+      len = end - p;
+      while (len > 0 && (s[p + len - 1] === '\n' || s[p + len - 1] === '\r')) len--;
+    }
+
+    const filter = /\/Filter\s*(\[[^\]]*\]|\/\w+)/.exec(dict);
+    const flate = !filter || /FlateDecode/.test(filter[1]!);
+    if (!flate) continue;
+
+    try {
+      const raw = buf.subarray(p, p + len);
+      out.push(latin1(filter ? inflateSync(raw) : raw));
+    } catch {
+      // 流损坏 / Length 不准 ⇒ 跳过这个对象流
+    }
+  }
+  return out;
+}
+
 /** 从 trailer / info 字典里取一个字符串字段（`/Title`、`/Author`），支持 UTF-16BE 与括号字面串 */
 function readInfoField(s: string, key: string): string {
   const m = new RegExp(`/${key}\\s*\\(([^)]*)\\)`).exec(s);
@@ -119,8 +177,19 @@ export function parsePdf(buf: Uint8Array): ParsedPdf {
     throw new Error('不支持加密 / 带口令的 PDF');
   }
 
-  let pageCount = countFromPagesCount(text);
-  if (pageCount <= 0) pageCount = countPageObjects(text);
+  let scanned = text;
+  let pageCount = countFromPagesCount(scanned);
+  if (pageCount <= 0) pageCount = countPageObjects(scanned);
+  if (pageCount <= 0) {
+    // PDF 1.5+ 的 xref stream 通常伴随「对象流」：页树/页对象全被 Flate 压进 ObjStm，
+    // 原始字节里没有任何 `/Type /Pages`。解压后拼进扫描文本再试一次（`#PDF-ObjStm`）。
+    const parts = objectStreamTexts(buf, text);
+    if (parts.length) {
+      scanned = `${text}\n${parts.join('\n')}`;
+      pageCount = countFromPagesCount(scanned);
+      if (pageCount <= 0) pageCount = countPageObjects(scanned);
+    }
+  }
   if (pageCount <= 0) {
     throw new Error('PDF 里读不出页数（结构异常，或用了本仓未支持的交叉引用流）');
   }
@@ -139,8 +208,8 @@ export function parsePdf(buf: Uint8Array): ParsedPdf {
   return {
     pageCount,
     chapters,
-    title: readInfoField(text, 'Title'),
-    author: readInfoField(text, 'Author'),
+    title: readInfoField(scanned, 'Title'),
+    author: readInfoField(scanned, 'Author'),
   };
 }
 

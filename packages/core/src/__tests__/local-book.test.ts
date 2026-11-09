@@ -1108,6 +1108,57 @@ test('#212 Step4 parsePdf：页数刚好整除时不产生空章', () => {
   assert.deepEqual(r.chapters.map((c) => [c.start, c.end]), [[0, 10], [10, 20]]);
 });
 
+/** 造一个 PDF 1.5+ 风格的最小 PDF：Catalog / Pages / Page 全部压进对象流，xref 也是流对象 */
+function makeObjStmPdf(pageCount: number): Uint8Array {
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Kids [] /Count ${pageCount} >>`,
+  ];
+  for (let i = 0; i < pageCount; i++) {
+    objs.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>');
+  }
+  // 对象流头：`<objNum> <offset>` 对，`/First` = 头长度
+  let header = '';
+  let body = '';
+  objs.forEach((o, i) => {
+    header += `${i + 1} ${body.length} `;
+    body += `${o}\n`;
+  });
+  const deflated = deflateSync(Buffer.from(header + body, 'latin1'));
+  return new Uint8Array(
+    Buffer.concat([
+      Buffer.from('%PDF-1.7\n', 'latin1'),
+      Buffer.from(
+        `9 0 obj\n<< /Type /ObjStm /N ${objs.length} /First ${header.length} /Filter /FlateDecode /Length ${deflated.length} >>\nstream\n`,
+        'latin1',
+      ),
+      deflated,
+      Buffer.from(
+        '\nendstream\nendobj\n10 0 obj\n<< /Type /XRef /Size 11 /Root 1 0 R /Length 0 >>\nstream\n\nendstream\nendobj\nstartxref 0\n%%EOF\n',
+        'latin1',
+      ),
+    ]),
+  );
+}
+
+test('#PDF-ObjStm parsePdf：页树被压进对象流（xref stream）时仍能读出页数', () => {
+  const one = parsePdf(makeObjStmPdf(1));
+  assert.equal(one.pageCount, 1, '★ 单页 PDF 的 /Count 在 ObjStm 里，必须解压后读到');
+  assert.equal(one.chapters.length, 1);
+
+  const many = parsePdf(makeObjStmPdf(23));
+  assert.equal(many.pageCount, 23);
+  assert.equal(many.chapters.length, 3);
+  assert.deepEqual(many.chapters.map((c) => [c.start, c.end]), [[0, 10], [10, 20], [20, 23]]);
+});
+
+test('#PDF-ObjStm parsePdf：对象流解不开时仍明确报错（不能静默给 0 页）', () => {
+  const broken = makeObjStmPdf(5);
+  const at = Buffer.from(broken).indexOf(Buffer.from('stream\n', 'latin1')) + 'stream\n'.length;
+  broken.fill(0xff, at, at + 8); // 把 Flate 头打坏
+  assert.throws(() => parsePdf(broken), /读不出页数/);
+});
+
 test('#212 Step4 parsePdf：不认的字节明确报错；加密 PDF 直说不支持', () => {
   assert.throws(() => parsePdf(new Uint8Array([1, 2, 3])), /%PDF-/, '不是 PDF 要说到「找不到头」');
   assert.throws(() => parsePdf(new Uint8Array(0)), /空的/);
