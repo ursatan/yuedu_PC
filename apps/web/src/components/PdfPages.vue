@@ -16,6 +16,17 @@
  * ## 与阅读器的接线
  * `ReaderOverlay` 见到某章 `paragraphs` 全是 `/api/local-looks/pdf-page?…` 前缀 ⇒ 走本组件，
  * 并把 `page` 参数解析出来传进来（`bookUrl` 用于取整本 PDF）。
+ *
+ * ## 2026-11-09 卡死修复（实测证据见回报）
+ * 事故 PDF 的「分段_1」只有 1 页，但该页由 7 张 `7440×10524` 的 JPEG 拼成（约 78M 像素/张）。
+ * pdf.js 在 Chromium 里会把 JPEG 按**原始像素**解码（`drawWidth = 图片字典宽度`），单张 RGBA
+ * 约 313MB；实测该页 `getOperatorList` 24s、`render` 75s、浏览器进程峰值 **3.6GB**。
+ * 旧实现还有两个放大器：
+ *   · 打开一章就**串行渲染整章所有页**（分段_0 = 10 页一起排队）；
+ *   · `<PdfPages>` 按章 `:key` 重挂，`onBeforeUnmount` 销毁 doc ⇒ 每换一章都重新下载/解析
+ *     12MB PDF（实测 `getDocument` 11~18s）。
+ * 现在的策略：doc 跨章复用、页面**进入视口才渲染**、canvas 像素预算封顶、单页渲染加
+ * 看门狗（超时取消并给出「继续渲染」入口），避免一页巨图把整台机器拖死。
  */
 
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
@@ -30,28 +41,34 @@ const props = defineProps<{
 }>();
 
 const host = ref<HTMLElement | null>(null);
-/** 每页的状态：绘制中 / 完成 / 失败（失败带原因，铁律 3） */
-type PageState = { status: 'loading' | 'ok' | 'err'; error?: string };
+/** 每页的状态：待渲染 / 绘制中 / 完成 / 失败 / 超大图暂停（失败带原因，铁律 3） */
+type PageState = {
+  status: 'idle' | 'loading' | 'ok' | 'err' | 'heavy';
+  error?: string;
+  /** 页宽高比（宽/高），用于渲染前占位，避免整章高度塌成 0 */
+  ratio?: number;
+};
 const states = ref<PageState[]>([]);
+/** 正在取页尺寸/打开文档（这段时间页面还没有占位高度） */
+const preparing = ref(false);
 /** 已绘制完成的 canvas（`shallowRef`：canvas 元素不需要深层响应式） */
 const canvases = shallowRef<(HTMLCanvasElement | null)[]>([]);
 
-/** pdf.js 文档句柄（复用 —— 翻章时同一本文档不该重复下载/解析） */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let doc: any = null;
-let loadSeq = 0;
-/** 缓存：服务端返回的 ETag 变了（重新导入同一本书）要重取 */
-let loadedFileUrl = '';
+/** 单页 canvas 像素预算（约 4.2M px ≈ 16.8MB RGBA），防止高分屏把整章画爆 */
+const MAX_PAGE_PIXELS = 4_200_000;
+/** 单页渲染看门狗：超过该时长先取消，交给用户决定是否继续（巨图页实测 99s/3.6GB） */
+const PAGE_RENDER_BUDGET_MS = 8000;
 
 /**
- * 懒加载 pdfjs。
- *
- * ⚠️ worker 必须显式指定：pdf.js 默认会去推断 worker 地址，Vite 打包后那个路径不存在
- *   ⇒ 会退化成「主线程解析」（用户看到长卡顿）或直接报错。用 `?url` 让 Vite 把 worker
- *   当静态资源发出去，再把它的 URL 交给 pdf.js。
- * ⚠️ 版本号必须与 `pdfjs-dist` 的 `version` **完全一致**，否则 pdf.js 会以
- *   「版本不匹配」拒载 worker（它会抛一个不太好懂的错）。
+ * pdf.js 文档句柄 —— **模块级缓存**。
+ * 阅读器按章重挂 `<PdfPages>`，若跟着组件销毁 doc，每次跨章都要重新下载+解析整本 PDF
+ * （事故文件实测 11~18s）。同一 `fileUrl` 复用一份 doc；换书时再销毁旧的。
  */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let doc: any = null;
+let loadedFileUrl = '';
+let loadSeq = 0;
+
 async function getPdfjs() {
   const [lib, workerSrc] = await Promise.all([
     import('pdfjs-dist'),
@@ -82,67 +99,214 @@ async function ensureDoc(): Promise<unknown> {
   return doc;
 }
 
-/** 把所有页都排上「加载中」，然后逐页画（串行 —— 一页几十 MB 的位图并发会打爆内存） */
-async function render(): Promise<void> {
+/* ==================== 页面槽 / 视口懒渲染 ==================== */
+
+/** 真实 DOM 槽（不能用响应式数组，否则每次重渲染都会把 canvas 丢掉） */
+let slots: HTMLElement[] = [];
+let io: IntersectionObserver | null = null;
+/** 待渲染队列（按进入视口的先后，串行消费） */
+const queue: number[] = [];
+let pumping = false;
+
+function setSlot(i: number, el: HTMLElement | null): void {
+  if (el) slots[i] = el;
+}
+
+/** 找到阅读器真正的滚动容器（`.se-body` 等）；拿不到就退回视口 */
+function scrollRoot(): HTMLElement | Element | null {
+  let el = host.value?.parentElement ?? null;
+  while (el && el !== document.body) {
+    const s = getComputedStyle(el);
+    if (/(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 8) return el;
+    el = el.parentElement;
+  }
+  return null;
+}
+
+function disconnectIo(): void {
+  io?.disconnect();
+  io = null;
+}
+
+function observePages(): void {
+  disconnectIo();
+  if (typeof IntersectionObserver === 'undefined') {
+    // 老浏览器：直接全排（仍然是串行渲染）
+    queue.push(...states.value.map((_, i) => i));
+    void pump();
+    return;
+  }
+  io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        // 高度为 0 ⇒ 布局还没落位（隐藏的浮层 / 占位宽高比未生效）。此时「相交」是假象，
+        // 一旦入队就会把整章排进渲染；等布局变化后 IO 会再回调一次。
+        if ((e.target as HTMLElement).getBoundingClientRect().height <= 0) continue;
+        const i = Number((e.target as HTMLElement).dataset['pi']);
+        if (Number.isInteger(i)) enqueue(i);
+      }
+    },
+    { root: scrollRoot(), rootMargin: '900px 0px' },
+  );
+  for (const el of slots) if (el) io.observe(el);
+}
+
+function enqueue(i: number): void {
+  const st = states.value[i];
+  if (!st || (st.status !== 'idle' && st.status !== 'heavy' && st.status !== 'err')) return;
+  if (queue.includes(i)) return;
+  queue.push(i);
+  void pump();
+}
+
+async function pump(): Promise<void> {
+  if (pumping) return;
+  pumping = true;
+  try {
+    while (queue.length) {
+      const i = queue.shift()!;
+      // eslint-disable-next-line no-await-in-loop
+      await renderOne(i, false);
+    }
+  } finally {
+    pumping = false;
+  }
+}
+
+/* ==================== 单页渲染 ==================== */
+
+function setState(i: number, patch: Partial<PageState>): void {
+  states.value = states.value.map((s, k) => (k === i ? { ...s, ...patch } : s));
+}
+
+/**
+ * 画一页。
+ * @param force 用户点「仍然渲染」时为 true：不加看门狗（巨图页可能要 100s+，由用户自己确认）
+ */
+async function renderOne(i: number, force: boolean): Promise<void> {
+  const seq = loadSeq;
+  const pageNo = props.pages[i]! + 1; // pdf.js 的页号是 1 基
+  setState(i, { status: 'loading', error: undefined });
+  let page: any = null; // eslint-disable-line @typescript-eslint/no-explicit-any
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const pdf = (await ensureDoc()) as any;
+    page = await pdf.getPage(pageNo);
+    if (seq !== loadSeq) return;
+    const containerW = host.value?.clientWidth || 800;
+    const cap = props.maxWidth && props.maxWidth > 0 ? props.maxWidth : containerW;
+    const base = page.getViewport({ scale: 1 });
+    // 渲染精度跟设备像素比走（否则高清屏上字发虚）
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    let scale = (cap / base.width) * dpr;
+    // 像素预算封顶：一页 canvas 不超过 4.2M 像素
+    const wantPixels = base.width * base.height * scale * scale;
+    if (wantPixels > MAX_PAGE_PIXELS) scale = Math.sqrt(MAX_PAGE_PIXELS / (base.width * base.height));
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    canvas.style.width = '100%';
+    canvas.style.height = 'auto';
+    canvas.className = 'pdf-page-canvas';
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('浏览器不支持 canvas 2d');
+    const task = page.render({ canvasContext: ctx, viewport });
+    let cancelled = false;
+    const timer = force
+      ? 0
+      : window.setTimeout(() => {
+          cancelled = true;
+          try {
+            task.cancel();
+          } catch {
+            /* 已结束则忽略 */
+          }
+        }, PAGE_RENDER_BUDGET_MS);
+    try {
+      await task.promise;
+    } finally {
+      if (timer) window.clearTimeout(timer);
+    }
+    if (seq !== loadSeq) return;
+    canvases.value = canvases.value.map((c, k) => (k === i ? canvas : c));
+    setState(i, { status: 'ok' });
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    // 看门狗取消 ⇒ 多半是超大图页（Chromium 下 pdf.js 按原始像素解码 JPEG）
+    if ((e as { name?: string })?.name === 'RenderingCancelledException') {
+      setState(i, { status: 'heavy' });
+      return;
+    }
+    const msg = String((e as Error)?.message ?? e);
+    setState(i, { status: 'err', error: `第 ${pageNo} 页渲染失败：${msg}` });
+  } finally {
+    try {
+      page?.cleanup?.();
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
+/* ==================== 章切换 / 生命周期 ==================== */
+
+async function prepare(): Promise<void> {
   const seq = ++loadSeq;
+  disconnectIo();
+  slots = [];
+  queue.length = 0;
+  preparing.value = true;
   const pages = props.pages;
-  states.value = pages.map(() => ({ status: 'loading' as const }));
+  states.value = pages.map(() => ({ status: 'idle' as const }));
   canvases.value = pages.map(() => null);
   let d: unknown;
   try {
     d = await ensureDoc();
   } catch (e) {
+    if (seq !== loadSeq) return;
     const msg = String((e as Error)?.message ?? e);
     states.value = pages.map(() => ({ status: 'err' as const, error: `打不开 PDF：${msg}` }));
+    preparing.value = false;
     return;
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const pdf = d as any;
+  // 先拿每页的原始尺寸做占位（只取 page dict，不渲染），避免整章高度塌成 0
+  const ratios: number[] = [];
   for (let i = 0; i < pages.length; i++) {
-    // 组件已被卸载 / 已换章 ⇒ 停（避免把 canvas 画到一个已经不存在的 DOM 上）
-    if (seq !== loadSeq) return;
-    const pageNo = pages[i]! + 1; // pdf.js 的页号是 1 基
     try {
-      const page = await pdf.getPage(pageNo);
-      if (seq !== loadSeq) return;
-      const containerW = host.value?.clientWidth || 800;
-      const cap = props.maxWidth && props.maxWidth > 0 ? props.maxWidth : containerW;
-      const base = page.getViewport({ scale: 1 });
-      // 渲染精度跟设备像素比走（否则高清屏上字发虚）
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const scale = (cap / base.width) * dpr;
-      const viewport = page.getViewport({ scale });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
-      canvas.style.width = '100%';
-      canvas.style.height = 'auto';
-      canvas.className = 'pdf-page-canvas';
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('浏览器不支持 canvas 2d');
-      await page.render({ canvasContext: ctx, viewport }).promise;
-      if (seq !== loadSeq) return;
-      canvases.value = canvases.value.map((c, k) => (k === i ? canvas : c));
-      states.value = states.value.map((s, k) => (k === i ? { status: 'ok' as const } : s));
-      page.cleanup?.();
-    } catch (e) {
-      if (seq !== loadSeq) return;
-      const msg = String((e as Error)?.message ?? e);
-      states.value = states.value.map((s, k) => (k === i ? { status: 'err' as const, error: `第 ${pageNo} 页渲染失败：${msg}` } : s));
+      const p = await pdf.getPage(pages[i]! + 1);
+      const vp = p.getViewport({ scale: 1 });
+      ratios.push(vp.width / vp.height);
+      p.cleanup?.();
+    } catch {
+      ratios.push(842 / 595);
     }
+    if (seq !== loadSeq) return;
   }
+  states.value = states.value.map((s, i) => ({ ...s, ratio: ratios[i] }));
+  preparing.value = false;
+  // 等 DOM 槽落位后再观察
+  await new Promise<void>((r) => requestAnimationFrame(() => r()));
+  if (seq !== loadSeq) return;
+  observePages();
 }
 
-watch(() => [props.fileUrl, props.pages.join(',')], () => void render(), { immediate: true, flush: 'post' });
+watch(() => [props.fileUrl, props.pages.join(',')], () => void prepare(), { immediate: true, flush: 'post' });
+/*
+ * 注意：**不要**在 `onMounted` 里提前补一次 `observePages()`。
+ * 实测（`tmp/probe-pdf-lazy.mjs`）：`prepare()` 要为每页取一次 `getViewport` 才有宽高比，
+ * 在那之前 10 个 `.pdf-page` 高度都是 0、全部落在视口里 ⇒ IO 会把整章一次性入队，
+ * 懒渲染直接失效（10 页全渲）。观察必须发生在 `ratio` 落位之后，`prepare()` 末尾已负责。 */
 
 onBeforeUnmount(() => {
   loadSeq++;
-  try {
-    doc?.destroy?.();
-  } catch {
-    /* 忽略 */
-  }
-  doc = null;
+  disconnectIo();
+  slots = [];
+  queue.length = 0;
+  // doc 故意不销毁：模块级缓存供下一章复用（换书时 ensureDoc 会销毁旧的）
 });
 
 const anyErr = computed(() => states.value.find((s) => s.status === 'err')?.error ?? '');
@@ -150,11 +314,25 @@ const anyErr = computed(() => states.value.find((s) => s.status === 'err')?.erro
 
 <template>
   <div ref="host" class="pdf-pages">
-    <div v-for="(st, i) in states" :key="i" class="pdf-page" :class="st.status">
+    <div v-if="preparing" class="pdf-page-load"><span class="rd-spin"></span>正在打开 PDF…</div>
+    <div
+      v-for="(st, i) in states"
+      :key="i"
+      class="pdf-page"
+      :class="st.status"
+      :data-pi="i"
+      :ref="(el) => setSlot(i, el as HTMLElement | null)"
+      :style="st.status !== 'ok' && st.ratio ? { aspectRatio: String(st.ratio) } : undefined"
+    >
       <!-- 每页一个槽：画好后把 canvas 挂进来（v-if + ref 的方式会丢 ctx，直接操作 DOM 槽） -->
       <div :ref="(el) => { const d = el as HTMLElement | null; if (d && canvases[i] && d.firstChild !== canvases[i]) { d.replaceChildren(canvases[i]!); } }" />
       <div v-if="st.status === 'loading'" class="pdf-page-load">
         <span class="rd-spin"></span>第 {{ pages[i]! + 1 }} 页渲染中…
+      </div>
+      <div v-else-if="st.status === 'heavy'" class="pdf-page-heavy">
+        <p>第 {{ pages[i]! + 1 }} 页含超大扫描图，自动渲染已暂停以避免卡死。</p>
+        <p class="pdf-page-heavy-sub">这类页面在浏览器里会按原始像素解码，实测可占数 GB 内存、耗时约 1~2 分钟。</p>
+        <button type="button" class="pdf-page-heavy-btn" @click="renderOne(i, true)">仍然渲染这一页</button>
       </div>
       <div v-else-if="st.status === 'err'" class="pdf-page-err">{{ st.error }}</div>
     </div>
@@ -167,9 +345,17 @@ const anyErr = computed(() => states.value.find((s) => s.status === 'err')?.erro
 <style scoped>
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 100%; }
 .pdf-page { width: 100%; display: flex; flex-direction: column; align-items: center; background: #fff; }
+.pdf-page.idle { background: transparent; }
 .pdf-page.loading { min-height: 40vh; justify-content: center; background: transparent; }
 .pdf-page-canvas { display: block; max-width: 100%; }
 .pdf-page-load { display: flex; align-items: center; gap: 8px; opacity: 0.75; font-size: 13px; padding: 24px 0; }
+.pdf-page-heavy { max-width: 560px; padding: 24px 16px; text-align: center; font-size: 13px; line-height: 1.7; opacity: 0.85; }
+.pdf-page-heavy p { margin: 0 0 8px; }
+.pdf-page-heavy-sub { opacity: 0.7; font-size: 12px; }
+.pdf-page-heavy-btn {
+  margin-top: 6px; padding: 6px 14px; font-size: 13px; cursor: pointer;
+  border: 1px solid currentColor; border-radius: 6px; background: transparent; color: inherit;
+}
 .pdf-page-err { color: #c0392b; font-size: 13px; padding: 16px; text-align: center; }
 .pdf-hint { opacity: 0.7; font-size: 12px; margin-top: 8px; }
 </style>
