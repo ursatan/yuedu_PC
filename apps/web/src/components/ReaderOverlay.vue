@@ -107,7 +107,7 @@ import { autoScrollSpeed, setAutoScrollSpeed, AUTO_SCROLL_MIN_SPEED, AUTO_SCROLL
 // B8 自动翻页档位（4/8/12/20/30 秒；开关是会话态）
 import { AUTO_PAGE_SECONDS, autoPageInterval, setAutoPageInterval } from '../utils/auto-page';
 // B8 屏幕常亮（Screen Wake Lock；默认关，只在阅读浮层打开期间生效）
-import { keepAwakePref, keepAwakeHeld, keepAwakeSupported, setKeepAwakePref, setReaderAwake } from '../utils/keep-awake';
+import { keepAwakePref, setReaderAwake } from '../utils/keep-awake';
 // 高亮样式（上游 `HighlightStyle.kt`；`#256` 起是「独立一套配置」——与阅读样式的全局下划线无关）
 import {
   HIGHLIGHT_STYLE_EMPTY,
@@ -5520,10 +5520,8 @@ onBeforeUnmount(() => { clearAutoPageTimer(); });
 
 /* ── B8 屏幕常亮 ───────────────────────────────────────────────────────
  * 只在阅读浮层打开、且用户开了常亮时持有；关浮层立即释放（不把整站变成永不熄屏）。
- * 系统/浏览器回收锁（切后台）后由 `keep-awake.ts` 在回到前台时重取。 */
-function onKeepAwakeToggle(): void {
-  setKeepAwakePref(!keepAwakePref.value);
-}
+ * 系统/浏览器回收锁（切后台）后由 `keep-awake.ts` 在回到前台时重取。
+ * 开关本身已迁到「设置 → 阅读」（用户 2026-11-09），这里只保留「进阅读就申请/退阅读就释放」。 */
 watch(
   () => [r.open, keepAwakePref.value] as const,
   ([open, on]) => setReaderAwake(!!open && on === true),
@@ -7048,8 +7046,10 @@ watch(
              每个 Tab 底部都显示，用户实机反馈「跟当前 Tab 无关的一块常驻卡」）。
              ★ 仍然是**会话开关**（关掉浮层就停），只把速度档位持久化（`utils/auto-scroll.ts`）。 -->
         <ReadStylePanel target="book">
-          <template #anim>
-            <div class="rd-style-autoscroll">
+          <template #anim="{ mode }">
+            <!-- 用户 2026-11-09：动画设置按「滚动模式 / 分页模式」两个子 tab 分组；
+                 「屏幕常亮」已迁到「设置 → 阅读」（两处同一份 `keepAwakePref`） -->
+            <div v-if="mode === 'scroll'" class="rd-style-autoscroll">
               <div class="rd-style-autoscroll-head">
                 自动滚动 <span class="rd-toolset-hint" style="margin: 0">仅滚动模式；滚轮/触摸/点击/按键/换章/朗读都会立即停</span>
               </div>
@@ -7080,7 +7080,7 @@ watch(
             </div>
 
             <!-- B8 自动翻页（分页模式）。口径见文件里「B8 自动翻页」那一节的上游对照注释。 -->
-            <div class="rd-style-autoscroll" data-style-autopage>
+            <div v-else class="rd-style-autoscroll" data-style-autopage>
               <div class="rd-style-autoscroll-head">
                 自动翻页 <span class="rd-toolset-hint" style="margin: 0">仅分页模式；到末页自动接下一章；读完全书自动停；与朗读互斥</span>
               </div>
@@ -7111,27 +7111,7 @@ watch(
               </div>
             </div>
 
-            <!-- B8 屏幕常亮（默认关；独立开关，不随自动翻页强制打开 —— 有意偏离上游）。 -->
-            <div class="rd-style-autoscroll" data-style-keepawake>
-              <div class="rd-style-autoscroll-head">
-                屏幕常亮 <span class="rd-toolset-hint" style="margin: 0">默认关；只在阅读界面打开期间生效</span>
-              </div>
-              <label class="rd-toolset-row">
-                <span>开启（阅读时不让系统自动熄屏）</span>
-                <button
-                  class="rd-switch" :class="{ on: keepAwakePref }" role="switch"
-                  :aria-checked="keepAwakePref" data-style-keepawake="on"
-                  :title="keepAwakePref ? '点击关闭' : '点击开启（Screen Wake Lock）'"
-                  @click="onKeepAwakeToggle()"
-                ><span class="rd-knob"></span></button>
-              </label>
-              <div v-if="!keepAwakeSupported" class="rd-style-autoscroll-note" data-style-keepawake="unsupported">
-                当前环境不支持屏幕常亮（需要支持 <b>Screen Wake Lock</b> 的浏览器，并以 <b>https</b> 或 <b>localhost</b> 打开）。
-              </div>
-              <div v-else-if="keepAwakePref" class="rd-style-autoscroll-note" data-style-keepawake="held">
-                {{ keepAwakeHeld ? '已生效：阅读期间屏幕不会自动熄灭。' : '已开启：回到本页（可见状态）后自动生效。' }}
-              </div>
-            </div>
+            <!-- 用户 2026-11-09：屏幕常亮已迁到「设置 → 阅读」面板（同一份 `keepAwakePref`） -->
           </template>
         </ReadStylePanel>
       </div>

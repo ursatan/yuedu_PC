@@ -66,10 +66,10 @@ import {
   isCustomDefaultCoverPath,
   validateDefaultCoverFile,
 } from '../utils/default-cover-core';
-// `#811` 阅读视图模式（滚动/分页）+ 翻页动画档位 —— 设置页也能改，不必先进阅读页
-import { READER_VIEW_MODES, PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
-// `#814` 自动滚动速度档位：与阅读页「更多 → 样式 → 自动滚动」共用同一个 ref
-import { autoScrollSpeed, setAutoScrollSpeed, AUTO_SCROLL_MIN_SPEED, AUTO_SCROLL_MAX_SPEED } from '../utils/auto-scroll';
+// `#811` 翻页动画档位（视图模式入口已按用户 2026-11-09 要求从设置页移除，只在阅读界面）
+import { PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
+// B8 屏幕常亮：与阅读界面「更多 → 样式 → 动画」共用 `utils/keep-awake.ts` 的同一个 ref
+import { keepAwakePref, keepAwakeSupported, setKeepAwakePref } from '../utils/keep-awake';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
@@ -85,24 +85,14 @@ const dict = useDictStore();
 const origin = window.location.origin;
 
 /**
- * `#811` 设置页 → 阅读**视图模式** / **翻页动画**。
- *
- * ⚠️ `<select>` 的 value 是 `string`，而视图模式是**白名单联合类型** ⇒ 必须在脚本层归一
- * （与 `utils/reader-view-mode.ts` 的 `normalizeReaderViewMode` 同一纪律：
- * 来自 DOM 的字符串**绝不**直接断言成 `ReaderViewMode`）。
+ * `#811` 设置页 → **翻页动画**档位。
+ * （用户 2026-11-09：设置页里的「阅读视图模式」与「自动滚动速度」已移除 ——
+ *  它们与阅读界面「更多 → 样式 → 动画」重复；屏幕常亮迁到这里，与阅读页共用同一份偏好。）
  */
-function onReaderViewModeChange(e: Event): void {
-  const v = (e.target as HTMLSelectElement).value;
-  reader.setViewMode(v === 'paged' ? 'paged' : 'scroll');
-}
 function onPageAnimChange(e: Event): void {
   const n = Number((e.target as HTMLSelectElement).value);
   if (!Number.isFinite(n)) return;
   reader.patchReadStyle({ pageAnim: n });
-}
-/** `#814` 自动滚动速度（改完立刻写 localStorage，阅读页那边读的是同一个 ref） */
-function onAutoScrollSpeedInput(e: Event): void {
-  setAutoScrollSpeed(Number((e.target as HTMLInputElement).value));
 }
 
 /** 当前生效的那套界面主题（响应式：改颜色后这里立刻跟着变） */
@@ -1685,30 +1675,10 @@ watch(section, (s) => {
           <button class="btn sm" @click="reader.prefetchWindow()">立即维护窗口</button>
         </div>
         <!--
-          `#811` **阅读视图模式 / 翻页动画的第二个入口**（用户 2026-11-06 要求）。
-
-          原来「视图模式」只在阅读页 `更多 → 样式 → 动画` 里，一旦分页把界面冻住就**没有出口**。
-          这里直接写 `reader.viewMode` / `reader.patchReadStyle({ pageAnim })`：
-          与阅读页样式面板**同一条持久化路径**（`utils/reader-view-mode.ts` 的 localStorage
-          + 全局 `prefs`），所以两边永远一致，不存在第二份真相。
+          `#811` 翻页动画（分页模式才显示）。
+          用户 2026-11-09：这里**不再放**「阅读视图模式」「自动滚动速度」——
+          两项在阅读界面「更多 → 样式 → 动画」已有，设置页只保留这一处不重复的档位。
         -->
-        <div class="setting-row">
-          <div class="setting-info">
-            <b>阅读视图模式</b>
-            <span>
-              滚动 = 整章连续下滑（既有行为）；<b>分页</b> = 一屏一页，点正文左右两侧或 ←/→ 翻页。
-              改完立刻生效并记住（本机偏好），下次打开阅读仍用这个模式。
-              分页若把界面卡住：阅读页按 <b>Ctrl+Shift+M</b> 可强制切回滚动。
-            </span>
-          </div>
-          <div class="setting-input">
-            <select data-reader-view-mode :value="reader.viewMode" @change="onReaderViewModeChange($event)">
-              <option v-for="m in READER_VIEW_MODES" :key="m" :value="m">
-                {{ m === 'scroll' ? '滚动' : '分页' }}
-              </option>
-            </select>
-          </div>
-        </div>
         <div v-if="reader.viewMode === 'paged'" class="setting-row">
           <div class="setting-info">
             <b>翻页动画</b>
@@ -1722,24 +1692,25 @@ watch(section, (s) => {
             </select>
           </div>
         </div>
-        <!-- `#814` 自动滚动速度：与阅读页「更多 → 样式 → 自动滚动」共用 `utils/auto-scroll.ts` 的同一个 ref。
-             开关本身留在阅读页（会话态，在设置页「预置为开」没有意义）；这里只放可持久化的速度档位。 -->
+        <!-- B8 屏幕常亮（默认关；只在阅读界面打开期间生效）。
+             用户 2026-11-09：从「更多 → 样式 → 动画」迁到这里 —— 与阅读页共用
+             `utils/keep-awake.ts` 的同一个 `keepAwakePref`，不存在两份状态。 -->
         <div class="setting-row">
           <div class="setting-info">
-            <b>自动滚动速度</b>
+            <b>屏幕常亮</b>
             <span>
-              单位是「px/帧 @60fps」：0.5 ≈ 30 px/s（几乎察觉不到），4 ≈ 240 px/s（约每秒 8 行）。
-              开关在<b>阅读页 → 更多 → 样式 → 自动滚动</b>；滚轮/点击/按键/换章/朗读都会立即停。
+              阅读时不让系统自动熄屏（Screen Wake Lock），默认<b>关</b>；
+              只在阅读界面打开期间生效，退出阅读即释放。
             </span>
+            <span v-if="!keepAwakeSupported" class="tag orange">当前环境不支持（需要 https 或 localhost）</span>
           </div>
           <div class="setting-input">
-            <input
-              data-reader-autoscroll-speed type="range" step="0.5"
-              :min="AUTO_SCROLL_MIN_SPEED" :max="AUTO_SCROLL_MAX_SPEED"
-              :value="autoScrollSpeed"
-              @input="onAutoScrollSpeedInput($event)"
-            />
-            <span data-reader-autoscroll-speed-value>{{ autoScrollSpeed }} px/帧</span>
+            <div
+              class="switch" :class="{ on: keepAwakePref, off: !keepAwakeSupported }"
+              role="switch" :aria-checked="keepAwakePref" data-reader-keepawake="on"
+              :title="!keepAwakeSupported ? '当前环境不支持 Screen Wake Lock' : (keepAwakePref ? '点击关闭' : '点击开启（Screen Wake Lock）')"
+              @click="keepAwakeSupported && setKeepAwakePref(!keepAwakePref)"
+            ></div>
           </div>
         </div>
       </template>
