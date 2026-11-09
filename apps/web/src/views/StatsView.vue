@@ -1,6 +1,12 @@
 <script setup lang="ts">
 /**
- * 阅读统计看板（P1 `#863`）。
+ * 阅读统计看板（P1 `#863` + P2 增强）。
+ *
+ * ## P2 增强（A1–A7，纯前端；数据全部来自同一份快照）
+ * - A1 有效 vs 前台在线并列（在线含听书/自动段，只作对照，不参与「有效」）；
+ * - A2 今日 vs 昨日、近 N 天 vs 前 N 天环比；
+ * - A3 星期 × 四时段轻热力图；A4 听书趋势；A5 最长连续；
+ * - A6 按书 × 时段（四桶条 + 最常读时段标签）；A7 常读作者 TOP5。
  *
  * ## 两个数据源，口径不同、并列展示、不做加总
  * - **新统计**（本页主数据）：服务端 `GET /api/user/read-stats` —— `read_session` 会话流水 +
@@ -25,6 +31,18 @@ import {
   todaySec,
   validDayStreak,
 } from '../utils/read-stats';
+import {
+  PERIOD_KEYS,
+  PERIOD_LABELS,
+  addDayKey,
+  authorRows,
+  bookPeriodMs,
+  dominantPeriod,
+  localDayKey,
+  longestValidStreak,
+  weekdayPeriodRows,
+  windowStats,
+} from '../utils/read-stats-p2';
 
 const range = ref<7 | 30>(7);
 const snapshot = ref<ReadStatsSnapshot | null>(null);
@@ -34,7 +52,8 @@ const offline = ref(false);
 const legacyFallbackMs = ref<number | null>(null);
 
 const today = new Date();
-const todayKey = localKey(today);
+const todayKey = localDayKey(today);
+const yesterdayKey = addDayKey(todayKey, -1);
 
 onMounted(async () => {
   try {
@@ -53,13 +72,6 @@ onMounted(async () => {
     }
   }
 });
-
-function localKey(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
 
 function addDays(base: Date, delta: number): Date {
   const d = new Date(base);
@@ -88,7 +100,7 @@ const rows = computed<DayRow[]>(() => {
   }
   const out: DayRow[] = [];
   for (let i = range.value - 1; i >= 0; i -= 1) {
-    const key = localKey(addDays(today, -i));
+    const key = localDayKey(addDays(today, -i));
     const d = dayMap.value.get(key);
     out.push({ key, ms: d?.effectiveMs ?? 0, valid: (d?.effectiveMs ?? 0) > VALID_DAY_MIN_SEC * 1000 });
   }
@@ -118,10 +130,10 @@ const streak = computed(() => {
   if (offline.value) return validDayStreak(new Date());
   const map = dayMap.value;
   let cursor = new Date(today);
-  if (!isValidDay(map.get(localKey(cursor)))) cursor = addDays(cursor, -1);
+  if (!isValidDay(map.get(localDayKey(cursor)))) cursor = addDays(cursor, -1);
   let n = 0;
   for (let i = 0; i < 400; i += 1) {
-    if (!isValidDay(map.get(localKey(cursor)))) break;
+    if (!isValidDay(map.get(localDayKey(cursor)))) break;
     n += 1;
     cursor = addDays(cursor, -1);
   }
@@ -167,10 +179,75 @@ const periodRows = computed<PeriodRow[]>(() => {
 const topBooks = computed(() => {
   const list = (snapshot.value?.books ?? []).filter((b) => b.effectiveMs > 0).slice(0, 6);
   const max = Math.max(1, ...list.map((b) => b.effectiveMs));
-  return list.map((b) => ({ ...b, pct: Math.round((b.effectiveMs / max) * 100) }));
+  return list.map((b) => {
+    const ms = bookPeriodMs(b);
+    const total = PERIOD_KEYS.reduce((s, k) => s + ms[k], 0);
+    const dom = dominantPeriod(ms);
+    return {
+      ...b,
+      pct: Math.round((b.effectiveMs / max) * 100),
+      periods: PERIOD_KEYS.map((k) => ({ key: k, label: PERIOD_LABELS[k], ms: ms[k], share: total > 0 ? (ms[k] / total) * 100 : 0 })),
+      dominant: dom ? PERIOD_LABELS[dom] : '',
+    };
+  });
 });
 
 const breakPoints = computed(() => (snapshot.value?.breakPoints ?? []).slice(0, 5));
+
+/* ---- P2：在线 vs 有效 / 环比 ---- */
+const allDays = computed(() => snapshot.value?.days ?? []);
+const todayOnlineMs = computed(() => dayMap.value.get(todayKey)?.totalMs ?? 0);
+const yesterdayEffectiveMs = computed(() => dayMap.value.get(yesterdayKey)?.effectiveMs ?? 0);
+const rangeOnlineMs = computed(() => windowStats(allDays.value, todayKey, range.value).totalMs);
+const totalOnlineMs = computed(() => allDays.value.reduce((s, d) => s + d.totalMs, 0));
+const prevRangeEffectiveMs = computed(
+  () => windowStats(allDays.value, addDayKey(todayKey, -range.value), range.value).effectiveMs,
+);
+
+/** 环比文案；上期为 0 时不编百分比，直接标注「新增」 */
+function pctDelta(cur: number, prev: number): string {
+  if (prev <= 0) return cur > 0 ? '新增' : '—';
+  const p = Math.round(((cur - prev) / prev) * 100);
+  return `${p > 0 ? '+' : ''}${p}%`;
+}
+
+function deltaTone(cur: number, prev: number): 'up' | 'down' | 'flat' {
+  if (cur === prev) return 'flat';
+  return cur > prev ? 'up' : 'down';
+}
+
+/* ---- A3：星期 × 四时段 ---- */
+const rangeDayKeys = computed(() => new Set(rows.value.map((r) => r.key)));
+const weekdayRows = computed(() => weekdayPeriodRows(
+  allDays.value.filter((d) => rangeDayKeys.value.has(d.day)),
+));
+
+const heatMax = computed(() =>
+  Math.max(1, ...weekdayRows.value.flatMap((r) => PERIOD_KEYS.map((k) => r.cells[k]))),
+);
+
+function heatColor(ms: number): string {
+  if (ms <= 0) return 'transparent';
+  const p = Math.max(10, Math.round((ms / heatMax.value) * 100));
+  return `color-mix(in srgb, var(--brand) ${p}%, var(--bg-2))`;
+}
+
+/* ---- A4：听书趋势 ---- */
+const listenRows = computed(() =>
+  rows.value.map((r) => ({ key: r.key, ms: dayMap.value.get(r.key)?.listenMs ?? 0 })),
+);
+const listenPeak = computed(() => Math.max(1, ...listenRows.value.map((r) => r.ms)));
+const listenRangeMs = computed(() => listenRows.value.reduce((s, r) => s + r.ms, 0));
+
+/* ---- A5：最长连续 ---- */
+const maxStreak = computed(() => longestValidStreak(allDays.value, VALID_DAY_MIN_SEC * 1000));
+
+/* ---- A7：常读作者 ---- */
+const authors = computed(() => {
+  const list = authorRows(snapshot.value?.books ?? [], 5);
+  const max = Math.max(1, ...list.map((a) => a.effectiveMs));
+  return list.map((a) => ({ ...a, pct: Math.round((a.effectiveMs / max) * 100) }));
+});
 
 /* ---- 格式化 ---- */
 function fmt(ms: number | null): string {
@@ -184,9 +261,13 @@ function fmt(ms: number | null): string {
   return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
 }
 
-function barHeight(ms: number): string {
+function barHeightOf(ms: number, peak: number): string {
   if (ms <= 0) return '2px';
-  return `max(4px, ${Math.round((ms / peakMs.value) * 100)}%)`;
+  return `max(4px, ${Math.round((ms / peak) * 100)}%)`;
+}
+
+function barHeight(ms: number): string {
+  return barHeightOf(ms, peakMs.value);
 }
 
 function dayTip(key: string, ms: number): string {
@@ -229,17 +310,20 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
       <div class="st-card">
         <span class="st-label">今日有效</span>
         <strong class="st-value">{{ fmt(todayMs) }}</strong>
-        <span class="st-hint">目视阅读 · 不含听书</span>
+        <span class="st-hint">目视阅读 · 前台在线 {{ fmt(todayOnlineMs) }}</span>
       </div>
       <div class="st-card">
         <span class="st-label">近 {{ range }} 天有效</span>
         <strong class="st-value">{{ fmt(rangeMs) }}</strong>
-        <span class="st-hint">有效 {{ validCount }} 天</span>
+        <span class="st-hint">有效 {{ validCount }} 天 · 在线 {{ fmt(rangeOnlineMs) }}</span>
       </div>
       <div class="st-card">
         <span class="st-label">累计有效</span>
         <strong class="st-value">{{ offline ? '—' : fmt(totalEffectiveMs) }}</strong>
-        <span class="st-hint">{{ offline ? '离线视角不提供' : '新统计起累计' }}</span>
+        <span class="st-hint">
+          <template v-if="offline">离线视角不提供</template>
+          <template v-else>新统计起累计 · 在线 {{ fmt(totalOnlineMs) }}</template>
+        </span>
       </div>
       <div class="st-card">
         <span class="st-label">平均单次</span>
@@ -249,12 +333,15 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
       <div class="st-card">
         <span class="st-label">连续有效日</span>
         <strong class="st-value">{{ streak }}<small> 天</small></strong>
-        <span class="st-hint">单日 &gt; {{ VALID_DAY_MIN_SEC }} 秒</span>
+        <span class="st-hint">单日 &gt; {{ VALID_DAY_MIN_SEC }} 秒 · 最长 {{ maxStreak }} 天</span>
       </div>
       <div class="st-card">
         <span class="st-label">听书</span>
         <strong class="st-value">{{ offline ? '—' : fmt(listenMs) }}</strong>
-        <span class="st-hint">朗读会话单列</span>
+        <span class="st-hint">
+          <template v-if="offline">离线视角不提供</template>
+          <template v-else>朗读单列 · 近 {{ range }} 天 {{ fmt(listenRangeMs) }}</template>
+        </span>
       </div>
       <div class="st-card legacy">
         <span class="st-label">历史总额（只读）</span>
@@ -267,6 +354,29 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
         <span class="st-label">新统计起点</span>
         <strong class="st-value">{{ firstDay || (loading ? '…' : '尚无记录') }}</strong>
         <span class="st-hint">与历史总额不做加总</span>
+      </div>
+    </div>
+
+    <div v-if="!offline" class="st-compare">
+      <div class="st-compare-row">
+        <span class="st-compare-name">今日 vs 昨日</span>
+        <span class="st-compare-main">
+          {{ fmt(todayMs) }}
+          <em class="st-delta" :class="deltaTone(todayMs, yesterdayEffectiveMs)">
+            {{ pctDelta(todayMs, yesterdayEffectiveMs) }}
+          </em>
+        </span>
+        <span class="st-compare-sub">昨日 {{ fmt(yesterdayEffectiveMs) }}</span>
+      </div>
+      <div class="st-compare-row">
+        <span class="st-compare-name">近 {{ range }} 天 vs 前 {{ range }} 天</span>
+        <span class="st-compare-main">
+          {{ fmt(rangeMs) }}
+          <em class="st-delta" :class="deltaTone(rangeMs, prevRangeEffectiveMs)">
+            {{ pctDelta(rangeMs, prevRangeEffectiveMs) }}
+          </em>
+        </span>
+        <span class="st-compare-sub">前 {{ range }} 天 {{ fmt(prevRangeEffectiveMs) }}</span>
       </div>
     </div>
 
@@ -321,6 +431,50 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
       </div>
       <p v-if="!hasPeriodData" class="st-empty">这个范围内还没有有效阅读。</p>
 
+      <div class="st-chart-head">
+        <h2>星期 × 时段 <span class="st-dim">（近 {{ range }} 天目视有效）</span></h2>
+        <span class="st-dim">格子深浅 = 该时段有效时长</span>
+      </div>
+      <div class="st-heat">
+        <div class="st-heat-row head">
+          <span class="st-heat-day"></span>
+          <span v-for="k in PERIOD_KEYS" :key="k" class="st-heat-tag">{{ PERIOD_LABELS[k] }}</span>
+        </div>
+        <div v-for="row in weekdayRows" :key="row.index" class="st-heat-row">
+          <span class="st-heat-day">{{ row.label }}</span>
+          <span
+            v-for="k in PERIOD_KEYS"
+            :key="k"
+            class="st-heat-cell"
+            :class="{ empty: row.cells[k] <= 0 }"
+            :style="{ background: heatColor(row.cells[k]) }"
+            :title="`${row.label} · ${PERIOD_LABELS[k]} · 目视有效 ${fmt(row.cells[k])}`"
+          >{{ row.cells[k] > 0 ? fmt(row.cells[k]) : '' }}</span>
+        </div>
+      </div>
+
+      <div class="st-chart-head">
+        <h2>听书趋势 <span class="st-dim">（近 {{ range }} 天朗读有效，独立单列）</span></h2>
+        <span class="st-dim">合计 {{ fmt(listenRangeMs) }}</span>
+      </div>
+      <div class="st-chart listen" :class="{ dense: range === 30 }">
+        <div
+          v-for="row in listenRows"
+          :key="row.key"
+          class="st-col"
+          :title="`${row.key} · 听书 ${fmt(row.ms)}`"
+        >
+          <div class="st-track">
+            <div
+              class="st-bar listen"
+              :class="{ flat: row.ms <= 0 }"
+              :style="{ height: barHeightOf(row.ms, listenPeak) }"
+            ></div>
+          </div>
+        </div>
+      </div>
+      <p v-if="listenRangeMs <= 0" class="st-empty">这个范围内还没有朗读记录。</p>
+
       <div class="st-split">
         <div class="st-panel">
           <h2>按书 TOP <span class="st-dim">（目视有效）</span></h2>
@@ -331,6 +485,20 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
                 <span class="st-list-val">{{ fmt(b.effectiveMs) }}</span>
               </div>
               <div class="st-list-track"><i :style="{ width: `${b.pct}%` }"></i></div>
+              <div class="st-bk-foot">
+                <div
+                  class="st-bk-periods"
+                  :title="b.dominant ? `最常读：${b.dominant}` : '时段暂无数据'"
+                >
+                  <i
+                    v-for="p in b.periods"
+                    :key="p.key"
+                    :class="`p-${p.key}`"
+                    :style="{ flexGrow: p.ms }"
+                  ></i>
+                </div>
+                <span v-if="b.dominant" class="st-bk-tag">{{ b.dominant }}</span>
+              </div>
             </li>
           </ul>
           <p v-else class="st-empty">还没有按书数据。</p>
@@ -350,6 +518,23 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
           <p v-else class="st-empty">还没有断点记录。</p>
         </div>
       </div>
+
+      <div class="st-panel st-panel-wide">
+        <h2>常读作者 TOP5 <span class="st-dim">（按目视有效合并同名作者）</span></h2>
+        <ul v-if="authors.length" class="st-list">
+          <li v-for="a in authors" :key="a.author">
+            <div class="st-list-main">
+              <span class="st-list-name" :title="a.author">{{ a.author }}</span>
+              <span class="st-list-val">
+                {{ fmt(a.effectiveMs) }}
+                <em class="st-author-books">· {{ a.bookCount }} 本</em>
+              </span>
+            </div>
+            <div class="st-list-track"><i :style="{ width: `${a.pct}%` }"></i></div>
+          </li>
+        </ul>
+        <p v-else class="st-empty">当前书目缺少作者信息。</p>
+      </div>
     </template>
 
     <footer class="st-foot">
@@ -357,7 +542,9 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
         服务端统计暂不可用，当前显示本机浏览器日桶（离线兜底）。恢复后自动切回服务端口径。
       </p>
       <p>口径：有效时长 = 正文可见 + 前台 + 页内 120 秒内有活动（翻页/滚动/切章/点击），不含挂机。</p>
+      <p>「前台在线」是浮层打开且应用在前台的总时长（含听书/自动段），只作对照；「有效」是目视口径。</p>
       <p>朗读（听书）与自动滚动/自动翻页各自单列：听书不进目视有效，自动滚动不进入看板。</p>
+      <p>星期/时段按会话切片归属；听书趋势只统计朗读会话。P2 数据全部来自同一份会话流水，未新增表。</p>
       <p>单日目视有效超过 {{ VALID_DAY_MIN_SEC }} 秒记为「有效日」，连续天数按有效日计算。</p>
       <p>「历史总额」是旧口径按书累计（含统计启用前的记录与朗读/挂机），与新统计并列展示、不做加总。</p>
       <p>P1 只统计文本阅读；漫画与 PDF 暂不纳入（下一期接入）。</p>
@@ -646,6 +833,155 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   margin-bottom: 0;
 }
 
+/* ---- P2：环比 ---- */
+.st-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-2);
+}
+.st-compare-row {
+  display: grid;
+  grid-template-columns: 170px 1fr auto;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-1);
+}
+.st-compare-name {
+  color: var(--muted);
+}
+.st-compare-main {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-0);
+}
+.st-delta {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+}
+.st-delta.up {
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+.st-delta.down {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+}
+.st-delta.flat {
+  color: var(--muted);
+  background: var(--bg-3);
+}
+.st-compare-sub {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+/* ---- P2：星期 × 时段热力图 ---- */
+.st-heat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.st-heat-row {
+  display: grid;
+  grid-template-columns: 44px repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+.st-heat-row.head {
+  font-size: 11px;
+  color: var(--muted);
+}
+.st-heat-day {
+  display: flex;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.st-heat-tag {
+  padding: 2px 0;
+  text-align: center;
+}
+.st-heat-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  overflow: hidden;
+  border-radius: 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-0);
+}
+.st-heat-cell.empty {
+  background: var(--bg-2);
+  opacity: 0.55;
+}
+
+/* ---- P2：听书柱 ---- */
+.st-chart.listen {
+  height: 92px;
+}
+.st-bar.listen {
+  background: #9b8cff;
+  opacity: 0.85;
+}
+
+/* ---- P2：按书时段条 ---- */
+.st-bk-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.st-bk-periods {
+  display: flex;
+  flex: 1 1 auto;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-3);
+}
+.st-bk-periods i {
+  display: block;
+  flex-basis: 0;
+  min-width: 0;
+}
+.p-dawn {
+  background: #7aa7ff;
+}
+.p-morning {
+  background: #4f8cff;
+}
+.p-afternoon {
+  background: #f1b14a;
+}
+.p-night {
+  background: #a78bfa;
+}
+.st-bk-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+.st-author-books {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 @media (max-width: 720px) {
   .st-cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -653,6 +989,12 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   .st-split,
   .st-periods {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .st-compare-row {
+    grid-template-columns: 1fr auto;
+  }
+  .st-compare-name {
+    grid-column: 1 / -1;
   }
 }
 </style>
