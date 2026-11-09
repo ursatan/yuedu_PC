@@ -24,6 +24,7 @@ import type { DesktopSmallTier } from '../desktop';
 import { toast } from '../toast';
 import {
   BAR_H,
+  BG_COLORS,
   DEFAULT_FONT_PX,
   FLOAT_CSS,
   FLOAT_EMPTY,
@@ -39,11 +40,13 @@ import {
   REGULAR_W,
   SPEED_LABEL,
   SPEED_MS,
+  loadBgColor,
   loadFontColor,
   loadFontPx,
   loadLyricsNeighbors,
   loadSpeed,
   presentTool,
+  saveBgColor,
   saveFontColor,
   saveFontPx,
   saveLyricsNeighbors,
@@ -72,6 +75,7 @@ const mode = computed<FloatMode>(() => (isLyrics.value ? 'lyrics' : tier.value =
  * ------------------------------------------------------------------ */
 const fontPx = ref<number>(loadFontPx());
 const fontColor = ref<string>(loadFontColor());
+const bgColor = ref<string>(loadBgColor());
 const speed = ref<number>(loadSpeed());
 const neighbors = ref<boolean>(loadLyricsNeighbors());
 
@@ -115,6 +119,8 @@ interface ShellEls {
   rows: HTMLElement[];
   toc: HTMLElement;
   dock: HTMLElement;
+  panel: HTMLElement;
+  syncPanel: () => void;
   speedLabel: HTMLElement;
   tools: Array<{ id: FloatToolId; el: HTMLButtonElement }>;
 }
@@ -123,11 +129,13 @@ let pipWin: Window | null = null;
 let shell: ShellEls | null = null;
 let dockOn = false;
 let tocOn = false;
+let panelOn = false;
 let pipNoticeShown = false;
 let barWidth = 700;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let animToken = 0;
 let animTimer: ReturnType<typeof setTimeout> | null = null;
+let animBusy = false;
 /** 当前三行内容（推进动画要从「旧内容」推到「新内容」） */
 let lineState: LineState = { prev: '', cur: '', next: '', readChars: 0, showNeighbors: true };
 interface LineState { prev: string; cur: string; next: string; readChars: number; showNeighbors: boolean }
@@ -152,6 +160,60 @@ function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, cls = 
   const e = doc.createElement(tag);
   if (cls) e.className = cls;
   return e;
+}
+
+/**
+ * 颜色设置浮层（文字 / 背景各 5 个预设 + 自定义取色）。
+ * 三态共用同一份 DOM 结构，只在打开时才出现在底部，且把视口让位给它。
+ */
+function buildColorPanel(doc: Document): { panel: HTMLElement; sync: () => void } {
+  const panel = el(doc, 'div', 'yf-panel');
+  const groups: Array<{ kind: 'font' | 'bg'; swatches: HTMLButtonElement[]; picker: HTMLInputElement }> = [];
+
+  const make = (
+    kind: 'font' | 'bg',
+    caption: string,
+    table: readonly { readonly v: string; readonly label: string }[],
+    set: (v: string) => void,
+  ): void => {
+    const g = el(doc, 'div', 'yf-grp');
+    const cap = el(doc, 'span', 'yf-cap');
+    cap.textContent = caption;
+    g.appendChild(cap);
+    const swatches: HTMLButtonElement[] = [];
+    table.forEach((item, i) => {
+      const b = el(doc, 'button', item.v ? 'yf-sw' : 'yf-sw yf-sw-theme');
+      b.type = 'button';
+      b.setAttribute('data-yf-sw', `${kind}:${i}`);
+      b.title = item.label;
+      if (item.v) b.style.background = item.v;
+      b.addEventListener('click', () => set(item.v));
+      g.appendChild(b);
+      swatches.push(b);
+    });
+    const picker = el(doc, 'input');
+    picker.type = 'color';
+    picker.setAttribute('data-yf-picker', kind);
+    picker.title = kind === 'font' ? '自定义文字颜色' : '自定义背景颜色';
+    picker.addEventListener('input', () => set(picker.value));
+    g.appendChild(picker);
+    panel.appendChild(g);
+    groups.push({ kind, swatches, picker });
+  };
+
+  const sync = (): void => {
+    for (const g of groups) {
+      const table = g.kind === 'font' ? FONT_COLORS : BG_COLORS;
+      const cur = g.kind === 'font' ? fontColor.value : bgColor.value;
+      g.swatches.forEach((b, i) => { b.classList.toggle('on', table[i]!.v === cur); });
+      g.picker.value = /^#[0-9a-f]{6}$/i.test(cur) ? cur : (g.kind === 'font' ? '#eaeaea' : '#16161a');
+    }
+  };
+
+  make('font', '文字', FONT_COLORS, (v) => { fontColor.value = v; saveFontColor(v); applyView(); sync(); });
+  make('bg', '背景', BG_COLORS, (v) => { bgColor.value = v; saveBgColor(v); applyView(); sync(); });
+  sync();
+  return { panel, sync };
 }
 
 function buildShell(doc: Document): ShellEls {
@@ -189,8 +251,9 @@ function buildShell(doc: Document): ShellEls {
     tools.push({ id: t.id, el: b });
   }
 
-  wrap.append(readview, linesView, toc, dock);
-  return { wrap, readview, chap, text, linesView, track, rows, toc, dock, speedLabel, tools };
+  const { panel, sync } = buildColorPanel(doc);
+  wrap.append(readview, linesView, toc, dock, panel);
+  return { wrap, readview, chap, text, linesView, track, rows, toc, dock, panel, syncPanel: sync, speedLabel, tools };
 }
 
 function pipBuild(win: Window, restoreRatio: number): void {
@@ -216,6 +279,7 @@ function pipBuild(win: Window, restoreRatio: number): void {
 
   dockOn = false;
   tocOn = false;
+  panelOn = false;
   lineState = { prev: '', cur: '', next: '', readChars: 0, showNeighbors: true };
   shell = buildShell(doc);
   doc.body.appendChild(shell.wrap);
@@ -223,10 +287,22 @@ function pipBuild(win: Window, restoreRatio: number): void {
   const s = shell;
   s.wrap.addEventListener('pointermove', (e) => {
     if (tocOn) return;
+    // 颜色浮层落在 48px 热区之外：浮层打开时鼠标移出工具条带也不能收回
+    if (panelOn) { setDock(true); return; }
     if (mode.value === 'lyrics') { setDock(true); return; } // 歌词窗：整窗悬停（唯一例外）
     setDock(shouldRevealDock(e.clientY));
   });
-  s.wrap.addEventListener('pointerleave', () => setDock(false));
+  s.wrap.addEventListener('pointerleave', () => { if (!panelOn) setDock(false); });
+  // 点空白关闭浮层（浮层内 / 颜色按钮上不算空白）
+  s.wrap.addEventListener('pointerdown', (e) => {
+    if (!panelOn) return;
+    const t = e.target as Element | null;
+    if (t?.closest?.('.yf-panel') || t?.closest?.('[data-yf-tool="color"]')) return;
+    setPanel(false);
+  });
+  doc.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && panelOn) { e.preventDefault(); setPanel(false); }
+  });
   s.readview.addEventListener('scroll', () => {
     const max = s.readview.scrollHeight - s.readview.clientHeight;
     readRatio = max > 0 ? s.readview.scrollTop / max : 0;
@@ -236,6 +312,11 @@ function pipBuild(win: Window, restoreRatio: number): void {
   barWidth = measureBarWidth();
   applyView();
   applyContent(restoreRatio);
+  // 歌词窗：接上已读色进度（只在朗读中才推进）
+  if (mode.value === 'lyrics') {
+    resetProgress();
+    if (al.isPlaying) startProgress();
+  }
 }
 
 /**
@@ -325,6 +406,7 @@ function closePip(): void {
   shell = null;
   clearTimer();
   clearAnim();
+  stopProgress();
   try { w?.close(); } catch { /* ignore */ }
 }
 
@@ -341,10 +423,23 @@ function applyView(): void {
   const s = shell;
   if (!s) return;
   const m = mode.value;
-  s.wrap.className = `yf-wrap yf-${m}${dockOn ? ' yf-dock-on' : ''}`;
-  s.wrap.style.setProperty('--yf-fs', `${fontPx.value}px`);
-  if (fontColor.value) s.wrap.style.setProperty('--yf-fg', fontColor.value);
-  else s.wrap.style.removeProperty('--yf-fg');
+  s.wrap.className = `yf-wrap yf-${m}${dockOn ? ' yf-dock-on' : ''}${panelOn ? ' yf-panel-on' : ''}`;
+  // 字号/行高一律落整数像素：小数行高会让 Chromium 走次像素排版 ⇒ 部分档位发虚
+  const adj = fontPx.value - 2;
+  const cur = fontPx.value + 7;
+  const css = s.wrap.style;
+  css.setProperty('--yf-fs', `${fontPx.value}px`);
+  css.setProperty('--yf-fs-adj', `${adj}px`);
+  css.setProperty('--yf-fs-cur', `${cur}px`);
+  css.setProperty('--yf-lh-read', `${Math.round(fontPx.value * 1.9)}px`);
+  css.setProperty('--yf-lh-adj', `${Math.round(adj * 1.5)}px`);
+  css.setProperty('--yf-lh-cur', `${Math.round(cur * 1.5)}px`);
+  if (fontColor.value) css.setProperty('--yf-fg', fontColor.value);
+  else css.removeProperty('--yf-fg');
+  if (bgColor.value) css.setProperty('--yf-bg', bgColor.value);
+  else css.removeProperty('--yf-bg');
+  // PiP 表面不透明，底色要同时铺到 body 上（wrap 之外那圈）
+  s.wrap.ownerDocument.body.style.background = bgColor.value || 'var(--bg-1, #16161a)';
   const st: FloatToolState = { mode: m, tier: tier.value, playing: al.isPlaying, neighbors: neighbors.value };
   for (const { id, el: btn } of s.tools) {
     const def = FLOAT_TOOLS.find((t) => t.id === id)!;
@@ -356,6 +451,25 @@ function applyView(): void {
   s.speedLabel.textContent = `速度 ${SPEED_LABEL[speed.value] ?? SPEED_LABEL[2]}`;
 }
 
+/** 开关颜色浮层：打开时保持工具条可见（浮层在 48px 带外仍可操作） */
+function setPanel(on: boolean): void {
+  const s = shell;
+  if (!s || panelOn === on) return;
+  panelOn = on;
+  s.wrap.classList.toggle('yf-panel-on', on);
+  s.tools.find((t) => t.id === 'color')?.el.classList.toggle('yf-tool-on', on);
+  s.syncPanel();
+  if (on) {
+    setDock(true);
+    s.wrap.style.setProperty('--yf-panelh', `${s.panel.offsetHeight || 44}px`);
+  } else {
+    s.wrap.style.removeProperty('--yf-panelh');
+  }
+  // 视口让位/复位后按原位置重排（正文按滚动比例，三行按当前行居中）
+  if (mode.value === 'read') applyRead(readRatio);
+  else if (lineState.cur) paint3(lineState);
+}
+
 function toolAction(id: FloatToolId): void {
   switch (id) {
     case 'toc': toggleToc(); break;
@@ -363,7 +477,7 @@ function toolAction(id: FloatToolId): void {
     case 'chapterNext': void r.chOffset(1); break;
     case 'fontDown': cycleFont(-1); break;
     case 'fontUp': cycleFont(1); break;
-    case 'color': cycleFontColor(); break;
+    case 'color': setPanel(!panelOn); break;
     case 'tier': emit('tier', tier.value === 'bar' ? 'regular' : 'bar'); break;
     case 'speed': cycleSpeed(); break;
     case 'neighbors': toggleNeighbors(); break;
@@ -388,14 +502,6 @@ function cycleFont(delta: number): void {
   if (mode.value === 'read') applyRead(ratio);
   else if (mode.value === 'bar') rebuildBar();
   else applyLyrics(false);
-}
-
-function cycleFontColor(): void {
-  const i = FONT_COLORS.findIndex((c) => c.v === fontColor.value);
-  const next = FONT_COLORS[(i + 1) % FONT_COLORS.length] ?? FONT_COLORS[0]!;
-  fontColor.value = next.v;
-  saveFontColor(next.v);
-  applyView();
 }
 
 function cycleSpeed(): void {
@@ -552,7 +658,7 @@ function centerTarget(rowIdx: number): number {
   let t = viewH / 2 - (off + h / 2);
   const lo = Math.min(0, viewH - trackH);
   const hi = Math.max(0, viewH - trackH);
-  return Math.min(hi, Math.max(lo, t));
+  return Math.round(Math.min(hi, Math.max(lo, t)));
 }
 
 function trimTrack(): void {
@@ -581,11 +687,18 @@ function paint3(st: LineState): void {
 function clearAnim(): void {
   animToken += 1;
   if (animTimer) { clearTimeout(animTimer); animTimer = null; }
+  animBusy = false;
 }
 
+/** 推进动画时长：位移与字号/行高共用这一条时间轴（同一条 cubic-bezier） */
+const ANIM_MS = 280;
+
 /**
- * 推进：轨道临时变 4 行 → 整体上移一行 → 动画结束立刻压回 3 行（不累积 DOM）。
- * 行高按实测（允许换行），字号恒定 ⇒ 换行不会让字号跳。
+ * 推进：轨道临时 4 行，**位移与字号变化在同一帧开始、同一条 280ms 时间轴结束**：
+ *   1) 旧 cur 缩小成 prev、新 cur 放大（CSS font-size/line-height 过渡）；
+ *   2) 轨道 translateY 从「旧 cur 居中」过渡到「新 cur 居中」（CSS transform 过渡）。
+ * 两者用同一 cubic-bezier ⇒ 滚动与放大同步，不再有「先滚上去、再变大」的停顿。
+ * 结束后立刻压回 3 行（不累积 DOM；删掉顶行同时把 transform 加回同量，视觉不跳）。
  */
 function setLines(next: LineState, animate: boolean): void {
   const s = shell;
@@ -603,31 +716,107 @@ function setLines(next: LineState, animate: boolean): void {
   const ghost = el(doc, 'p', 'yf-line-next');
   ghost.textContent = next.next;
   s.track.appendChild(ghost);
-  // 起始位置（旧 cur 居中）已由上一次 paint3 设好；目标：旧 next 居中
-  const target = centerTarget(2);
-  s.track.classList.add('yf-line-anim');
+  // 起始位置（旧 cur 居中）已由上一次 paint3 设好；先把这一帧落定
   void s.track.offsetHeight;
-  s.track.style.transform = `translateY(${target}px)`;
+  // 旧 prev / 新 next 可能是空行（高度 0，不受行高影响），先按真实高度量下来，
+  // 否则「两行 prev」的假设会让首行/末行差一整行，动画结束跳一下。
+  const h0 = s.rows[0]!.offsetHeight;
+  const h3 = ghost.offsetHeight;
+  s.track.classList.add('yf-line-anim');
+  s.rows[0]!.className = 'yf-line-prev';
+  s.rows[1]!.className = 'yf-line-prev'; // 旧 cur 缩小
+  s.rows[2]!.className = 'yf-line-cur';  // 新 cur 放大（内容此刻才进中间位）
+  animBusy = true;
+
+  // 目标 = 动画最后一帧（4 行、字号已到终值）把新 cur 顶到视口中心所需的 translateY
+  const adjH = Math.round((fontPx.value - 2) * 1.5);
+  const curH = Math.round((fontPx.value + 7) * 1.5);
+  const GAP = 2;
+  const viewH = s.linesView.clientHeight;
+  // 这里**不做边界夹紧**：动画期是 4 行轨道，比最终三行多一行，
+  // 夹紧会把「新 cur 居中」的目标提前截断（歌词最大字号时会差 15px，收尾一跳）。
+  const to = Math.round(viewH / 2 - (h0 + GAP + adjH + GAP + curH / 2));
+  s.track.style.transform = `translateY(${to}px)`;
 
   const finish = (): void => {
     if (token !== animToken) return;
     animToken += 1;
     if (animTimer) { clearTimeout(animTimer); animTimer = null; }
     s.track.removeEventListener('transitionend', onEnd);
+    animBusy = false;
     paint3(next);
     lineState = next;
   };
-  const onEnd = (e: TransitionEvent): void => { if (e.propertyName === 'transform') finish(); };
+  const onEnd = (e: TransitionEvent): void => {
+    if (e.target === s.track && e.propertyName === 'transform') finish();
+  };
   s.track.addEventListener('transitionend', onEnd);
-  animTimer = setTimeout(finish, 340);
+  animTimer = setTimeout(finish, ANIM_MS + 120);
 }
 
-/** 只更新当前句的已读分段（innerPos 推进，不动位置） */
-function updateCurRead(): void {
+/** 只更新当前句的已读分段（不动位置）；`chars` 由时间插值给出 */
+function updateCurRead(chars: number = al.innerPos): void {
   const s = shell;
-  if (!s || mode.value !== 'lyrics') return;
+  if (!s || mode.value !== 'lyrics' || animBusy) return;
   if (!lineState.cur) return;
-  setCur(s.rows[1]!, lineState.cur, al.innerPos);
+  setCur(s.rows[1]!, lineState.cur, chars);
+}
+
+/* ------------------------------------------------------------------ *
+ * 已读色进度（问题：`innerPos` 只在 utterance 的**词边界事件**跳一次，
+ * 而且边界报的是「正在说的这个词的起始位置」⇒ 直接拿它上色必然落后一个词）。
+ * 做法：把边界当作锚点，按实测语速在两次边界之间按时间外推；
+ * 边界到来时再校准，词内平滑推进，读完即变色。
+ * ------------------------------------------------------------------ */
+let progChars = 0;
+let progPos = 0;
+/** 最近一次边界的时间戳 */
+let progAt = 0;
+/** 字符/毫秒（由相邻边界自适应；默认约 5 字/秒） */
+let progRate = 0.005;
+let progTimer: ReturnType<typeof setInterval> | null = null;
+
+function resetProgress(): void {
+  progPos = al.innerPos;
+  progAt = performance.now();
+  progChars = al.innerPos;
+  updateCurRead(progChars);
+}
+
+function startProgress(): void {
+  if (progTimer) return;
+  progTimer = setInterval(() => {
+    if (!shell || mode.value !== 'lyrics' || !al.isPlaying) return;
+    const len = al.currentText.length;
+    if (!len) return;
+    const est = progPos + (performance.now() - progAt) * progRate;
+    const next = Math.min(len, Math.max(al.innerPos, est));
+    if (next - progChars < 1) return;
+    progChars = next;
+    updateCurRead(progChars);
+  }, 60);
+}
+function stopProgress(): void {
+  if (progTimer) { clearInterval(progTimer); progTimer = null; }
+}
+
+/** 词边界事件（`al.innerPos` 变化）：校准语速并同步进度 */
+function onBoundary(): void {
+  const pos = al.innerPos;
+  const now = performance.now();
+  const dt = now - progAt;
+  if (pos > progPos && dt > 40) {
+    const r2 = (pos - progPos) / dt;
+    if (r2 > 0.0002 && r2 < 0.05) progRate = progRate * 0.6 + r2 * 0.4;
+  }
+  // 边界通常晚于实际发音：若它落在我们已推进的位置之后，就把它当新锚点校准；
+  // 若仍落后于估计，**不要**回拨锚点（否则进度会卡住等它追上来）。
+  if (pos >= progChars) {
+    progPos = pos;
+    progAt = now;
+    progChars = pos;
+  }
+  updateCurRead(progChars);
 }
 
 /* ------------------------------------------------------------------ *
@@ -692,13 +881,19 @@ watch(speed, () => { schedule(); });
 
 watch(() => [al.index, al.currentText] as const, () => {
   if (mode.value !== 'lyrics' || !shell) return;
-  if (lyricsState().cur === lineState.cur) { updateCurRead(); return; }
+  resetProgress();
+  if (lyricsState().cur === lineState.cur) return;
   applyLyrics(true);
 });
 
-watch(() => al.innerPos, () => { updateCurRead(); });
+watch(() => al.innerPos, () => { onBoundary(); });
 
-watch(() => [al.isPlaying, al.isPaused] as const, () => { if (shell) applyView(); });
+watch(() => [al.isPlaying, al.isPaused] as const, (v) => {
+  if (!shell) return;
+  applyView();
+  if (mode.value !== 'lyrics') return;
+  if (v[0]) { progAt = performance.now(); startProgress(); } else stopProgress();
+});
 </script>
 
 <!-- 本组件的 UI 全部画在 Document PiP 窗口里（命令式 DOM），页面侧不留任何东西；

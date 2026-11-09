@@ -42,6 +42,8 @@ export const FLOAT_KEYS = {
   speed: 'yuedu.reader.float.speed',
   fontPx: 'yuedu.reader.float.fontPx',
   fontColor: 'yuedu.reader.float.fontColor',
+  /** 浮窗背景（壳底色，不是页面主题） */
+  bgColor: 'yuedu.reader.float.bgColor',
   /** 歌词「显示前后句」：语义与桌面 `lyricsShowNeighbors` 一致，默认开 */
   lyricsNeighbors: 'yuedu.reader.lyrics.showNeighbors',
 } as const;
@@ -58,6 +60,15 @@ export const FONT_COLORS = [
   { v: '#f2f2f2', label: '纯白' },
 ] as const;
 
+/** 背景色表；`''` = 跟随主题 */
+export const BG_COLORS = [
+  { v: '', label: '跟随主题' },
+  { v: '#0d0f13', label: '墨黑' },
+  { v: '#1f2126', label: '石墨' },
+  { v: '#151b26', label: '藏青' },
+  { v: '#f2e8d5', label: '米黄' },
+] as const;
+
 /** 速度档位（毫秒/行） */
 export const SPEED_MS: Record<number, number> = { 1: 4200, 2: 2600, 3: 1600 };
 export const SPEED_LABEL: Record<number, string> = { 1: '慢', 2: '中', 3: '快' };
@@ -70,11 +81,19 @@ export function saveFontPx(v: number): void {
   try { localStorage.setItem(FLOAT_KEYS.fontPx, String(v)); } catch { /* ignore */ }
 }
 export function loadFontColor(): string {
+  // 预设之外还允许「自定义取色」的任意 #rrggbb，刷新后不能又退回主题色
   const v = localStorage.getItem(FLOAT_KEYS.fontColor);
-  return FONT_COLORS.some((c) => c.v === v) ? (v as string) : '';
+  return v && /^#[0-9a-f]{6}$/i.test(v) ? v : '';
 }
 export function saveFontColor(v: string): void {
   try { localStorage.setItem(FLOAT_KEYS.fontColor, v); } catch { /* ignore */ }
+}
+export function loadBgColor(): string {
+  const v = localStorage.getItem(FLOAT_KEYS.bgColor);
+  return v && /^#[0-9a-f]{6}$/i.test(v) ? v : '';
+}
+export function saveBgColor(v: string): void {
+  try { localStorage.setItem(FLOAT_KEYS.bgColor, v); } catch { /* ignore */ }
 }
 export function loadSpeed(): number {
   const n = Number(localStorage.getItem(FLOAT_KEYS.speed));
@@ -244,15 +263,21 @@ export function splitParagraphs(paragraphs: readonly string[], maxW: number, px:
  * ------------------------------------------------------------------ */
 export const FLOAT_CSS = `
   .yf-wrap { position: relative; height: 100%; box-sizing: border-box; overflow: hidden;
-    background: var(--bg-1, #16161a); color: var(--text-0, #eaeaea);
-    --yf-fs: 15px; --yf-sbw: 15px; --yf-gap: 5px;
+    background: var(--yf-bg, var(--bg-1, #16161a)); color: var(--text-0, #eaeaea);
+    --yf-fs: 15px; --yf-fs-adj: 13px; --yf-fs-cur: 22px;
+    --yf-lh-read: 29px; --yf-lh-adj: 20px; --yf-lh-cur: 33px;
+    --yf-sbw: 15px; --yf-gap: 5px;
     font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
   .yf-view { display: none; height: 100%; box-sizing: border-box; }
 
   /* 正文（常规窗）：滚动容器必须是**有确定高度**的 view —— body 高度 auto 会被 wrap 裁掉 ⇒ 无滚动条 */
   .yf-wrap.yf-read .yf-readview { display: block; overflow-y: auto; overscroll-behavior: contain;
     padding: 22px var(--yf-gap) 16px; scrollbar-gutter: stable; }
-  .yf-body { font-size: var(--yf-fs); line-height: 1.9; }
+  /* 颜色浮层打开时给正文让出底部空间（不遮挡可读区域） */
+  .yf-wrap.yf-panel-on .yf-readview { height: calc(100% - var(--yf-panelh, 0px)); }
+  .yf-wrap.yf-panel-on .yf-linesview { height: calc(100% - var(--yf-panelh, 0px)); }
+  .yf-body { font-size: var(--yf-fs); line-height: var(--yf-lh-read, 29px);
+    color: var(--yf-fg, var(--text-0, #eaeaea)); }
   .yf-chap { font-size: 13px; color: var(--muted, #9a9aa2); margin: 0 0 10px; }
   .yf-text p { margin: 0 0 0.9em; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
   .yf-empty { color: var(--muted, #9a9aa2); }
@@ -261,12 +286,15 @@ export const FLOAT_CSS = `
   .yf-wrap.yf-bar .yf-linesview, .yf-wrap.yf-lyrics .yf-linesview { display: block; position: relative; overflow: hidden; }
   .yf-lines { position: absolute; left: 0; right: 0; top: 0; display: flex; flex-direction: column;
     gap: 2px; padding: 0 12px 0 var(--yf-gap); will-change: transform; }
-  .yf-lines.yf-line-anim { transition: transform 280ms cubic-bezier(.33, .05, .24, 1); }
-  .yf-lines p { margin: 0; flex: 0 0 auto; text-align: center; line-height: 1.5;
+  .yf-lines p { margin: 0; flex: 0 0 auto; text-align: center;
     white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
-  .yf-line-prev, .yf-line-next { font-size: calc(var(--yf-fs) - 2px);
+  /* 推进动画：位移与字号/行高变化跑同一条 280ms 时间轴（同一曲线，同帧开始） */
+  .yf-lines.yf-line-anim { transition: transform 280ms cubic-bezier(.33, .05, .24, 1); }
+  .yf-lines.yf-line-anim p { transition: font-size 280ms cubic-bezier(.33, .05, .24, 1),
+    line-height 280ms cubic-bezier(.33, .05, .24, 1), opacity 280ms ease; }
+  .yf-line-prev, .yf-line-next { font-size: var(--yf-fs-adj, 13px); line-height: var(--yf-lh-adj, 20px);
     color: var(--yf-fg, var(--text-0, #eaeaea)); opacity: .5; }
-  .yf-line-cur { font-size: calc(var(--yf-fs) + 7px); font-weight: 650;
+  .yf-line-cur { font-size: var(--yf-fs-cur, 22px); line-height: var(--yf-lh-cur, 33px); font-weight: 650;
     color: var(--yf-fg, var(--text-0, #eaeaea)); }
   .yf-line-cur .yf-read { opacity: .55; }
   .yf-line-ghost { visibility: hidden; }
@@ -285,9 +313,28 @@ export const FLOAT_CSS = `
     cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
   .yf-dock button:hover { background: rgba(255,255,255,.12); }
   .yf-dock button[hidden] { display: none; }
+  .yf-dock button.yf-tool-on { background: rgba(255,255,255,.22); }
+
+  /* 颜色设置浮层（三态同一份）：贴底浮出，高度由内容决定；打开时视口自动让位 */
+  .yf-panel { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; box-sizing: border-box;
+    display: none; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 7px 10px;
+    background: rgba(8, 10, 14, .92); border-top: 1px solid rgba(255,255,255,.14);
+    backdrop-filter: blur(10px); }
+  .yf-wrap.yf-panel-on .yf-panel { display: flex; }
+  .yf-panel .yf-grp { display: flex; align-items: center; gap: 4px; }
+  .yf-panel .yf-cap { font-size: 11px; color: var(--muted, #9a9aa2); margin-right: 2px; }
+  .yf-panel .yf-sw { width: 16px; height: 16px; min-width: 16px; padding: 0; border-radius: 50%;
+    border: 1px solid rgba(255,255,255,.38); cursor: pointer; box-sizing: border-box; }
+  .yf-panel .yf-sw.on { outline: 2px solid var(--float-accent, #7aa2f7); outline-offset: 1px; }
+  /* 「跟随主题」= 半黑半白示意（不写死某个主题色） */
+  .yf-panel .yf-sw.yf-sw-theme { background: linear-gradient(135deg, #2b2d33 0 50%, #d9dbe1 50% 100%); }
+  .yf-panel input[type='color'] { width: 22px; height: 18px; padding: 0; border-radius: 4px;
+    border: 1px solid rgba(255,255,255,.32); background: transparent; cursor: pointer; }
+  .yf-panel input[type='color']::-webkit-color-swatch-wrapper { padding: 1px; }
+  .yf-panel input[type='color']::-webkit-color-swatch { border: none; border-radius: 3px; }
 
   .yf-toc { position: absolute; inset: 0; z-index: 4; display: none; overflow-y: auto;
-    background: var(--bg-1, #16161a); color: var(--text-0, #eaeaea); padding: 10px;
+    background: var(--yf-bg, var(--bg-1, #16161a)); color: var(--text-0, #eaeaea); padding: 10px;
     scrollbar-gutter: stable; }
   .yf-toc.on { display: block; }
   .yf-toc p { margin: 0; padding: 7px 8px; border-radius: 6px; font-size: 13px; cursor: pointer; }
