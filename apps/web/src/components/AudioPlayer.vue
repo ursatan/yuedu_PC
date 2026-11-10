@@ -154,6 +154,75 @@ function onRate(e: Event): void {
   a.setRate(Number((e.target as HTMLSelectElement).value));
 }
 
+/* ---- P1.5 离线到本机（`mode:'manual'`，永不参与配额自动淘汰）----
+ *
+ * 入口选在播放列表（而不是目录浮层）：这里是音频专属的操作面，
+ * 且单章/整本都能就地触发，不用把音频控件塞进阅读器目录。
+ */
+function fmtBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+/** 正在排队/下载中的章数 */
+const dlActive = computed(
+  () => Object.values(a.downloadJobs).filter((j) => j.status === 'queued' || j.status === 'running').length,
+);
+/** 已缓存 / 还没缓存（整本按钮的可用性） */
+const dlDone = computed(() => a.tracks.filter((t) => a.isCachedTrack(t)).length);
+const dlPending = computed(() => a.tracks.length - dlDone.value);
+/**
+ * 播放列表逐行的离线状态（一次性算好，模板里不重复调 store 方法）。
+ * 文案口径：排队中 / xx% / 已缓存 / 失败(带原因) / 已取消 / 流式不支持。
+ */
+const rows = computed(() =>
+  a.tracks.map((t, i) => {
+    const job = a.jobOf(t);
+    const cached = a.isCachedTrack(t);
+    const active = a.isActiveJob(job);
+    const pct = a.downloadPct(job);
+    let label = '';
+    let tone = '';
+    let title = '';
+    if (cached) {
+      label = '已缓存';
+      tone = 'ok';
+      title = '已在本机（重新下载会跳过）';
+    } else if (job) {
+      if (job.status === 'queued') {
+        label = '排队中';
+        tone = 'run';
+      } else if (job.status === 'running') {
+        label = pct >= 0 ? `${pct}%` : '下载中';
+        tone = 'run';
+        title = job.totalBytes > 0 ? `${fmtBytes(job.bytes)} / ${fmtBytes(job.totalBytes)}` : '源未提供文件大小';
+      } else if (job.status === 'done') {
+        label = '已缓存';
+        tone = 'ok';
+      } else if (job.status === 'unsupported') {
+        label = '流式不支持';
+        tone = 'warn';
+        title = '流式源不支持离线（m3u8 需要后续 HLS 打包）';
+      } else if (job.status === 'error') {
+        label = '失败';
+        tone = 'bad';
+        title = a.explainJobError(job);
+      } else {
+        label = '已取消';
+        tone = 'warn';
+      }
+    }
+    return { t, i, job, cached, active, label, tone, title };
+  }),
+);
+// 打开播放列表时补拉一次服务端任务：关掉界面再打开，也能看到「还在下/已下完/失败原因」
+watch(
+  () => a.listOpen,
+  (v) => {
+    if (v) void a.refreshDownloadJobs();
+  },
+);
+
 onMounted(() => window.addEventListener('resize', clampToViewport));
 onBeforeUnmount(() => window.removeEventListener('resize', clampToViewport));
 // 浮窗重新出现时（换书/重新打开）也要收敛一次：上一轮可能是窄窗拖到右边的位置
@@ -253,13 +322,46 @@ watch(() => a.visible, (v) => { if (v) requestAnimationFrame(clampToViewport); }
 
       <!-- 播放列表（目录） -->
       <div v-if="a.listOpen" class="ap-list">
+        <div class="li-bar">
+          <span class="bar-t">
+            离线到本机
+            <template v-if="dlDone">· 已缓存 {{ dlDone }}/{{ a.tracks.length }}</template>
+          </span>
+          <span v-if="dlActive" class="bar-s">下载中 {{ dlActive }}</span>
+          <button
+            v-if="a.batchRunning || dlActive"
+            class="li-btn wide"
+            title="取消排队中/下载中的离线任务"
+            @click.stop="a.cancelAllDownloads()"
+          >{{ a.batchRunning ? '取消整本' : '全部取消' }}</button>
+          <button
+            v-else
+            class="li-btn wide"
+            :disabled="dlPending <= 0"
+            :title="dlPending <= 0 ? '本节目录已全部缓存' : '把未缓存的章节加入离线队列（跳过已缓存）'"
+            @click.stop="a.downloadAll()"
+          >⬇ 整本未缓存</button>
+        </div>
         <div
-          v-for="(t, i) in a.tracks" :key="i"
-          class="ap-li" :class="{ on: i === a.index }"
-          @click="a.playAt(i)"
+          v-for="r in rows" :key="r.i"
+          class="ap-li" :class="{ on: r.i === a.index }"
+          @click="a.playAt(r.i)"
         >
-          <span class="li-i">{{ i + 1 }}</span>
-          <span class="li-t">{{ t.title }}</span>
+          <span class="li-i">{{ r.i + 1 }}</span>
+          <span class="li-t">{{ r.t.title }}</span>
+          <span class="li-r">
+            <span v-if="r.label" class="li-tag" :class="r.tone" :title="r.title">{{ r.label }}</span>
+            <button
+              v-if="r.active"
+              class="li-btn" title="取消这一章的离线" @click.stop="a.cancelDownload(r.t)"
+            >✕</button>
+            <button
+              v-else-if="!r.cached && (!r.job || r.job.status === 'error' || r.job.status === 'cancelled')"
+              class="li-btn"
+              :title="r.job ? `重试离线（${r.title || '上次失败'}）` : '离线到本机'"
+              @click.stop="a.downloadTrack(r.i)"
+            >⬇</button>
+          </span>
         </div>
       </div>
     </div>
@@ -335,9 +437,28 @@ watch(() => a.visible, (v) => { if (v) requestAnimationFrame(clampToViewport); }
 .ap-hint { font-size: 11.5px; color: var(--muted); margin-top: 8px; }
 
 .ap-list { max-height: 210px; overflow: auto; margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
+.li-bar { display: flex; align-items: center; gap: 8px; padding: 0 6px 6px; }
+.bar-t { font-size: 11px; color: var(--muted); }
+.bar-s { font-size: 11px; color: var(--brand); }
+.li-btn {
+  background: transparent; border: 1px solid var(--border); color: var(--text-1);
+  border-radius: 6px; cursor: pointer; font-size: 11px; padding: 2px 6px;
+  font-family: var(--font); line-height: 1.35; flex: none;
+}
+.li-btn:hover:not(:disabled) { background: var(--bg-3); color: var(--text-0); }
+.li-btn:disabled { opacity: 0.4; cursor: default; }
+.li-btn.wide { margin-left: auto; }
+.ap-li .li-btn { margin-left: 0; }
+.li-r { margin-left: auto; display: flex; align-items: center; gap: 4px; flex: none; }
+/* 状态标签：已缓存 / 排队中 / 进度 / 失败 / 流式不支持 */
+.li-tag { font-size: 10.5px; color: var(--faint); font-family: var(--mono); white-space: nowrap; }
+.li-tag.ok { color: var(--green, #4caf7d); }
+.li-tag.run { color: var(--brand); }
+.li-tag.warn { color: var(--orange, #e6a23c); }
+.li-tag.bad { color: var(--red); cursor: help; }
 .ap-li { display: flex; gap: 8px; padding: 5px 6px; border-radius: 6px; cursor: pointer; font-size: 12px; color: var(--text-1); }
 .ap-li:hover { background: var(--bg-3); color: var(--text-0); }
 .ap-li.on { background: var(--brand-soft); color: #fff; }
 .li-i { color: var(--faint); font-family: var(--mono); font-size: 11px; min-width: 22px; }
-.li-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.li-t { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

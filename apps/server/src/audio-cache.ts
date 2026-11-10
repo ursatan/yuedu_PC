@@ -129,6 +129,10 @@ export interface SaveStreamOptions {
   stream: AsyncIterable<Uint8Array | Buffer | string>;
   /** 单章上限（默认 `AUDIO_MAX_ENTRY_BYTES`） */
   maxBytes?: number;
+  /** 取消信号（手动下载的「取消」按钮）；中断后临时文件会被删掉 */
+  signal?: AbortSignal;
+  /** 进度回调（已写入字节数；用于下载进度条） */
+  onProgress?: (bytes: number) => void;
 }
 
 export interface SaveStreamResult {
@@ -534,11 +538,13 @@ export class AudioCache {
     try {
       fh = await fsp.open(tmpPath, 'w');
       for await (const chunk of opts.stream) {
+        if (opts.signal?.aborted) throw Object.assign(new Error('AUDIO_CANCELLED'), { code: 'CANCELLED' });
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         if (!buf.length) continue;
         bytes += buf.length;
         if (bytes > maxBytes) throw Object.assign(new Error('AUDIO_TOO_LARGE'), { code: 'TOO_LARGE' });
         await fh.write(buf);
+        opts.onProgress?.(bytes);
       }
       await fh.close();
       fh = null;
@@ -551,7 +557,11 @@ export class AudioCache {
       if (fh) await fh.close().catch(() => {});
       await fsp.rm(tmpPath, { force: true }).catch(() => {});
       const code = (e as { code?: string }).code;
-      return { saved: false, bytes, reason: code === 'TOO_LARGE' ? 'TOO_LARGE' : 'IO' };
+      return {
+        saved: false,
+        bytes,
+        reason: code === 'TOO_LARGE' ? 'TOO_LARGE' : code === 'CANCELLED' ? 'CANCELLED' : 'IO',
+      };
     }
     const book = (this.index.books[bookKey] ??= { bookUrl: opts.bookUrl, title: opts.bookTitle ?? '', chapters: {} });
     if (!book.bookUrl) book.bookUrl = opts.bookUrl;

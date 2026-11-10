@@ -2371,6 +2371,18 @@ watch(
   { immediate: true },
 );
 onBeforeUnmount(onChapterCacheChange(onCacheChanged));
+/**
+ * P1.5：播放列表里的「离线到本机」完成后要按真实文件消掉云朵。
+ * 播放器那边只发一个轻量事件（store 不直接依赖阅读器），这里只在**同一本书**时重扫。
+ */
+function onAudioCacheChanged(ev: Event): void {
+  const detail = (ev as CustomEvent<{ bookUrl?: string }>).detail;
+  if (!isAudio.value) return;
+  if (detail?.bookUrl && detail.bookUrl !== audioBookUrl()) return;
+  void refreshCachedKeys();
+}
+onMounted(() => window.addEventListener('yuedu:audio-cache-changed', onAudioCacheChanged));
+onBeforeUnmount(() => window.removeEventListener('yuedu:audio-cache-changed', onAudioCacheChanged));
 const tocList = computed(() => {
   const chs = r.detail?.chapters ?? [];
   const kw = tocFilter.value.trim().toLowerCase();

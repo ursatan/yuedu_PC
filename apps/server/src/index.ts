@@ -29,7 +29,7 @@ import { createSourceSubsStore } from './source-subscriptions';
 // `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
 import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
 // **音频缓存**（对齐上游 `AudioCacheManager`）：独立根目录 + 文件存在即权威 + 后台整章落盘
-import { createAudioCache, audioExtOf, isStreamOnlyAudio } from './audio-cache';
+import { createAudioCache, audioBookKey, audioChapterKey, audioExtOf, isStreamOnlyAudio } from './audio-cache';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -7991,28 +7991,145 @@ app.post<{
   return audioCache.status(bookUrl, chapters);
 });
 
-/** 正在预取的章（`bookUrl\0chapterUrl`）—— 避免同一章被重复下载（首次双倍流量） */
-const audioPrefetching = new Set<string>();
+/**
+ * **音频离线任务**（P1.5 手动下载 / P1 自动预取的统一记账）。
+ *
+ * - 任务只存内存：`queued / running / done / error / cancelled / unsupported`；
+ *   关闭界面后任务仍在服务端跑，重新打开播放列表按 `bookUrl` 拉回状态（不会假装下完）。
+ * - 并发上限 3：整本下载不会一次打出几百个上游请求。
+ * - `mode:'manual'` 的任务在落盘时写 manual，**永不参与配额自动淘汰**。
+ */
+type AudioJobStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled' | 'unsupported';
+
+interface AudioJob {
+  id: string;
+  sid: string;
+  bookUrl: string;
+  chapterUrl: string;
+  title: string;
+  mode: 'stream' | 'manual';
+  status: AudioJobStatus;
+  bytes: number;
+  totalBytes: number;
+  error?: string;
+  quotaOver?: boolean;
+  startedAt: number;
+  updatedAt: number;
+  controller: AbortController;
+}
+
+const AUDIO_MAX_CONCURRENT = 3;
+const AUDIO_JOB_TTL_MS = 10 * 60_000;
+const audioJobs = new Map<string, AudioJob>();
+let audioActiveDownloads = 0;
+interface AudioSlotWaiter {
+  run: () => void;
+  cancelled: boolean;
+}
+const audioSlotQueue: AudioSlotWaiter[] = [];
+
+function pumpAudioSlots(): void {
+  while (audioActiveDownloads < AUDIO_MAX_CONCURRENT && audioSlotQueue.length) {
+    const w = audioSlotQueue.shift()!;
+    if (w.cancelled) continue;
+    audioActiveDownloads += 1;
+    w.run();
+  }
+}
+
+function acquireAudioSlot(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(Object.assign(new Error('AUDIO_CANCELLED'), { code: 'CANCELLED' }));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      waiter.cancelled = true;
+      const i = audioSlotQueue.indexOf(waiter);
+      if (i >= 0) audioSlotQueue.splice(i, 1);
+      reject(Object.assign(new Error('AUDIO_CANCELLED'), { code: 'CANCELLED' }));
+    };
+    const waiter: AudioSlotWaiter = {
+      run: () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      cancelled: false,
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    audioSlotQueue.push(waiter);
+    pumpAudioSlots();
+  });
+}
+
+function releaseAudioSlot(): void {
+  if (audioActiveDownloads > 0) audioActiveDownloads -= 1;
+  pumpAudioSlots();
+}
+
+function audioJobKeyOf(bookUrl: string, chapterUrl: string, chapterTitle?: string): string {
+  return `${audioBookKey(bookUrl)}:${audioChapterKey(chapterUrl, chapterTitle)}`;
+}
+
+function audioJobPublic(j: AudioJob): Record<string, unknown> {
+  return {
+    id: j.id,
+    bookUrl: j.bookUrl,
+    chapterUrl: j.chapterUrl,
+    title: j.title,
+    mode: j.mode,
+    status: j.status,
+    bytes: j.bytes,
+    totalBytes: j.totalBytes,
+    ...(j.error ? { error: j.error } : {}),
+    ...(j.quotaOver ? { quotaOver: true } : {}),
+    startedAt: j.startedAt,
+    updatedAt: j.updatedAt,
+  };
+}
+
+/** 清掉过期终态任务，并把总条数压到 1000 以内（长会话连续听几百章也不会无限涨） */
+function pruneAudioJobs(): void {
+  const now = Date.now();
+  for (const [key, j] of audioJobs) {
+    if (j.status !== 'queued' && j.status !== 'running' && now - j.updatedAt > AUDIO_JOB_TTL_MS) {
+      audioJobs.delete(key);
+    }
+  }
+  if (audioJobs.size <= 1000) return;
+  const terminal = [...audioJobs.entries()]
+    .filter(([, j]) => j.status !== 'queued' && j.status !== 'running')
+    .sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+  for (const [key] of terminal.slice(0, audioJobs.size - 1000)) audioJobs.delete(key);
+}
+
 const AUDIO_URL_EXT_RE = /^https?:\/\/[^\s"'<>]+\.(m3u8|mp3|m4a|aac|flac|wav|ogg|opus|webm|mp4)(\?|#|$)/i;
 
-async function prefetchAudioChapter(body: {
-  sid?: string;
-  bookUrl?: string;
-  bookTitle?: string;
-  chapterUrl?: string;
-  chapterTitle?: string;
-  payload?: unknown;
-  mode?: string;
-}): Promise<{ ok: boolean; cached: boolean; unsupported?: 'hls'; reason?: string; bytes?: number }> {
+async function prefetchAudioChapter(
+  body: {
+    sid?: string;
+    bookUrl?: string;
+    bookTitle?: string;
+    chapterUrl?: string;
+    chapterTitle?: string;
+    payload?: unknown;
+    mode?: string;
+  },
+  job?: AudioJob,
+): Promise<{ ok: boolean; cached: boolean; unsupported?: 'hls'; reason?: string; bytes?: number }> {
   const sid = String(body.sid ?? '').trim();
   const bookUrl = String(body.bookUrl ?? '').trim();
   const chapterUrl = String(body.chapterUrl ?? '').trim();
   const chapterTitle = String(body.chapterTitle ?? '');
-  const mode = body.mode === 'manual' ? 'manual' : 'stream';
+  // 手动任务在排队期间可能被「升级」为 manual（自动预取任务点了下载按钮）⇒ 以任务为准
+  const mode = job?.mode ?? (body.mode === 'manual' ? 'manual' : 'stream');
   if (!sid || !bookUrl || (!chapterUrl && !chapterTitle)) return { ok: false, cached: false, reason: 'BAD_BODY' };
   // 已缓存 ⇒ 不重复下载
   const hit = await audioCache.locate(bookUrl, chapterUrl, chapterTitle);
-  if (hit) return { ok: true, cached: true, bytes: hit.bytes };
+  if (hit) {
+    if (job) {
+      job.bytes = hit.bytes;
+      job.totalBytes = hit.bytes;
+    }
+    return { ok: true, cached: true, bytes: hit.bytes };
+  }
   // P1：m3u8 不落假缓存，只记标记（供目录提示）
   if (isStreamOnlyAudio(chapterUrl)) {
     await audioCache.markUnsupported(bookUrl, chapterUrl, chapterTitle);
@@ -8063,6 +8180,7 @@ async function prefetchAudioChapter(body: {
       headers,
       responseType: 'stream',
       timeout: 60_000,
+      ...(job ? { signal: job.controller.signal } : {}),
       ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
     });
   } catch (e) {
@@ -8096,6 +8214,11 @@ async function prefetchAudioChapter(body: {
     return { ok: true, cached: false, unsupported: 'hls' };
   }
   const ext = audioExtOf(mime, finalUrl);
+  const totalHeader = Number(res.headers['content-length']);
+  if (job) {
+    job.totalBytes = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : 0;
+    job.updatedAt = Date.now();
+  }
   const saved = await audioCache.saveFromStream({
     bookUrl,
     bookTitle: body.bookTitle,
@@ -8104,11 +8227,68 @@ async function prefetchAudioChapter(body: {
     mime: mime || `audio/${ext === 'mp3' ? 'mpeg' : ext}`,
     ext,
     mode,
+    signal: job?.controller.signal,
+    onProgress: (bytes) => {
+      if (!job) return;
+      job.bytes = bytes;
+      job.updatedAt = Date.now();
+    },
     // undici 的 web ReadableStream → Node 流（与 `/api/proxy` 的媒体分支同一转换）
     stream: Readable.fromWeb(res.stream as Parameters<typeof Readable.fromWeb>[0]),
   });
   if (!saved.saved) return { ok: false, cached: false, reason: saved.reason ?? 'SAVE_FAILED', bytes: saved.bytes };
+  if (job && mode === 'manual') {
+    // 手动内容不计入自动淘汰：如实告诉用户「已超配额但不会被删」
+    const st = await audioCache.stats();
+    job.quotaOver = st.maxBytes > 0 && st.bytes > st.maxBytes;
+  }
   return { ok: true, cached: true, bytes: saved.bytes };
+}
+
+async function runAudioJob(
+  body: {
+    sid?: string;
+    bookUrl?: string;
+    bookTitle?: string;
+    chapterUrl?: string;
+    chapterTitle?: string;
+    payload?: unknown;
+    mode?: string;
+  },
+  job: AudioJob,
+): Promise<void> {
+  let acquired = false;
+  try {
+    await acquireAudioSlot(job.controller.signal);
+    acquired = true;
+    if (job.controller.signal.aborted) throw Object.assign(new Error('AUDIO_CANCELLED'), { code: 'CANCELLED' });
+    job.status = 'running';
+    job.updatedAt = Date.now();
+    const r = await prefetchAudioChapter(body, job);
+    if (job.controller.signal.aborted) {
+      job.status = 'cancelled';
+      job.error = '已取消';
+    } else if (r.unsupported) {
+      job.status = 'unsupported';
+      job.error = '流式源不支持离线';
+    } else if (r.ok) {
+      job.status = 'done';
+      if (r.bytes !== undefined) {
+        job.bytes = r.bytes;
+        job.totalBytes = r.bytes;
+      }
+    } else {
+      job.status = 'error';
+      job.error = r.reason || '下载失败';
+    }
+  } catch (e) {
+    const aborted = job.controller.signal.aborted || (e as { code?: string }).code === 'CANCELLED';
+    job.status = aborted ? 'cancelled' : 'error';
+    job.error = aborted ? '已取消' : String(e instanceof Error ? e.message : e).slice(0, 200);
+  } finally {
+    job.updatedAt = Date.now();
+    if (acquired) releaseAudioSlot();
+  }
 }
 
 app.post<{
@@ -8124,17 +8304,81 @@ app.post<{
   };
 }>('/api/audio/prefetch', async (req, reply) => {
   const body = req.body ?? {};
-  const dedupeKey = `${String(body.bookUrl ?? '')}\u0000${String(body.chapterUrl ?? '')}`;
+  const mode: 'stream' | 'manual' = body.mode === 'manual' ? 'manual' : 'stream';
+  const bookUrl = String(body.bookUrl ?? '').trim();
+  const chapterUrl = String(body.chapterUrl ?? '').trim();
+  const chapterTitle = String(body.chapterTitle ?? '');
   if (String(body.wait) === 'true' || body.wait === true) {
     return prefetchAudioChapter(body);
   }
-  if (audioPrefetching.has(dedupeKey)) return reply.code(202).send({ ok: true, queued: true, deduped: true });
-  audioPrefetching.add(dedupeKey);
-  void prefetchAudioChapter(body)
-    .catch(() => undefined)
-    .finally(() => audioPrefetching.delete(dedupeKey));
-  return reply.code(202).send({ ok: true, queued: true });
+  // 手动下载：先在主线程给出「已缓存 / 流式源」的立即结论，UI 不用等任务跑完
+  if (mode === 'manual' && bookUrl && (chapterUrl || chapterTitle)) {
+    const hit = await audioCache.locate(bookUrl, chapterUrl, chapterTitle);
+    if (hit) return { ok: true, cached: true, bytes: hit.bytes };
+    if (isStreamOnlyAudio(chapterUrl)) {
+      await audioCache.markUnsupported(bookUrl, chapterUrl, chapterTitle);
+      return { ok: true, unsupported: 'hls' };
+    }
+  }
+  if (!bookUrl || (!chapterUrl && !chapterTitle)) {
+    return reply.code(400).send({ ok: false, error: 'BAD_BODY' });
+  }
+  const key = audioJobKeyOf(bookUrl, chapterUrl, chapterTitle);
+  const existing = audioJobs.get(key);
+  if (existing && (existing.status === 'queued' || existing.status === 'running')) {
+    // 自动预取在跑时用户点了「离线到本机」⇒ 升级为 manual（永不自动淘汰）
+    if (mode === 'manual') existing.mode = 'manual';
+    return reply.code(202).send({ ok: true, queued: true, deduped: true, jobId: key, mode: existing.mode });
+  }
+  const job: AudioJob = {
+    id: key,
+    sid: String(body.sid ?? '').trim(),
+    bookUrl,
+    chapterUrl,
+    title: chapterTitle,
+    mode,
+    status: 'queued',
+    bytes: 0,
+    totalBytes: 0,
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    controller: new AbortController(),
+  };
+  audioJobs.set(key, job);
+  pruneAudioJobs();
+  void runAudioJob({ ...body, mode }, job);
+  return reply.code(202).send({ ok: true, queued: true, jobId: key, mode });
 });
+
+/** 任务状态（关闭界面后重新打开播放列表靠它恢复「还在下 / 已下完 / 失败原因」） */
+app.get<{ Querystring: { bookUrl?: string } }>('/api/audio/jobs', async (req) => {
+  pruneAudioJobs();
+  const bookUrl = String(req.query.bookUrl ?? '').trim();
+  return {
+    jobs: [...audioJobs.values()]
+      .filter((j) => !bookUrl || j.bookUrl === bookUrl)
+      .map(audioJobPublic),
+  };
+});
+
+app.post<{ Body: { bookUrl?: string; chapterUrl?: string; chapterTitle?: string } }>(
+  '/api/audio/cancel',
+  async (req) => {
+    const bookUrl = String(req.body?.bookUrl ?? '').trim();
+    const chapterUrl = String(req.body?.chapterUrl ?? '').trim();
+    const chapterTitle = String(req.body?.chapterTitle ?? '');
+    if (!bookUrl || (!chapterUrl && !chapterTitle)) return { ok: false, cancelled: false, error: 'BAD_BODY' };
+    const job = audioJobs.get(audioJobKeyOf(bookUrl, chapterUrl, chapterTitle));
+    if (!job || (job.status !== 'queued' && job.status !== 'running')) {
+      return { ok: true, cancelled: false, status: job?.status ?? 'missing' };
+    }
+    job.controller.abort();
+    job.status = 'cancelled';
+    job.error = '已取消';
+    job.updatedAt = Date.now();
+    return { ok: true, cancelled: true };
+  },
+);
 
 app.get('/api/audio/stats', async () => audioCache.stats());
 
@@ -8145,6 +8389,18 @@ app.put<{ Body: { maxBytes?: unknown } }>('/api/audio/config', async (req) => {
 
 app.post<{ Body: { bookUrl?: string } }>('/api/audio/clear', async (req) => {
   const bookUrl = String(req.body?.bookUrl ?? '').trim();
+  // 清理前先停掉这本书在跑的任务，避免清完又被写回来
+  for (const [key, job] of audioJobs) {
+    if (bookUrl && job.bookUrl !== bookUrl) continue;
+    if (job.status === 'queued' || job.status === 'running') {
+      try {
+        job.controller.abort();
+      } catch {
+        /* 已完成 */
+      }
+    }
+    audioJobs.delete(key);
+  }
   const cleared = await audioCache.clear(bookUrl || undefined);
   return { ok: true, cleared, stats: await audioCache.stats() };
 });

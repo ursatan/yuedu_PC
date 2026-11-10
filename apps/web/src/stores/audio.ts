@@ -21,7 +21,16 @@ import { computed, ref } from 'vue';
 import Hls from 'hls.js';
 import { runAction } from '../api';
 import { imgSrc } from '../utils/img';
-import { audioCacheUrl, fetchAudioCacheStatus, prefetchAudioChapter } from '../utils/audio-cache';
+import {
+  audioCacheUrl,
+  cancelAudioDownload,
+  emitAudioCacheChanged,
+  fetchAudioCacheStatus,
+  fetchAudioDownloads,
+  prefetchAudioChapter,
+  startAudioDownload,
+  type AudioDownloadJob,
+} from '../utils/audio-cache';
 import { itemKey } from './reader';
 import { toast } from '../toast';
 
@@ -160,9 +169,12 @@ export const useAudioStore = defineStore('audio', () => {
   const hasNext = computed(() => index.value >= 0 && index.value < tracks.value.length - 1);
   const progressPct = computed(() => (duration.value > 0 ? (position.value / duration.value) * 100 : 0));
 
-  // ---- 音频缓存（P1：服务端独立目录，文件存在即已缓存）----
-  /** 当前书里**确实已落盘**的章节标识（`chapterUrl`，缺失时回落标题） */
-  let cachedChapters = new Set<string>();
+  // ---- 音频缓存（P1：服务端独立目录，文件存在即已缓存；P1.5：手动离线任务）----
+  /**
+   * 当前书里**确实已落盘**的章节标识（`chapterUrl`，缺失时回落标题）。
+   * 用 `ref` 包一层是因为播放列表要按它渲染「已缓存」（P1 时只有云朵用，不渲染）。
+   */
+  const cachedChapters = ref<Set<string>>(new Set());
   /** 本会话已触发过后台落盘的章节（避免同章反复请求；服务端另有去重） */
   const prefetched = new Set<string>();
   /** 章节的缓存标识（与服务端 `status` 的返回口径一致） */
@@ -180,13 +192,13 @@ export const useAudioStore = defineStore('audio', () => {
     const st = await fetchAudioCacheStatus(b.bookUrl ?? b.key, chapters);
     // 期间换书 ⇒ 结果作废（否则会把上一本的缓存状态套到新书）
     if (book.value?.key !== b.key) return;
-    cachedChapters = new Set(st.cached);
+    cachedChapters.value = new Set(st.cached);
   }
   /** 首播/播放中触发后台整章落盘（策略 A：不 await，播放不等下载） */
   function maybePrefetch(t: AudioChapter): void {
     const b = book.value;
     const id = cacheIdOf(t);
-    if (!b || !id || cachedChapters.has(id) || prefetched.has(id)) return;
+    if (!b || !id || cachedChapters.value.has(id) || prefetched.has(id)) return;
     prefetched.add(id);
     prefetchAudioChapter({
       sid: b.sourceId,
@@ -196,6 +208,302 @@ export const useAudioStore = defineStore('audio', () => {
       chapterTitle: t.title,
       payload: t.payload,
     });
+  }
+
+  // ---- P1.5 手动离线（`mode:'manual'`：永不参与配额自动淘汰）----
+  /**
+   * 离线任务表（键 = 章节缓存标识）。任务本体在服务端内存里：
+   * 关掉播放器/切路由后任务继续跑，重新打开列表按 `bookUrl` 拉回来（不会假装下完）。
+   */
+  const downloadJobs = ref<Record<string, AudioDownloadJob>>({});
+  /** 整本下载进行中（按钮文案切换 + 完成后统一刷新云朵） */
+  const batchRunning = ref(false);
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function bookUrlOf(): string | null {
+    const b = book.value;
+    return b ? (b.bookUrl ?? b.key) : null;
+  }
+  function jobOf(ch: AudioChapter): AudioDownloadJob | null {
+    return downloadJobs.value[cacheIdOf(ch)] ?? null;
+  }
+  function isCachedTrack(ch: AudioChapter): boolean {
+    return cachedChapters.value.has(cacheIdOf(ch));
+  }
+  /** 进度百分比（上游没给 `content-length` 时返回 -1 ⇒ UI 显示「下载中」而不是假进度） */
+  function downloadPct(j: AudioDownloadJob | null): number {
+    if (!j || j.totalBytes <= 0) return -1;
+    return Math.min(100, Math.max(0, Math.round((j.bytes / j.totalBytes) * 100)));
+  }
+  function isActiveJob(j: AudioDownloadJob | null): boolean {
+    return !!j && (j.status === 'queued' || j.status === 'running');
+  }
+  function hasActiveDownloads(): boolean {
+    return Object.values(downloadJobs.value).some((j) => j.status === 'queued' || j.status === 'running');
+  }
+
+  /** 任务失败原因 → 可读中文（服务端给的是短码/短句，这里只解释最常见几类） */
+  function explainJobError(j: AudioDownloadJob | null): string {
+    if (!j) return '';
+    const e = String(j.error ?? '');
+    if (!e) return '未知原因';
+    if (e === 'CANCELLED' || e === '已取消') return '已取消';
+    if (e === 'QUOTA') return '缓存配额不足（手动内容不计入自动淘汰：清理或调大额度后可重试）';
+    if (e === 'TOO_LARGE') return '单章超过缓存单文件上限';
+    if (e === 'EMPTY') return '源返回了空文件';
+    if (e === 'NO_MEDIA_URL') return '源没有给出可下载的媒体地址';
+    if (e === 'IO') return '写盘失败（磁盘空间或权限）';
+    if (e.startsWith('UPSTREAM_')) return `源站返回 ${e.slice('UPSTREAM_'.length)}`;
+    if (e.startsWith('NOT_MEDIA')) return '源返回的不是音频文件（可能被拦截或需登录）';
+    if (e.startsWith('FETCH_FAILED:') || e.startsWith('RESOLVE_FAILED:')) {
+      return `请求源站失败：${e.split(':').slice(1).join(':').slice(0, 80)}`;
+    }
+    return e;
+  }
+
+  /** 把服务端任务合并进本地表；**只在状态跃迁时提示**（轮询每 800ms 一次，不能重复弹） */
+  function ingestJobs(list: AudioDownloadJob[]): void {
+    if (!list.length) return;
+    const url = bookUrlOf();
+    const next = { ...downloadJobs.value };
+    for (const j of list) {
+      // 只关心手动任务：自动预取（stream）不该出现在「离线到本机」的 UI 里
+      if (j.mode !== 'manual') continue;
+      const k = j.chapterUrl || j.title;
+      if (!k) continue;
+      const prev = downloadJobs.value[k];
+      const same =
+        prev &&
+        prev.status === j.status &&
+        prev.bytes === j.bytes &&
+        prev.totalBytes === j.totalBytes &&
+        !!prev.quotaOver === !!j.quotaOver;
+      if (same) continue;
+      next[k] = j;
+      if (prev?.status === j.status) continue;
+      if (j.status === 'done') {
+        cachedChapters.value.add(k);
+        if (j.quotaOver) toast(`「${j.title}」已离线到本机；已超出配额，手动内容不计入自动淘汰`);
+        else toast(`「${j.title}」已离线到本机`);
+        if (url) emitAudioCacheChanged(url);
+      } else if (j.status === 'error') {
+        toast(`「${j.title}」离线失败：${explainJobError(j)}`);
+      } else if (j.status === 'unsupported') {
+        toast(`「${j.title}」流式源不支持离线`);
+      }
+    }
+    downloadJobs.value = next;
+  }
+
+  function schedulePoll(): void {
+    if (pollTimer) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      void pollDownloads();
+    }, 800);
+  }
+
+  /** 轮询当前书的离线任务；还有排队/下载中 ⇒ 继续轮询 */
+  async function pollDownloads(): Promise<void> {
+    const url = bookUrlOf();
+    if (!url) return;
+    const list = await fetchAudioDownloads(url);
+    if (bookUrlOf() !== url) return; // 换书：结果作废
+    ingestJobs(list);
+    if (hasActiveDownloads()) {
+      schedulePoll();
+      return;
+    }
+    if (batchRunning.value) {
+      batchRunning.value = false;
+      toast('整本离线已完成');
+      void refreshAudioCache();
+      emitAudioCacheChanged(url);
+    }
+  }
+  /** 打开播放列表时调一次：恢复「还在下 / 已下完 / 失败原因」 */
+  async function refreshDownloadJobs(): Promise<void> {
+    const url = bookUrlOf();
+    if (!url) return;
+    const list = await fetchAudioDownloads(url);
+    if (bookUrlOf() !== url) return;
+    ingestJobs(list);
+    if (hasActiveDownloads()) schedulePoll();
+  }
+
+  /** 手动离线一章（单章入口） */
+  async function downloadTrack(i: number): Promise<void> {
+    const b = book.value;
+    const t = tracks.value[i];
+    if (!b || !t) return;
+    const id = cacheIdOf(t);
+    if (!id) return;
+    if (cachedChapters.value.has(id)) {
+      toast(`「${t.title}」已缓存，无需重复下载`);
+      return;
+    }
+    const prev = downloadJobs.value[id];
+    if (isActiveJob(prev ?? null)) {
+      toast(`「${t.title}」正在离线中`);
+      return;
+    }
+    const r = await startAudioDownload({
+      sid: b.sourceId,
+      bookUrl: b.bookUrl ?? b.key,
+      bookTitle: b.title,
+      chapterUrl: id,
+      chapterTitle: t.title,
+      payload: t.payload,
+    });
+    if (book.value?.key !== b.key) return;
+    if (!r.ok) {
+      toast(`「${t.title}」离线失败：${r.error || '请求被拒绝'}`);
+      return;
+    }
+    if (r.cached) {
+      cachedChapters.value.add(id);
+      toast(`「${t.title}」已缓存，无需重复下载`);
+      emitAudioCacheChanged(b.bookUrl ?? b.key);
+      return;
+    }
+    if (r.unsupported) {
+      toast(`「${t.title}」流式源不支持离线`);
+      return;
+    }
+    downloadJobs.value = {
+      ...downloadJobs.value,
+      [id]: {
+        id: r.jobId ?? id,
+        bookUrl: b.bookUrl ?? b.key,
+        chapterUrl: id,
+        title: t.title,
+        mode: 'manual',
+        status: 'queued',
+        bytes: 0,
+        totalBytes: 0,
+        startedAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    };
+    schedulePoll();
+  }
+
+  /** 整本离线：跳过已缓存与已在队列的章，流式源（m3u8）如实计入「不支持」 */
+  async function downloadAll(): Promise<void> {
+    const b = book.value;
+    if (!b || batchRunning.value) return;
+    const todo: Array<{ t: AudioChapter; id: string }> = [];
+    let cached = 0;
+    for (const t of tracks.value) {
+      const id = cacheIdOf(t);
+      if (!id) continue;
+      if (cachedChapters.value.has(id)) {
+        cached += 1;
+        continue;
+      }
+      if (isActiveJob(downloadJobs.value[id] ?? null)) continue;
+      todo.push({ t, id });
+    }
+    if (!todo.length) {
+      toast(cached ? `本节目录已全部离线（已缓存 ${cached} 章）` : '本节目录没有可离线的章节');
+      return;
+    }
+    batchRunning.value = true;
+    let queued = 0;
+    let unsupported = 0;
+    let failed = 0;
+    for (const { t, id } of todo) {
+      const r = await startAudioDownload({
+        sid: b.sourceId,
+        bookUrl: b.bookUrl ?? b.key,
+        bookTitle: b.title,
+        chapterUrl: id,
+        chapterTitle: t.title,
+        payload: t.payload,
+      });
+      if (book.value?.key !== b.key) {
+        batchRunning.value = false;
+        return;
+      }
+      if (r.ok && r.cached) {
+        cachedChapters.value.add(id);
+        continue;
+      }
+      if (r.ok && r.unsupported) {
+        unsupported += 1;
+        continue;
+      }
+      if (!r.ok) {
+        failed += 1;
+        continue;
+      }
+      queued += 1;
+      downloadJobs.value = {
+        ...downloadJobs.value,
+        [id]: {
+          id: r.jobId ?? id,
+          bookUrl: b.bookUrl ?? b.key,
+          chapterUrl: id,
+          title: t.title,
+          mode: 'manual',
+          status: 'queued',
+          bytes: 0,
+          totalBytes: 0,
+          startedAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      };
+    }
+    const parts = [`已加入离线队列 ${queued} 章`];
+    if (cached) parts.push(`跳过已缓存 ${cached} 章`);
+    if (unsupported) parts.push(`流式源不支持离线 ${unsupported} 章`);
+    if (failed) parts.push(`请求失败 ${failed} 章`);
+    toast(parts.join('，'));
+    if (!queued) {
+      batchRunning.value = false;
+      return;
+    }
+    schedulePoll();
+  }
+
+  /** 取消一章（排队中/下载中才有意义；终态是空操作） */
+  async function cancelDownload(ch: AudioChapter): Promise<void> {
+    const b = book.value;
+    const id = cacheIdOf(ch);
+    const j = downloadJobs.value[id];
+    if (!b || !id || !isActiveJob(j ?? null)) return;
+    await cancelAudioDownload({
+      bookUrl: b.bookUrl ?? b.key,
+      chapterUrl: id,
+      chapterTitle: ch.title,
+    });
+    downloadJobs.value = {
+      ...downloadJobs.value,
+      [id]: { ...j!, status: 'cancelled', error: '已取消', updatedAt: Date.now() },
+    };
+  }
+
+  /** 「取消全部」：整本下载的中断口（服务端逐个 abort，落盘用临时文件，不会留半截缓存） */
+  async function cancelAllDownloads(): Promise<void> {
+    const b = book.value;
+    if (!b) return;
+    const active = Object.values(downloadJobs.value).filter(
+      (j) => j.status === 'queued' || j.status === 'running',
+    );
+    if (!active.length) {
+      batchRunning.value = false;
+      return;
+    }
+    await Promise.all(
+      active.map((j) =>
+        cancelAudioDownload({ bookUrl: b.bookUrl ?? b.key, chapterUrl: j.chapterUrl, chapterTitle: j.title }),
+      ),
+    );
+    const next = { ...downloadJobs.value };
+    for (const j of active) next[j.chapterUrl] = { ...j, status: 'cancelled', error: '已取消', updatedAt: Date.now() };
+    downloadJobs.value = next;
+    batchRunning.value = false;
+    toast(`已取消 ${active.length} 个离线任务`);
   }
 
   // ---- 进度持久化 ----
@@ -446,7 +754,7 @@ export const useAudioStore = defineStore('audio', () => {
        * 未命中/文件被清 ⇒ 静默回落到下面的普通流式链路（首播不阻塞）。
        */
       const cacheId = cacheIdOf(t);
-      if (cacheId && cachedChapters.has(cacheId)) {
+      if (cacheId && cachedChapters.value.has(cacheId)) {
         const cu = audioCacheUrl({
           bookUrl: b.bookUrl ?? b.key,
           chapterUrl: cacheId,
@@ -461,7 +769,7 @@ export const useAudioStore = defineStore('audio', () => {
           return;
         } catch {
           if (my !== reqSeq) return;
-          cachedChapters.delete(cacheId); // 文件被清理/损坏 ⇒ 本次回落流式，下次重新判
+          cachedChapters.value.delete(cacheId); // 文件被清理/损坏 ⇒ 本次回落流式，下次重新判
         }
       }
       for (let round = 0; round < 2; round += 1) {
@@ -524,8 +832,10 @@ export const useAudioStore = defineStore('audio', () => {
     if (isNewBook) {
       urlCache.clear();
       listOpen.value = false;
-      cachedChapters = new Set();
+      cachedChapters.value = new Set();
       prefetched.clear();
+      downloadJobs.value = {};
+      batchRunning.value = false;
     }
     book.value = {
       sourceId: opts.sourceId,
@@ -544,6 +854,8 @@ export const useAudioStore = defineStore('audio', () => {
     }
     // 先取一次缓存状态（本地目录读，毫秒级）：已缓存的章可直接本地直出
     await refreshAudioCache();
+    // 恢复服务端仍记得的离线任务（关掉播放器又打开时，别让用户以为已经下完）
+    void refreshDownloadJobs();
     let idx = opts.startIdx ?? -1;
     let pos = 0;
     if (idx < 0) {
@@ -759,6 +1071,14 @@ export const useAudioStore = defineStore('audio', () => {
    * 现在：先落进度（**续播点不丢**，下次进同一本书照旧接着听）→ 再彻底断源、清状态。
    */
   function close(): void {
+    // 关闭浮窗 ≠ 取消离线：任务在服务端继续跑。明确告知，避免用户以为「关了 = 下完了」
+    if (hasActiveDownloads()) toast('离线任务仍在后台继续，重新打开播放列表可查看进度');
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    batchRunning.value = false;
+    downloadJobs.value = {};
     persist(true);
     reqSeq += 1; // 让在途的解析/装载请求失效，避免它把关闭后的状态又写回来
     detach(); // 销毁 hls + 清 src + load() 释放缓冲
@@ -797,12 +1117,19 @@ export const useAudioStore = defineStore('audio', () => {
     book, tracks, index, playing, position, duration, mediaUrl, loading, err,
     minimized, closed, listOpen, volume, rate, sleepEndAt, sleepLeft,
     floatPos, edgeDock, onTop,
+    /** 已缓存章节标识（响应式：播放列表「已缓存」标记） */
+    cachedChapters,
+    /** 手动离线任务表 + 整本下载状态（P1.5） */
+    downloadJobs, batchRunning,
     // 派生
     visible, cur, hasPrev, hasNext, progressPct,
     // 动作
     playBook, playAt, play, pause, toggle, next, prev, seek, setVolume, setRate,
     setSleep, close, progressOf, persist, syncMediaSession,
     setFloatPos, setEdgeDock, setOnTop,
+    // 离线（P1.5）
+    downloadTrack, downloadAll, cancelDownload, cancelAllDownloads,
+    refreshDownloadJobs, isCachedTrack, jobOf, downloadPct, isActiveJob, explainJobError,
     /** 暴露媒体元素（组件/调试用；正常通过上面动作操作） */
     element: el,
   };
