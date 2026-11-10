@@ -57,6 +57,47 @@
 
     <div class="setting-row cache-total">
       <div class="setting-info">
+        <b>
+          音频缓存
+          <span class="tag green">服务端</span>
+        </b>
+        <span>
+          音频书<b>播放时后台整章落盘</b>（首播不阻塞，下次秒开、可离线）。独立目录，不进正文缓存；
+          超出配额时只淘汰「后台缓存」，<b>手动下载的永不自动删除</b>。
+          m3u8 流式源 P1 不支持离线（不落假缓存）。
+        </span>
+        <span class="cache-usage">
+          占用：{{ fmtBytes(audioStats.bytes) }} · {{ audioStats.items }} 章 / {{ audioStats.books }} 本
+          <template v-if="audioStats.unsupported > 0"> · 流式源 {{ audioStats.unsupported }} 章不可离线</template>
+        </span>
+      </div>
+      <div class="cache-actions">
+        <label>配额 <input v-model.number="audioMb" type="number" min="0" step="100" /> MB</label>
+        <button class="btn sm" :disabled="busy || audioBusy" @click="saveAudioQuota">
+          {{ audioBusy ? '保存中…' : '保存配额' }}
+        </button>
+        <button class="btn sm danger" :disabled="busy || audioBusy" @click="clearAudioAll">清空音频缓存</button>
+      </div>
+    </div>
+
+    <div v-if="audioStats.bookList.length" class="setting-row cache-row">
+      <div class="setting-info">
+        <b>按书清理</b>
+        <span>只删这本书已落盘的音频文件；书架、进度、正文缓存都不受影响。</span>
+        <div class="cache-audio-books">
+          <div v-for="b in audioStats.bookList" :key="b.bookKey" class="cache-audio-book">
+            <span class="cache-audio-name" :title="b.bookUrl || b.bookKey">{{ b.title || b.bookKey }}</span>
+            <span class="cache-audio-meta">{{ fmtBytes(b.bytes) }} · {{ b.items }} 章</span>
+            <button class="btn sm danger" :disabled="busy || audioBusy" @click="clearAudioBook(b)">
+              清理
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="setting-row cache-total">
+      <div class="setting-info">
         <b>全部清理</b>
         <span>
           清空上面六类缓存（封面 / 目录 / 正文 / 漫画 / 图片 / 本地书）。
@@ -83,6 +124,13 @@ import {
   clearChapterCache,
 } from '../utils/chapter-cache';
 import { toast } from '../toast';
+import {
+  clearAudioCache,
+  fetchAudioCacheStats,
+  setAudioCacheQuota,
+  type AudioCacheBookStat,
+  type AudioCacheStats,
+} from '../utils/audio-cache';
 
 type CacheKey = 'cover' | 'toc' | 'content' | 'manga' | 'image' | 'localbook';
 type Storage = 'server' | 'browser';
@@ -120,6 +168,69 @@ const browserUsage = ref<Record<'toc' | 'content', { items: number; bytes: numbe
 
 /** 正文缓存写盘失败（浏览器配额不足等）；清理正文后归零（见 chapter-cache.ts） */
 const writeFail = ref(chapterCacheWriteFailures());
+
+// ---- 音频缓存（独立目录；见 apps/server/src/audio-cache.ts）----
+const emptyAudioStats = (): AudioCacheStats => ({
+  items: 0, bytes: 0, books: 0, maxBytes: 2 * 1024 * MB, unsupported: 0, bookList: [],
+});
+const audioStats = ref<AudioCacheStats>(emptyAudioStats());
+const audioMb = ref(2048);
+const audioBusy = ref(false);
+
+function applyAudioStats(st: AudioCacheStats | null): void {
+  if (!st) return;
+  audioStats.value = st;
+  audioMb.value = Math.round((st.maxBytes / MB) * 10) / 10;
+}
+
+async function saveAudioQuota(): Promise<void> {
+  audioBusy.value = true;
+  try {
+    const maxBytes = Math.max(0, Math.round((Number(audioMb.value) || 0) * MB));
+    const st = await setAudioCacheQuota(maxBytes);
+    if (!st) throw new Error('接口不可用');
+    applyAudioStats(st);
+    toast('音频缓存配额已保存（超出部分只淘汰后台缓存，手动下载的不动）', 'info');
+  } catch (e) {
+    toast('保存失败：' + String(e instanceof Error ? e.message : e), 'error');
+  } finally {
+    audioBusy.value = false;
+  }
+}
+
+async function clearAudioAll(): Promise<void> {
+  if (!confirm('清空全部音频缓存？\n\n只删已落盘的音频文件，不影响书架、阅读进度与正文缓存。')) return;
+  audioBusy.value = true;
+  try {
+    const r = await clearAudioCache();
+    if (!r) throw new Error('接口不可用');
+    toast(`已清空音频缓存：${r.items} 章 · ${fmtBytes(r.bytes)}`, 'info');
+    applyAudioStats(await fetchAudioCacheStats());
+  } catch (e) {
+    toast('清理失败：' + String(e instanceof Error ? e.message : e), 'error');
+  } finally {
+    audioBusy.value = false;
+  }
+}
+
+async function clearAudioBook(b: AudioCacheBookStat): Promise<void> {
+  if (!b.bookUrl) {
+    toast('这本书缺少 bookUrl，无法精确清理（可用「清空音频缓存」）', 'error');
+    return;
+  }
+  if (!confirm(`清空《${b.title || b.bookKey}》的音频缓存？\n\n只删这本已落盘的音频文件。`)) return;
+  audioBusy.value = true;
+  try {
+    const r = await clearAudioCache(b.bookUrl);
+    if (!r) throw new Error('接口不可用');
+    toast(`已清空《${b.title || b.bookKey}》：${r.items} 章 · ${fmtBytes(r.bytes)}`, 'info');
+    applyAudioStats(await fetchAudioCacheStats());
+  } catch (e) {
+    toast('清理失败：' + String(e instanceof Error ? e.message : e), 'error');
+  } finally {
+    audioBusy.value = false;
+  }
+}
 function fmtTime(ms: number): string {
   try {
     return new Date(ms).toLocaleTimeString();
@@ -180,6 +291,8 @@ async function refresh(): Promise<void> {
       editMb: Math.round((c.maxBytes / MB) * 10) / 10,
     }));
     totalMb.value = Math.round((data.total.maxBytes / MB) * 10) / 10;
+    // 音频缓存是独立目录 / 独立接口，失败不影响六类统计（旧服务端只会返回 null）
+    applyAudioStats(await fetchAudioCacheStats());
   } catch (e) {
     error.value = String(e instanceof Error ? e.message : e);
     return;
@@ -360,5 +473,32 @@ onMounted(() => {
   border: 1px solid var(--line, #333);
   background: var(--bg-input, transparent);
   color: var(--fg, #eee);
+}
+/* 音频缓存「按书清理」列表 */
+.cache-audio-books {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.cache-audio-book {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+.cache-audio-book:last-child { border-bottom: none; }
+.cache-audio-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fg, #ddd);
+}
+.cache-audio-meta {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--fg-dim, #999);
 }
 </style>

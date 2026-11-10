@@ -21,6 +21,7 @@ import { computed, ref } from 'vue';
 import Hls from 'hls.js';
 import { runAction } from '../api';
 import { imgSrc } from '../utils/img';
+import { audioCacheUrl, fetchAudioCacheStatus, prefetchAudioChapter } from '../utils/audio-cache';
 import { itemKey } from './reader';
 import { toast } from '../toast';
 
@@ -124,7 +125,7 @@ export const useAudioStore = defineStore('audio', () => {
     }
   }
 
-  const book = ref<{ sourceId: string; key: string; title: string; cover?: string; author?: string } | null>(null);
+  const book = ref<{ sourceId: string; key: string; bookUrl?: string; title: string; cover?: string; author?: string } | null>(null);
   const tracks = ref<AudioChapter[]>([]);
   const index = ref(-1);
   const playing = ref(false);
@@ -158,6 +159,44 @@ export const useAudioStore = defineStore('audio', () => {
   const hasPrev = computed(() => index.value > 0);
   const hasNext = computed(() => index.value >= 0 && index.value < tracks.value.length - 1);
   const progressPct = computed(() => (duration.value > 0 ? (position.value / duration.value) * 100 : 0));
+
+  // ---- 音频缓存（P1：服务端独立目录，文件存在即已缓存）----
+  /** 当前书里**确实已落盘**的章节标识（`chapterUrl`，缺失时回落标题） */
+  let cachedChapters = new Set<string>();
+  /** 本会话已触发过后台落盘的章节（避免同章反复请求；服务端另有去重） */
+  const prefetched = new Set<string>();
+  /** 章节的缓存标识（与服务端 `status` 的返回口径一致） */
+  function cacheIdOf(ch: AudioChapter): string {
+    const p = (ch.payload ?? {}) as { chapterUrl?: string; url?: string };
+    return String(p.chapterUrl || p.url || ch.title || '');
+  }
+  /** 拉一次当前书的缓存状态（打开书时；目录云朵与播放共用同一份判定） */
+  async function refreshAudioCache(): Promise<void> {
+    const b = book.value;
+    if (!b) return;
+    const chapters = tracks.value
+      .map((t) => ({ chapterUrl: cacheIdOf(t), title: t.title }))
+      .filter((c) => c.chapterUrl || c.title);
+    const st = await fetchAudioCacheStatus(b.bookUrl ?? b.key, chapters);
+    // 期间换书 ⇒ 结果作废（否则会把上一本的缓存状态套到新书）
+    if (book.value?.key !== b.key) return;
+    cachedChapters = new Set(st.cached);
+  }
+  /** 首播/播放中触发后台整章落盘（策略 A：不 await，播放不等下载） */
+  function maybePrefetch(t: AudioChapter): void {
+    const b = book.value;
+    const id = cacheIdOf(t);
+    if (!b || !id || cachedChapters.has(id) || prefetched.has(id)) return;
+    prefetched.add(id);
+    prefetchAudioChapter({
+      sid: b.sourceId,
+      bookUrl: b.bookUrl ?? b.key,
+      bookTitle: b.title,
+      chapterUrl: id,
+      chapterTitle: t.title,
+      payload: t.payload,
+    });
+  }
 
   // ---- 进度持久化 ----
   function loadProg(): ProgMap {
@@ -402,6 +441,29 @@ export const useAudioStore = defineStore('audio', () => {
     ensureMounted();
     let lastErr: unknown = null;
     try {
+      /**
+       * **已缓存 ⇒ 先走本地直出**（`/api/audio`，支持 Range），下次播放不依赖源站。
+       * 未命中/文件被清 ⇒ 静默回落到下面的普通流式链路（首播不阻塞）。
+       */
+      const cacheId = cacheIdOf(t);
+      if (cacheId && cachedChapters.has(cacheId)) {
+        const cu = audioCacheUrl({
+          bookUrl: b.bookUrl ?? b.key,
+          chapterUrl: cacheId,
+          title: t.title,
+        });
+        try {
+          await loadAndPlay(cu, 'mp3', startAt, { sid: b.sourceId });
+          if (my !== reqSeq) return;
+          mediaUrl.value = cu;
+          syncMediaSession();
+          persist(true);
+          return;
+        } catch {
+          if (my !== reqSeq) return;
+          cachedChapters.delete(cacheId); // 文件被清理/损坏 ⇒ 本次回落流式，下次重新判
+        }
+      }
       for (let round = 0; round < 2; round += 1) {
         const r = await resolveUrls(b.sourceId, t, { fresh: round > 0 });
         if (my !== reqSeq) return; // 已被更新的播放请求取代 —— 这不是失败
@@ -417,6 +479,8 @@ export const useAudioStore = defineStore('audio', () => {
             mediaUrl.value = u;
             syncMediaSession();
             persist(true);
+            // 策略 A：播放成功即后台整章落盘（不 await，首播不等下载）
+            maybePrefetch(t);
             return; // 成功
           } catch (e) {
             if (my !== reqSeq) return; // 被新的请求打断：交由新请求汇报
@@ -445,6 +509,8 @@ export const useAudioStore = defineStore('audio', () => {
   async function playBook(opts: {
     sourceId: string;
     payload: unknown;
+    /** 书级缓存键（`bookUrl` 优先；缺省回落 `itemKey`）—— 与服务端音频缓存同一口径 */
+    bookUrl?: string;
     title: string;
     cover?: string;
     author?: string;
@@ -458,10 +524,13 @@ export const useAudioStore = defineStore('audio', () => {
     if (isNewBook) {
       urlCache.clear();
       listOpen.value = false;
+      cachedChapters = new Set();
+      prefetched.clear();
     }
     book.value = {
       sourceId: opts.sourceId,
       key,
+      ...(opts.bookUrl ? { bookUrl: opts.bookUrl } : {}),
       title: opts.title,
       ...(opts.cover ? { cover: opts.cover } : {}),
       ...(opts.author ? { author: opts.author } : {}),
@@ -473,6 +542,8 @@ export const useAudioStore = defineStore('audio', () => {
       err.value = '该源没有可播放的章节';
       return;
     }
+    // 先取一次缓存状态（本地目录读，毫秒级）：已缓存的章可直接本地直出
+    await refreshAudioCache();
     let idx = opts.startIdx ?? -1;
     let pos = 0;
     if (idx < 0) {

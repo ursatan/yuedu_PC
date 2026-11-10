@@ -46,9 +46,11 @@ import { resolveMediaPage, evalSourceUi } from '../api';
 import { findChapterIndexByUrl } from '../utils/chapter-link';
 // `#489` 目录「未缓存」云朵标记：一次游标扫出该书已缓存的章节键（见 utils/chapter-cache.ts）
 import {
-  cachedAudioChapterKeys, cachedChapterKeys, chapterCacheUsageOf, chapterKey,
+  cachedChapterKeys, chapterCacheUsageOf, chapterKey,
   onChapterCacheChange, type ChapterCacheChange,
 } from '../utils/chapter-cache';
+// 音频缓存：按 `chapterUrl` 查服务端真实文件（P1 独立目录，见 apps/server/src/audio-cache.ts）
+import { fetchAudioCacheStatus } from '../utils/audio-cache';
 // `#489` 本地书（loc_book）豁免：上游 `isLocalBook ⇒ cached`（正文在本机，不显示云朵）
 import { isLocalBookSource } from '../utils/book-fetch';
 // 阅读主题档位表（`#145`：4 档，照抄上游 arrays.xml 的 theme_mode）
@@ -2181,6 +2183,8 @@ function audioBookOpts() {
   return {
     sourceId: r.sourceId,
     payload: r.it0?.payload ?? {},
+    // 音频缓存的书级键：与服务端 `audioBookKey(bookUrl)` / 目录云朵同一口径
+    bookUrl: audioBookUrl(),
     title: d?.title ?? '',
     ...(d?.cover ? { cover: d.cover } : {}),
     ...(author ? { author } : {}),
@@ -2251,6 +2255,23 @@ const cachedKeys = ref<Set<string>>(new Set());
  * 未就绪前一律按「已缓存」显示（不铺满云朵），扫完再按真实结果刷。
  */
 const audioCacheReady = ref(true);
+/**
+ * 音频书**真实已缓存**的章节标识（`chapterUrl`，缺失时回落标题）。
+ * 与服务端 `/api/audio/status` 同一口径：文件存在即已缓存，不再用正文库近似。
+ */
+const audioCachedKeys = ref<Set<string>>(new Set());
+/** 流式源（m3u8）：P1 不缓存，云朵保留并提示「流式源不支持离线」 */
+const audioUnsupportedKeys = ref<Set<string>>(new Set());
+/** 章节的缓存标识（与 audio store / 服务端 status 一致） */
+function audioChapterCacheId(ch: { title?: string; payload?: unknown }): string {
+  const p = (ch.payload ?? {}) as { chapterUrl?: string; url?: string };
+  return String(p.chapterUrl || p.url || ch.title || '');
+}
+/** 音频书级键：`bookUrl` 优先，缺省用 `itemKey`（与服务端 `audioBookKey` 同一口径） */
+function audioBookUrl(): string {
+  const p = (r.it0?.payload ?? {}) as { bookUrl?: string };
+  return String(p.bookUrl || r.currentKey || '');
+}
 let cacheScanSeq = 0;
 let cacheScanning = false;
 /** 扫描期间到达的增量事件：等扫完再叠加，避免被全量结果覆盖掉 */
@@ -2270,12 +2291,28 @@ async function refreshCachedKeys(): Promise<void> {
   audioCacheReady.value = !audio;
   if (!sid) {
     cachedKeys.value = new Set();
+    audioCachedKeys.value = new Set();
+    audioUnsupportedKeys.value = new Set();
     cacheScanning = false;
     audioCacheReady.value = true;
     return;
   }
   try {
-    const keys = audio ? await cachedAudioChapterKeys(sid) : await cachedChapterKeys(sid);
+    if (audio) {
+      // 音频：一次批量查服务端真实文件（`chapterUrl`），与「正文库带 media.url」解耦
+      const chapters = ((r.detail?.chapters ?? []) as Array<{ title?: string; payload?: unknown }>).map((ch) => {
+        const p = (ch.payload ?? {}) as { chapterUrl?: string; url?: string };
+        return { chapterUrl: String(p.chapterUrl || p.url || ''), title: String(ch.title ?? '') };
+      });
+      const st = await fetchAudioCacheStatus(audioBookUrl(), chapters);
+      // 扫描期间换了书 / 又发起了一次扫描 ⇒ 这份结果作废（否则会覆盖新书的状态）
+      if (my !== cacheScanSeq || r.sourceId !== sid || r.currentKey !== book || isAudio.value !== audio) return;
+      audioCachedKeys.value = new Set(st.cached);
+      audioUnsupportedKeys.value = new Set(st.unsupported);
+      cachedKeys.value = new Set();
+      return;
+    }
+    const keys = await cachedChapterKeys(sid);
     // 扫描期间换了书 / 又发起了一次扫描 ⇒ 这份结果作废（否则会覆盖新书的状态）
     if (my !== cacheScanSeq || r.sourceId !== sid || r.currentKey !== book || isAudio.value !== audio) return;
     for (const op of scanPendingOps) applyCacheChange(keys, op);
@@ -2308,21 +2345,27 @@ function onCacheChanged(change: ChapterCacheChange): void {
   applyCacheChange(next, filtered);
   cachedKeys.value = next;
 }
-const isChapterCached = (ch: { payload: unknown }): boolean => {
+const isChapterCached = (ch: { title?: string; payload: unknown }): boolean => {
   // 本地书（导入的 TXT/EPUB/PDF）正文就在本机，上游按 cached=true 处理 ⇒ 永不显示云朵
   if (isLocalBookSource(r.sourceId)) return true;
   const sid = r.sourceId;
   if (!sid) return false;
-  // 音频书：上游 `!isAudioCacheStateReady || audioCacheKeys.contains(...)`；本仓音频键见
-  // `cachedAudioChapterKeys` 文件头（音频下载到正文库且带 media.url 才算）
-  if (isAudio.value) return !audioCacheReady.value || cachedKeys.value.has(chapterKey(sid, ch.payload));
+  // 音频书：按 `chapterUrl` 查服务端真实缓存文件（P1 独立目录）；未就绪前先不显示云朵
+  if (isAudio.value) return !audioCacheReady.value || audioCachedKeys.value.has(audioChapterCacheId(ch));
   return cachedKeys.value.has(chapterKey(sid, ch.payload));
 };
+/** 云朵悬停文案：流式源（m3u8）提示不支持离线，其余就是「未缓存」 */
+function cloudTitle(ch: { title?: string; payload?: unknown }): string {
+  if (isAudio.value && audioUnsupportedKeys.value.has(audioChapterCacheId(ch))) return '流式源不支持离线';
+  return '未缓存';
+}
 // 换书 / 目录章数变化 / 文本↔音频判定变化 ⇒ 全量重扫
 watch(
   () => [r.currentKey, r.detail?.chapters?.length, isAudio.value] as const,
   () => {
     cachedKeys.value = new Set();
+    audioCachedKeys.value = new Set();
+    audioUnsupportedKeys.value = new Set();
     void refreshCachedKeys();
   },
   { immediate: true },
@@ -7591,7 +7634,7 @@ watch(
               >
                 <!-- 上游 `upHasCache`：当前章恒显示 ✓（不显示云朵），其余章未缓存才显示云朵 -->
                 <svg v-if="isCurChapter(i)" class="ic-cached" viewBox="0 0 24 24" aria-hidden="true"><title>当前章</title><path d="M20 6 9 17l-5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                <svg v-else-if="!isChapterCached(ch)" class="ic-cloud" viewBox="0 0 24 24" aria-hidden="true"><title>未缓存</title><path d="M17.5 18.5a4 4 0 0 0 .4-7.97 5.5 5.5 0 0 0-11.3-.93A4.5 4.5 0 0 0 7 18.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <svg v-else-if="!isChapterCached(ch)" class="ic-cloud" viewBox="0 0 24 24" aria-hidden="true"><title>{{ cloudTitle(ch) }}</title><path d="M17.5 18.5a4 4 0 0 0 .4-7.97 5.5 5.5 0 0 0-11.3-.93A4.5 4.5 0 0 0 7 18.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 <span class="t">{{ r.tocTitleAt(i) }}</span>
                 <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>
                 <span v-if="ch.isVip" class="badge vip">VIP</span>
@@ -7666,7 +7709,7 @@ watch(
                 >
                   <!-- 与内联目录同一判据：当前章 ✓，未缓存章云朵 -->
                   <svg v-if="isCurChapter(i)" class="ic-cached" viewBox="0 0 24 24" aria-hidden="true"><title>当前章</title><path d="M20 6 9 17l-5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  <svg v-else-if="!isChapterCached(ch)" class="ic-cloud" viewBox="0 0 24 24" aria-hidden="true"><title>未缓存</title><path d="M17.5 18.5a4 4 0 0 0 .4-7.97 5.5 5.5 0 0 0-11.3-.93A4.5 4.5 0 0 0 7 18.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <svg v-else-if="!isChapterCached(ch)" class="ic-cloud" viewBox="0 0 24 24" aria-hidden="true"><title>{{ cloudTitle(ch) }}</title><path d="M17.5 18.5a4 4 0 0 0 .4-7.97 5.5 5.5 0 0 0-11.3-.93A4.5 4.5 0 0 0 7 18.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
                   <span class="t">{{ r.tocTitleAt(i) }}</span>
                   <span v-if="ch.tag" class="tag">{{ ch.tag }}</span>
                   <span v-if="ch.isVip" class="badge vip">VIP</span>

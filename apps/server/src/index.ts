@@ -28,6 +28,8 @@ import { runImportInChunks, type ImportRowsBatch } from './import-job';
 import { createSourceSubsStore } from './source-subscriptions';
 // `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
 import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
+// **音频缓存**（对齐上游 `AudioCacheManager`）：独立根目录 + 文件存在即权威 + 后台整章落盘
+import { createAudioCache, audioExtOf, isStreamOnlyAudio } from './audio-cache';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -387,6 +389,13 @@ const cacheStore = createCacheStore({
   configFile: path.join(DATA_DIR, 'cache-config.json'),
 });
 void cacheStore.init().catch(() => {});
+
+/**
+ * **音频缓存**（P1）：独立根目录 `DATA_DIR/audio-cache/`，与六类缓存互不相干。
+ * 文件存在即已缓存；`index.json` 只做映射与统计。配额默认 2GB，超限只淘汰 `stream`。
+ */
+const audioCache = createAudioCache({ dir: path.join(DATA_DIR, 'audio-cache') });
+void audioCache.init().catch(() => {});
 
 /**
  * `#515` **服务端设置**（目前只有一项）：渲染是否共享宿主浏览器。
@@ -7904,6 +7913,240 @@ app.post<{ Body: { category?: string } }>('/api/cache/clear', async (req, reply)
   }
   const cleared = await cacheStore.clear(category as ServerCacheCategory);
   return { ok: true, category, cleared, stats: await cacheStore.stats() };
+});
+
+/**
+ * **音频缓存**（P1，对齐上游 `AudioCacheManager`）。
+ *
+ * - `GET /api/audio`：本地已缓存音频**直出**，支持 Range → 206（拖进度必需）。
+ *   未命中回 404 `AUDIO_NOT_CACHED`，前端据此回落到普通 `/api/proxy` 流式播放。
+ * - `POST /api/audio/prefetch`：播放时后台整章落盘（策略 A：**首播不阻塞**）。
+ *   默认 202 立即返回、后台下载；`wait:true` 时等下载完（自检/测试用）。
+ * - `POST /api/audio/status`：目录云朵批量查询，按 `chapterUrl` 查真实文件；
+ *   流式源（m3u8）返回 `unsupported`，前端提示「流式源不支持离线」。
+ * - `GET /api/audio/stats` / `PUT /api/audio/config` / `POST /api/audio/clear`：
+ *   设置页「缓存治理」的音频块（配额默认 2GB，超限只淘汰 stream，manual 永不自动删）。
+ */
+
+/** 单区段 Range 解析（`bytes=a-b` / `bytes=a-` / `bytes=-n`）；畸形返回 null */
+function parseAudioRange(raw: string, total: number): { start: number; end: number } | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(raw.trim());
+  if (!m) return null;
+  const a = m[1] ?? '';
+  const b = m[2] ?? '';
+  if (!a && !b) return null;
+  if (!a) {
+    const n = Number(b);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return { start: Math.max(0, total - n), end: total - 1 };
+  }
+  const start = Number(a);
+  let end = b ? Number(b) : total - 1;
+  if (!Number.isFinite(start) || start >= total) return null;
+  if (!Number.isFinite(end) || end >= total) end = total - 1;
+  if (end < start) return null;
+  return { start, end };
+}
+
+app.get<{ Querystring: { bookUrl?: string; chapterUrl?: string; title?: string } }>(
+  '/api/audio',
+  async (req, reply) => {
+    const bookUrl = String(req.query.bookUrl ?? '').trim();
+    const chapterUrl = String(req.query.chapterUrl ?? '').trim();
+    const title = String(req.query.title ?? '');
+    if (!bookUrl || (!chapterUrl && !title)) {
+      return reply.code(400).send({ error: 'BAD_QUERY', detail: 'bookUrl 与 chapterUrl（或 title）必填' });
+    }
+    const hit = await audioCache.locate(bookUrl, chapterUrl, title);
+    if (!hit) return reply.code(404).send({ error: 'AUDIO_NOT_CACHED' });
+    reply.header('accept-ranges', 'bytes');
+    reply.header('content-type', hit.mime || 'application/octet-stream');
+    // 本地文件可能被清理/替换，播放器必须每次回源校验（不要被 304 缓存住）
+    reply.header('cache-control', 'no-cache');
+    const rangeRaw = typeof req.headers.range === 'string' ? req.headers.range : '';
+    if (!rangeRaw) {
+      reply.header('content-length', String(hit.bytes));
+      return reply.send(fs.createReadStream(hit.path));
+    }
+    const range = parseAudioRange(rangeRaw, hit.bytes);
+    if (!range) {
+      return reply.code(416).header('content-range', `bytes */${hit.bytes}`).send();
+    }
+    reply.code(206);
+    reply.header('content-range', `bytes ${range.start}-${range.end}/${hit.bytes}`);
+    reply.header('content-length', String(range.end - range.start + 1));
+    return reply.send(fs.createReadStream(hit.path, { start: range.start, end: range.end }));
+  },
+);
+
+app.post<{
+  Body: {
+    bookUrl?: string;
+    chapters?: Array<{ chapterUrl?: string; title?: string }>;
+  };
+}>('/api/audio/status', async (req) => {
+  const bookUrl = String(req.body?.bookUrl ?? '').trim();
+  const chapters = Array.isArray(req.body?.chapters) ? req.body!.chapters! : [];
+  if (!bookUrl) return { cached: [], unsupported: [] };
+  return audioCache.status(bookUrl, chapters);
+});
+
+/** 正在预取的章（`bookUrl\0chapterUrl`）—— 避免同一章被重复下载（首次双倍流量） */
+const audioPrefetching = new Set<string>();
+const AUDIO_URL_EXT_RE = /^https?:\/\/[^\s"'<>]+\.(m3u8|mp3|m4a|aac|flac|wav|ogg|opus|webm|mp4)(\?|#|$)/i;
+
+async function prefetchAudioChapter(body: {
+  sid?: string;
+  bookUrl?: string;
+  bookTitle?: string;
+  chapterUrl?: string;
+  chapterTitle?: string;
+  payload?: unknown;
+  mode?: string;
+}): Promise<{ ok: boolean; cached: boolean; unsupported?: 'hls'; reason?: string; bytes?: number }> {
+  const sid = String(body.sid ?? '').trim();
+  const bookUrl = String(body.bookUrl ?? '').trim();
+  const chapterUrl = String(body.chapterUrl ?? '').trim();
+  const chapterTitle = String(body.chapterTitle ?? '');
+  const mode = body.mode === 'manual' ? 'manual' : 'stream';
+  if (!sid || !bookUrl || (!chapterUrl && !chapterTitle)) return { ok: false, cached: false, reason: 'BAD_BODY' };
+  // 已缓存 ⇒ 不重复下载
+  const hit = await audioCache.locate(bookUrl, chapterUrl, chapterTitle);
+  if (hit) return { ok: true, cached: true, bytes: hit.bytes };
+  // P1：m3u8 不落假缓存，只记标记（供目录提示）
+  if (isStreamOnlyAudio(chapterUrl)) {
+    await audioCache.markUnsupported(bookUrl, chapterUrl, chapterTitle);
+    return { ok: true, cached: false, unsupported: 'hls' };
+  }
+  const payload = body.payload ?? (chapterUrl ? { chapterUrl, title: chapterTitle } : {});
+  let media: { url?: string; format?: string; headers?: Record<string, string>; alternatives?: string[] } | undefined;
+  let paragraphs: string[] = [];
+  try {
+    const r = (await hub.run('content', sid, { action: 'content', id: JSON.stringify(payload) }, undefined, {})) as
+      | { media?: typeof media; paragraphs?: string[] }
+      | null;
+    media = r?.media;
+    paragraphs = Array.isArray(r?.paragraphs) ? r!.paragraphs! : [];
+  } catch (e) {
+    return { ok: false, cached: false, reason: `RESOLVE_FAILED:${String(e instanceof Error ? e.message : e).slice(0, 120)}` };
+  }
+  const format = String(media?.format ?? '');
+  if (isStreamOnlyAudio(chapterUrl, format) || (media?.url && isStreamOnlyAudio(media.url, format))) {
+    await audioCache.markUnsupported(bookUrl, chapterUrl, chapterTitle);
+    return { ok: true, cached: false, unsupported: 'hls' };
+  }
+  const rawUrls: string[] = [];
+  if (media?.url) rawUrls.push(media.url);
+  for (const a of media?.alternatives ?? []) if (a) rawUrls.push(a);
+  if (!rawUrls.length) {
+    for (const p of paragraphs) if (AUDIO_URL_EXT_RE.test(String(p))) rawUrls.push(String(p));
+  }
+  const url = rawUrls.find((u) => /^https?:\/\//i.test(u) && !isStreamOnlyAudio(u, format));
+  if (!url) return { ok: false, cached: false, reason: 'NO_MEDIA_URL' };
+
+  const srcHeaders = await sourceProxyHeaders(sid);
+  const headers: Record<string, string> = {
+    'User-Agent': PROXY_UA_MOBILE,
+    Accept: '*/*',
+    ...srcHeaders,
+    ...(media?.headers ?? {}),
+  };
+  // 没显式 Referer 时按「源站点」补一跳（与 `/api/proxy` 的阶梯同源）
+  if (!Object.keys(headers).some((k) => k.toLowerCase() === 'referer')) {
+    const srcRaw = hub.sources.get(sid)?.raw as Record<string, unknown> | undefined;
+    const site = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
+    if (site) headers['Referer'] = site;
+  }
+  let res: Awaited<ReturnType<typeof proxyHttp.request>>;
+  try {
+    res = await proxyHttp.request(url, {
+      headers,
+      responseType: 'stream',
+      timeout: 60_000,
+      ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
+    });
+  } catch (e) {
+    return { ok: false, cached: false, reason: `FETCH_FAILED:${String(e instanceof Error ? e.message : e).slice(0, 120)}` };
+  }
+  if (res.status >= 400 || !res.stream) {
+    try {
+      await res.stream?.cancel();
+    } catch {
+      /* 已取消/已结束 */
+    }
+    return { ok: false, cached: false, reason: `UPSTREAM_${res.status}` };
+  }
+  const mime = String(res.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+  if (mime.startsWith('text/') || mime.includes('html')) {
+    try {
+      await res.stream.cancel();
+    } catch {
+      /* 已结束 */
+    }
+    return { ok: false, cached: false, reason: `NOT_MEDIA:${mime}` };
+  }
+  const finalUrl = String(res.url || url);
+  if (isStreamOnlyAudio(finalUrl, format)) {
+    try {
+      await res.stream.cancel();
+    } catch {
+      /* 已结束 */
+    }
+    await audioCache.markUnsupported(bookUrl, chapterUrl, chapterTitle);
+    return { ok: true, cached: false, unsupported: 'hls' };
+  }
+  const ext = audioExtOf(mime, finalUrl);
+  const saved = await audioCache.saveFromStream({
+    bookUrl,
+    bookTitle: body.bookTitle,
+    chapterUrl,
+    chapterTitle,
+    mime: mime || `audio/${ext === 'mp3' ? 'mpeg' : ext}`,
+    ext,
+    mode,
+    // undici 的 web ReadableStream → Node 流（与 `/api/proxy` 的媒体分支同一转换）
+    stream: Readable.fromWeb(res.stream as Parameters<typeof Readable.fromWeb>[0]),
+  });
+  if (!saved.saved) return { ok: false, cached: false, reason: saved.reason ?? 'SAVE_FAILED', bytes: saved.bytes };
+  return { ok: true, cached: true, bytes: saved.bytes };
+}
+
+app.post<{
+  Body: {
+    sid?: string;
+    bookUrl?: string;
+    bookTitle?: string;
+    chapterUrl?: string;
+    chapterTitle?: string;
+    payload?: unknown;
+    mode?: string;
+    wait?: boolean;
+  };
+}>('/api/audio/prefetch', async (req, reply) => {
+  const body = req.body ?? {};
+  const dedupeKey = `${String(body.bookUrl ?? '')}\u0000${String(body.chapterUrl ?? '')}`;
+  if (String(body.wait) === 'true' || body.wait === true) {
+    return prefetchAudioChapter(body);
+  }
+  if (audioPrefetching.has(dedupeKey)) return reply.code(202).send({ ok: true, queued: true, deduped: true });
+  audioPrefetching.add(dedupeKey);
+  void prefetchAudioChapter(body)
+    .catch(() => undefined)
+    .finally(() => audioPrefetching.delete(dedupeKey));
+  return reply.code(202).send({ ok: true, queued: true });
+});
+
+app.get('/api/audio/stats', async () => audioCache.stats());
+
+app.put<{ Body: { maxBytes?: unknown } }>('/api/audio/config', async (req) => {
+  await audioCache.updateConfig(req.body ?? {});
+  return { ok: true, stats: await audioCache.stats() };
+});
+
+app.post<{ Body: { bookUrl?: string } }>('/api/audio/clear', async (req) => {
+  const bookUrl = String(req.body?.bookUrl ?? '').trim();
+  const cleared = await audioCache.clear(bookUrl || undefined);
+  return { ok: true, cleared, stats: await audioCache.stats() };
 });
 
 /**
