@@ -301,6 +301,13 @@ const pageAnim = computed(() => normalizePageAnim(r.readStyle?.pageAnim));
  */
 const pageAnimClass = computed(() => {
   if (isPaged.value) return '';
+  /**
+   * 用户 2026-11-10：**无限滚动下不播进场动画**。
+   * 那种「像滑入的正文载入动画」是本章 `.rd-content` 按 `chapterIdx` 重挂时 `rd-anim-*` 重播；
+   * 无限滚动里换章是**滚动交接**造成的（用户只是在滚），不是翻页/点目录 ⇒ 只保留分页与
+   * 手动切章路径的动画。
+   */
+  if (infiniteActive.value) return '';
   const v = pageAnim.value;
   if (v === 0) return 'rd-anim-cover';
   if (v === 1) return 'rd-anim-slide';
@@ -1113,6 +1120,48 @@ function canCurlAnim(): boolean {
 
 // —— 「仿真」档手势拖拽：与点击共用正文区，所以先给死区、只认横向，并压掉拖后 click ——
 
+/**
+ * 用户 2026-11-10：**落点是否在可划选的正文文字上**（此时浏览器显示 I-beam）。
+ *
+ * 为什么需要它：仿真翻页的拖拽监听挂在整块正文上，`pointerdown` 一按就把选区 `removeAllRanges()`
+ * 并接管指针 ⇒ 正文里的文字永远选不中。判据用 `caretRangeFromPoint`（Chromium/WebKit）：
+ * 落点的插入符落在**文本节点**、且落点就在插入符旁边的**字符盒**里 ⇒ 这一下按在字上，
+ * 应当交给浏览器做划选；页边、页底留白、行尾空白以外的区域 ⇒ 不是 I-beam，拖拽仍归卷曲。
+ *
+ * ⚠️ 只对鼠标生效：触屏没有 I-beam，手指拖拽本来就该翻页。
+ *
+ * ⚠️ `caretRangeFromPoint` 会把「页边留白 / 页底留白 / 行尾空白」**吸附到最近的文字节点**，
+ * 只看 `nodeType === TEXT_NODE` 会把这些空白也判成 I-beam ⇒ 整页几乎无处可起卷（探针实测：
+ * 页底留白、左右 16px 页边全被拦）。所以还必须校验落点是否真的在**插入符附近那个字符盒**里，
+ * 垂直方向按行高补足上下 half-leading（I-beam 覆盖整条行盒）。
+ */
+function hitReaderText(x: number, y: number): boolean {
+  const d = document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null };
+  const range = d.caretRangeFromPoint?.(x, y);
+  const node = range?.startContainer;
+  if (!range || !node || node.nodeType !== Node.TEXT_NODE) return false;
+  const text = node.nodeValue ?? '';
+  // 空文本节点（缩进/换行）不产生 I-beam，不能当成「按在字上」
+  if (!/\S/.test(text)) return false;
+  const el = node.parentElement;
+  if (!el || !el.closest('.rd-content, .se-paged-view, .se-body')) return false;
+  if (getComputedStyle(el).userSelect === 'none') return false;
+  // 取插入符旁边那个字符的盒子（偏移在末尾时退一格）
+  const off = range.startOffset;
+  const idx = /\S/.test(text[off] ?? '') ? off : Math.max(0, off - 1);
+  const charRange = document.createRange();
+  charRange.setStart(node, Math.min(idx, Math.max(0, text.length - 1)));
+  charRange.setEnd(node, Math.min(idx + 1, text.length));
+  const rc = charRange.getBoundingClientRect();
+  if (!rc.width && !rc.height) return false;
+  const lh = parseFloat(getComputedStyle(el).lineHeight);
+  // 行高 > 字高时，上下各补 half-leading；再留 2px 取整容差
+  const padY = Math.max(3, (Number.isFinite(lh) ? (lh - rc.height) / 2 : 0) + 2);
+  // 水平只留小半字宽：行尾空白再往右就交给拖拽翻页
+  const padX = Math.max(4, rc.height * 0.35);
+  return x >= rc.left - padX && x <= rc.right + padX && y >= rc.top - padY && y <= rc.bottom + padY;
+}
+
 function onCurlPointerDown(e: PointerEvent): void {
   if (!canCurlAnim() || curlOn.value || curlHop) return;
   if (!e.isPrimary) return;
@@ -1120,6 +1169,18 @@ function onCurlPointerDown(e: PointerEvent): void {
   const t = e.target as HTMLElement | null;
   // 链接/表单/媒体等交互元素上不抢手势
   if (t?.closest('a, button, input, textarea, select, [contenteditable="true"], .rd-media')) return;
+  /**
+   * ★ 用户 2026-11-10：「一压鼠标就没法选字」。按在正文文字上（I-beam）且**当前没有选区**时
+   * 直接放行，让浏览器原生划选接管（不预置 curl、不抢指针、不清选区）。
+   * 已经有选区时再拖 = 用户划完了想继续翻页（用户明确要求「划选结束后再拖仍然能翻页」）⇒
+   * 撤掉选区后照常起卷。
+   */
+  if (e.pointerType === 'mouse' && hitReaderText(e.clientX, e.clientY)) {
+    const sel = window.getSelection();
+    const hasSelection = !!sel && !sel.isCollapsed && sel.toString().trim().length > 0;
+    if (!hasSelection) return;
+    try { sel?.removeAllRanges(); } catch { /* 无选区 */ }
+  }
   curlDrag = {
     pointerId: e.pointerId, startX: e.clientX, startY: e.clientY,
     dir: 1, started: false, edge: false, hop: false,
@@ -1411,6 +1472,8 @@ interface InfSection {
   title: string;
   paragraphs: string[];
   subContent: string;
+  /** 源按钮 / 本章说（`-1` = 章末条）：拼接段也要渲染，交接前后都不卸载（用户 2026-11-10） */
+  uiMarks: ContentUiMark[];
 }
 
 /** 当前章**之前 / 之后**已拼上来的章节（各最多一章，交接后重新加载下一章） */
@@ -1614,6 +1677,8 @@ async function infAdopt(dir: -1 | 1): Promise<void> {
       title: r.displayTitle ?? r.chapter.title ?? '',
       paragraphs: [...r.displayParagraphs],
       subContent: r.chapter.subContent ?? '',
+      // 「本章说」跟着旧章一起留在拼接段里：交接后它仍在 DOM 上，不会消失再出现
+      uiMarks: r.chapter.uiMarks ?? [],
     }
     : null;
   // 向下交接后用户是往下读的，先撤掉「向上已武装」，避免立刻把刚离开的章又拼回头上；
@@ -3409,29 +3474,45 @@ const sourceUiBusy = ref(false);
  * 渲染位置：`style:'text'` 的行内小图（段评）**放进 `<p>` 末尾**（跟在文字后，与原 App 一致）；
  * 整宽条（本章说 / 神评 / 书评）放在**段后**或**章末**。
  * ⚠️ `<img>` 没有文本节点 ⇒ 划词/高亮的字符偏移与 `paragraphs` **一字不差**（不能用 `<span>` 代替）。
+ *
+ * 用户 2026-11-10：当前章与**无限滚动拼接段**共用下面这一份分组/取用函数。
+ * 相邻章的「本章说」必须跟着拼接段一起渲染 —— 否则交接那一刻它从 DOM 里消失，
+ * 往回滚再交接回来又出现（用户实测的「本章说闪没 + 正文抖一下」）。
  */
-const uiMarksAt = computed(() => {
+function groupUiMarks(list: ContentUiMark[] | undefined): Map<number, ContentUiMark[]> {
   const map = new Map<number, ContentUiMark[]>();
-  // `#712` 阅读模式文本化后，段落下标来自抽取结果，与引擎 `uiMarks.para` 不再对应 ⇒ 不渲染
-  // （错位渲染比不渲染更糟：点「段评」会挂到别的段落上）
-  if (r.chapter?.readerModeText) return map;
-  for (const m of r.chapter?.uiMarks ?? []) {
-    const list = map.get(m.para) ?? [];
-    list.push(m);
-    map.set(m.para, list);
+  for (const m of list ?? []) {
+    const arr = map.get(m.para) ?? [];
+    arr.push(m);
+    map.set(m.para, arr);
   }
   return map;
-});
+}
 /** 段内行内小图（段评气泡） */
-function textMarksAt(para: number): ContentUiMark[] {
-  return (uiMarksAt.value.get(para) ?? []).filter((m) => m.style === 'text');
+function textMarksOf(map: Map<number, ContentUiMark[]>, para: number): ContentUiMark[] {
+  return (map.get(para) ?? []).filter((m) => m.style === 'text');
 }
 /** 段后整宽条（神评这类挂在段落上的条目） */
+function fullMarksOf(map: Map<number, ContentUiMark[]>, para: number): ContentUiMark[] {
+  return (map.get(para) ?? []).filter((m) => m.style !== 'text');
+}
+const uiMarksAt = computed(() => {
+  // `#712` 阅读模式文本化后，段落下标来自抽取结果，与引擎 `uiMarks.para` 不再对应 ⇒ 不渲染
+  // （错位渲染比不渲染更糟：点「段评」会挂到别的段落上）
+  if (r.chapter?.readerModeText) return new Map<number, ContentUiMark[]>();
+  return groupUiMarks(r.chapter?.uiMarks);
+});
+function textMarksAt(para: number): ContentUiMark[] {
+  return textMarksOf(uiMarksAt.value, para);
+}
 function fullMarksAt(para: number): ContentUiMark[] {
-  return (uiMarksAt.value.get(para) ?? []).filter((m) => m.style !== 'text');
+  return fullMarksOf(uiMarksAt.value, para);
 }
 /** 章末条目（本章说 / 书评） */
 const endUiMarks = computed(() => uiMarksAt.value.get(-1) ?? []);
+/** 拼接段（上一章 / 下一章）的同类分组：把「本章说」一起带进拼接段，交接前后都不卸载 */
+const infPrevMarks = computed(() => groupUiMarks(infPrev.value?.uiMarks));
+const infNextMarks = computed(() => groupUiMarks(infNext.value?.uiMarks));
 function onUiMarkClick(m: ContentUiMark): void {
   if (!m.click) return;
   void openSourceUi({ code: m.click, title: m.label || '源界面' });
@@ -7260,7 +7341,22 @@ watch(
               :data-inf-idx="infPrev.idx" :key="'infp-' + infPrev.idx" :style="r.readerStyleVars"
             >
               <h3 class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ infPrev.title }}</h3>
-              <p v-for="(text, i) in infPrev.paragraphs" :key="i" class="rd-inf-para" :data-inf-p="i">{{ text }}</p>
+              <!-- 用户 2026-11-10：拼接段也渲染源按钮 / **本章说**（与当前章同一套摆放规则）。
+                   否则交接后旧章变拼接段，「本章说」会从 DOM 里消失；往回滚再交接回来才出现。 -->
+              <template v-for="(text, i) in infPrev.paragraphs" :key="i">
+                <p class="rd-inf-para" :data-inf-p="i">{{ text }}<img
+                  v-for="(m, mi) in textMarksOf(infPrevMarks, i)" :key="'ui-t' + i + '-' + mi"
+                  :src="m.img" class="rd-ui-bubble" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+                /></p>
+                <img
+                  v-for="(m, mi) in fullMarksOf(infPrevMarks, i)" :key="'ui-f' + i + '-' + mi"
+                  :src="m.img" class="rd-ui-bar" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+                />
+              </template>
+              <img
+                v-for="(m, mi) in (infPrevMarks.get(-1) ?? [])" :key="'ui-e' + mi"
+                :src="m.img" class="rd-ui-bar rd-ui-end" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+              />
               <details v-if="infPrev.subContent" class="rd-sub">
                 <summary>附加内容</summary>
                 <pre class="rd-sub-body">{{ infPrev.subContent }}</pre>
@@ -7321,7 +7417,21 @@ watch(
               :data-inf-idx="infNext.idx" :key="'infn-' + infNext.idx" :style="r.readerStyleVars"
             >
               <h3 class="rd-chapter rd-book-title" :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)">{{ infNext.title }}</h3>
-              <p v-for="(text, i) in infNext.paragraphs" :key="i" class="rd-inf-para" :data-inf-p="i">{{ text }}</p>
+              <!-- 同上一章拼接段：源按钮 / 本章说 一并渲染（用户 2026-11-10） -->
+              <template v-for="(text, i) in infNext.paragraphs" :key="i">
+                <p class="rd-inf-para" :data-inf-p="i">{{ text }}<img
+                  v-for="(m, mi) in textMarksOf(infNextMarks, i)" :key="'ui-t' + i + '-' + mi"
+                  :src="m.img" class="rd-ui-bubble" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+                /></p>
+                <img
+                  v-for="(m, mi) in fullMarksOf(infNextMarks, i)" :key="'ui-f' + i + '-' + mi"
+                  :src="m.img" class="rd-ui-bar" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+                />
+              </template>
+              <img
+                v-for="(m, mi) in (infNextMarks.get(-1) ?? [])" :key="'ui-e' + mi"
+                :src="m.img" class="rd-ui-bar rd-ui-end" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
+              />
               <details v-if="infNext.subContent" class="rd-sub">
                 <summary>附加内容</summary>
                 <pre class="rd-sub-body">{{ infNext.subContent }}</pre>
@@ -8241,7 +8351,9 @@ watch(
 /* 用户 2026-11-09：漫画/图片阅读要**左右铺满** —— 右缘一直铺到滚动条左缘。
    去掉 `.se-body` 的左右 padding、`.rd-content` 的左右边距与 918px 限宽；
    文字 / HTML / PDF 仍按上面的统一口径（只认 `se-comic-fill`）。 */
-.se-body.se-comic-fill { padding-left: 0; padding-right: 0; }
+/* 用户 2026-11-10：图片右缘**不要**贴着滚动条左缘 —— 留 1px。
+   滚动容器里 `padding-right` 正好落在内容盒与原生滚动条之间，1px 就是那 1px 缝。 */
+.se-body.se-comic-fill { padding-left: 0; padding-right: 1px; }
 .se-body.se-comic-fill > .rd-content {
   max-width: none;
   margin-left: 0;
@@ -9579,6 +9691,19 @@ watch(
  *   浮起时若还透明，底下的页眉/正文会透出来和按钮叠字。⇒ 阅读态改用 `--rd-bar-bg`
  *   （面板底色，永远不透明）；「标题栏透明」这条偏好在**详情页**保持原样。
  */
+/* 用户 2026-11-10：阅读浮层是圆角，但漫画图片是直角 —— 图片左上/右上的直角会盖住
+   `.se-panel` 的圆角，原生滚动条顶端也顶到圆角外（直角）。
+   阅读态下 `.rd-head-dock` 绝对定位不占位，`.se-scroll` 恰好铺满整个面板 ⇒ **在这个图层上**
+   做圆角裁剪：它原有的 `overflow:hidden` 本来就把子层裁到自己的盒子，补上 `border-radius`
+   后裁剪形状从方角变圆角，图片与滚动条都收进面板圆角内。
+   ⚠️ 只裁 `.se-scroll`，**不裁 `.rd-content` / `img` 自身** —— 给图片加圆角会把它自己的
+   四角裁掉（深色背景上像描了黑边）；这里裁的是容器图层，图片内容不会被二次圆角。
+   最大化（`.maxed`）时面板本身是直角，这里同步归零，否则会在方窗口里裁出四个圆缺口。 */
+.se-mask.rd-view > .se-panel > .se-scroll {
+  border-radius: calc(var(--r) - 1px); /* 减去面板 1px 边框，裁剪弧与边框内缘对齐 */
+}
+.se-mask.rd-view > .se-panel.maxed > .se-scroll { border-radius: 0; }
+
 .se-mask.rd-view > .se-panel > .rd-head-dock {
   position: absolute;
   top: 0;

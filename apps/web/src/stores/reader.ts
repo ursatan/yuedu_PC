@@ -2955,6 +2955,12 @@ export const useReaderStore = defineStore('reader', () => {
     title: string;
     paragraphs: string[];
     subContent: string;
+    /**
+     * 用户 2026-11-10：源按钮 / **本章说**（`uiMarks`，`para = -1` 是章末条）。
+     * 拼接段必须带上它：否则交接后旧章变成拼接段时那条「本章说」会从 DOM 里消失，
+     * 往回滚又交接回来才重新出现（用户实测的「本章说闪没 / 正文抖一下」）。
+     */
+    uiMarks: ContentUiMark[];
   };
 
   /**
@@ -3040,6 +3046,8 @@ export const useReaderStore = defineStore('reader', () => {
         title,
         paragraphs,
         subContent: raw!.subContent ?? '',
+        // 与「当前章」同一份渲染口径：原样带给拼接段（`ReaderOverlay` 负责按段/章末摆放）
+        uiMarks: raw!.uiMarks ?? [],
       };
     })().finally(() => {
       neighborJobs.delete(key);
