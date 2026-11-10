@@ -411,7 +411,7 @@
 
     /* ---------------- 条形档（阅读正文流） -----------------------------
      * 视口 = 3 行：上一行 / 当前行 / 下一行；轨道多放一行让「向上滚动」连续。
-     * 每次进度推进：轨道 translateY(-25%)（一行），动画结束后把窗口数据整体前移一格并复位。
+     * 行高按真实内容（已按窗宽切好，单行）自然排布，由渲染层把「当前行」垂直居中。
      * ------------------------------------------------------------------ */
     .bar-card { padding: 6px 10px; }
 
@@ -422,23 +422,23 @@
     }
 
     .bar-track {
-      height: 133.3333%; /* 4 行；视口只露 3 行 */
+      position: relative;
       display: flex;
       flex-direction: column;
+      gap: 2px;
       transform: translateY(0);
       transition: transform 0 linear;
       will-change: transform;
     }
 
     .bar-track.slide {
-      transform: translateY(-25%);
-      transition: transform var(--bar-anim-ms, 900ms) cubic-bezier(.33, .05, .24, 1);
+      transition: transform var(--bar-anim-ms, 280ms) cubic-bezier(.33, .05, .24, 1);
     }
 
-    /* 按宽折行（同歌词三行）；行高在 4 行等分轨道里固定，换行不会把行推走。
+    /* 按宽折行（同歌词三行）；行高随内容自然变化，轨道位移由 JS 按实测行高算。
        ★ 字号/行高与 transform 跑同一条时间轴：推进时颜色+字号一起过渡，收尾压回 3 行不跳。 */
     .bar-row {
-      flex: 0 0 25%;
+      flex: 0 0 auto;
       box-sizing: border-box;
       display: flex;
       align-items: center;
@@ -447,14 +447,13 @@
       white-space: normal;
       overflow-wrap: anywhere;
       word-break: break-word;
-      overflow: hidden;
       text-align: center;
       line-height: var(--fl-lh-bar);
       font-size: var(--fl-fs-bar);
       color: var(--float-muted);
-      transition: font-size var(--bar-anim-ms, 900ms) cubic-bezier(.33, .05, .24, 1),
-        line-height var(--bar-anim-ms, 900ms) cubic-bezier(.33, .05, .24, 1),
-        color var(--bar-anim-ms, 900ms) cubic-bezier(.33, .05, .24, 1);
+      transition: font-size var(--bar-anim-ms, 280ms) cubic-bezier(.33, .05, .24, 1),
+        line-height var(--bar-anim-ms, 280ms) cubic-bezier(.33, .05, .24, 1),
+        color var(--bar-anim-ms, 280ms) cubic-bezier(.33, .05, .24, 1);
     }
 
     .bar-row.is-cur {
@@ -463,6 +462,9 @@
       font-weight: 600;
       color: var(--float-accent);
     }
+
+    /* 章节标题行：与正文共用轨道/字号角色，只换字重与字色（同 Web PiP） */
+    .bar-row.is-title { font-weight: 600; color: var(--float-accent); }
 
     .bar-empty { color: var(--float-muted); font-size: var(--fl-fs-bar); }
   </style>

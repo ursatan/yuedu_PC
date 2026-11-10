@@ -40,8 +40,11 @@
   const DEFAULT_BG_COLOR = '#0C0E12';
   const FONT_MIN = 14;
   const FONT_MAX = 40;
+  /** 条形推进动画：位移与字号变化共用一条 280ms 时间轴（与 Web PiP 同值） */
+  const BAR_ANIM_MS = 280;
 
   let mode = 'lyrics';
+  /** 条形轨道当前行文本（标题行在第一个；正文由段落按窗宽现切） */
   let lines = [];
   let index = 0;
   let speedMs = 2600;
@@ -49,6 +52,19 @@
   let lastReadingStamp = 0;
   let timer = null;
   let animating = false;
+  /* ---- 条形：段落缓存 / 折行宽度 / 标题 / 自动窗高 / 章末推进 ---- */
+  let barParagraphs = [];
+  let barLegacyLines = [];
+  let barTitle = '';
+  let barWidth = 0;
+  let barFs = 0;
+  let barTitleFirst = false;
+  let barBodyEmpty = true;
+  let barAdvanceRequested = false;
+  let lastBarFitH = 0;
+  let barResizeRaf = 0;
+  /** 重建代次：动画中途换章/换宽时，旧动画的收尾不能再推进 index */
+  let barGen = 0;
   /** 最近一次主进程下发的外观偏好（设置面板 & 拖动锁定都读它） */
   let prefsCache = null;
   /** 设置面板是否敞着（敞着时主进程已临时加高，别再按正文高度缩回去） */
@@ -135,6 +151,7 @@
     if (fs !== lastFitFs) {
       lastFitFs = fs;
       lastFitH = 0;
+      lastBarFitH = 0;
       // 面板敞着改字号：面板自身高度也会变 ⇒ 重新量一次并上报，主进程按实测加高
       if (settingsOpen) {
         requestAnimationFrame(() => {
@@ -159,9 +176,8 @@
     // 强调色是壳内设计令牌（`--float-accent`，写在 :root），不再作为可调偏好下发
     // 前后句颜色 = 当前文字色的同色系降透明度（改文字色时跟着变，不再写死深灰）
     root.style.setProperty('--float-dim', textRgba(prefs.textColor, 0.55));
-    // ★ transform 与字号变化共用这一条时长/曲线：推进时同帧起、同帧落
-    const anim = Math.min(900, Math.max(260, Math.round(speedMs * 0.55)));
-    root.style.setProperty('--bar-anim-ms', `${anim}ms`);
+    // ★ transform 与字号变化共用这一条时长/曲线：推进时同帧起、同帧落（对齐 Web PiP 的 280ms）
+    root.style.setProperty('--bar-anim-ms', `${BAR_ANIM_MS}ms`);
     renderSettings(prefs);
   }
 
@@ -409,13 +425,69 @@
    * 条形档（阅读正文流）
    * ------------------------------------------------------------------ */
   const SPEED_LABEL = { 1: '慢', 2: '中', 3: '快' };
+  const BAR_GAP = 2;
+  const BAR_BREAK_CHARS = '，。！？；：、,.!?;:)]}」』”’ ';
+
+  let measureCtx = null;
+  function measureWidth(text, px) {
+    if (!measureCtx) {
+      try { measureCtx = document.createElement('canvas').getContext('2d'); } catch { measureCtx = null; }
+    }
+    if (!measureCtx) return String(text).length * px;
+    measureCtx.font = `650 ${px}px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif`;
+    return measureCtx.measureText(String(text)).width;
+  }
+
+  /** 与 Web PiP `reader-float-shared.splitParagraphs` 同一套算法：按真实窗宽折行 */
+  function splitParagraphs(paragraphs, maxW, px) {
+    const src = paragraphs.filter((s) => s && String(s).trim()).join(' ');
+    if (!src) return [];
+    const out = [];
+    let from = 0;
+    while (from < src.length) {
+      let width = 0;
+      let i = from;
+      let lastBreak = -1;
+      for (; i < src.length; i += 1) {
+        const w = measureWidth(src[i], px);
+        if (width + w > maxW && i > from) break;
+        width += w;
+        if (BAR_BREAK_CHARS.includes(src[i])) lastBreak = i;
+      }
+      if (i < src.length && lastBreak >= from && i - lastBreak <= Math.ceil((i - from) / 3)) i = lastBreak + 1;
+      const text = src.slice(from, i);
+      if (text) out.push(text);
+      from = i;
+      while (from < src.length && src[from] === ' ') from += 1;
+    }
+    return out;
+  }
+
+  function barBasePx() {
+    const fs = Math.round(Number(prefsCache?.fontSize) || 22);
+    return Math.max(13, Math.round(fs * 0.66));
+  }
+
+  function rebuildBarLines(maxW, px) {
+    let next = [];
+    if (barParagraphs.length) next = splitParagraphs(barParagraphs, maxW, px);
+    else if (barLegacyLines.length) next = barLegacyLines.slice();
+    barBodyEmpty = next.length === 0;
+    if (barTitle) next.unshift(barTitle);
+    barTitleFirst = !!barTitle;
+    lines = next;
+  }
 
   function rowText(i) {
     if (!lines.length) return i === index ? '（正文加载中…）' : '';
     return lines[i] || '';
   }
 
-  /** 轨道 = [index-1, index, index+1, index+2]；视口露出前 3 行 */
+  function rowIsTitle(i) {
+    return barTitleFirst && i === 0;
+  }
+
+  /** 轨道 = [index-1, index, index+1, index+2]；视口只露前 3 行 */
   function renderRows() {
     const track = el.track;
     if (!track) return;
@@ -425,12 +497,54 @@
     for (const off of offsets) {
       const i = index + off;
       const row = document.createElement('div');
-      row.className = 'bar-row' + (off === 0 ? ' is-cur' : '');
+      row.className = 'bar-row' + (off === 0 ? ' is-cur' : '') + (rowIsTitle(i) ? ' is-title' : '');
       row.textContent = rowText(i);
       track.appendChild(row);
     }
     // 空章时不滚动
-    if (!lines.length) track.classList.add('bar-empty-track');
+    track.classList.toggle('bar-empty-track', !lines.length);
+    centerBar();
+    requestBarFitHeight();
+  }
+
+  /** 以第 rowIdx 行为中心换算 translateY（与 Web PiP `centerTarget` 同一口径：内容比视口矮时整体居中且不越界） */
+  function centerTarget(rowIdx) {
+    const track = el.track;
+    const view = track && track.parentElement;
+    const row = track && track.children[rowIdx];
+    if (!track || !view || !row) return 0;
+    const viewH = view.clientHeight;
+    const trackH = track.offsetHeight;
+    const t = viewH / 2 - (row.offsetTop + row.offsetHeight / 2);
+    const lo = Math.min(0, viewH - trackH);
+    const hi = Math.max(0, viewH - trackH);
+    return Math.round(Math.min(hi, Math.max(lo, t)));
+  }
+
+  function centerBar() {
+    const track = el.track;
+    if (!track) return;
+    track.style.transform = `translateY(${centerTarget(1)}px)`;
+  }
+
+  /**
+   * 条形态桌面独有：按「三行真实高度」一次设好窗高（不逐帧涨）。
+   * 行已经按窗宽切好 ⇒ 每行都是单行，高度在两次推进之间是稳定的。
+   * ★ 每行取「实测高度」与「该角色标称行高」的较大者：章首/章末有空的占位行时
+   *   窗高不跟着缩（否则每章要缩一下再涨回，肉眼就是跳两下），超长换行也不会被裁。
+   */
+  function requestBarFitHeight() {
+    if (mode !== 'bar' || !el.track) return;
+    const rows = Array.from(el.track.children).slice(0, 3);
+    if (!rows.length) return;
+    const fs = Math.round(Number(prefsCache?.fontSize) || 22);
+    const roleH = [barBasePx() * 1.3, fs * 1.35, barBasePx() * 1.3].map((v) => Math.round(v));
+    let h = 12 + 2 * BAR_GAP; // .bar-card 上下 6px + 可见三行之间的两个 gap
+    for (let i = 0; i < 3; i += 1) h += Math.max(roleH[i], rows[i] ? rows[i].offsetHeight : 0);
+    const target = Math.ceil(h);
+    if (target === lastBarFitH) return;
+    lastBarFitH = target;
+    window.yueduLyrics.fitHeight(target);
   }
 
   function clearTimer() {
@@ -440,7 +554,25 @@
   function schedule() {
     clearTimer();
     if (mode !== 'bar' || !lines.length) return;
-    if (index >= lines.length - 1) return;
+    if (index >= lines.length - 1) {
+      // 章末：先让最后一行停留一个节拍，再请主窗切下一章；正文为空时只等加载
+      if (barBodyEmpty) return;
+      timer = setTimeout(() => {
+        timer = null;
+        if (mode !== 'bar' || !lines.length) return;
+        if (!barAdvanceRequested) {
+          barAdvanceRequested = true;
+          window.yueduLyrics.floatCommand({ cmd: 'chapterNext' });
+        }
+        // 新章载荷没来（或切章失败）⇒ 清标志重试，不把条形态卡死
+        timer = setTimeout(() => {
+          timer = null;
+          barAdvanceRequested = false;
+          schedule();
+        }, Math.max(2000, speedMs));
+      }, speedMs);
+      return;
+    }
     timer = setTimeout(tick, speedMs);
   }
 
@@ -448,24 +580,45 @@
     timer = null;
     if (mode !== 'bar' || animating || !lines.length || index >= lines.length - 1) return;
     animating = true;
-    const animMs = Math.min(900, Math.max(260, Math.round(speedMs * 0.55)));
+    const animMs = BAR_ANIM_MS;
+    const gen = barGen;
     /* ★ 字号与 transform 同一条时间轴：先把「下一行即将成为当前行」的角色换好，
        让 font-size/line-height 的过渡与轨道上滑同帧起、同帧落；动画结束再重建 DOM
        （此时可见的三行文字与位置完全一致，收尾压回 3 行不会跳）。 */
-    const rows = el.track ? el.track.children : [];
-    if (rows.length === 4) {
+    const track = el.track;
+    const rows = track ? track.children : [];
+    if (rows.length >= 3) {
       rows[1].classList.remove('is-cur');
       rows[2].classList.add('is-cur');
     }
-    el.track.classList.add('slide');
+    // 动画期临时补第 4 行（新 next），结束后压回 3 行
+    if (track) {
+      const ghost = document.createElement('div');
+      const ghostIdx = index + 3;
+      ghost.className = 'bar-row' + (rowIsTitle(ghostIdx) ? ' is-title' : '');
+      ghost.textContent = rowText(ghostIdx);
+      track.appendChild(ghost);
+      void track.offsetHeight;
+    }
+    const view = track && track.parentElement;
+    const viewH = view ? view.clientHeight : 0;
+    const h0 = rows.length ? rows[0].offsetHeight : 0;
+    const adjH = Math.round(barBasePx() * 1.3);
+    const curH = Math.round((Math.round(Number(prefsCache?.fontSize) || 22)) * 1.35);
+    // 目标 = 动画最后一帧把「新当前行」顶到视口中心所需的位移
+    if (track) {
+      track.classList.add('slide');
+      track.style.transform = `translateY(${Math.round(viewH / 2 - (h0 + BAR_GAP + adjH + BAR_GAP + curH / 2))}px)`;
+    }
     setTimeout(() => {
       animating = false;
-      if (mode !== 'bar') { renderRows(); return; }
+      if (mode !== 'bar' || gen !== barGen) { if (mode === 'bar') renderRows(); return; }
       index = Math.min(lines.length - 1, index + 1);
       renderRows();
       // 下一次推进按「速度 - 动画时长」补齐节奏
       clearTimer();
       if (index < lines.length - 1) timer = setTimeout(tick, Math.max(120, speedMs - animMs));
+      else schedule();
     }, animMs);
   }
 
@@ -566,23 +719,82 @@
     applyAppearance(prefs);
     updateIgnoreLabel();
 
-    const incoming = reading && Array.isArray(reading.lines) ? reading.lines : [];
     const stamp = Number(reading && reading.updatedAt) || 0;
-    if (stamp !== lastReadingStamp) {
-      // 新章节 / 新正文：回到阅读页给的起始行
+    const fs = Math.round(Number(prefs.fontSize) || 22);
+    const host = el.track && el.track.parentElement;
+    const maxW = Math.max(80, (host ? host.clientWidth : 0) - 12);
+    const stampChanged = stamp !== lastReadingStamp;
+    if (stampChanged) {
       lastReadingStamp = stamp;
-      lines = incoming;
-      index = Math.max(0, Math.min(Math.max(0, lines.length - 1), Number(reading && reading.index) || 0));
+      barGen += 1;
+      barParagraphs = reading && Array.isArray(reading.paragraphs)
+        ? reading.paragraphs.filter((s) => typeof s === 'string' && s.trim())
+        : [];
+      barLegacyLines = reading && Array.isArray(reading.lines)
+        ? reading.lines.filter((s) => typeof s === 'string' && s.trim())
+        : [];
+      barTitle = String((reading && reading.chapterTitle) || '');
+      barAdvanceRequested = false;
+      barWidth = maxW;
+      barFs = fs;
+      rebuildBarLines(maxW, fs);
+      const ratio = Number(reading && reading.ratio);
+      const want = Number(reading && reading.index);
+      const last = Math.max(0, lines.length - 1);
+      index = Number.isFinite(ratio) && ratio > 0
+        ? Math.round(Math.max(0, Math.min(1, ratio)) * last)
+        : Math.max(0, Math.min(last, Number.isFinite(want) ? Math.round(want) : 0));
+      animating = false;
+      renderRows();
+      schedule();
+      return;
+    }
+    // 窗宽 / 字号变化：重新按宽折行，位置按当前行比例保留
+    if (fs !== barFs || maxW !== barWidth) {
+      const keep = lines.length > 1 ? index / (lines.length - 1) : 0;
+      barFs = fs;
+      barWidth = maxW;
+      barGen += 1;
+      rebuildBarLines(maxW, fs);
+      index = Math.round(keep * Math.max(0, lines.length - 1));
       animating = false;
       renderRows();
       schedule();
       return;
     }
     // 仅速度/穿透变化：不重置进度，只刷新节奏
-    lines = incoming.length ? incoming : lines;
     if (el.speedLabel) el.speedLabel.textContent = SPEED_LABEL[prefs.speed] || '中';
     schedule();
   }
+
+  /* 窗宽变化 ⇒ 折行结果变化；按当前行比例保留位置后一次重排 + 一次重报窗高。
+     窗高变化（主进程按内容高度设窗）⇒ 只需按新视口重新居中，别重排正文。 */
+  window.addEventListener('resize', () => {
+    if (mode !== 'bar' || !el.track) return;
+    if (barResizeRaf) cancelAnimationFrame(barResizeRaf);
+    barResizeRaf = requestAnimationFrame(() => {
+      barResizeRaf = 0;
+      if (mode !== 'bar' || !el.track) return;
+      const host = el.track.parentElement;
+      const maxW = Math.max(80, (host ? host.clientWidth : 0) - 12);
+      if (maxW === barWidth) {
+        // ★ 主进程按 fitHeight 改完窗高后必须重新居中：否则轨道还停在旧视口的位移上，
+        //   可见三行会被顶出窗外（表现为条形档一片空白）。
+        if (!animating) centerBar();
+        return;
+      }
+      const keep = lines.length > 1 ? index / (lines.length - 1) : 0;
+      barWidth = maxW;
+      barFs = Math.round(Number(prefsCache?.fontSize) || 22);
+      barGen += 1;
+      rebuildBarLines(maxW, barFs);
+      index = Math.round(keep * Math.max(0, lines.length - 1));
+      animating = false;
+      lastBarFitH = 0;
+      renderRows();
+      schedule();
+    });
+  });
 
   /* ------------------------------------------------------------------ *
    * 常规形态（自绘正文，可滚动；窗口尺寸由用户拖）
@@ -635,7 +847,16 @@
     const prev = mode;
     mode = next === 'bar' ? 'bar' : next === 'regular' ? 'regular' : 'lyrics';
     document.body.dataset.mode = mode;
-    if (mode !== 'bar') clearTimer();
+    if (mode !== 'bar') {
+      clearTimer();
+      barAdvanceRequested = false;
+    } else if (prev !== 'bar') {
+      // 进入条形态：按新形态的窗宽重新折行、重新报一次内容高
+      lastReadingStamp = 0;
+      barWidth = 0;
+      barFs = 0;
+      lastBarFitH = 0;
+    }
     if (mode !== 'lyrics') stopProgress();
     else if (lastPlaying) startProgress();
     if (prev !== mode) {
