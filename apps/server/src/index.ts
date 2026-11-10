@@ -5218,7 +5218,14 @@ function sniffImageType(b: Uint8Array): string | null {
   if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
   if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'image/gif';
   if (b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
-  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return 'image/avif';
+  // ISO-BMFF（`ftyp`）**不等于 AVIF**：mp4 / m4a / mov 同样是 ftyp 开头，
+  // 按 ftyp 一律当 avif 会把「上游 octet-stream 的音频」改写成 image/avif
+  // （实测 🔊书音M：m4a 经代理后 Content-Type=image/avif）。
+  // 只有 brand 明确是 avif/avis 才认。
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    const brand = String.fromCharCode(b[8] ?? 0, b[9] ?? 0, b[10] ?? 0, b[11] ?? 0).toLowerCase();
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+  }
   return null;
 }
 
@@ -6913,7 +6920,15 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
      * 原样给播放器（206 才能续取/拖动）。
      */
     const isMediaMime = /^(audio|video)\//i.test(type);
-    if (res.stream && (isMediaUrl || isMediaMime)) {
+    /**
+     * 客户端显式要了字节段 ⇒ 也按媒体流直通。浏览器媒体元素取音视频固定发
+     * `Range: bytes=0-`，而不少音频直链（如 🔊书音M 的 `api.php?kw=…`，302 到
+     * kuwo）只有 `application/octet-stream`、URL 也没有扩展名 ⇒ 原来落到下面的
+     * 整包缓冲：3.2MB 要 3.6s、9.7MB 超过 10s，`<video>` 一直等不到首包
+     * ⇒ 用户看到的是「一直解析媒体地址中」。Range 请求本来就该 206 直出，
+     * 流式分支会原样透传 `content-range`/`accept-ranges`，不改变分片语义。
+     */
+    if (res.stream && (isMediaUrl || isMediaMime || Boolean(range))) {
       reply.code(res.status);
       reply.header('content-type', type);
       if (res.headers['content-length']) reply.header('content-length', res.headers['content-length']);
