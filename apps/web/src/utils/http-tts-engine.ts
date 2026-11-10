@@ -19,6 +19,13 @@ export interface HttpTtsEngineOptions {
   engineId: string;
   /** 当前语速（0.5~2.0；服务端会再夹一次） */
   speed: () => number;
+  /**
+   * 可选：自定义「文本 → 音频」取数函数（不传就走 `/api/tts/speak`）。
+   *
+   * 用途：内置 Edge 音色（`/api/tts/edge/speak`）与本引擎**共用**预取 / 代际 / 起播逻辑，
+   * 只有「拉字节」这一步不同 ⇒ 抽一个函数，不复制第二份播放状态机。
+   */
+  speak?: (text: string, speed: number, signal: AbortSignal) => Promise<Blob>;
 }
 
 interface PrefetchEntry {
@@ -43,6 +50,12 @@ export function createHttpTtsEngine(o: HttpTtsEngineOptions): SpeechEngine {
    * 单独留一个 controller 引用，直到 promise 落地或取消。
    */
   let prefetchCtrl: AbortController | null = null;
+
+  /** 统一的取数入口：默认 `/api/tts/speak`，Edge 等引擎可注入自己的实现 */
+  const requestAudio = (text: string, signal: AbortSignal): Promise<Blob> =>
+    o.speak
+      ? o.speak(text, o.speed(), signal)
+      : speakTts({ engineId: o.engineId, text, speed: o.speed() }, signal).then((r) => r.blob);
 
   const releaseAudio = () => {
     if (audio) {
@@ -92,11 +105,8 @@ export function createHttpTtsEngine(o: HttpTtsEngineOptions): SpeechEngine {
         ctrl: c,
         promise: Promise.resolve(null),
       };
-      entry.promise = speakTts(
-        { engineId: o.engineId, text, speed: o.speed() },
-        c.signal,
-      )
-        .then(({ blob }) => (e === epoch && !c.signal.aborted ? blob : null))
+      entry.promise = requestAudio(text, c.signal)
+        .then((blob) => (e === epoch && !c.signal.aborted ? blob : null))
         .catch(() => null) // 预取失败不上浮：speak() 会回退到串行请求
         .finally(() => {
           // ★ 只释放 controller，**不清 entry**：提前到达的成功结果要留给下一次 speak() 命中
@@ -117,10 +127,7 @@ export function createHttpTtsEngine(o: HttpTtsEngineOptions): SpeechEngine {
           if (gen !== seq || c.signal.aborted) return;
           if (!blob) {
             // 没预取 / 预取失败 / 预取被取消 ⇒ 回退串行请求（原有路径，不中断朗读）
-            blob = (await speakTts(
-              { engineId: o.engineId, text, speed: o.speed() },
-              c.signal,
-            )).blob;
+            blob = await requestAudio(text, c.signal);
             if (gen !== seq || c.signal.aborted) return;
           }
 

@@ -19,6 +19,7 @@ import { hasTtsSecondaryVoice, isTtsJsRule, segmentTtsText } from '@yuedu/core';
 
 import type { TtsService } from './tts-service';
 import type { TtsStore } from './tts-store';
+import { EdgeTtsError, listEdgeVoices, synthesizeEdge } from './edge-tts';
 
 export interface TtsRouteDeps {
   store: TtsStore;
@@ -130,4 +131,40 @@ export function registerTtsRoutes(app: FastifyInstance, deps: TtsRouteDeps): voi
       .header('cache-control', 'no-store')
       .send(out.audio);
   });
+
+  // -------------------------------------------------------------------------
+  // 内置 Edge 在线音色（免 Key、需联网；不依赖上面的 TTS 引擎开关）
+  // -------------------------------------------------------------------------
+
+  app.get<{ Querystring: { refresh?: string } }>('/api/tts/edge/voices', async (req, reply) => {
+    try {
+      const result = await listEdgeVoices(req.query?.refresh === '1');
+      return { ok: true, cachedAt: result.cachedAt, voices: result.voices };
+    } catch (error) {
+      if (error instanceof EdgeTtsError) return sendError(reply, error.status, error.code, error.message);
+      return sendError(reply, 502, 'TTS_EDGE_OFFLINE', 'Edge 音色列表获取失败');
+    }
+  });
+
+  app.post<{ Body: { text?: unknown; voice?: unknown; speed?: unknown } }>(
+    '/api/tts/edge/speak',
+    async (req, reply) => {
+      const speed = Number(req.body?.speed);
+      try {
+        const audio = await synthesizeEdge({
+          text: String(req.body?.text ?? ''),
+          voice: String(req.body?.voice ?? ''),
+          speed: Number.isFinite(speed) ? speed : 1,
+        });
+        return reply
+          .header('content-type', 'audio/mpeg')
+          .header('x-tts-engine', 'edge')
+          .header('cache-control', 'no-store')
+          .send(audio);
+      } catch (error) {
+        if (error instanceof EdgeTtsError) return sendError(reply, error.status, error.code, error.message);
+        return sendError(reply, 502, 'TTS_EDGE_NETWORK', 'Edge 在线音色合成失败');
+      }
+    },
+  );
 }

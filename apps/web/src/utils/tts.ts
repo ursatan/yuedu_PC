@@ -82,6 +82,20 @@ export function describeTtsError(code: string, message = '', detail = ''): strin
       return '对方返回的不是音频（可能被限流、需要登录，或参数不对）';
     case 'TTS_EMPTY_AUDIO':
       return '对方返回了空响应，没有音频数据';
+    /**
+     * 内置 Edge 在线音色（`#edge`）：**免 Key，但必须联网**。
+     * 文案统一带「切回系统语音」的出路 —— 用户在飞机上/断网时不该只看到一句「失败」。
+     */
+    case 'TTS_EDGE_OFFLINE':
+      return `Edge 在线音色连不上（需要联网）${d ? `：${trimDetail(d)}` : ''}`;
+    case 'TTS_EDGE_NETWORK':
+      return 'Edge 在线音色合成失败（网络异常，可切回「本机系统语音」）';
+    case 'TTS_EDGE_TIMEOUT':
+      return 'Edge 在线音色响应超时（网络慢或被拦截，可切回「本机系统语音」）';
+    case 'TTS_EDGE_VOICE_INVALID':
+      return 'Edge 音色无效（重新选一个音色再试）';
+    case 'TTS_EDGE_TOO_LARGE':
+      return 'Edge 返回的音频过大（这一段可能太长了）';
     default:
       return message ? `${message}${d ? `（${trimDetail(d)}）` : ''}` : '朗读失败（未知原因）';
   }
@@ -237,6 +251,63 @@ export function segmentForReadAloud(text: string): TtsReadSegment[] {
   const r = segmentTtsText(text);
   if (!r.ok) return [];
   return r.segments.map((s) => ({ text: s.text, start: s.start, end: s.end }));
+}
+
+/* ---------------- 内置 Edge 在线音色（免 Key、需联网） ---------------- */
+
+/**
+ * 一条 Edge 神经音色（服务端 `/api/tts/edge/voices` 的原样结构）。
+ *
+ * ★ 与系统语音的区别：这些是**云端** neural voices，不是本机 SAPI 语音包 ⇒
+ *   Electron/Chromium 的 `speechSynthesis.getVoices()` 永远拿不到它们，
+ *   必须走服务端合成（音频从 `/api/tts/edge/speak` 以 MP3 回来）。
+ */
+export interface EdgeVoice {
+  /** Edge 的短名，如 `zh-CN-XiaoxiaoNeural`（直接作为合成参数） */
+  id: string;
+  /** 界面显示名，服务端已拼好「晓晓 · 普通话（中国大陆）」之类的可读名 */
+  name: string;
+  /** BCP-47，如 `zh-CN` */
+  locale: string;
+  localeName: string;
+  gender: string;
+}
+
+/** 默认 Edge 音色（用户切到 Edge 但还没选时用这个；中文女声里最通用的一条） */
+export const DEFAULT_EDGE_VOICE = 'zh-CN-XiaoxiaoNeural';
+
+/** 取 Edge 完整音色表（服务端缓存 6 小时；`force` 强制刷新） */
+export async function listEdgeVoices(
+  force = false,
+): Promise<{ cachedAt: number; voices: EdgeVoice[] }> {
+  const r = await fetch(`/api/tts/edge/voices${force ? '?refresh=1' : ''}`);
+  if (!r.ok) throw await parseError(r);
+  const j = (await r.json()) as { cachedAt?: number; voices?: EdgeVoice[] };
+  if (!Array.isArray(j.voices) || !j.voices.length) {
+    throw new TtsApiError('TTS_EDGE_OFFLINE', 'Edge 音色列表格式异常', 502);
+  }
+  return { cachedAt: Number(j.cachedAt) || 0, voices: j.voices };
+}
+
+/**
+ * 一段文字 → Edge 合成 MP3。
+ *
+ * 失败体是 `{error:{code,...}}`（与 `/api/tts/speak` 同形）⇒ 同样按 `r.ok` 分流。
+ */
+export async function speakEdgeTts(
+  input: { text: string; voice: string; speed?: number },
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const r = await fetch('/api/tts/edge/speak', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+    ...(signal ? { signal } : {}),
+  });
+  if (!r.ok) throw await parseError(r);
+  const blob = await r.blob();
+  if (!blob.size) throw new TtsApiError('TTS_EMPTY_AUDIO', '', 502);
+  return blob;
 }
 
 /* ---------------- Legado `HttpTTS` JSON 粘贴 ---------------- */

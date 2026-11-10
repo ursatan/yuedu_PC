@@ -40,8 +40,9 @@ import {
   splitSentences,
   type Sentence,
 } from '../utils/read-aloud-core';
-import { getTtsConfig, segmentForReadAloud, ttsBackendSignature } from '../utils/tts';
+import { getTtsConfig, segmentForReadAloud, ttsBackendSignature, DEFAULT_EDGE_VOICE } from '../utils/tts';
 import { createHttpTtsEngine } from '../utils/http-tts-engine';
+import { createEdgeTtsEngine } from '../utils/edge-tts-engine';
 
 /** 一档可选音色（= 上游 `TextToSpeech.getVoices()` 的一项） */
 export interface SpeechVoice {
@@ -74,12 +75,27 @@ export interface SpeechEngine {
 
 export type ReadAloudState = 'idle' | 'playing' | 'paused';
 
+/**
+ * 音色来源（用户 2026-11-10 要求「用上 Edge 浏览器那套完整音色」）。
+ *
+ * · `system`：本机语音包（Chromium `speechSynthesis` / Windows SAPI）—— 默认，离线可用；
+ * · `edge`：服务端内置的 Edge 云端 neural voices（免 Key、需联网，322 条）。
+ *
+ * ★ 为什么不是「往系统音色里多塞几条」：两者来源不同（本机 SAPI vs 云端），
+ *   系统接口根本枚举不到 Edge 音色 ⇒ 只能作为**另一条合成后端**并存。
+ */
+export type VoiceSource = 'system' | 'edge';
+
 const PREF_KEY = 'yuedu-read-aloud';
 
 interface Prefs {
   rate: number;
   followSystem: boolean;
   voiceId: string | null;
+  /** 音色来源：默认本机系统语音（不联网也能读） */
+  voiceSource: VoiceSource;
+  /** Edge 音色短名（`zh-CN-XiaoxiaoNeural`）；只在 `voiceSource === 'edge'` 时用 */
+  edgeVoiceId: string | null;
   timerMinutes: number;
   chapterStop: number;
   followPosition: boolean;
@@ -91,6 +107,8 @@ const DEFAULT_PREFS: Prefs = {
   rate: DEFAULT_SPEECH_RATE,
   followSystem: true,
   voiceId: null,
+  voiceSource: 'system',
+  edgeVoiceId: null,
   timerMinutes: 0,
   chapterStop: 0,
   followPosition: true,
@@ -107,6 +125,8 @@ function readPrefs(): Prefs {
       rate: clampSpeechRate(num(raw.rate, 0, SPEECH_RATE_MAX, DEFAULT_PREFS.rate)),
       followSystem: typeof raw.followSystem === 'boolean' ? raw.followSystem : DEFAULT_PREFS.followSystem,
       voiceId: typeof raw.voiceId === 'string' && raw.voiceId ? raw.voiceId : null,
+      voiceSource: raw.voiceSource === 'edge' ? 'edge' : 'system',
+      edgeVoiceId: typeof raw.edgeVoiceId === 'string' && raw.edgeVoiceId ? raw.edgeVoiceId : null,
       timerMinutes: num(raw.timerMinutes, 0, TIMER_MAX_MIN, 0),
       chapterStop: num(raw.chapterStop, 0, 999, 0),
       followPosition: typeof raw.followPosition === 'boolean' ? raw.followPosition : DEFAULT_PREFS.followPosition,
@@ -257,8 +277,13 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   const timerRemainMs = ref(0);
   /** 最近的错误（界面要如实显示，不静默） */
   const error = ref('');
-  /** 当前朗读后端：`web` = 系统语音；`http` = 设置页配置的 HTTP TTS 引擎 */
-  const backend = ref<'web' | 'http'>('web');
+  /**
+   * 当前朗读后端：
+   * · `web` = 本机系统语音（`speechSynthesis`）；
+   * · `http` = 设置页配置的 HTTP TTS 引擎（优先级最高：它是全局显式配置）；
+   * · `edge` = 内置 Edge 云端音色（朗读设置里显式选「Edge 在线音色」才走）。
+   */
+  const backend = ref<'web' | 'http' | 'edge'>('web');
   /** HTTP 模式下正在用的引擎（界面显示「在线 · 名字」） */
   const backendEngineId = ref('');
   const backendName = ref('');
@@ -295,7 +320,15 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   const rateLabel = computed(() => String(speechRateOf(prefs.value.rate, prefs.value.followSystem)));
   /** 当前是否走 HTTP TTS（界面据此隐藏系统音色、显示引擎名） */
   const usingHttpTts = computed(() => backend.value === 'http');
-  const engineLabel = computed(() => (usingHttpTts.value ? backendName.value || '未选择' : '系统语音'));
+  /** 当前是否走内置 Edge 在线音色（界面显示 Edge 音色列表 + 联网提示） */
+  const usingEdgeTts = computed(() => backend.value === 'edge');
+  /** 当前是否走本机系统语音（只有它能离线、能枚举 `getVoices()`） */
+  const usingSystemTts = computed(() => backend.value === 'web');
+  const engineLabel = computed(() => {
+    if (usingHttpTts.value) return backendName.value || '未选择';
+    if (usingEdgeTts.value) return `Edge · ${prefs.value.edgeVoiceId ?? '未选音色'}`;
+    return '系统语音';
+  });
   /** HTTP 模式但没得用：`missing` = 没选默认引擎；`disabled` = 选了但没启用 */
   const backendBlocked = ref<'' | 'missing' | 'disabled'>('');
   /**
@@ -341,7 +374,9 @@ export const useReadAloudStore = defineStore('readAloud', () => {
    */
   function rebuild(): void {
     const text = chapterBody();
-    if (backend.value === 'http') {
+    // ★ 在线合成（HTTP / Edge）按内核分段（≤240 字/段）：一次请求覆盖一段，
+    //   句间不会「每句一个网络往返」；系统语音仍逐句（本地合成，没有网络成本）。
+    if (backend.value !== 'web') {
       const segs = segmentForReadAloud(text);
       sentences.value = segs.length ? segs : splitSentences(text);
       return;
@@ -350,14 +385,14 @@ export const useReadAloudStore = defineStore('readAloud', () => {
   }
 
   /**
-   * 切换朗读后端（系统语音 ⇄ HTTP TTS）。
+   * 切换朗读后端（系统语音 ⇄ HTTP TTS ⇄ Edge 在线音色）。
    *
    * ★ 换引擎**不重置进度**：按当前章内偏移在新分段表里重新定位（`locateSentence`），
    *   正在播就接着播 —— 设置页改了默认引擎后，用户不该被弹回本章开头。
    */
   function applyEngine(
     next: SpeechEngine,
-    kind: 'web' | 'http',
+    kind: 'web' | 'http' | 'edge',
     id: string,
     name: string,
     blocked: '' | 'missing' | 'disabled' = '',
@@ -397,7 +432,8 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       else if (blocked === 'missing') noticeEngine(`默认朗读引擎已取消${tail}`);
       else if (kind === 'http' && (prevKind !== 'http' || prevId !== id)) noticeEngine(`已切换到「${name || id}」${tail}`);
       else if (kind === 'http') noticeEngine(`已应用「${name}」的新配置${tail}`);
-      else noticeEngine(prevKind === 'http' ? `已回到系统语音${tail}` : `朗读设置已更新${tail}`);
+      else if (kind === 'edge') noticeEngine(`已切换到 Edge 在线音色（需联网）${tail}`);
+      else noticeEngine(prevKind !== 'web' ? `已回到本机系统语音（离线可用）${tail}` : `朗读设置已更新${tail}`);
     }
   }
 
@@ -409,16 +445,20 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       try {
         const cfg = await getTtsConfig();
         const target = cfg.engines.find((e) => e.id === cfg.defaultEngineId);
-        const signature = ttsBackendSignature(cfg, target);
+        const speed = () => speechRateOf(prefs.value.rate, prefs.value.followSystem);
+        /**
+         * ★ 指纹里必须带上**音色来源**：只比 HTTP 设置的话，
+         *   用户把来源从「系统语音」切到「Edge」时指纹不变 ⇒ 这里直接 return，切换静默失效。
+         */
+        const edgeSig = prefs.value.voiceSource === 'edge' ? `edge:${prefs.value.edgeVoiceId ?? ''}` : 'system';
+        const signature = `${ttsBackendSignature(cfg, target)}|src:${edgeSig}`;
         // 设置没变 ⇒ 不重建/不重启（打开阅读页时不会把正在念的句子打断）
         if (backendSignature.value === signature) return;
+        // ① 设置页显式配置的 HTTP TTS 引擎优先级最高（全局开关 + 默认引擎）
         if (cfg.enabled) {
           if (target?.enabled) {
             applyEngine(
-              createHttpTtsEngine({
-                engineId: target.id,
-                speed: () => speechRateOf(prefs.value.rate, prefs.value.followSystem),
-              }),
+              createHttpTtsEngine({ engineId: target.id, speed }),
               'http',
               target.id,
               target.name,
@@ -428,10 +468,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
             );
           } else {
             applyEngine(
-              createHttpTtsEngine({
-                engineId: '',
-                speed: () => speechRateOf(prefs.value.rate, prefs.value.followSystem),
-              }),
+              createHttpTtsEngine({ engineId: '', speed }),
               'http',
               '',
               target?.name || '',
@@ -441,10 +478,29 @@ export const useReadAloudStore = defineStore('readAloud', () => {
           }
           return;
         }
+        // ② 朗读设置里显式选了 Edge 在线音色（免 Key、需联网）
+        if (prefs.value.voiceSource === 'edge') {
+          applyEngine(
+            createEdgeTtsEngine({ voice: () => prefs.value.edgeVoiceId, speed }),
+            'edge',
+            '',
+            'Edge 在线音色',
+            '',
+            signature,
+          );
+          return;
+        }
+        // ③ 默认：本机系统语音（离线可用）
         applyEngine(createWebSpeechEngine(), 'web', '', '', '', signature);
       } catch {
         // 旧服务端没有 `/api/tts/*`（或一时网络抖动）：回落系统语音，别把朗读入口变成死按钮
-        if (backend.value === 'http') applyEngine(createWebSpeechEngine(), 'web', '', '', '', backendSignature.value);
+        if (backend.value !== 'web') {
+          applyEngine(createWebSpeechEngine(), 'web', '', '', '', backendSignature.value);
+          // Edge 是服务端能力 ⇒ 解析失败时如实说明已回落（不静默改变用户听到的声音）
+          if (prefs.value.voiceSource === 'edge') {
+            error.value = '在线音色暂时不可用（服务端无响应），已切回本机系统语音';
+          }
+        }
       }
     })();
     return backendLoading.finally(() => { backendLoading = null; });
@@ -648,7 +704,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
      * 社区通行做法是周期性 `resume()` 把队列唤醒（对已经是 speaking 的状态是幂等的）。
      * 这是**平台缺陷的规避**，不是上游语义（Android 的 TextToSpeech 不需要这一步）。
      */
-    if (backend.value !== 'http') {
+    if (backend.value === 'web') {
       keepAlive = setInterval(() => {
         if (state.value !== 'playing') return;
         const synth = (globalThis as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
@@ -775,6 +831,28 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     prefs.value.voiceId = v || null;
     savePrefs();
   }
+  /**
+   * 切换音色来源（本机系统语音 ⇄ Edge 在线音色）。
+   *
+   * 切到 Edge 时若还没选过音色 ⇒ 落到默认中文音色，避免「切过去却没声音」。
+   * 真正的引擎切换交给 `refreshTtsBackend()`（它会把正在播的那句接着念完）。
+   */
+  function setVoiceSource(v: VoiceSource): void {
+    const next: VoiceSource = v === 'edge' ? 'edge' : 'system';
+    if (next === 'edge' && !prefs.value.edgeVoiceId) prefs.value.edgeVoiceId = DEFAULT_EDGE_VOICE;
+    if (prefs.value.voiceSource === next) return;
+    prefs.value.voiceSource = next;
+    savePrefs();
+    void refreshTtsBackend();
+  }
+  /** 选 Edge 音色（只在来源为 Edge 时生效；正在读会从当前句重起，立刻换声） */
+  function setEdgeVoice(id: string | null): void {
+    const next = id || null;
+    if (prefs.value.edgeVoiceId === next) return;
+    prefs.value.edgeVoiceId = next;
+    savePrefs();
+    if (prefs.value.voiceSource === 'edge') void refreshTtsBackend();
+  }
   function setFollowPosition(v: boolean): void {
     prefs.value.followPosition = !!v;
     savePrefs();
@@ -847,9 +925,10 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     prefs, state, isPlaying, isPaused, active, sentences, index, innerPos, error, engineNotice,
     chapterTitle, titleSpoken, speakingTitle,
     currentText, currentPos, currentParagraph, rateLabel, timerMinutes, chaptersDone,
-    usingHttpTts, engineLabel,
+    usingHttpTts, usingEdgeTts, usingSystemTts, engineLabel,
     play, pause, resume, stop, prevParagraph, nextParagraph, nextChapter, prevChapter,
-    setRate, setFollowSystem, setVoice, setFollowPosition, setTimer, setChapterStop, setGapMs, reset,
+    setRate, setFollowSystem, setVoice, setVoiceSource, setEdgeVoice,
+    setFollowPosition, setTimer, setChapterStop, setGapMs, reset,
     refreshSentences: rebuild, refreshTtsBackend,
     __setEngine,
   };

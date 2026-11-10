@@ -35,6 +35,7 @@ import {
 } from '../utils/read-aloud-core';
 import { toast } from '../toast';
 import { getDesktopPrefs, setDesktopPrefs, type DesktopPrefs } from '../desktop';
+import { listEdgeVoices, type EdgeVoice } from '../utils/tts';
 
 const emit = defineEmits<{
   (e: 'follow', bodyPos: number): void;
@@ -419,6 +420,53 @@ function onVoiceChange(e: Event): void {
   const v = (e.target as HTMLSelectElement).value;
   al.setVoice(v || null);
 }
+
+/* ---- Edge 在线音色（用户 2026-11-10：PC 端也要能用 Edge 那套完整音色）----
+ * 为什么不能直接塞进 `getVoices()`：本机 Web Speech 只能枚举系统语音包（Windows SAPI），
+ * Edge「大声朗读」的音色是**云端 neural voices**，系统接口里根本不存在。
+ * 所以这里单独拉 `/api/tts/edge/voices`（免 Key），合成走 `/api/tts/edge/speak`。
+ * 列表是懒加载的：用户不切到 Edge 就不发请求（离线/服务端旧版时不影响系统语音）。
+ */
+const edgeVoices = ref<(EdgeVoice & { lang: string })[]>([]);
+const edgeLoading = ref(false);
+const edgeError = ref('');
+
+async function loadEdgeVoices(force = false): Promise<void> {
+  if (edgeLoading.value) return;
+  edgeLoading.value = true;
+  edgeError.value = '';
+  try {
+    const r = await listEdgeVoices(force);
+    // `filterVoicesByScope` 按 `lang` 筛 ⇒ 把 Edge 的 `locale` 映射成 `lang`（同一套中文判定）
+    edgeVoices.value = r.voices.map((v) => ({ ...v, lang: v.locale }));
+  } catch (e) {
+    edgeError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    edgeLoading.value = false;
+  }
+}
+
+const edgeFiltered = computed(() => filterVoicesByScope(edgeVoices.value, voiceScope.value));
+const edgeSelected = computed(() =>
+  edgeVoices.value.find((v) => v.id === al.prefs.edgeVoiceId) ?? null);
+const edgeSelectedHidden = computed(() =>
+  isVoiceFilteredOut(edgeVoices.value, al.prefs.edgeVoiceId, voiceScope.value));
+
+function onVoiceSourceChange(e: Event): void {
+  al.setVoiceSource((e.target as HTMLSelectElement).value === 'edge' ? 'edge' : 'system');
+}
+function onEdgeVoiceChange(e: Event): void {
+  al.setEdgeVoice((e.target as HTMLSelectElement).value || null);
+}
+/** 切到 Edge（或一打开设置就是 Edge）时再拉列表；失败不清空已有列表 */
+watch(
+  () => [al.prefs.voiceSource, settingsOpen.value] as const,
+  ([src, open]) => {
+    if (src !== 'edge' || !open) return;
+    if (!edgeVoices.value.length) void loadEdgeVoices();
+  },
+  { immediate: true },
+);
 function onRateFollowChange(e: Event): void {
   al.setFollowSystem((e.target as HTMLInputElement).checked);
 }
@@ -429,8 +477,8 @@ function onFollowPosChange(e: Event): void {
 /** 顶部工具条那个入口的标题：把「为什么不能读」直接说出来，而不是让用户点了没反应 */
 const engineHint = ref('');
 function checkEngine(): void {
-  // `#822`：在线引擎与系统语音无关 —— 走 HTTP TTS 时不再报「浏览器没有 speechSynthesis」
-  if (al.usingHttpTts) {
+  // `#822`：在线引擎与系统语音无关 —— 走 HTTP TTS / Edge 时不再报「浏览器没有 speechSynthesis」
+  if (al.usingHttpTts || al.usingEdgeTts) {
     engineHint.value = '';
     return;
   }
@@ -445,7 +493,7 @@ function checkEngine(): void {
   }
 }
 onMounted(checkEngine);
-watch(() => al.usingHttpTts, checkEngine);
+watch(() => [al.usingHttpTts, al.usingEdgeTts], checkEngine);
 </script>
 
 <template>
@@ -520,6 +568,11 @@ watch(() => al.usingHttpTts, checkEngine);
         v-if="al.usingHttpTts" class="al-chip online" data-al-engine
         :title="`在线朗读引擎：${al.engineLabel}（在「设置 → 朗读」更换）`"
       >🔌 {{ al.engineLabel }}</span>
+      <!-- Edge 在线音色（云端）：把「现在不是系统语音」放在明面上，避免用户误以为是本机音色 -->
+      <span
+        v-if="al.usingEdgeTts" class="al-chip online" data-al-edge-chip
+        :title="`Edge 在线音色：${al.prefs.edgeVoiceId ?? '未选'}（需联网；可在朗读设置里切回本机语音）`"
+      >☁ Edge · {{ al.prefs.edgeVoiceId ?? '未选音色' }}</span>
       <span v-if="al.timerMinutes > 0" class="al-chip" data-al-timer>⏲ {{ al.timerMinutes }} 分钟</span>
       <span v-if="al.chaptersDone > 0" class="al-chip optional">已读 {{ al.chaptersDone }} 章</span>
 
@@ -547,6 +600,17 @@ watch(() => al.usingHttpTts, checkEngine);
         <span class="al-set-unit">在「设置 → 朗读」里更换</span>
       </div>
       <template v-else>
+        <!-- 音色来源（用户 2026-11-10）：本机系统语音（离线）⇄ Edge 在线音色（云端，需联网） -->
+        <label class="al-set-row">
+          <span class="al-set-label">来源</span>
+          <select class="al-select" data-al-voice-source :value="al.prefs.voiceSource" @change="onVoiceSourceChange">
+            <option value="system">本机系统语音（离线可用）</option>
+            <option value="edge">Edge 在线音色（需联网）</option>
+          </select>
+          <span class="al-set-unit">
+            {{ al.prefs.voiceSource === 'edge' ? '云端神经音色，免 Key' : '系统语音包，不联网' }}
+          </span>
+        </label>
         <label class="al-set-row">
           <span class="al-set-label">语言</span>
           <select class="al-select" data-al-voice-scope :value="voiceScope" @change="onVoiceScopeChange">
@@ -555,7 +619,9 @@ watch(() => al.usingHttpTts, checkEngine);
           </select>
           <span class="al-set-unit">默认仅中文；切换后记住</span>
         </label>
-        <label class="al-set-row">
+
+        <!-- 本机系统语音 -->
+        <label v-if="al.prefs.voiceSource !== 'edge'" class="al-set-row">
           <span class="al-set-label">音色</span>
           <select class="al-select" data-al-voice :value="al.prefs.voiceId ?? ''" @change="onVoiceChange">
             <!-- ★ 已选但被筛掉：保留一条可见项，避免下拉落到「系统默认」被误读成未选 -->
@@ -566,15 +632,52 @@ watch(() => al.usingHttpTts, checkEngine);
             <option v-for="v in filteredVoices" :key="v.id" :value="v.id">{{ v.name }}（{{ v.lang }}）</option>
           </select>
         </label>
-        <p v-if="!voices.length" class="al-set-tip">
-          还没取到音色。Windows / macOS / Android 一般自带；若持续为空，说明系统未安装中文语音包。
-        </p>
-        <p v-else-if="!filteredVoices.length" class="al-set-tip" data-al-voice-empty-scope>
-          当前筛选下没有音色；切到「全部语言」查看（已选音色不会被清掉）。
-        </p>
-        <p v-if="selectedHidden && selectedVoice" class="al-set-tip" data-al-voice-hidden>
-          已选音色「{{ selectedVoice.name }}」不在当前筛选（{{ selectedVoice.lang }}）；切到「全部语言」可重新选它。
-        </p>
+        <template v-if="al.prefs.voiceSource !== 'edge'">
+          <p v-if="!voices.length" class="al-set-tip">
+            还没取到音色。Windows / macOS / Android 一般自带；若持续为空，说明系统未安装中文语音包。
+          </p>
+          <p v-else-if="!filteredVoices.length" class="al-set-tip" data-al-voice-empty-scope>
+            当前筛选下没有音色；切到「全部语言」查看（已选音色不会被清掉）。
+          </p>
+          <p v-if="selectedHidden && selectedVoice" class="al-set-tip" data-al-voice-hidden>
+            已选音色「{{ selectedVoice.name }}」不在当前筛选（{{ selectedVoice.lang }}）；切到「全部语言」可重新选它。
+          </p>
+        </template>
+
+        <!-- Edge 在线音色 -->
+        <template v-else>
+          <label class="al-set-row">
+            <span class="al-set-label">音色</span>
+            <select
+              class="al-select" data-al-edge-voice
+              :value="al.prefs.edgeVoiceId ?? ''" :disabled="edgeLoading && !edgeVoices.length"
+              @change="onEdgeVoiceChange"
+            >
+              <option v-if="edgeSelectedHidden && edgeSelected" :value="edgeSelected.id">
+                {{ edgeSelected.name }}（{{ edgeSelected.locale }}）· 已选，当前筛选外
+              </option>
+              <option v-for="v in edgeFiltered" :key="v.id" :value="v.id">
+                {{ v.name }}（{{ v.locale }}）
+              </option>
+            </select>
+            <button class="btn mini" data-al-edge-refresh :disabled="edgeLoading" @click="loadEdgeVoices(true)">
+              {{ edgeLoading ? '…' : '刷新' }}
+            </button>
+          </label>
+          <p v-if="edgeError" class="al-set-tip" data-al-edge-error>
+            Edge 音色列表获取失败：{{ edgeError }}。离线时请切回「本机系统语音」。
+          </p>
+          <p v-else-if="edgeLoading && !edgeVoices.length" class="al-set-tip">正在获取 Edge 音色列表…</p>
+          <p v-else-if="!edgeFiltered.length" class="al-set-tip" data-al-edge-empty-scope>
+            当前筛选下没有 Edge 音色；切到「全部语言」查看（共 {{ edgeVoices.length }} 个）。
+          </p>
+          <p v-else class="al-set-tip" data-al-edge-count>
+            共 {{ edgeFiltered.length }} 个可选（全部语言 {{ edgeVoices.length }} 个）；云端合成，断网时切回本机语音。
+          </p>
+          <p v-if="edgeSelectedHidden && edgeSelected" class="al-set-tip" data-al-edge-hidden>
+            已选音色「{{ edgeSelected.name }}」不在当前筛选（{{ edgeSelected.locale }}）；切到「全部语言」可重新选它。
+          </p>
+        </template>
       </template>
       <p v-if="al.usingHttpTts && al.engineLabel === '未选择'" class="al-set-tip">
         还没有选择在线引擎：去「设置 → 朗读」里选一条并启用；或关闭总开关改用系统语音。
