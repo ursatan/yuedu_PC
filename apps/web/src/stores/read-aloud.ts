@@ -298,20 +298,43 @@ export const useReadAloudStore = defineStore('readAloud', () => {
    */
   let gapTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /**
+   * **真实起播**指针：已出声的句子下标（`-1` = 还没有任何一句真正开始出声）。
+   *
+   * ★ 为什么单独一个下标：`index` 是「正在排队/正在合成」的句子，网络引擎（Edge / HTTP）
+   *   从发请求到出声有 0.3~1.5s 的窗口。若高亮/歌词直接读 `index`，就会「按了播放、
+   *   声音还没来，已读色已经开始跑」—— 用户 2026-11-10 明确要求着色由**真实播放**驱动。
+   *   所以：`index` 可以提前指到下一句，但 `currentText` / `currentPos` 只认 `audibleIndex`。
+   */
+  const audibleIndex = ref(-1);
+  /** 章节标题这条 utterance 是否**已经出声**（标题也会提前排队，同样不能抢跑） */
+  const titleAudible = ref(false);
+  /**
+   * 已排队但**尚未起播**的句子下标（新句在 `onStart` 才提交到 `index`）。
+   * 提交延迟到起播前一刻 ⇒ 任何按 `index` 推进的消费者（歌词/高亮）都不会提前跳。
+   */
+  let pendingIndex: number | null = null;
+
   const isPlaying = computed(() => state.value === 'playing');
   const isPaused = computed(() => state.value === 'paused');
   const active = computed(() => state.value !== 'idle');
 
-  /** 当前朗读的句子文本（界面显示「正在念：…」；念标题阶段就是标题） */
-  const currentText = computed(() =>
-    (speakingTitle.value ? chapterTitle.value : '') || (sentences.value[index.value]?.text ?? ''));
-  /** 当前句的**章内字符偏移**（与正文渲染同一坐标系 ⇒ 可直接给滚动/高亮用） */
+  /**
+   * 当前**已出声**的句子文本（界面显示「正在念：…」；念标题阶段就是标题）。
+   * 未起播时返回空串 —— 宁可短暂空一行，也不能让歌词/着色先跑。
+   */
+  const currentText = computed(() => {
+    if (speakingTitle.value) return titleAudible.value ? chapterTitle.value : '';
+    return audibleIndex.value >= 0 ? (sentences.value[audibleIndex.value]?.text ?? '') : '';
+  });
+  /** 当前**已出声**句的章内字符偏移（与正文渲染同一坐标系 ⇒ 可直接给滚动/高亮用） */
   const currentPos = computed(() => {
-    const s = sentences.value[index.value];
+    const s = sentences.value[audibleIndex.value];
     return s ? s.start + innerPos.value : 0;
   });
   /** 当前句落在第几段（`data-p` 用的下标；跟随滚动靠它） */
   const currentParagraph = computed(() => {
+    if (audibleIndex.value < 0) return -1; // 还没出声 ⇒ 不点亮任何段（不许抢跑）
     const paras = reader.displayParagraphs ?? [];
     if (!paras.length) return -1;
     return bodyPosToPara(buildChapterText(paras), currentPos.value).para;
@@ -371,12 +394,15 @@ export const useReadAloudStore = defineStore('readAloud', () => {
    * ★ HTTP TTS 用**内核分段**（`segmentTtsText`，最长 240 字/段）而不是客户端逐句：
    *   一次合成请求覆盖一段，句间就不会有「每句一个网络往返」的长停顿。
    *   分段失败（整章只有标点等）回落到逐句，让原有的「没有可朗读内容」路径继续生效。
+   *
+   * ★★ **Edge 不走分段**（用户 2026-11-10 实测纠正）：分段会把 3~5 句合并成
+   *   「一整段长文字」，朗读条/歌词窗一次跳一大块，和系统语音的逐句体验不一致。
+   *   Edge 仍是「一句一次请求」，靠 `engine.prefetch()` 预取下一句抵消网络延迟
+   *   ⇒ 耳朵听到的仍是逐句，歌词与高亮也逐句推进。
    */
   function rebuild(): void {
     const text = chapterBody();
-    // ★ 在线合成（HTTP / Edge）按内核分段（≤240 字/段）：一次请求覆盖一段，
-    //   句间不会「每句一个网络往返」；系统语音仍逐句（本地合成，没有网络成本）。
-    if (backend.value !== 'web') {
+    if (backend.value === 'http') {
       const segs = segmentForReadAloud(text);
       sentences.value = segs.length ? segs : splitSentences(text);
       return;
@@ -420,6 +446,12 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       const loc = locateSentence(sentences.value, pos);
       index.value = loc.index < 0 ? 0 : loc.index;
       innerPos.value = loc.index < 0 ? 0 : loc.innerPos;
+      /**
+       * 换引擎后句子表已换新：旧 `audibleIndex` 指向的文本已不存在。
+       * 播放中先清空（等新引擎真正出声再点亮），暂停/空闲时直接对齐到定位句。
+       */
+      pendingIndex = null;
+      audibleIndex.value = wasPlaying ? -1 : (loc.index < 0 ? -1 : loc.index);
       if (wasPlaying) { state.value = 'playing'; speakCurrent(); }
     }
     /**
@@ -534,6 +566,10 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     state.value = 'idle';
     index.value = 0;
     innerPos.value = 0;
+    // 停止 = 没有任何一句在出声 ⇒ 着色/歌词的「真实起播」指针一并清掉
+    audibleIndex.value = -1;
+    titleAudible.value = false;
+    pendingIndex = null;
     titleSpoken.value = false;
     speakingTitle.value = false;
     sentences.value = [];
@@ -558,7 +594,7 @@ export const useReadAloudStore = defineStore('readAloud', () => {
    *   一章里「整句都是标点」的连续段（表格线、装饰符号、引文残片）能有几百句，
    *   递归深度 = 句数 ⇒ 爆栈。这是**静默**故障（只在特定正文上出现），必须避免。
    */
-  function speakCurrent(): void {
+  function speakCurrent(target?: number): void {
     if (state.value !== 'playing') return;
     // 任何「正在起播」都必须先取消待执行的句间停顿（否则会多推进一句）
     clearGapTimer();
@@ -580,22 +616,26 @@ export const useReadAloudStore = defineStore('readAloud', () => {
      *   所以只有**从章首起播**才念标题；从中间段落起播（「朗读本段」）不回头念，这里按同一口径。
      */
     if (!titleSpoken.value) {
-      const atChapterStart = index.value === 0 && innerPos.value === 0;
+      const atChapterStart = (target ?? index.value) === 0 && innerPos.value === 0;
       const title = atChapterStart ? chapterTitle.value : '';
       if (title) {
         speakingTitle.value = true;
+        // ★ 与正文句同一纪律：标题也是「先排队、后出声」⇒ 出声前不许点亮
+        titleAudible.value = false;
         engine.speak(title, {
           rate: speechRateOf(prefs.value.rate, prefs.value.followSystem),
           voiceId: prefs.value.voiceId,
-          onStart: () => { error.value = ''; },
+          onStart: () => { error.value = ''; titleAudible.value = true; },
           onBoundary: () => { /* 标题按整行高亮，不需要词级进度 */ },
           onEnd: () => {
             speakingTitle.value = false;
+            titleAudible.value = false;
             titleSpoken.value = true;
             speakCurrent();
           },
           onError: (msg) => {
             speakingTitle.value = false;
+            titleAudible.value = false;
             error.value = `朗读出错：${msg}`;
             pause();
           },
@@ -606,29 +646,40 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       titleSpoken.value = true;
     }
     speakingTitle.value = false;
-    // 向前找第一句「有内容且不是纯标点」的；同时它就是新的 `index`
-    let i = Math.max(0, Math.min(index.value, list.length - 1));
-    let text = sliceFromInnerPos(list[i]!);
+    /**
+     * 从 `target`（默认当前句）向前找第一句「有内容且不是纯标点」的。
+     *
+     * ★★ **不在这里写 `index`**：网络引擎（Edge / HTTP）从提交到出声有一个等待窗口，
+     *   提前写 `index` 会让歌词/高亮先跳 —— 用户 2026-11-10 报的「声音没来着色先跑」。
+     *   新句只记到 `pendingIndex`，等引擎 `onStart` 再落到 `index` / `innerPos`。
+     */
+    let i = Math.max(0, Math.min(target ?? index.value, list.length - 1));
+    let base = i === index.value ? Math.min(innerPos.value, list[i]!.text.length) : 0;
+    let text = list[i]!.text.slice(base);
     while (!text.trim() || isNotReadAloud(text)) {
       i += 1;
       if (i >= list.length) {
         void nextChapter(true); // 章尾 ⇒ 自动续下一章
         return;
       }
-      // 跳过整句时 `innerPos` 必须归零（它只对**当前句**有意义）
-      innerPos.value = 0;
-      index.value = i;
-      text = sliceFromInnerPos(list[i]!);
+      base = 0;
+      text = list[i]!.text;
     }
-    index.value = i;
-    // ★ 本次 utterance 的起始句内偏移（`sliceFromInnerPos` 用了它）。
-    //   恢复朗读时 `innerPos > 0`，`onBoundary` 换算要用这个基准 —— 见下。
     const cur = list[i]!;
-    const base = innerPos.value;
+    if (i !== index.value) pendingIndex = i;
     engine.speak(text, {
       rate: speechRateOf(prefs.value.rate, prefs.value.followSystem),
       voiceId: prefs.value.voiceId,
-      onStart: () => { error.value = ''; },
+      onStart: () => {
+        error.value = '';
+        // ★ 真实起播的这一刻才提交「当前句」：着色/歌词从这一帧开始，不许提前
+        if (pendingIndex !== null) {
+          index.value = pendingIndex;
+          innerPos.value = 0;
+          pendingIndex = null;
+        }
+        audibleIndex.value = index.value;
+      },
       /**
        * ★★ `charIndex` 是**相对本次 utterance 文本的绝对索引**，不是增量 ——
        *   Web Speech 规范原文：「the zero-based character index into the **original utterance
@@ -646,7 +697,17 @@ export const useReadAloudStore = defineStore('readAloud', () => {
         // 收敛到句长内：charIndex 超界时（少数引擎会报句末）不该把高亮甩到下一段
         innerPos.value = Math.max(0, Math.min(base + charIndex, cur.text.length));
       },
-      onEnd: () => { innerPos.value = 0; scheduleAdvance(); },
+      onEnd: () => {
+        // 少数引擎不给 `onStart` ⇒ 在这里补提交，别让 `index` 卡在上一句
+        if (pendingIndex !== null) {
+          index.value = pendingIndex;
+          innerPos.value = 0;
+          pendingIndex = null;
+        }
+        // 读完保持句末（着色不回拨）；下一句起播时 `onStart` 再归零
+        innerPos.value = cur.text.length;
+        scheduleAdvance();
+      },
       onError: (msg) => {
         // 不静默：「念不出来」必须让用户看见（铁律 3）
         error.value = `朗读出错：${msg}`;
@@ -658,15 +719,10 @@ export const useReadAloudStore = defineStore('readAloud', () => {
      * 旧行为是等 `ended` 之后才请求下一段 ⇒ 间隙里白等一个完整网络往返。
      * 这里提前把下一段拉回来；`onEnd` 后 `speak()` 命中引擎缓存，间隙只剩句间停顿。
      * 预取失败由引擎吞掉，下一次 `speak()` 仍走原来的串行请求（不中断朗读）。
+     * ★ Edge 为逐句请求，这一步是它不掉队的**关键**（否则每句都等一次网络往返）。
      */
     const nextIdx = nextSpeakableIndex(list, i + 1);
     if (nextIdx >= 0) engine.prefetch?.(list[nextIdx]!.text);
-  }
-
-  /** 当前句从 `innerPos` 起的剩余文本（越界收敛到空串，绝不抛错） */
-  function sliceFromInnerPos(s: Sentence): string {
-    const from = Math.max(0, Math.min(innerPos.value, s.text.length));
-    return s.text.slice(from);
   }
 
   /**
@@ -685,9 +741,8 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       void nextChapter(true);
       return;
     }
-    index.value = next;
-    innerPos.value = 0; // 换句 ⇒ 句内偏移归零（否则会拿上一句的偏移去切下一句）
-    speakCurrent();
+    // ★ 只排队，不写 `index`：真正跳行发生在下一句 `onStart`（见 `speakCurrent`）
+    speakCurrent(next);
   }
 
   function startTicker(): void {
@@ -736,6 +791,10 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       const first = nextSpeakableIndex(sentences.value, 0);
       index.value = first < 0 ? 0 : first;
     }
+    // ★ 本次播放的着色从「第一声真正出来」开始：起播前 `audibleIndex = -1`
+    audibleIndex.value = -1;
+    titleAudible.value = false;
+    pendingIndex = null;
     state.value = 'playing';
     error.value = '';
     startTicker();
@@ -747,8 +806,19 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     if (state.value !== 'playing') return;
     clearGapTimer();
     engine.cancel();
+    /**
+     * 已排队但还没出声的句子：暂停时把它**提交**为当前位置，
+     * 这样 `resume()` 会从这一句重新开始（而不是把上一句再念一遍）。
+     * 此时没有声音 ⇒ 不设 `audibleIndex`，着色仍停在上一句（暂停不该跳跃）。
+     */
+    if (pendingIndex !== null) {
+      index.value = pendingIndex;
+      innerPos.value = 0;
+      pendingIndex = null;
+    }
     // 标题这条 utterance 也被取消了 ⇒ 不再处于「正在念标题」；恢复时从头念标题（titleSpoken 仍为 false）
     speakingTitle.value = false;
+    titleAudible.value = false;
     clearTimers();
     state.value = 'paused';
   }
@@ -767,9 +837,16 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     if (speakingTitle.value) return; // 已在章首（标题就是本章第一行）
     const i = prevSpeakableIndex(sentences.value, index.value - 1);
     if (i < 0) return;
+    if (state.value === 'playing') {
+      // 播放中：只排队，`index`/着色等下一句真正出声再跳
+      engine.cancel();
+      speakCurrent(i);
+      return;
+    }
     index.value = i;
     innerPos.value = 0;
-    if (state.value === 'playing') { engine.cancel(); speakCurrent(); }
+    audibleIndex.value = i; // 暂停态下手动切句：没有声音，界面就地跟随用户操作
+    pendingIndex = null;
   }
   function nextParagraph(): void {
     if (!sentences.value.length) return;
@@ -782,9 +859,15 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     }
     const i = nextSpeakableIndex(sentences.value, index.value + 1);
     if (i < 0) { void nextChapter(true); return; }
+    if (state.value === 'playing') {
+      engine.cancel();
+      speakCurrent(i);
+      return;
+    }
     index.value = i;
     innerPos.value = 0;
-    if (state.value === 'playing') { engine.cancel(); speakCurrent(); }
+    audibleIndex.value = i;
+    pendingIndex = null;
   }
 
   /** 上一章 / 下一章（`auto` = 朗读到章尾自动续；自动续章不计入「章节停」以外的干预） */
@@ -807,6 +890,9 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     sentences.value = [];
     index.value = 0;
     innerPos.value = 0;
+    audibleIndex.value = -1; // 新章还没出声 ⇒ 不许点亮
+    titleAudible.value = false;
+    pendingIndex = null;
     titleSpoken.value = false; // 新章 ⇒ 标题重新念
     speakingTitle.value = false;
     await reader.openChapter(chs[target]!);
@@ -886,6 +972,9 @@ export const useReadAloudStore = defineStore('readAloud', () => {
     sentences.value = [];
     index.value = 0;
     innerPos.value = 0;
+    audibleIndex.value = -1;
+    titleAudible.value = false;
+    pendingIndex = null;
     titleSpoken.value = false;
     speakingTitle.value = false;
     chaptersDone.value = 0;
@@ -902,10 +991,13 @@ export const useReadAloudStore = defineStore('readAloud', () => {
       if (wasPlaying) engine.cancel();
       titleSpoken.value = false; // 章内容换了（换章 / 简繁转换）⇒ 标题重新念
       speakingTitle.value = false;
+      titleAudible.value = false;
+      pendingIndex = null;
       rebuild();
       const first = nextSpeakableIndex(sentences.value, 0);
       index.value = first < 0 ? 0 : first;
       innerPos.value = 0;
+      audibleIndex.value = wasPlaying ? -1 : (first < 0 ? -1 : first);
       if (wasPlaying) { state.value = 'playing'; speakCurrent(); }
     },
   );
