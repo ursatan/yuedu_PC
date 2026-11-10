@@ -59,19 +59,13 @@
       overflow: hidden;
     }
 
-    /* 三态共用同一份颜色浮层：面板不参与下面的「按形态隐藏」 */
+    /* 三态共用同一份工具条 / 颜色浮层：只按形态隐藏「内容主体」 */
     body[data-mode="lyrics"] .bar-card,
-    body[data-mode="lyrics"] .bar-controls,
     body[data-mode="lyrics"] .rd-card,
-    body[data-mode="lyrics"] .rd-controls,
     body[data-mode="bar"] .fl-card,
-    body[data-mode="bar"] .fl-actions,
     body[data-mode="bar"] .rd-card,
-    body[data-mode="bar"] .rd-controls,
     body[data-mode="regular"] .fl-card,
-    body[data-mode="regular"] .fl-actions,
-    body[data-mode="regular"] .bar-card,
-    body[data-mode="regular"] .bar-controls { display: none; }
+    body[data-mode="regular"] .bar-card { display: none; }
 
     /* 浮层打开：内容视口让出底部高度（面板不压正文/三行） */
     body.fl-panel-on .fl-card,
@@ -131,39 +125,6 @@
     .rd-body p { margin: 0 0 0.72em; }
     .rd-body p:last-child { margin-bottom: 0; }
 
-    .rd-controls {
-      position: absolute;
-      top: 4px;
-      right: 6px;
-      z-index: 3;
-      display: flex;
-      gap: 2px;
-      opacity: 0;
-      transition: opacity 0.14s;
-    }
-
-    body[data-mode="regular"]:hover .rd-controls,
-    body[data-mode="regular"] .rd-controls:focus-within { opacity: 1; }
-
-    .rd-controls button {
-      border: 0;
-      border-radius: 7px;
-      width: 22px;
-      height: 22px;
-      padding: 0;
-      background: var(--float-btn-bg);
-      color: var(--float-text);
-      font-size: 12px;
-      line-height: 1;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      -webkit-app-region: no-drag;
-    }
-
-    .rd-controls button:hover { background: var(--float-btn-bg-hover); }
-
     /* ---------------- 歌词形态（既有行为） ---------------- */
     .fl-card {
       padding: 10px 14px 8px;
@@ -204,32 +165,51 @@
     .fl-read { color: var(--float-accent); }
     .fl-unread { color: var(--float-text); }
 
-    /* ★ 控制条是 body 的直接子元素，**不在任何拖拽区里**（拖拽改为手动 IPC，见上）。
-       默认完全透明；鼠标进入窗口才浮现，四个按钮直接悬在半透明圆角小方块上，
-       不再画一条「悦读浮条」式的深色横条（用户 2026-11-08：多余）。 */
-    .fl-actions {
-      position: absolute;
-      right: 10px;
-      bottom: 6px;
-      z-index: 2;
-      display: flex;
-      gap: 4px;
-      padding: 0;
-      /* 不画底色条：按钮各自带半透明底，视觉上不占一条横幅 */
-      background: transparent;
-      opacity: 0;
-      /* ★ 不用 pointer-events:none 等 hover：歌词窗 `focusable:false`，首帧可能拿不到
-         第一个 hover 事件 ⇒ 右下角按钮「看不见/点不到」，切一次设置（窗口 resize）后才正常。
-         这里始终可命中，只把可见性交给 opacity。 */
-      pointer-events: auto;
-      transition: opacity .18s ease;
+    /* 章节标题行：与 Web PiP 歌词同位置（三行轨道最上方），朗读到章首时出现 */
+    .fl-title {
+      font-size: var(--fl-fs-adj);
+      line-height: var(--fl-lh-adj);
+      min-height: var(--fl-lh-adj);
+      font-weight: 600;
+      color: var(--float-accent);
+      text-align: center;
     }
 
-    /* 鼠标进入窗口（文字区 / 按钮区）就浮现 */
-    body:hover .fl-actions,
-    .fl-actions:hover {
-      opacity: 1;
+    /* ★ 三态统一工具条（对齐 Web PiP 的漂浮工具条）：
+       常规/条形只在顶部 48px 热区浮现，歌词态鼠标在窗内任意位置浮现。
+       默认整体移出窗体上沿（而不是 pointer-events:none）——既满足「不可点」，
+       又能在 `focusable:false` 的首帧稳定收到 pointermove。 */
+    .fl-actions {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      z-index: 4;
+      box-sizing: border-box;
+      height: 48px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 4px;
+      padding: 4px 8px;
+      background: linear-gradient(180deg, rgba(8, 10, 14, 0.62), rgba(8, 10, 14, 0));
+      opacity: 0;
+      transform: translateY(-100%);
       pointer-events: auto;
+      transition: opacity .16s ease, transform .16s ease;
+    }
+
+    .fl-actions.dock-on {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .fl-actions .dock-spacer { flex: 1 1 auto; }
+    .fl-actions .dock-label {
+      flex: 0 0 auto;
+      padding: 0 4px;
+      font-size: 11px;
+      color: var(--float-muted);
     }
 
     .fl-actions button {
@@ -242,16 +222,92 @@
       color: var(--float-text);
       font-size: 14px;
       line-height: 1;
-      opacity: 1;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      flex: 0 0 auto;
     }
 
     .fl-actions button:hover { background: var(--float-btn-bg-hover); }
     .fl-actions button:active { background: rgba(255, 255, 255, 0.28); }
+    .fl-actions button.on { background: var(--float-accent); color: #fff; }
+    .fl-actions button[hidden] { display: none; }
     .fl-actions svg { width: 15px; height: 15px; fill: currentColor; pointer-events: none; }
+
+    /* ---------------- 目录浮层（三态共用；数据来自桌面桥推送） ---------------- */
+    .fl-toc {
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      top: 44px;
+      bottom: 8px;
+      z-index: 6;
+      box-sizing: border-box;
+      display: none;
+      flex-direction: column;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(8, 10, 14, 0.96);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
+      color: var(--float-text);
+      overflow: hidden;
+    }
+
+    .fl-toc.on { display: flex; }
+
+    .fl-toc-head {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      font-size: 12px;
+      color: var(--float-muted);
+    }
+
+    .fl-toc-head button {
+      width: 24px;
+      height: 24px;
+      border: 0;
+      border-radius: 6px;
+      background: var(--float-btn-bg);
+      color: var(--float-text);
+      cursor: pointer;
+    }
+
+    .fl-toc-list {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: var(--float-btn-bg-hover) transparent;
+      padding: 4px;
+    }
+
+    .fl-toc-item {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--float-text);
+      font-size: 12px;
+      line-height: 16px;
+      text-align: left;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+    }
+
+    .fl-toc-item:hover { background: var(--float-btn-bg); }
+    .fl-toc-item.cur { background: var(--float-btn-bg-hover); color: var(--float-accent); font-weight: 600; }
+    .fl-toc-empty { padding: 10px; font-size: 12px; color: var(--float-muted); }
 
     /* ---------------- 颜色/外观浮层（三态共用同一份 DOM） ----------------
      * 贴底浮出、整宽；打开时正文/三行按 --fl-panelh 让位（见 body.fl-panel-on）。
@@ -409,61 +465,12 @@
     }
 
     .bar-empty { color: var(--float-muted); font-size: var(--fl-fs-bar); }
-
-    .bar-controls {
-      -webkit-app-region: no-drag;
-      /* 与 .fl-actions 同理：body 直接子元素，脱离拖拽区 ⇒ 点得到 */
-      position: absolute;
-      right: 8px;
-      top: 6px;
-      z-index: 2;
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      padding: 3px;
-      border-radius: 9px;
-      background: rgba(10, 12, 16, 0.72);
-      -webkit-backdrop-filter: blur(10px);
-      backdrop-filter: blur(10px);
-      /* 鼠标移入才浮现（平时完全不挡正文） */
-      opacity: 0;
-      transform: translateY(-2px);
-      transition: opacity .18s ease, transform .18s ease;
-      pointer-events: none;
-    }
-
-    body:hover .bar-controls,
-    .bar-controls:hover {
-      opacity: 1;
-      transform: translateY(0);
-      pointer-events: auto;
-    }
-
-    .bar-controls button {
-      border: 0;
-      border-radius: 6px;
-      min-width: 26px;
-      height: 24px;
-      padding: 0 6px;
-      background: var(--float-btn-bg);
-      color: var(--float-text);
-      font-size: 12px;
-      line-height: 1;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      -webkit-app-region: no-drag;
-    }
-
-    .bar-controls button:hover { background: var(--float-btn-bg-hover); }
-    .bar-controls button:active { background: rgba(255, 255, 255, 0.28); }
-    .bar-controls .bar-label { font-size: 11px; color: var(--float-muted); padding: 0 2px; }
   </style>
 </head>
 <body data-mode="lyrics">
   <!-- 歌词形态：朗读当前句（既有行为，不回归） -->
   <div class="fl-card">
+    <div class="fl-line fl-title" id="flTitle"></div>
     <div class="fl-line fl-prev" id="flPrev"></div>
     <div class="fl-line fl-cur" id="flCur"><span class="fl-read" id="flRead"></span><span class="fl-unread" id="flUnread"></span></div>
     <div class="fl-line fl-next" id="flNext"></div>
@@ -475,14 +482,6 @@
     <div class="rd-body" id="rdBody"></div>
   </div>
 
-  <div class="rd-controls" data-rd-controls>
-    <button type="button" data-rd="chapterPrev" title="上一章" aria-label="上一章">‹‹</button>
-    <button type="button" data-rd="chapterNext" title="下一章" aria-label="下一章">››</button>
-    <button type="button" data-act="settings" title="外观设置（文字 / 背景 / 字号）" aria-label="外观设置">⚙</button>
-    <button type="button" data-rd="mode" title="切换为条形" aria-label="切换为条形">▤</button>
-    <button type="button" data-rd="close" title="退出小窗阅读，恢复正常窗口" aria-label="关闭">✕</button>
-  </div>
-
   <!-- 阅读形态：正文流（不朗读）。当前行大字，前后行小字，整体向上滚动 -->
   <div class="bar-card" data-bar-card>
     <div class="bar-viewport">
@@ -490,25 +489,42 @@
     </div>
   </div>
 
-  <!-- ★ 两组控制条都放在 body 下、**拖拽区之外**：Windows 的 app-region 会吞掉鼠标事件 -->
-  <div class="fl-actions">
-    <button type="button" data-cmd="chapterPrev" title="上一章" aria-label="上一章">‹‹</button>
-    <button type="button" data-cmd="chapterNext" title="下一章" aria-label="下一章">››</button>
-    <button type="button" data-cmd="prev" title="上一句" aria-label="上一句">
+  <!-- ★ 三态统一工具条：目录 / 章节 / 字号 / 色盘 / 形态 / 速度 / 穿透 / 朗读 / 关闭
+       放在 body 下、拖拽区之外（Windows 的 app-region 会吞掉鼠标事件）。 -->
+  <div class="fl-actions" data-dock>
+    <span class="dock-label" id="barSpeedLabel" data-modes="bar">中</span>
+    <span class="dock-spacer"></span>
+    <button type="button" data-tool="toc" data-modes="lyrics regular bar" title="目录" aria-label="目录">☰</button>
+    <button type="button" data-tool="chapterPrev" data-cmd="chapterPrev" data-modes="lyrics regular bar" title="上一章" aria-label="上一章">‹‹</button>
+    <button type="button" data-tool="chapterNext" data-cmd="chapterNext" data-modes="lyrics regular bar" title="下一章" aria-label="下一章">››</button>
+    <button type="button" data-tool="fontDown" data-modes="lyrics regular bar" title="减小字号" aria-label="减小字号">A−</button>
+    <button type="button" data-tool="fontUp" data-modes="lyrics regular bar" title="增大字号" aria-label="增大字号">A+</button>
+    <button type="button" data-tool="color" data-modes="lyrics regular bar" title="文字 / 背景 / 透明度" aria-label="文字 / 背景 / 透明度">🎨</button>
+    <button type="button" data-tool="tier" data-modes="regular bar" title="切换常规态 / 条形态" aria-label="切换常规态 / 条形态">▤</button>
+    <button type="button" data-tool="neighbors" data-modes="lyrics" title="显示 / 隐藏前后句" aria-label="显示 / 隐藏前后句">👁</button>
+    <button type="button" data-tool="sentencePrev" data-modes="lyrics" title="上一句" aria-label="上一句">
       <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zm3.5 7 10.5 7V5z"/></svg>
     </button>
-    <button type="button" data-cmd="toggle" title="播放/暂停" aria-label="播放/暂停" id="flToggle">
+    <button type="button" data-tool="play" data-cmd="toggle" data-modes="lyrics" title="播放/暂停" aria-label="播放/暂停" id="flToggle">
       <svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>
     </button>
-    <button type="button" data-cmd="next" title="下一句" aria-label="下一句">
+    <button type="button" data-tool="sentenceNext" data-modes="lyrics" title="下一句" aria-label="下一句">
       <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>
     </button>
-    <button type="button" data-cmd="close" title="关闭歌词窗（不退出应用）" aria-label="关闭歌词窗">
+    <button type="button" data-tool="speed" data-modes="bar" title="切换滚动速度（慢 / 中 / 快）" aria-label="切换滚动速度">⏱</button>
+    <button type="button" data-tool="clickThrough" data-modes="regular bar" title="点击穿透" aria-label="点击穿透" id="barIgnoreBtn">🔒</button>
+    <button type="button" data-tool="close" data-modes="lyrics regular bar" title="关闭浮窗（不退出应用）" aria-label="关闭浮窗">
       <svg viewBox="0 0 24 24"><path d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.4 4.3 19.71 2.89 18.3 9.17 12 2.89 5.71 4.3 4.29l6.29 6.3 6.3-6.3z"/></svg>
     </button>
-    <button type="button" data-act="settings" title="浮条设置（字号 / 颜色 / 透明度 / 拖动锁定）" aria-label="浮条设置">
-      <svg viewBox="0 0 24 24"><path d="M19.14 12.94a7.07 7.07 0 0 0 .05-.94c0-.32-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.58.24-1.12.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.26 8.98a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.62-.06.94s.02.63.06.94L2.38 14.6a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.39 1.05.7 1.63.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54c.58-.24 1.12-.55 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8a3.5 3.5 0 0 1 0 7.5z"/></svg>
-    </button>
+  </div>
+
+  <!-- 目录浮层：三态共用，数据由桌面桥推送，点击章节回传 chapterOpen -->
+  <div class="fl-toc" data-toc>
+    <div class="fl-toc-head">
+      <span>目录</span>
+      <button type="button" data-toc-close title="关闭目录" aria-label="关闭目录">✕</button>
+    </div>
+    <div class="fl-toc-list" id="tocList"></div>
   </div>
 
   <!-- 浮条设置面板：与设置页读写**同一份** prefs（不另开第二套配置） -->
@@ -537,15 +553,6 @@
     <div class="fl-set-row">
       <button type="button" data-set="lock" id="flLockBtn" title="锁定后整块浮窗不再随鼠标拖动">🔓 拖动未锁定</button>
     </div>
-  </div>
-
-  <div class="bar-controls" data-bar-controls>
-    <span class="bar-label" id="barSpeedLabel">中</span>
-    <button type="button" data-bar="speed" title="切换滚动速度（慢 / 中 / 快）" aria-label="切换滚动速度">⏱</button>
-    <button type="button" data-act="settings" title="外观设置（文字 / 背景 / 字号）" aria-label="外观设置">⚙</button>
-    <button type="button" data-bar="click-through" id="barIgnoreBtn" title="点击穿透：开" aria-label="点击穿透">🔒</button>
-    <button type="button" data-bar="tier" title="切回小窗·常规" aria-label="切回小窗·常规">↩</button>
-    <button type="button" data-bar="close" title="退出条形阅读，恢复正常窗口" aria-label="关闭">✕</button>
   </div>
 
   <script src="lyrics.js"></script>

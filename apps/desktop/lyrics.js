@@ -10,6 +10,7 @@
  */
 (() => {
   const el = {
+    title: document.getElementById('flTitle'),
     prev: document.getElementById('flPrev'),
     read: document.getElementById('flRead'),
     unread: document.getElementById('flUnread'),
@@ -18,9 +19,10 @@
     track: document.getElementById('barTrack'),
     speedLabel: document.getElementById('barSpeedLabel'),
     ignoreBtn: document.getElementById('barIgnoreBtn'),
-    controls: document.querySelector('[data-bar-controls]'),
-    actions: document.querySelector('.fl-actions'),
+    dock: document.querySelector('[data-dock]'),
     settings: document.querySelector('[data-settings]'),
+    toc: document.querySelector('[data-toc]'),
+    tocList: document.getElementById('tocList'),
     fontVal: document.getElementById('flFontVal'),
     opacity: document.getElementById('flOpacity'),
     opacityVal: document.getElementById('flOpacityVal'),
@@ -28,7 +30,6 @@
     rdBody: document.getElementById('rdBody'),
     rdTitle: document.getElementById('rdTitle'),
     rdCount: document.getElementById('rdCount'),
-    rdControls: document.querySelector('[data-rd-controls]'),
   };
 
   /**
@@ -52,6 +53,14 @@
   let prefsCache = null;
   /** 设置面板是否敞着（敞着时主进程已临时加高，别再按正文高度缩回去） */
   let settingsOpen = false;
+  /** 工具条是否浮现（常规/条形只认顶部 48px 热区；歌词态整窗） */
+  let dockOn = false;
+  /** 目录浮层状态与已渲染的目录 key（避免每次 update 重建列表） */
+  let tocOpen = false;
+  let tocKey = '';
+  /** 最近一份正文载荷里的目录/当前章（目录按钮随时可开） */
+  let tocChapters = [];
+  let tocIndex = -1;
   /** 上次上报的内容高度：同高不重复发 IPC（尺寸由主进程一次设到位） */
   let lastFitH = 0;
   /** 上次应用的字号：字号一变，窗口高度可能被主进程改过 ⇒ 去重基准要清掉 */
@@ -91,7 +100,7 @@
   function requestFitHeight() {
     if (mode !== 'lyrics' || settingsOpen) return;
     const cur = document.getElementById('flCur');
-    const vis = [el.prev, cur, el.next].filter((node) => node && node.style.display !== 'none');
+    const vis = [el.title, el.prev, cur, el.next].filter((node) => node && node.style.display !== 'none');
     let h = 10 + 8 + 2; // .fl-card 上下 padding（10/8）+ 亚像素取整余量
     if (vis.length > 1) h += (vis.length - 1) * 2; // flex gap: 2px
     for (const node of vis) h += node.offsetHeight;
@@ -261,17 +270,26 @@
   }
 
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || !settingsOpen) return;
+    if (e.key !== 'Escape') return;
+    if (tocOpen) {
+      e.preventDefault();
+      setTocOpen(false);
+      return;
+    }
+    if (!settingsOpen) return;
     e.preventDefault();
     setPanelOpen(false);
   }, true);
 
-  // 点空白关闭：点在面板外、也不是点齿轮本身（齿轮自己负责 toggle）
+  // 点空白关闭：点在面板/目录外、也不是对应开关本身（开关自己负责 toggle）
   document.addEventListener('pointerdown', (e) => {
-    if (!settingsOpen) return;
+    if (!settingsOpen && !tocOpen) return;
     const t = e.target;
-    if (t && t.closest && (t.closest('.fl-settings') || t.closest('[data-act="settings"]'))) return;
-    setPanelOpen(false);
+    if (t && t.closest && t.closest('[data-tool="toc"]')) return;
+    if (settingsOpen && t && t.closest && (t.closest('.fl-settings') || t.closest('[data-act="settings"]'))) return;
+    if (tocOpen && t && t.closest && t.closest('.fl-toc')) return;
+    if (settingsOpen) setPanelOpen(false);
+    if (tocOpen) setTocOpen(false);
   }, true);
 
   // 自定义取色：原生取色器需要窗口可聚焦（这个浮窗平时 focusable:false）
@@ -347,6 +365,10 @@
     const showNeighbors = prefs.showNeighbors === true;
     setText(el.prev, state.prev || '', showNeighbors && !!state.prev);
     setText(el.next, state.next || '', showNeighbors && !!state.next);
+    // 章节标题行：朗读到「章首且还没进第一句」时显示（与 Web PiP 歌词的标题行同位置）
+    const title = String(payload.reading?.chapterTitle || '');
+    const atStart = Number(state.index) === 0 && Number(state.innerPos) === 0 && !state.prev;
+    setText(el.title, title, atStart && !!title);
 
     const current = state.current || '';
     const innerPos = Math.max(0, Math.min(current.length, Number(state.innerPos) || 0));
@@ -447,10 +469,94 @@
     }, animMs);
   }
 
+  /* ------------------------------------------------------------------ *
+   * 三态统一工具条 / 目录
+   * ------------------------------------------------------------------ */
+  function setDockOn(on) {
+    const next = on === true;
+    if (next === dockOn) return;
+    dockOn = next;
+    el.dock?.classList.toggle('dock-on', next);
+  }
+
+  function updateDockVisibility() {
+    if (!el.dock) return;
+    el.dock.querySelectorAll('[data-modes]').forEach((node) => {
+      const modes = String(node.dataset.modes || '').split(/\s+/);
+      node.hidden = !modes.includes(mode);
+    });
+    const tier = el.dock.querySelector('[data-tool="tier"]');
+    if (tier) {
+      tier.textContent = mode === 'bar' ? '▭' : '▤';
+      tier.title = mode === 'bar' ? '切回小窗·常规' : '切换为条形';
+      tier.setAttribute('aria-label', tier.title);
+    }
+    if (el.speedLabel) el.speedLabel.textContent = SPEED_LABEL[prefsCache?.speed] || '中';
+    if (el.ignoreBtn) {
+      el.ignoreBtn.hidden = !(mode === 'regular' || mode === 'bar') || prefsCache?.clickThroughSupported === false;
+    }
+    const neighbors = el.dock.querySelector('[data-tool="neighbors"]');
+    if (neighbors) neighbors.classList.toggle('on', prefsCache?.showNeighbors === true);
+    if (el.toggle) {
+      el.toggle.innerHTML = lastPlaying
+        ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>'
+        : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+      el.toggle.title = lastPlaying ? '暂停' : '继续';
+    }
+    updateIgnoreLabel();
+  }
+
+  function syncTocData(reading) {
+    tocChapters = reading && Array.isArray(reading.chapters) ? reading.chapters : [];
+    const idx = Number(reading?.chapterIdx);
+    tocIndex = Number.isFinite(idx) ? idx : -1;
+    if (tocOpen) renderToc();
+  }
+
+  function renderToc() {
+    if (!el.tocList) return;
+    const key = `${tocIndex}|${tocChapters.join('\u0001')}`;
+    if (key === tocKey) return;
+    tocKey = key;
+    el.tocList.textContent = '';
+    if (!tocChapters.length) {
+      const empty = document.createElement('div');
+      empty.className = 'fl-toc-empty';
+      empty.textContent = '（目录加载中…）';
+      el.tocList.appendChild(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    tocChapters.forEach((title, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fl-toc-item' + (i === tocIndex ? ' cur' : '');
+      b.textContent = title || `第 ${i + 1} 章`;
+      b.addEventListener('click', () => {
+        setTocOpen(false);
+        window.yueduLyrics.floatCommand({ cmd: 'chapterOpen', value: i });
+      });
+      frag.appendChild(b);
+    });
+    el.tocList.appendChild(frag);
+    const cur = el.tocList.querySelector('.fl-toc-item.cur');
+    if (cur) el.tocList.scrollTop = Math.max(0, cur.offsetTop - Math.floor(el.tocList.clientHeight / 2));
+  }
+
+  function setTocOpen(open) {
+    const on = open === true;
+    tocOpen = on;
+    el.toc?.classList.toggle('on', on);
+    if (on) {
+      renderToc();
+      setDockOn(true);
+    }
+  }
+
   function updateIgnoreLabel() {
     if (!el.ignoreBtn) return;
     el.ignoreBtn.textContent = clickThrough ? '🔒' : '🔓';
-    el.ignoreBtn.title = clickThrough ? '点击穿透：开（点击关闭）' : '点击穿透：关（可拖动浮条）';
+    el.ignoreBtn.title = clickThrough ? '点击穿透：开（点击关闭）' : '点击穿透：关（可拖动/选字）';
   }
 
   function renderBar(reading, prefs) {
@@ -532,6 +638,11 @@
     if (mode !== 'bar') clearTimer();
     if (mode !== 'lyrics') stopProgress();
     else if (lastPlaying) startProgress();
+    if (prev !== mode) {
+      setDockOn(false);
+      setTocOpen(false);
+    }
+    updateDockVisibility();
     // 从阅读形态切回歌词：主进程按形态改过窗高 ⇒ 去重基准作废
     if (mode === 'lyrics' && prev !== 'lyrics') lastFitH = 0;
     // 阅读形态 ⇄ 歌词形态共用面板；只有「退出阅读回到歌词」时收起（歌词窗高度按三行算）
@@ -547,37 +658,88 @@
     if (!payload) return;
     setMode(payload.mode);
     applyAppearance(payload.prefs);
+    syncTocData(payload.reading);
     if (mode === 'lyrics') {
       renderLyrics(payload);
-      return;
-    }
-    if (mode === 'bar') {
+    } else if (mode === 'bar') {
       renderBar(payload.reading, payload.prefs);
       if (el.speedLabel) el.speedLabel.textContent = SPEED_LABEL[payload.prefs?.speed] || '中';
-      return;
+    } else {
+      renderRegular(payload.reading, payload.prefs);
     }
-    renderRegular(payload.reading, payload.prefs);
+    updateDockVisibility();
   }
 
   /* ------------------------------------------------------------------ *
    * 交互
    * ------------------------------------------------------------------ */
-  document.querySelectorAll('.fl-actions [data-cmd]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const cmd = btn.dataset.cmd;
-      if (cmd === 'close') {
-        window.yueduLyrics.close();
+  /* ---- 三态统一工具条：动作与 Web PiP 对齐 ---- */
+  function handleTool(tool) {
+    const prefs = prefsCache;
+    if (!prefs) return;
+    /* 阅读态动作走主窗阅读页；歌词态的朗读动作走既有 lyrics 通道 */
+    const readOrBar = () => window.yueduLyrics.floatCommand({ cmd: tool });
+    switch (tool) {
+      case 'toc':
+        setTocOpen(!tocOpen);
+        return;
+      case 'chapterPrev':
+        if (mode === 'lyrics') window.yueduLyrics.command('chapterPrev');
+        else readOrBar();
+        return;
+      case 'chapterNext':
+        if (mode === 'lyrics') window.yueduLyrics.command('chapterNext');
+        else readOrBar();
+        return;
+      case 'fontDown':
+        patchPrefs({ floatFontSize: Math.max(FONT_MIN, Number(prefs.fontSize) - 1) });
+        return;
+      case 'fontUp':
+        patchPrefs({ floatFontSize: Math.min(FONT_MAX, Number(prefs.fontSize) + 1) });
+        return;
+      case 'color':
+        setPanelOpen(!settingsOpen);
+        return;
+      case 'tier':
+        window.yueduLyrics.floatCommand({ cmd: 'mode', value: mode === 'bar' ? 'regular' : 'bar' });
+        return;
+      case 'neighbors':
+        patchPrefs({ floatShowNeighbors: prefs.showNeighbors !== true });
+        return;
+      case 'sentencePrev':
+        window.yueduLyrics.command('prev');
+        return;
+      case 'play':
+        window.yueduLyrics.command('toggle');
+        return;
+      case 'sentenceNext':
+        window.yueduLyrics.command('next');
+        return;
+      case 'speed': {
+        const next = speedMs >= 3600 ? 2 : speedMs >= 2100 ? 3 : 1;
+        window.yueduLyrics.floatCommand({ cmd: 'speed', value: next });
         return;
       }
-      window.yueduLyrics.command(cmd);
-    });
+      case 'clickThrough':
+        clickThrough = !clickThrough;
+        updateIgnoreLabel();
+        window.yueduLyrics.floatCommand({ cmd: 'click-through', value: clickThrough });
+        return;
+      case 'close':
+        if (mode === 'lyrics') window.yueduLyrics.command('close');
+        else window.yueduLyrics.floatCommand({ cmd: 'close' });
+        return;
+      default:
+    }
+  }
+
+  el.dock?.querySelectorAll('[data-tool]').forEach((btn) => {
+    btn.addEventListener('click', () => handleTool(btn.dataset.tool));
   });
+
+  el.toc?.querySelector('[data-toc-close]')?.addEventListener('click', () => setTocOpen(false));
 
   /* ---- 浮条设置面板（外观全部写回主进程 prefs，与设置页共用；三态同一份 DOM） ---- */
-  document.querySelectorAll('[data-act="settings"]').forEach((btn) => {
-    btn.addEventListener('click', () => setPanelOpen(!settingsOpen));
-  });
-
   document.querySelectorAll('.fl-settings [data-set]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const act = btn.dataset.set;
@@ -609,7 +771,7 @@
   }
 
   /* ---- 拖动：整块歌词可拖；主进程按增量 setBounds（不用 app-region，避免吞点击） ---- */
-  const DRAG_IGNORE = 'button, input, .fl-settings, .fl-actions, .bar-controls, .rd-controls, .rd-body';
+  const DRAG_IGNORE = 'button, input, .fl-settings, .fl-actions, .fl-toc, .rd-body';
   let drag = null;
 
   function onPointerDown(e) {
@@ -644,49 +806,21 @@
   // 拖动中不要在文字上选中
   document.addEventListener('dragstart', (e) => e.preventDefault());
 
-  el.controls?.querySelectorAll('[data-bar]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const cmd = btn.dataset.bar;
-      if (cmd === 'speed') {
-        const next = speedMs >= 3600 ? 2 : speedMs >= 2100 ? 3 : 1;
-        window.yueduLyrics.floatCommand({ cmd: 'speed', value: next });
-        return;
-      }
-      if (cmd === 'click-through') {
-        clickThrough = !clickThrough;
-        updateIgnoreLabel();
-        window.yueduLyrics.floatCommand({ cmd: 'click-through', value: clickThrough });
-        return;
-      }
-      if (cmd === 'mode') {
-        window.yueduLyrics.floatCommand({ cmd: 'mode', value: 'regular' });
-        return;
-      }
-      if (cmd === 'close') {
-        window.yueduLyrics.floatCommand({ cmd: 'close' });
-      }
-    });
-  });
+  /* ---- 工具条浮现：常规/条形只认顶部 48px，歌词态整窗（与 Web PiP 一致） ---- */
+  function updateDockFromPointer(e) {
+    if (mode === 'lyrics') {
+      setDockOn(true);
+      return;
+    }
+    setDockOn(Number(e.clientY) <= 48);
+  }
+  document.addEventListener('pointermove', updateDockFromPointer, { passive: true });
+  document.addEventListener('pointerleave', () => setDockOn(false));
+  el.dock?.addEventListener('mouseenter', () => setDockOn(true));
 
-  /* ---- 常规形态控制：章节 / 切条形 / 退出 ---- */
-  el.rdControls?.querySelectorAll('[data-rd]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const cmd = btn.dataset.rd;
-      if (cmd === 'mode') {
-        window.yueduLyrics.floatCommand({ cmd: 'mode', value: 'bar' });
-        return;
-      }
-      if (cmd === 'close') {
-        window.yueduLyrics.floatCommand({ cmd: 'close' });
-        return;
-      }
-      window.yueduLyrics.floatCommand({ cmd });
-    });
-  });
-
-  // 点击穿透时，只有鼠标移入交互区（工具条 / 设置浮层）才临时接收点击
+  // 点击穿透时，只有鼠标移入交互区（工具条 / 设置浮层 / 目录）才临时接收点击
   // （主进程 setIgnoreMouseEvents 切换；forward:true 保证穿透状态下仍能收到 move/enter）
-  for (const zone of [el.actions, el.controls, el.rdControls, el.settings]) {
+  for (const zone of [el.dock, el.settings, el.toc]) {
     if (!zone) continue;
     zone.addEventListener('mouseenter', () => window.yueduLyrics.hover(true));
     zone.addEventListener('mouseleave', () => window.yueduLyrics.hover(false));
