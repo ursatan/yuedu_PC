@@ -321,7 +321,7 @@ function sendFloatUpdate() {
     lyricsWin.webContents.send('yuedu:float-update', {
       mode: floatMode,
       state: lyricsState,
-      reading: floatMode === 'lyrics' ? null : floatReading,
+      reading: floatReading,
       prefs: floatPrefsPayload(),
     });
   } catch { /* 窗口正在销毁 */ }
@@ -2069,7 +2069,16 @@ ipcMain.on('yuedu:lyrics-close', () => {
 
 /* ---- 浮窗：阅读正文流 / 浮窗控制（常规、条形、歌词共用同一扇 BrowserWindow） ---- */
 ipcMain.on('yuedu:float-reading', (_e, raw) => {
-  floatReading = lib.normalizeFloatReadingState(raw);
+  const next = lib.normalizeFloatReadingState(raw);
+  /**
+   * 旧 Publisher（`ReaderOverlay` 的条形档）只发 46 字切分行；桌面桥发的是
+   * 「段落 + 章标题 + 目录」。前者到达时若已有富载荷就丢弃，避免两边来回覆盖，
+   * 让浮窗一直按真实窗宽折行。
+   */
+  const legacy = next.paragraphs.length === 0 && next.chapters.length === 0;
+  const rich = floatReading.paragraphs.length > 0 || floatReading.chapters.length > 0;
+  if (legacy && rich) return;
+  floatReading = next;
   if (floatOpen) sendFloatUpdate();
 });
 
@@ -2117,7 +2126,7 @@ ipcMain.on('yuedu:float-command', (_e, raw) => {
     return;
   }
   // 阅读动作（目录 / 章节 / 跳转）交回主窗的阅读页处理
-  if (cmd.cmd === 'toc' || cmd.cmd === 'chapterPrev' || cmd.cmd === 'chapterNext' || cmd.cmd === 'scrollTo') {
+  if (cmd.cmd === 'toc' || cmd.cmd === 'chapterPrev' || cmd.cmd === 'chapterNext' || cmd.cmd === 'chapterOpen' || cmd.cmd === 'scrollTo') {
     try { mainWindow?.webContents.send('yuedu:float-command', cmd); } catch { /* 主窗口还没起 */ }
   }
 });

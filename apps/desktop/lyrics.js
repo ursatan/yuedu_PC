@@ -486,27 +486,43 @@
   function renderRegular(reading, prefs) {
     if (!prefs || !el.rdBody) return;
     applyAppearance(prefs);
-    const incoming = reading && Array.isArray(reading.lines) ? reading.lines : [];
-    if (el.rdTitle) el.rdTitle.textContent = reading?.title || reading?.chapterLabel || '';
+    const incoming = reading && Array.isArray(reading.paragraphs) && reading.paragraphs.length
+      ? reading.paragraphs
+      : (reading && Array.isArray(reading.lines) ? reading.lines : []);
+    const title = reading?.chapterTitle
+      ? `${reading.title || ''} · ${reading.chapterTitle}`.replace(/^ · /, '')
+      : (reading?.title || reading?.chapterLabel || '');
+    if (el.rdTitle) el.rdTitle.textContent = title;
     if (el.rdCount) {
-      el.rdCount.textContent = Number(reading?.total) > 0
-        ? `${Math.max(1, (Number(reading?.index) || 0) + 1)} / ${Number(reading.total)}`
-        : '';
+      const chapters = Array.isArray(reading?.chapters) ? reading.chapters.length : 0;
+      const idx = Number(reading?.chapterIdx);
+      el.rdCount.textContent = chapters > 0 && Number.isFinite(idx)
+        ? `${idx + 1} / ${chapters}`
+        : (Number(reading?.total) > 0 ? `${Math.max(1, (Number(reading?.index) || 0) + 1)} / ${Number(reading.total)}` : '');
     }
-    // 内容没变就什么都不做 —— 用户正在滚的滚动位置不能被一次无关的 prefs 更新打回去
-    const key = `${reading?.title || ''}|${reading?.index || 0}|${reading?.total || 0}|${incoming.join('\u0001')}`;
+    // 内容/章节没变就什么都不做 —— 用户正在滚的位置不能被一次无关的 prefs 更新打回去
+    const stamp = Number(reading?.updatedAt) || 0;
+    const key = `${stamp}|${title}|${incoming.join('\u0001')}`;
     if (key === rdKey) return;
     rdKey = key;
-    const keep = el.rdBody.scrollTop;
     el.rdBody.textContent = '';
+    if (!incoming.length) {
+      const p = document.createElement('p');
+      p.textContent = '（正文加载中…）';
+      p.style.color = 'var(--float-muted)';
+      el.rdBody.appendChild(p);
+      return;
+    }
     for (const line of incoming) {
       if (!line) continue;
       const p = document.createElement('p');
       p.textContent = line;
       el.rdBody.appendChild(p);
     }
-    // 同一章内换分片时保留滚动位置；换章回顶部
-    el.rdBody.scrollTop = incoming.length ? keep : 0;
+    // 进入浮窗/切形态时按主窗阅读位置恢复；换章 ratio=0 ⇒ 回到章首
+    const ratio = Math.max(0, Math.min(1, Number(reading?.ratio) || 0));
+    const max = el.rdBody.scrollHeight - el.rdBody.clientHeight;
+    el.rdBody.scrollTop = max > 0 ? Math.round(ratio * max) : 0;
   }
 
   function setMode(next) {

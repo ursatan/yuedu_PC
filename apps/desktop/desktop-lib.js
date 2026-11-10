@@ -852,10 +852,34 @@ function normalizeFloatReadingState(raw) {
   const total = Number.isFinite(Number(src.total)) ? Math.max(lines.length, Math.round(Number(src.total))) : lines.length;
   const rawIndex = Number(src.index);
   const index = Number.isFinite(rawIndex) ? Math.max(0, Math.min(lines.length - 1, Math.round(rawIndex))) : 0;
+  // 未切分段落：浮窗按窗口真实宽度折行（与 Web PiP 同一口径，渲染层不再写死 46 字）
+  const paragraphs = Array.isArray(src.paragraphs)
+    ? src.paragraphs
+        .filter((s) => typeof s === 'string' && s.trim().length > 0)
+        .slice(0, 600)
+        .map((s) => s.slice(0, 2000))
+    : [];
+  // 目录只传标题：条数设上限，避免几千章的书每翻一章就过一次大 IPC
+  const chapters = Array.isArray(src.chapters)
+    ? src.chapters
+        .slice(0, 2000)
+        .map((s) => (typeof s === 'string' ? s.slice(0, 120) : ''))
+    : [];
+  const rawIdx = Number(src.chapterIdx);
+  const chapterIdx = chapters.length
+    ? Math.max(0, Math.min(chapters.length - 1, Number.isFinite(rawIdx) ? Math.round(rawIdx) : 0))
+    : -1;
+  const rawRatio = Number(src.ratio);
+  const ratio = Number.isFinite(rawRatio) ? Math.max(0, Math.min(1, rawRatio)) : 0;
   return {
     title: text(src.title, 120),
     chapterLabel: text(src.chapterLabel, 80),
+    chapterTitle: text(src.chapterTitle, 120),
     lines,
+    paragraphs,
+    chapters,
+    chapterIdx,
+    ratio,
     total,
     index,
     updatedAt: Date.now(),

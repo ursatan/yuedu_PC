@@ -17,6 +17,7 @@
  * 而**入库主键必须由前端算**（`#202` 不变量 ①）⇒ 前端收到的必须是「文件名 + 字节」，
  * 用完 `utils/local-book-key.ts` 与书架导入**同一条式子**算 key，再走同一个上传函数。
  */
+import { watch } from 'vue';
 import { useReaderStore } from './stores/reader';
 import { useReadAloudStore } from './stores/read-aloud';
 import { importLocalBookFile } from './user-data';
@@ -93,7 +94,7 @@ export interface DesktopSmallState {
   reason?: string;
 }
 
-/** 条形档推送的正文流（与 `desktop-lib.normalizeBarReadingState` 对齐） */
+/** 浮窗阅读正文（与 `desktop-lib.normalizeFloatReadingState` 对齐） */
 export interface DesktopBarReading {
   title: string;
   chapterLabel: string;
@@ -101,6 +102,19 @@ export interface DesktopBarReading {
   total: number;
   index: number;
   updatedAt: number;
+  /** 当前章标题（常规态头部 / 条形首行） */
+  chapterTitle?: string;
+  /**
+   * 未切分的正文段：由浮窗渲染层按**窗口真实宽度**折行。
+   * Web PiP 与桌面端因此用同一套「按宽折行」口径，而不是各自写死 46 字。
+   */
+  paragraphs?: string[];
+  /** 目录标题（桌面浮窗自己画目录，点击回传 chapterOpen） */
+  chapters?: string[];
+  /** 当前章下标（目录高亮） */
+  chapterIdx?: number;
+  /** 进入浮窗时的阅读位置 0~1（常规/条形恢复位置用） */
+  ratio?: number;
 }
 
 export interface DesktopShortcutState {
@@ -208,6 +222,8 @@ interface YueduBridge {
   onFloatState?(cb: (state: FloatStatePayload) => void): () => void;
   /* ---- B18 条形档 ---- */
   floatReading?(state: DesktopBarReading): void;
+  /** 浮窗工具条动作（目录 / 章节 / 跳转）→ 主窗阅读页执行 */
+  onFloatCommand?(cb: (cmd: { cmd: string; value?: unknown }) => void): () => void;
   getFloatSettings?(): Promise<{ ok: boolean; barSpeed: number; barSpeedMs: number; barClickThrough: boolean }>;
   /* ---- 桌面朗读歌词（仅 Electron；浏览器里没有这组方法） ---- */
   lyricsState(state: DesktopLyricsState): void;
@@ -549,6 +565,125 @@ function initLyricsPublisher(b: YueduBridge): void {
 }
 
 /* ------------------------------------------------------------------ *
+ * 浮窗阅读正文：把**现有**阅读 store 的章节数据推给独立浮窗
+ * ------------------------------------------------------------------ */
+
+/** 目录上限：一次 IPC 只传标题；超长目录截断，避免每章几千条标题反复过桥 */
+const FLOAT_TOC_MAX = 2000;
+
+/** 主窗正文滚动位置（0~1）；浮窗进入时据此恢复，不另存一份进度 */
+function floatScrollRatio(): number {
+  if (typeof document === 'undefined') return 0;
+  const box = document.querySelector('.se-body') as HTMLElement | null;
+  if (!box) return 0;
+  const max = box.scrollHeight - box.clientHeight;
+  return max > 0 ? Math.min(1, Math.max(0, box.scrollTop / max)) : 0;
+}
+
+/**
+ * 桌面浮窗（常规 / 条形）的正文与目录数据源。
+ *
+ * ★ 为什么在这里而不是 `ReaderOverlay.vue`：后者本轮被冻结；而浮窗需要的
+ *   「段落 + 章标题 + 目录 + 阅读位置」本来就在 reader store 里，桌面桥是唯一的
+ *   Electron 专属出口，放这里不碰阅读器渲染逻辑。
+ * ★ 与 `ReaderOverlay` 既有的条形 publisher 并存：旧 publisher 只发 46 字切分行，
+ *   主进程会忽略这种「没有 paragraphs/chapters 的旧载荷」，避免两边来回覆盖。
+ */
+function initFloatReadingPublisher(b: YueduBridge): void {
+  const r = useReaderStore();
+  const al = useReadAloudStore();
+  let open = false;
+  let mode: 'lyrics' | 'regular' | 'bar' = 'lyrics';
+  let lastIdx = -1;
+  let lastKey = '';
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const publish = (force = false): void => {
+    // 浮窗阅读打开，或桌面歌词正在使用（歌词标题行/目录也要同一份数据）
+    if (!open && !al.active) return;
+    const paragraphs = Array.isArray(r.displayParagraphs) ? r.displayParagraphs : [];
+    const allChapters = r.detail?.chapters ?? [];
+    const chapters: string[] = [];
+    for (let i = 0; i < allChapters.length && i < FLOAT_TOC_MAX; i += 1) {
+      chapters.push(String(r.tocTitleAt(i) || ''));
+    }
+    const idx = Number.isFinite(r.chapterIdx) ? Math.max(0, r.chapterIdx) : 0;
+    // 换章时从章首开始；同一章（进入浮窗/切形态）沿用主窗当前滚动位置
+    const freshChapter = idx !== lastIdx;
+    const ratio = freshChapter ? 0 : floatScrollRatio();
+    const first = paragraphs[0] || '';
+    const last = paragraphs[paragraphs.length - 1] || '';
+    const key = [open, mode, al.active, idx, r.displayTitle, paragraphs.length, first, last, chapters.length].join('\u0001');
+    if (!force && key === lastKey) return;
+    lastKey = key;
+    lastIdx = idx;
+    publishBarReading({
+      title: r.detail?.title || '阅读',
+      chapterLabel: chapters.length ? `${idx + 1}/${chapters.length}` : '',
+      chapterTitle: r.displayTitle || '',
+      paragraphs: paragraphs.slice(0, 600).map((s) => String(s || '').slice(0, 2000)),
+      chapters: chapters.map((s) => s.slice(0, 120)),
+      chapterIdx: idx,
+      ratio,
+      // 旧字段保留：老外壳/旧渲染层仍能按行渲染
+      lines: [],
+      total: paragraphs.length,
+      index: 0,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const schedulePublish = (force = false): void => {
+    if (timer) return;
+    timer = setTimeout(() => { timer = null; publish(force); }, 0);
+  };
+
+  watch(
+    () => [
+      open,
+      mode,
+      al.active,
+      r.chapterIdx,
+      r.displayTitle,
+      Array.isArray(r.displayParagraphs) ? r.displayParagraphs.length : 0,
+      Array.isArray(r.displayParagraphs) ? r.displayParagraphs[0] || '' : '',
+      r.detail?.chapters?.length ?? 0,
+    ],
+    () => schedulePublish(),
+  );
+
+  const applyFloatState = (s: FloatStatePayload): void => {
+    const nextOpen = s.open === true;
+    const nextMode: 'lyrics' | 'regular' | 'bar' = s.mode === 'bar' || s.mode === 'regular' ? s.mode : 'lyrics';
+    const changed = nextOpen !== open || nextMode !== mode;
+    open = nextOpen;
+    mode = nextMode;
+    if (!changed) return;
+    // 形态切换 ⇒ 强制重推一次：新形态需要重新按宽折行/恢复阅读位置
+    lastIdx = -1;
+    lastKey = '';
+    schedulePublish(true);
+  };
+  if (typeof b.getFloatState === 'function') {
+    void b.getFloatState().then(applyFloatState).catch(() => {});
+  }
+  if (typeof b.onFloatState === 'function') b.onFloatState(applyFloatState);
+
+  if (typeof b.onFloatCommand === 'function') {
+    b.onFloatCommand((raw) => {
+      const cmd = raw && typeof raw === 'object' ? raw : { cmd: String(raw || '') };
+      if (cmd.cmd === 'chapterPrev') { void r.chOffset(-1); return; }
+      if (cmd.cmd === 'chapterNext') { void r.chOffset(1); return; }
+      if (cmd.cmd === 'chapterOpen') {
+        const i = Math.round(Number(cmd.value));
+        const ch = i >= 0 ? (r.detail?.chapters ?? [])[i] : null;
+        if (ch) void r.openChapter({ title: ch.title ?? '', payload: ch.payload });
+      }
+    });
+  }
+}
+
+/* ------------------------------------------------------------------ *
  * 启动时接线
  * ------------------------------------------------------------------ */
 
@@ -584,6 +719,9 @@ export function initDesktopBridge(): void {
 
   // 桌面朗读歌词：只上报既有朗读状态，不新建播放器/窗口
   initLyricsPublisher(b);
+
+  // 桌面浮窗阅读（常规/条形）：正文 / 章标题 / 目录 / 章节动作
+  initFloatReadingPublisher(b);
 
   b.rendererReady();
 }

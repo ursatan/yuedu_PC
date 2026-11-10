@@ -80,6 +80,13 @@
 
     /* ---------------- 常规形态（自绘正文，可滚动） ---------------- */
     .rd-card {
+      position: relative;
+      box-sizing: border-box;
+      /* ★ 与歌词/条形同一套主体窗体：背景色 + 透明度真正生效，不再是一块透明玻璃 */
+      height: 100%;
+      border-radius: 14px;
+      background: var(--float-bg-rgba);
+      overflow: hidden;
       padding: 30px 14px 34px;
       display: flex;
       flex-direction: column;
@@ -89,17 +96,29 @@
     .rd-meta {
       display: flex;
       justify-content: space-between;
+      align-items: baseline;
       gap: 8px;
       font-size: 11px;
       color: var(--float-muted);
       flex: 0 0 auto;
     }
 
+    .rd-meta #rdTitle {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--float-accent);
+    }
+
+    .rd-meta #rdCount { flex: 0 0 auto; }
+
     .rd-body {
       flex: 1 1 auto;
+      /* ★ 必须给 flex 子项一个可收缩的 0 基准，否则内容再长也撑开卡片 ⇒ 竖直方向滚不动 */
       min-height: 0;
       overflow-y: auto;
       overflow-x: hidden;
+      overscroll-behavior: contain;
       font-size: var(--fl-fs-read);
       line-height: var(--fl-lh-read);
       color: var(--float-text);
