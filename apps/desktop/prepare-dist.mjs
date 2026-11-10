@@ -34,11 +34,15 @@ function copyDir(src, dest) {
   fs.cpSync(src, dest, { recursive: true });
 }
 
-// web 前端产物（未构建则现构建）
+/**
+ * web 前端产物：**每次打包都重新构建**。
+ *
+ * 早先是「dist 不存在才构建」⇒ 11/9 20:24 构建的旧 dist（还在调 small-* API）
+ * 被原样拷进 release-818，而 desktop 侧已换成 float-* ⇒ 实机「歌词窗正常、小窗打不开，
+ * 提示 desktop-shell-outdated」。版本一代不一致的坑必须从**构建**这一层堵住。
+ */
 const webDist = path.join(root, 'apps/web/dist');
-if (!fs.existsSync(path.join(webDist, 'index.html'))) {
-  execFileSync('pnpm', ['--filter', '@yuedu/web', 'exec', 'vite', 'build'], { cwd: root, stdio: 'inherit', shell: true });
-}
+execFileSync('pnpm', ['--filter', '@yuedu/web', 'exec', 'vite', 'build'], { cwd: root, stdio: 'inherit', shell: true });
 copyDir(webDist, path.join(here, 'web-dist'));
 
 const bookDest = path.join(here, 'book-482');

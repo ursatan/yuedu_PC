@@ -161,6 +161,9 @@
       overflow-wrap: anywhere;
       word-break: break-word;
       opacity: 1;
+      /* ★ 不许被 flex 压缩：窗口偏矮时行仍按自然高度排版，
+         `offsetHeight` 量的就是真实内容高（否则会被压成一行高 ⇒ 窗高逐帧慢慢涨） */
+      flex: 0 0 auto;
     }
 
     /* 前后句（已读过 / 将读）用当前文字色的同色系降透明度，不再固定成一个深灰 */

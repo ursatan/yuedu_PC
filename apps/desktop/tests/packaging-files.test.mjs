@@ -65,3 +65,18 @@ test('#462 用户报障的那个文件必须显式在清单里（回归锁）', 
     assert.ok(covered(f), `${f} 必须在 build.files（服务端与同步 XHR 都靠它）`);
   }
 });
+
+/**
+ * ★ release-818 实机：`apps/web/dist` 还是 11/9 的旧构建（只认 small-* API），
+ * 而 desktop preload 已是 float-* ⇒ 小窗打不开、报 `desktop-shell-outdated`。
+ * 根因之一是 `prepare-dist.mjs` 只在 dist **不存在**时才构建 ⇒ 旧产物被原样打包。
+ * 这里锁死：每次打包都必须重建 web 产物，不再有「存在就跳过」的分支。
+ */
+test('#818 web-dist 每次打包都要重建（旧 dist 会与新 preload 不同代）', () => {
+  const src = readFileSync(join(ROOT, 'prepare-dist.mjs'), 'utf8');
+  assert.ok(
+    !src.includes("if (!fs.existsSync(path.join(webDist, 'index.html')))"),
+    '不能再用「dist 存在就跳过构建」——旧产物会混进 release',
+  );
+  assert.match(src, /'vite', 'build'/, 'prepare-dist 必须调用 web 构建');
+});

@@ -52,7 +52,10 @@
   let prefsCache = null;
   /** 设置面板是否敞着（敞着时主进程已临时加高，别再按正文高度缩回去） */
   let settingsOpen = false;
-  let fitPending = false;
+  /** 上次上报的内容高度：同高不重复发 IPC（尺寸由主进程一次设到位） */
+  let lastFitH = 0;
+  /** 上次应用的字号：字号一变，窗口高度可能被主进程改过 ⇒ 去重基准要清掉 */
+  let lastFitFs = 0;
   /** 色块只建一次（色表来自主进程，第一次 payload 到达后才建） */
   let swatchesBuilt = false;
   /* ---- 歌词进度：边界做锚点 + 按语速时间外推 ---- */
@@ -79,20 +82,23 @@
    * 按**真实内容高度**请求主进程调整歌词窗（长句换行后行数会变）。
    * 只量可见行的 offsetHeight，不依赖 scrollHeight —— 后者不会比当前窗口矮，
    * 内容变少时窗口永远缩不回去。窗口宽度不变 ⇒ 换行结果稳定，不会来回跳。
+   *
+   * ★ 必须**同步**量、一次到位：早先放在 requestAnimationFrame 里，窗口还偏矮时
+   *   flex 会把行压扁（`.fl-line` 现在已 `flex:0 0 auto`，兜住这一点），
+   *   逐帧量到的只是「比现在高一点点」⇒ 窗高像动画一样慢慢涨。
+   *   这里量完即设，并记 `lastFitH` 去重，同高不重复发 IPC。
    */
   function requestFitHeight() {
-    if (mode !== 'lyrics' || settingsOpen || fitPending) return;
-    fitPending = true;
-    requestAnimationFrame(() => {
-      fitPending = false;
-      if (mode !== 'lyrics' || settingsOpen) return;
-      const cur = document.getElementById('flCur');
-      const lines = [el.prev, cur, el.next].filter((node) => node && node.style.display !== 'none');
-      let h = 10 + 8 + 2; // .fl-card 上下 padding（10/8）+ 亚像素取整余量
-      if (lines.length > 1) h += (lines.length - 1) * 2; // flex gap: 2px
-      for (const node of lines) h += node.offsetHeight;
-      window.yueduLyrics.fitHeight(Math.ceil(h));
-    });
+    if (mode !== 'lyrics' || settingsOpen) return;
+    const cur = document.getElementById('flCur');
+    const vis = [el.prev, cur, el.next].filter((node) => node && node.style.display !== 'none');
+    let h = 10 + 8 + 2; // .fl-card 上下 padding（10/8）+ 亚像素取整余量
+    if (vis.length > 1) h += (vis.length - 1) * 2; // flex gap: 2px
+    for (const node of vis) h += node.offsetHeight;
+    const target = Math.ceil(h);
+    if (target === lastFitH) return;
+    lastFitH = target;
+    window.yueduLyrics.fitHeight(target);
   }
 
   /** `#RRGGBB` + alpha → `rgba(...)`；非法值退回当前文字色默认值（只用于前后句的「同色系降透明」） */
@@ -116,6 +122,18 @@
     /* ★ 字号/行高一律整数像素：小数会让 Chromium 走次像素排版（22px 字配 20px 行高那种发虚）。
        这里算好四个角色（当前 / 前后句 / 常规正文 / 条形）的字号与行高，只落在对应行上。 */
     const fs = Math.round(Number(prefs.fontSize) || 22);
+    // 字号变了 ⇒ 主进程可能已按静态估算改过窗高，去重基准作废，强制重报一次
+    if (fs !== lastFitFs) {
+      lastFitFs = fs;
+      lastFitH = 0;
+      // 面板敞着改字号：面板自身高度也会变 ⇒ 重新量一次并上报，主进程按实测加高
+      if (settingsOpen) {
+        requestAnimationFrame(() => {
+          refreshPanelHeight();
+          window.yueduLyrics.panel(true, el.settings ? Math.ceil(el.settings.offsetHeight) : 0);
+        });
+      }
+    }
     const adj = Math.max(12, fs - 6);
     const read = Math.max(13, Math.round(fs * 0.72));
     const bar = Math.max(13, Math.round(fs * 0.66));
@@ -233,6 +251,8 @@
       // 打开时窗口可能临时加高；关掉后按真实三行高度缩回
       return;
     }
+    // 主进程已把窗高缩回基准，去重基准作废 ⇒ 强制按当前内容重报一次
+    lastFitH = 0;
     requestFitHeight();
   }
 
@@ -496,6 +516,8 @@
     if (mode !== 'bar') clearTimer();
     if (mode !== 'lyrics') stopProgress();
     else if (lastPlaying) startProgress();
+    // 从阅读形态切回歌词：主进程按形态改过窗高 ⇒ 去重基准作废
+    if (mode === 'lyrics' && prev !== 'lyrics') lastFitH = 0;
     // 阅读形态 ⇄ 歌词形态共用面板；只有「退出阅读回到歌词」时收起（歌词窗高度按三行算）
     if (mode === 'lyrics' && prev !== 'lyrics' && settingsOpen) {
       setPanelOpen(false);

@@ -225,6 +225,10 @@ let floatGeoTimer = null;
 /** 歌词设置面板开合（面板装不进三行高，敞着时主进程临时加高） */
 const FLOAT_PANEL_EXTRA_H = 168;
 let floatPanelOpen = false;
+/** 面板打开时渲染层实测的高度（字号变化要沿用它，否则面板下半截会被裁） */
+let floatPanelExtra = 0;
+/** 渲染层实测的歌词内容高度（长句换行后大于静态三行估算；0 = 还没量过） */
+let floatFitHeight = 0;
 /** 程序性 setBounds 期间不要回写位置，否则「重置位置」刚清成 null 又被写成默认坐标 */
 let lyricsApplyingBounds = false;
 
@@ -324,6 +328,15 @@ function sendFloatUpdate() {
 }
 
 /**
+ * 歌词窗的「内容基准高」：静态三行估算与渲染层实测取大。
+ * 长句换行后实测更高 ⇒ 不许被静态值缩回去（面板加高也以此为基础）。
+ */
+function lyricsBaseHeight() {
+  const base = lib.lyricsWindowHeight(prefs.floatFontSize, prefs.floatShowNeighbors === true);
+  return floatFitHeight > base ? floatFitHeight : base;
+}
+
+/**
  * 字号 / 「前后句显隐」变化 ⇒ 歌词窗高度跟着变：底边保持不动、向上长，
  * 保证三行文字刚好装下（Web 侧小窗同一口径）。返回是否真的改了几何。
  */
@@ -332,11 +345,16 @@ function refreshLyricsWindowHeight(prevFontSize, prevShowNeighbors) {
   const changed = prefs.floatFontSize !== prevFontSize
     || (prefs.floatShowNeighbors === true) !== (prevShowNeighbors === true);
   if (!changed) return false;
+  // 字号 / 前后句显隐变了 ⇒ 上一次的实测高作废（行高已变，它不再对应当前内容）；
+  // 先按静态三行估算改窗，渲染层收到新外观后会把真实内容高再报一次。
+  floatFitHeight = 0;
   try {
     const b = lyricsWin.getBounds();
     // 设置面板敞着时改字号：加高量要保留，否则面板下半截会被裁掉
-    const base = lib.lyricsWindowHeight(prefs.floatFontSize, prefs.floatShowNeighbors === true);
-    const height = base + (floatPanelOpen === true ? FLOAT_PANEL_EXTRA_H : 0);
+    const extra = floatPanelOpen
+      ? (floatPanelExtra > 0 ? floatPanelExtra : FLOAT_PANEL_EXTRA_H)
+      : 0;
+    const height = lyricsBaseHeight() + extra;
     lyricsApplyingBounds = true;
     lyricsWin.setBounds({ x: b.x, y: Math.max(0, b.y + b.height - height), width: b.width, height });
     setTimeout(() => { lyricsApplyingBounds = false; }, 300);
@@ -494,6 +512,8 @@ function syncLyricsWindow() {
   if (floatMode !== 'lyrics') {
     floatMode = 'lyrics';
     floatPanelOpen = false; // 阅读形态没有设置面板；换回歌词时按「面板关着」算高度
+    floatPanelExtra = 0;
+    floatFitHeight = 0; // 歌词实测高度只对上一次歌词内容有效，回来重新量
     applyFloatWindowSize();
     applyFloatClickThrough();
     try { if (lyricsWin && !lyricsWin.isDestroyed() && lyricsWin.isVisible()) lyricsWin.hide(); } catch { /* ignore */ }
@@ -602,6 +622,9 @@ function enterFloatReading(mode) {
 
   floatOpen = true;
   floatMode = target;
+  // 离开歌词形态：歌词的实测高度不再适用（回来时由渲染层重新上报）
+  floatFitHeight = 0;
+  floatPanelExtra = 0;
   try { mainWindow.hide(); } catch { /* ignore */ }
   syncLyricsWindow(); // 建/显浮窗、摆位置、应用穿透、推送正文
 
@@ -621,6 +644,9 @@ function switchFloatMode(mode) {
   if (floatGeoTimer) { clearTimeout(floatGeoTimer); floatGeoTimer = null; }
 
   floatMode = target;
+  // 形态变了 ⇒ 歌词实测高度作废（回歌词形态时由渲染层重新上报）
+  floatFitHeight = 0;
+  floatPanelExtra = 0;
   syncLyricsWindow();
 
   sendFloatState();
@@ -637,6 +663,8 @@ function exitFloatReading() {
   try { if (lyricsWin && !lyricsWin.isDestroyed() && lyricsWin.isVisible()) lyricsWin.hide(); } catch { /* ignore */ }
   floatMode = 'lyrics';
   floatPanelOpen = false;
+  floatPanelExtra = 0;
+  floatFitHeight = 0;
   applyFloatWindowSize();
   // 同一扇窗：把几何换回歌词形态（记忆位置 / 默认底部居中 + 按字号算高），
   // 否则下次歌词出现时会沿用条形态的 1000×160 大小。
@@ -2343,12 +2371,13 @@ ipcMain.on('yuedu:float-panel', (_e, payload) => {
     floatPanelOpen = open;
     const b = lyricsWin.getBounds();
     const wa = lyricsWorkArea(b, b.x, b.y);
-    const base = lib.lyricsWindowHeight(prefs.floatFontSize, prefs.floatShowNeighbors === true);
-    // 用渲染层实测高度（夹在合理区间），测不到时才退回固定值
+    // 用渲染层实测高度（夹在合理区间），测不到时才退回固定值；记下来给字号变化复用
     const extra = Number.isFinite(measured) && measured > 0
       ? Math.min(260, Math.max(80, Math.round(measured)))
       : FLOAT_PANEL_EXTRA_H;
-    const height = floatPanelOpen ? base + extra : base;
+    floatPanelExtra = extra;
+    // 基准取「静态三行估算」与「实测内容高」的较大者：长句换行时开面板不该反而缩高
+    const height = floatPanelOpen ? lyricsBaseHeight() + extra : lyricsBaseHeight();
     const y = Math.max(wa.y, b.y + b.height - height);
     lyricsApplyingBounds = true;
     lyricsWin.setBounds({ x: b.x, y, width: b.width, height });
@@ -2374,15 +2403,19 @@ ipcMain.on('yuedu:float-focusable', (_e, on) => {
  * 设置面板敞着时不缩（面板自身另有一套加高逻辑）。
  */
 ipcMain.on('yuedu:float-height', (_e, raw) => {
-  if (!lyricsWin || lyricsWin.isDestroyed() || floatMode !== 'lyrics' || floatPanelOpen) return;
+  if (!lyricsWin || lyricsWin.isDestroyed() || floatMode !== 'lyrics') return;
   const h = Math.round(Number(raw));
   if (!Number.isFinite(h)) return;
   // 下限与 `lyricsWindowHeight` 的最矮窗一致；上限防一条病态长句把歌词窗顶到屏幕外
   const target = Math.max(48, Math.min(600, h));
+  // 记下实测内容高：面板开合/字号变化都以它为基准，避免长句时反而缩高
+  floatFitHeight = target;
+  if (floatPanelOpen) return; // 面板敞着时由面板那套高度负责，正文高度先记着
   try {
     const b = lyricsWin.getBounds();
     // 2px 死区：避免亚像素取整来回触发 setBounds
     if (Math.abs(b.height - target) < 2) return;
+    // 一次设到位：直接给目标尺寸，不分成多次/多阶段调整
     const y = Math.max(0, b.y + b.height - target);
     lyricsApplyingBounds = true;
     lyricsWin.setBounds({ x: b.x, y, width: b.width, height: target });

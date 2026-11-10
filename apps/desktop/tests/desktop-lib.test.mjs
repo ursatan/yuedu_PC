@@ -774,4 +774,80 @@ test('★ 歌词优先级③④：无外部配置时才看偏好；偏好也没�
   assert.equal(lib.LYRICS_FLAG_FILES.on, 'lyrics-on.txt');
 });
 
+/**
+ * ★ release-818 实机 P0：歌词窗能用、小窗打不开并提示 `desktop-shell-outdated`。
+ * 根因：preload 已换成 `float-*`，而冻结的 `ReaderOverlay.vue` 仍调旧封装名
+ * （`toggleSmallMode` / `setSmallWindowTier`），封装层找不到对应桥方法就回落成「外壳过旧」。
+ * 修法：**在 desktop.ts 这一层**把旧调用名翻译到 float API（不改冻结文件）。
+ * 这里做的是源码级反证：翻译必须存在，且「过旧」只允许在没有 float 能力时出现。
+ */
+test('★ 818 回归：旧小窗调用名在 desktop.ts 翻译到 float API，不再误报 desktop-shell-outdated', () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'web', 'src', 'desktop.ts'), 'utf8');
+
+  // ① 桥接口必须声明 float 方法（否则 typecheck 会红）
+  for (const m of ['getFloatState?', 'toggleFloat?', 'setFloatMode?', 'closeFloat?', 'onFloatState?']) {
+    assert.ok(src.includes(m), `YueduBridge 缺少 ${m}() 声明`);
+  }
+
+  // ② 四个旧封装都要先试 float，再谈「过旧」
+  const body = (name) => {
+    const i = src.indexOf(`export const ${name}`);
+    assert.ok(i >= 0, `找不到 ${name}`);
+    // 截到下一个顶层 export / 文件末尾
+    const rest = src.slice(i + 1);
+    const j = rest.indexOf('\nexport ');
+    return j >= 0 ? rest.slice(0, j) : rest;
+  };
+  const getBody = body('getSmallState');
+  assert.match(getBody, /b\.getFloatState\(\)\.then\(floatToSmallState\)/, 'getSmallState 必须回落 getFloatState');
+
+  const toggleBody = body('toggleSmallMode');
+  assert.match(toggleBody, /b\.toggleFloat\('regular'\)/, '进入小窗 = toggleFloat(regular)');
+  assert.match(toggleBody, /b\.closeFloat\(\)/, '退出小窗 = closeFloat()');
+  assert.ok(
+    toggleBody.indexOf('toggleFloat') < toggleBody.indexOf('outdatedSmallState'),
+    '先试 float，最后才允许报过旧',
+  );
+
+  const tierBody = body('setSmallWindowTier');
+  assert.match(tierBody, /b\.setFloatMode\(tier === 'bar' \? 'bar' : 'regular'\)/, '切档 = setFloatMode');
+
+  const onBody = body('onSmallStateChange');
+  assert.match(onBody, /b\.onFloatState\(/, '状态广播要订阅 onFloatState');
+});
+
+/**
+ * ★ 818 实机：长句换行时歌词窗高度「逐帧慢慢涨」。
+ * 根因：`.fl-card` 固定 100% 高 + 行被 flex 压扁 ⇒ 每次量到的都比当前窗只高一点点；
+ * 加上 rAF 逐帧上报，看起来像动画。修法：行不许压缩 + 同步量 + 同高去重 + 主进程一次设到位。
+ */
+test('★ 818 回归：歌词窗高度一步到位（同步测量 / 行不压缩 / 实测高作基准）', () => {
+  const html = fs.readFileSync(path.join(HERE, '..', 'lyrics.html'), 'utf8');
+  const js = fs.readFileSync(path.join(HERE, '..', 'lyrics.js'), 'utf8');
+  const main = fs.readFileSync(path.join(HERE, '..', 'main.js'), 'utf8');
+
+  // ① 歌词行不许被 flex 压缩（否则 offsetHeight 量的是被压扁后的高度）
+  const lineRule = html.match(/\.fl-line\s*\{[\s\S]*?\}/)?.[0] || '';
+  assert.match(lineRule, /flex:\s*0 0 auto;/, '.fl-line 必须 flex:0 0 auto');
+
+  // ② requestFitHeight 同步测量，不再走 requestAnimationFrame
+  const fitFn = js.match(/function requestFitHeight\(\)\s*\{[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(fitFn, '找不到 requestFitHeight');
+  assert.ok(!/requestAnimationFrame/.test(fitFn), 'requestFitHeight 不能再用 rAF 逐帧量');
+  assert.ok(!/fitPending/.test(js), 'fitPending 节流已不需要');
+  assert.match(fitFn, /lastFitH/, '同高必须去重，避免每帧发 IPC');
+  assert.match(fitFn, /window\.yueduLyrics\.fitHeight\(target\)/);
+
+  // ③ 窗高被外部改过（面板开合 / 切形态 / 字号）⇒ 去重基准要清掉，否则不会重报
+  assert.match(js, /lastFitH = 0;[\s\S]{0,80}requestFitHeight\(\)/, '面板关闭后必须强制重报');
+  assert.match(js, /if \(fs !== lastFitFs\) \{[\s\S]{0,120}lastFitH = 0;/, '字号变化要清去重基准');
+
+  // ④ 主进程记实测内容高，面板加高/字号变化都以它为基准（长句开面板不缩高）
+  assert.match(main, /let floatFitHeight = 0;/, '主进程要跟踪渲染层实测高');
+  assert.match(main, /floatFitHeight = target;/, 'yuedu:float-height 要记住目标高（面板敞着也记）');
+  assert.match(main, /function lyricsBaseHeight\(\)/, '基准高要有唯一出口');
+  assert.match(main, /lyricsBaseHeight\(\) \+ extra/, '面板加高要叠在实测基准上，不能退回静态三行');
+  assert.match(main, /floatFitHeight = 0;/, '离开歌词形态要清掉实测高');
+});
+
 
