@@ -68,6 +68,7 @@
       "icon": "assets/icon.png",
       "signAndEditExecutable": false,
       "target": [
+        "portable",
         "zip"
       ]
     }
