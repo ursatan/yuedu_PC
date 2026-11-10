@@ -4502,9 +4502,17 @@ function ctxBookmark(): void {
   addBookmarkFromSelection();
 }
 /**
- * 「朗读本段」：从本段起点开始念。
- * ★ 不新增 store 方法（本轮只允许改本组件）：`play()` 会切句并从第一句开播，
- *   立刻 `pause()` 把首句取消、把 `index` 挪到本段第一句再 `resume()`。
+ * 「朗读本段」：从本段的**点击字符偏移**开始念。
+ * ★ 不新增 store 方法：`play()` 会切句并从当前句开播，
+ *   立刻 `pause()` 把首句取消、把 `index` 挪到目标句再 `resume()`。
+ *
+ * ★★ 用户 2026-11-10：右键会跳到别的段（有时往上、有时往下）。两个根因：
+ *  ① `s.start >= pos` 找的是「**起点在段首之后**」的句子。若某句从上一段末尾起句、
+ *     跨进本段（上段没有句末标点，`Intl.Segmenter` 不按换行断句），包含段首的那句被跳过
+ *     ⇒ 念到后一句（往下跳）。正确判据是**句子区间包含 pos**：`start + len > pos`。
+ *  ② `if (i > 0)` 才 seek。点击的段落恰好映射到第 0 句时不跳，继续从暂停点/旧位置念
+ *     ⇒ 往上或往下跳。**第 0 句也必须 seek**。
+ *  另外从段首起播时 `innerPos` 要落在 `pos - s.start`（跨段句不能把上一段尾巴重念一遍）。
  */
 async function readAloudFromParagraph(pos: number): Promise<void> {
   if (isMedia.value || isComic.value) { toast('正文是图片/媒体，无法朗读', 'warn'); return; }
@@ -4514,15 +4522,17 @@ async function readAloudFromParagraph(pos: number): Promise<void> {
   al.play();
   // 配置不完整时 `play()` 会直接报错停住 ⇒ 不再做「跳到该段」的后续动作
   if (!al.isPlaying) return;
-  const found = al.sentences.findIndex((s) => s.start >= pos);
+  // 包含 pos 的句子（不是「起点在 pos 之后」的句子）
+  const found = al.sentences.findIndex((s) => s.start + s.text.length > pos);
   // 段落在最后一句之后（如段落末尾的标点）⇒ 从末句开始，不退回整章开头
   const i = found >= 0 ? found : Math.max(0, al.sentences.length - 1);
-  if (i > 0) {
-    al.pause();
-    al.index = i;
-    al.innerPos = 0;
-    al.resume();
-  }
+  const target = al.sentences[i];
+  if (!target) return; // 空章：`play()` 已经如实报错了
+  al.pause();
+  al.index = i;
+  // 从「本段第一个字」起：跨段句要跳过前面属于上一段的尾巴
+  al.innerPos = Math.max(0, Math.min(pos - target.start, target.text.length));
+  al.resume();
 }
 function ctxReadAloud(): void {
   hideCtxMenu();
