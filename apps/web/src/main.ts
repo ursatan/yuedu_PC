@@ -14,9 +14,12 @@ import { resolveImageProxyOrigin } from './utils/image-origin';
 // 自定义默认封面（`#793`）：IndexedDB → 对象地址，必须在首帧之前就绪（否则会先闪内置图再换图）
 import { hydrateDefaultCoverImage } from './utils/default-cover';
 // `#209` 桌面端（Electron 外壳）能力接线：托盘 / 全局快捷键 / 双击 txt·epub 打开
-import { initDesktopBridge } from './desktop';
+import { initDesktopBridge, isDesktop } from './desktop';
 
 document.documentElement.classList.add('dark');
+/* 桌面外壳右上角是 WCO 原生窗口按钮（最小化/最大化/关闭）——
+   标记到 <html> 上，让右上角浮层（ToastHost）按 `--overlay-safe-top` 下移避让。 */
+document.documentElement.classList.toggle('is-desktop-shell', isDesktop());
 
 const pinia = createPinia();
 const reader = useReaderStore(pinia);
