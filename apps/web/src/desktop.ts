@@ -200,6 +200,12 @@ interface YueduBridge {
   getMiniState?(): Promise<DesktopSmallState>;
   toggleMini?(mode?: boolean): Promise<DesktopSmallState>;
   onMiniState?(cb: (state: DesktopSmallState) => void): () => void;
+  /* ---- 浮窗（818+：歌词 / 常规 / 条形共用一扇独立窗） ---- */
+  getFloatState?(): Promise<FloatStatePayload>;
+  toggleFloat?(mode?: 'regular' | 'bar'): Promise<FloatStatePayload>;
+  setFloatMode?(mode: 'regular' | 'bar'): Promise<FloatStatePayload>;
+  closeFloat?(): Promise<FloatStatePayload>;
+  onFloatState?(cb: (state: FloatStatePayload) => void): () => void;
   /* ---- B18 条形档 ---- */
   floatReading?(state: DesktopBarReading): void;
   getFloatSettings?(): Promise<{ ok: boolean; barSpeed: number; barSpeedMs: number; barClickThrough: boolean }>;
@@ -272,22 +278,84 @@ let shellOutdatedNotified = false;
 function notifyShellOutdated(): void {
   if (shellOutdatedNotified) return;
   shellOutdatedNotified = true;
-  toast('当前桌面端外壳版本较旧，不包含小窗阅读 / 条形档；请重新构建桌面端后再试。', 'warn', 14000);
+  toast('当前桌面端外壳版本较旧，不包含浮窗阅读；请重新构建桌面端后再试。', 'warn', 14000);
+}
+
+/**
+ * 主进程 `float-*` 的回报（与 `apps/desktop/main.js` 的 `floatStatePayload` 对齐）。
+ * `lyrics` 形态在旧 small 语义里没有对应档 ⇒ 按「不在小窗」处理。
+ */
+interface FloatStatePayload {
+  ok: boolean;
+  available?: boolean;
+  open: boolean;
+  mode: 'lyrics' | 'regular' | 'bar';
+  width: number | null;
+  height: number | null;
+  regularWidth: number;
+  regularHeight: number;
+  barWidth: number;
+  barHeight: number;
+  speed?: number;
+  clickThrough?: boolean;
+  normalMinWidth: number;
+  normalMinHeight: number;
+  reason?: string;
+}
+
+/**
+ * 浮窗态 → 旧 small 态。
+ *
+ * ★ 为什么要这层映射：`ReaderOverlay.vue`（当前被冻结）仍调用 `toggleSmallMode` 等旧封装，
+ *   而 818 起的 preload 只暴露 `float-*`。若这里直接回 `desktop-shell-outdated`，
+ *   主机上就会出现「歌词窗能用、小窗打不开」——正是这次实机反馈。
+ *   迷你档已取消：任何非 bar 的档都归到 regular，不再谎报 240×180。
+ */
+function floatToSmallState(s: FloatStatePayload): DesktopSmallState {
+  const tier: DesktopSmallTier = s.mode === 'bar' ? 'bar' : 'regular';
+  const open = s.open === true;
+  return {
+    ok: s.ok !== false,
+    available: s.available !== false,
+    small: open,
+    tier,
+    width: s.width,
+    height: s.height,
+    tierWidth: tier === 'bar' ? s.barWidth : s.regularWidth,
+    tierHeight: tier === 'bar' ? s.barHeight : s.regularHeight,
+    smallWidth: s.regularWidth,
+    smallHeight: s.regularHeight,
+    miniWidth: s.regularWidth,
+    miniHeight: s.regularHeight,
+    barWidth: s.barWidth,
+    barHeight: s.barHeight,
+    barSpeed: s.speed,
+    barClickThrough: s.clickThrough,
+    normalMinWidth: s.normalMinWidth,
+    normalMinHeight: s.normalMinHeight,
+    reason: s.reason,
+  };
 }
 
 export const getSmallState = (): Promise<DesktopSmallState> | null => {
   const b = bridge();
   if (!b) return null;
   if (typeof b.getSmallState === 'function') return b.getSmallState();
+  if (typeof b.getFloatState === 'function') return b.getFloatState().then(floatToSmallState);
   if (typeof b.getMiniState === 'function') return b.getMiniState();
   return null;
 };
 
-/** `mode` 省略 = 切换；true=进入小窗·常规；false=退出小窗 */
+/** `mode` 省略 = 切换；true=进入浮窗·常规；false=退出浮窗 */
 export const toggleSmallMode = (mode?: boolean): Promise<DesktopSmallState> | null => {
   const b = bridge();
   if (!b) return null;
   if (typeof b.toggleSmall === 'function') return b.toggleSmall(mode);
+  // 818+：新外壳只有 float API；旧调用名在**这一层**翻译，不要求冻结的 ReaderOverlay 改调用点
+  if (typeof b.toggleFloat === 'function' && typeof b.closeFloat === 'function') {
+    const p = mode === false ? b.closeFloat() : b.toggleFloat('regular');
+    return p.then(floatToSmallState);
+  }
   // 中间版本可能只有 toggleMini（旧语义：只有 240×180 小窗）
   if (typeof b.toggleMini === 'function') {
     notifyShellOutdated();
@@ -297,11 +365,14 @@ export const toggleSmallMode = (mode?: boolean): Promise<DesktopSmallState> | nu
   return Promise.resolve(outdatedSmallState('desktop-shell-outdated'));
 };
 
-/** 小窗三档切换：regular（420×320） ⇄ mini（240×180） ⇄ bar（条形阅读） */
+/** 小窗两档切换：regular（420×320） ⇄ bar（条形阅读）；mini 已取消 ⇒ 归到 regular */
 export const setSmallWindowTier = (tier: DesktopSmallTier): Promise<DesktopSmallState> | null => {
   const b = bridge();
   if (!b) return null;
   if (typeof b.setSmallTier === 'function') return b.setSmallTier(tier);
+  if (typeof b.setFloatMode === 'function') {
+    return b.setFloatMode(tier === 'bar' ? 'bar' : 'regular').then(floatToSmallState);
+  }
   if (tier === 'mini' && typeof b.toggleMini === 'function') {
     notifyShellOutdated();
     return b.toggleMini(true);
@@ -310,11 +381,12 @@ export const setSmallWindowTier = (tier: DesktopSmallTier): Promise<DesktopSmall
   return Promise.resolve(outdatedSmallState('desktop-shell-outdated'));
 };
 
-/** 主进程几何操作后广播（点窗口 X 退出小窗也走这里）；浏览器里返回空退订 */
+/** 主进程几何/形态变化后广播（浮窗 ✕ 退出也走这里）；浏览器里返回空退订 */
 export const onSmallStateChange = (cb: (state: DesktopSmallState) => void): (() => void) => {
   const b = bridge();
   if (!b) return () => {};
   if (typeof b.onSmallState === 'function') return b.onSmallState(cb);
+  if (typeof b.onFloatState === 'function') return b.onFloatState((s) => cb(floatToSmallState(s)));
   if (typeof b.onMiniState === 'function') return b.onMiniState(cb);
   return () => {};
 };
