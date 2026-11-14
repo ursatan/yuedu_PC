@@ -940,7 +940,9 @@
         window.yueduLyrics.floatCommand({ cmd: 'click-through', value: clickThrough });
         return;
       case 'close':
-        if (mode === 'lyrics') window.yueduLyrics.command('close');
+        // ★ 歌词态走独立通道 `close()`；`command()` 那条通道只认上一句/播放/下一句/章节，
+        //   塞 'close' 进去会被主进程白名单丢掉（这就是点 X 没反应的原因）。
+        if (mode === 'lyrics') window.yueduLyrics.close();
         else window.yueduLyrics.floatCommand({ cmd: 'close' });
         return;
       default:
