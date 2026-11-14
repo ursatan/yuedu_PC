@@ -862,6 +862,25 @@ test('★ 2026-11-08 浮条：整块可拖（增量 IPC）/ 拖动锁定 / 设�
   assert.equal(lw.getBounds().height, nextH + 168);
   send('yuedu:float-panel', false);
   assert.equal(lw.getBounds().height, nextH, '关掉面板缩回三行高');
+
+  /**
+   * ⑤ 2026-11-14 常规态：顶部 🔒 = 只锁窗口拖动，**不再切整窗点击穿透**。
+   * 穿透会让 `setIgnoreMouseEvents(true)` 连滚轮/滚动条一起吞掉（用户实测：锁定后正文滚不动）。
+   * 这里同时验证「旧偏好里存过 floatRegularClickThrough=true」也必须失效。
+   */
+  await handlers.get('yuedu:float-open')(null, 'regular');
+  assert.equal(lw._resizable, true, '常规态窗口可缩放（进形态即可拖边框改大小）');
+  send('yuedu:float-hover', false);
+  assert.equal(lw._ignore.v, false, '常规态默认不穿透');
+  send('yuedu:float-patch', { floatRegularClickThrough: true });
+  send('yuedu:float-hover', false);
+  assert.equal(lw._ignore.v, false, '旧偏好里的常规穿透值必须失效（否则正文滚不动）');
+  send('yuedu:float-patch', { floatDragLocked: true });
+  const lockedBounds = lw.getBounds();
+  send('yuedu:float-move', { dx: 60, dy: 60 });
+  assert.deepEqual(lw.getBounds(), lockedBounds, '锁定只冻结窗口位置');
+  send('yuedu:float-patch', { floatDragLocked: false });
+  await handlers.get('yuedu:float-close')();
 });
 
 test('★ 歌词外部开关：便携 exe 同目录旗标运行中即时生效；env 最高；冲突按关闭', async () => {

@@ -255,11 +255,10 @@ const TITLE_BAR_OVERLAY_NORMAL = Object.freeze({ color: '#16161A', symbolColor: 
 
 /** 浮窗需要的外观/行为字段（三态共用一份；只作用于背景的 alpha 与文字颜色/字号） */
 function floatPrefsPayload() {
-  const clickThrough = floatMode === 'bar'
-    ? prefs.floatClickThrough === true
-    : floatMode === 'regular'
-      ? prefs.floatRegularClickThrough === true
-      : false;
+  // ★ 只有条形档允许「点击穿透」：常规态要滚动正文、歌词态要拖动/点按钮，
+  //   一旦整窗 `setIgnoreMouseEvents(true)`，滚轮与滚动条都收不到（用户实测：
+  //   点锁定后正文滚不动）。常规/歌词的顶部 🔒 改为「锁窗口拖动」，不再碰穿透。
+  const clickThrough = floatMode === 'bar' && prefs.floatClickThrough === true;
   return {
     fontSize: prefs.floatFontSize,
     textColor: prefs.floatTextColor,
@@ -304,15 +303,11 @@ function floatBoundsForMode() {
   return lib.lyricsBoundsFromPrefs(prefs, wa);
 }
 
-/** 穿透按形态取各自的键；歌词形态永不穿透（否则按钮点不到） */
+/** 穿透只对条形档生效；常规/歌词恒为可交互（否则正文滚轮、按钮都收不到） */
 function applyFloatClickThrough() {
   if (!lyricsWin || lyricsWin.isDestroyed()) return;
   try {
-    const ignore = floatMode === 'bar'
-      ? prefs.floatClickThrough === true
-      : floatMode === 'regular'
-        ? prefs.floatRegularClickThrough === true
-        : false;
+    const ignore = floatMode === 'bar' && prefs.floatClickThrough === true;
     lyricsWin.setIgnoreMouseEvents(ignore, { forward: true });
   } catch { /* 旧 Electron 忽略 */ }
 }
@@ -584,9 +579,7 @@ function floatStatePayload() {
     barWidth: lib.FLOAT_BAR_SIZE.width,
     barHeight: lib.FLOAT_BAR_SIZE.height,
     speed: prefs.floatSpeed,
-    clickThrough: floatMode === 'bar'
-      ? prefs.floatClickThrough === true
-      : floatMode === 'regular' ? prefs.floatRegularClickThrough === true : false,
+    clickThrough: floatMode === 'bar' && prefs.floatClickThrough === true,
     clickThroughSupported: process.platform !== 'linux',
     normalMinWidth: lib.NORMAL_MIN_SIZE.width,
     normalMinHeight: lib.NORMAL_MIN_SIZE.height,
@@ -2090,12 +2083,9 @@ ipcMain.on('yuedu:float-reading', (_e, raw) => {
 ipcMain.on('yuedu:float-hover', (_e, active) => {
   if (!lyricsWin || lyricsWin.isDestroyed() || floatMode === 'lyrics') return;
   try {
-    // 穿透时也要让交互区能点：hover 进工具条/面板 ⇒ 临时取消穿透；移出 ⇒ 恢复该形态的偏好值
-    const ignore = active === true
-      ? false
-      : floatMode === 'bar'
-        ? prefs.floatClickThrough === true
-        : prefs.floatRegularClickThrough === true;
+    // 穿透时也要让交互区能点：hover 进工具条/面板 ⇒ 临时取消穿透；移出 ⇒ 恢复条形档的偏好值。
+    // 常规态从不穿透，这里恒为 false。
+    const ignore = active !== true && floatMode === 'bar' && prefs.floatClickThrough === true;
     lyricsWin.setIgnoreMouseEvents(ignore, { forward: true });
   } catch { /* ignore */ }
 });
@@ -2115,9 +2105,9 @@ ipcMain.on('yuedu:float-command', (_e, raw) => {
     return;
   }
   if (cmd.cmd === 'click-through') {
-    if (floatMode === 'bar') prefs.floatClickThrough = cmd.value === true;
-    else if (floatMode === 'regular') prefs.floatRegularClickThrough = cmd.value === true;
-    else return;
+    // 只有条形档支持穿透；常规/歌词收到（旧渲染层）一律忽略，避免整窗变不可交互
+    if (floatMode !== 'bar') return;
+    prefs.floatClickThrough = cmd.value === true;
     savePrefs();
     applyFloatClickThrough();
     sendFloatUpdate();
