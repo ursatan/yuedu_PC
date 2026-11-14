@@ -383,7 +383,14 @@ watch(
   },
 );
 
+/**
+ * 书架**真实总数**：只用于「书架是否为空」的判定。
+ * ⚠️ 头部「共 N 本」不能直接用它 —— 全部用户分组都隐藏时在列数是 0，
+ * 若拿它判空会掉进「书架空空如也」，连「⚙ 分组管理」入口都没有了（没法再把分组显示出来）。
+ */
 const bookCount = computed(() => reader.bookShelf.length);
+/** 「我的书架 · 共 N 本」：在列（未隐藏）分组的书 + 未分组的书，隐藏分组不计（用户 2026-11-14） */
+const visibleBookCount = computed(() => reader.visibleBookCount);
 /** 当前分组对象（虚拟分组为 null） */
 const activeGroup = computed<ShelfGroup | null>(
   () => reader.groupsSorted.find((g) => g.groupId === activeGroupId.value) ?? null,
@@ -407,22 +414,28 @@ const filteredBooks = computed(() => {
   const id = activeGroupId.value;
   const all = reader.bookShelf;
   /**
-   * 用户 2026-11-08 的口径：**「全部分组」只显示未分组的书** ——
-   * 已归属分组的书统统在各分组里看，避免「全部」把某个分组的内容也混进来。
-   * 因此 SHELF_ALL 与 SHELF_UNGROUPED 的筛选条件相同，差别只在标题文案。
+   * 「全部分组」= **全部在列分组里的书**（同一本只出现一次），与它后面那个数字
+   * （{@link reader.visibleGroupBookCount}）同口径 —— 用户 2026-11-14：
+   * 「全部分组应统计全部在列分组的书籍总数；隐藏分组不统计」。
+   *
+   * · 未分组的书不在这里（在「未分组」行）；两者之和 = 头部「共 N 本」；
+   * · 2026-11-08 曾把「全部分组」改成「只显示未分组书」—— 那样数字（汇总）与列表
+   *   （只有未分组）会自相矛盾，故按新口径改回汇总。
    */
   const list =
-    id === SHELF_ALL || id === SHELF_UNGROUPED
-      ? all.filter((b) => isUngrouped(b.group, reader.groups))
-      : all.filter((b) => isInGroup(b.group, id));
+    id === SHELF_ALL
+      ? reader.visibleGroupBooks
+      : id === SHELF_UNGROUPED
+        ? all.filter((b) => isUngrouped(b.group, reader.groups))
+        : all.filter((b) => isInGroup(b.group, id));
   // ⚠️ sortBooks 只排序、不复制元素（书架的移除按引用相等判断，见 shelf-groups.ts 注释）
   return sortBooks(list, effectiveSort.value, reader.progressPercentOf);
 });
 
 /** 左栏条目：全部分组 / 未分组 / 各（可见）分组 */
 const groupRows = computed(() => [
-  // 「全部分组」现在 = 未分组书籍（见 filteredBooks 的注释），计数必须跟着口径走
-  { id: SHELF_ALL, name: '全部分组', icon: '≡', count: reader.ungroupedCount, hint: '' },
+  // 「全部分组」= 全部在列分组里的书（去重），与 filteredBooks 同一份数据源
+  { id: SHELF_ALL, name: '全部分组', icon: '≡', count: reader.visibleGroupBookCount, hint: '' },
   { id: SHELF_UNGROUPED, name: '未分组', icon: '○', count: reader.ungroupedCount, hint: '' },
   ...reader.groupsVisible.map((g) => ({
     id: g.groupId,
@@ -718,7 +731,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       <!-- 左：分组 -->
       <div class="bs-side card">
         <div class="bs-head">
-          <div class="bs-title">我的书架<span>共 {{ bookCount }} 本</span></div>
+          <div class="bs-title">我的书架<span>共 {{ visibleBookCount }} 本</span></div>
           <!-- `#214`：两个入口统一放在**标题下方**一行（此前挤在标题右侧 ⇒ 左栏窄时被挤成竖排换行） -->
           <div class="bs-tools">
             <!-- ①-1：分组管理入口 -->
@@ -812,7 +825,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <div class="bm-body">
           <div v-if="!filteredBooks.length" class="content-empty">
             <div class="ce-icon">🗂️</div>
-            <p v-if="activeGroupId === SHELF_UNGROUPED || activeGroupId === SHELF_ALL">没有未分组的书籍 —— 都归好组了，从左侧选一个分组查看。</p>
+            <p v-if="activeGroupId === SHELF_ALL">在列分组里还没有书 —— 在书卡的「分组」里把书放进来；若刚隐藏了分组，可在「⚙ 分组管理」里重新显示。</p>
+            <p v-else-if="activeGroupId === SHELF_UNGROUPED">没有未分组的书籍 —— 都归好组了，从左侧选一个分组查看。</p>
             <p v-else-if="activeGroupId > 0">该分组下暂无书籍：在书卡的「分组」里把书放进来吧。</p>
             <p v-else>书架还没有书。</p>
           </div>
