@@ -458,7 +458,7 @@ test('★ B18 浮窗阅读两态：常规 / 条形都是独立无边框窗，主
   assert.equal(bar.mode, 'bar');
   assert.equal(windows.filter((w) => /lyrics\.html$/.test(String(w.url))).length, 1, '两态共用同一扇浮窗');
   assert.deepEqual({ width: fw.getBounds().width, height: fw.getBounds().height }, { width: 920, height: 140 }, '条形态默认 920×140');
-  assert.deepEqual(fw._minSize, { width: 320, height: 100 }, '条形态下限 320×100');
+  assert.deepEqual(fw._minSize, { width: 320, height: 48 }, '条形态下限 320×48（窗高由内容实测上报，下限要让三行内容能落地）');
   assert.equal(fw._ignore.v, true, '条形态默认穿透');
   onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
   assert.equal(onDisk.floatRegularW, 500, '切形态前必须先把常规几何落盘');

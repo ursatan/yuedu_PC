@@ -670,7 +670,7 @@ test('normalizePrefs：浮窗两态几何只收合法数字，坏值回落 null 
   assert.ok(bad.warnings.some((w) => w.includes('floatBarH')));
 });
 
-test('★ 浮窗条形态：默认宽 920（与阅读面板同宽）高 140、底部居中；记录值优先且夹回工作区，下限 320×100', () => {
+test('★ 浮窗条形态：默认宽 920（与阅读面板同宽）高 140、底部居中；记录值优先且夹回工作区，下限 320×48', () => {
   const wa = { x: 100, y: 50, width: 1280, height: 800 };
   const d = lib.floatBarBoundsFromPrefs({}, wa, 920);
   assert.deepEqual(d, {
@@ -685,15 +685,15 @@ test('★ 浮窗条形态：默认宽 920（与阅读面板同宽）高 140、�
   assert.deepEqual(lib.floatBarBoundsFromPrefs({ floatBarX: 300, floatBarY: 200, floatBarW: 1000, floatBarH: 160 }, wa, 920), {
     x: 300, y: 200, width: 1000, height: 160,
   });
-  // 越界夹回；小于条形档下限被抬回
+  // 越界夹回；小于条形档下限被抬回（高度 60 已高于新下限 48，原样保留）
   const clamped = lib.floatBarBoundsFromPrefs({ floatBarX: 5000, floatBarY: -500, floatBarW: 200, floatBarH: 60 }, wa, 920);
   assert.equal(clamped.width, 320);
-  assert.equal(clamped.height, 100);
+  assert.equal(clamped.height, 60);
   assert.equal(clamped.x, 100 + 1280 - 320);
   assert.equal(clamped.y, 50);
   // 默认尺寸常量与字面值一致（防「测试跟着实现一起漂」）
   assert.deepEqual({ ...lib.FLOAT_BAR_SIZE }, { width: 920, height: 140 });
-  assert.deepEqual({ ...lib.FLOAT_BAR_MIN_SIZE }, { width: 320, height: 100 });
+  assert.deepEqual({ ...lib.FLOAT_BAR_MIN_SIZE }, { width: 320, height: 48 });
 });
 
 test('★ normalizeFloatReadingState：正文行去空/截断/夹取，坏值不抛错', () => {

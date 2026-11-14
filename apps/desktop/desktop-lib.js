@@ -115,7 +115,12 @@ const FLOAT_REGULAR_SIZE = Object.freeze({ width: 420, height: 320 });
  * ★ 条形档是独立浮窗（复用歌词窗的 OS 级置顶无边框技术），**不随主窗变形**。
  */
 const FLOAT_BAR_SIZE = Object.freeze({ width: 920, height: 140 });
-const FLOAT_BAR_MIN_SIZE = Object.freeze({ width: 320, height: 100 });
+/**
+ * 条形档最小尺寸：高度与歌词窗同一档（48）。
+ * ★ 条形窗高由渲染层按「可见行真实高度」上报（`yuedu:float-height`）⇒
+ *   下限必须低于三行内容高，否则多出来的高度会让视口露出第 4 行（用户实测「4 行」）。
+ */
+const FLOAT_BAR_MIN_SIZE = Object.freeze({ width: 320, height: 48 });
 /** 正常主窗下限（与小窗无关；浮窗默认尺寸恰好同值） */
 const NORMAL_MIN_SIZE = Object.freeze({ width: 420, height: 320 });
 

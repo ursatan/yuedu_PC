@@ -57,6 +57,8 @@
   let barWidth = 0;
   let barFs = 0;
   let barTitleFirst = false;
+  /** 条形态是否显示前后句：与歌词态共用 `floatShowNeighbors`（关掉只留当前行） */
+  let barNeighbors = true;
   let barBodyEmpty = true;
   let barAdvanceRequested = false;
   let lastBarFitH = 0;
@@ -480,13 +482,56 @@
     return barTitleFirst && i === 0;
   }
 
-  /** 轨道 = [index-1, index, index+1, index+2]；视口只露前 3 行 */
+  /** 可见行数：显示前后句 = 3（前 / 当前 / 后）；关掉只留当前行（与歌词态同语义） */
+  function barVisibleCount() {
+    return barNeighbors ? 3 : 1;
+  }
+
+  /**
+   * 可见行的「角色标称行高」：当前行按字号算，前后句按条形态小字号算（与 Web PiP 同口径）。
+   * 章首/章末的空占位行也需要一个非零高度，否则视口会在章首缩一下、推进时又涨回去。
+   */
+  function barRoleHeights() {
+    const fs = Math.round(Number(prefsCache?.fontSize) || 22);
+    const adj = Math.round(barBasePx() * 1.3);
+    return barNeighbors ? [adj, Math.round(fs * 1.35), adj] : [Math.round(fs * 1.35)];
+  }
+
+  /**
+   * 视口高度 = 可见行「角色标称高度」与「实测高度」的较大者之和。
+   * ★ 这两处（写 `--bar-view-h` 的视口、上报窗高的 fitHeight）必须用**同一套算法**：
+   *   早先视口量实测、窗高按角色标称，章首空占位行高度为 0 ⇒ 视口 54 而窗高 86，
+   *   既留 20px 空白，首行推进时标题还会上跳。
+   */
+  function barViewHeight() {
+    const track = el.track;
+    if (!track) return 0;
+    const rows = Array.from(track.children).slice(0, barVisibleCount());
+    const roles = barRoleHeights();
+    let h = 0;
+    rows.forEach((row, i) => {
+      h += Math.max(roles[i] || 0, row.offsetHeight);
+      if (i) h += BAR_GAP;
+    });
+    return Math.ceil(h);
+  }
+
+  /**
+   * 把视口固定成恰好三行（关掉前后句时一行）。
+   * ★ 窗高有下限（主进程还会按屏幕夹取）⇒ 窗口比内容高时只留白，
+   *   绝不能把视口撑到 100%：那样会多露出下一行的半截，看起来就是「4 行」。
+   */
+  function syncBarViewHeight() {
+    document.documentElement.style.setProperty('--bar-view-h', `${Math.max(1, barViewHeight())}px`);
+  }
+
+  /** 轨道 = [index-1, index, index+1, index+2]；视口只露前 3 行（关掉前后句时只放当前行） */
   function renderRows() {
     const track = el.track;
     if (!track) return;
     track.classList.remove('slide');
     track.innerHTML = '';
-    const offsets = [-1, 0, 1, 2];
+    const offsets = barNeighbors ? [-1, 0, 1, 2] : [0];
     for (const off of offsets) {
       const i = index + off;
       const row = document.createElement('div');
@@ -496,6 +541,7 @@
     }
     // 空章时不滚动
     track.classList.toggle('bar-empty-track', !lines.length);
+    syncBarViewHeight();
     centerBar();
     requestBarFitHeight();
   }
@@ -517,24 +563,18 @@
   function centerBar() {
     const track = el.track;
     if (!track) return;
-    track.style.transform = `translateY(${centerTarget(1)}px)`;
+    track.style.transform = `translateY(${centerTarget(barNeighbors ? 1 : 0)}px)`;
   }
 
   /**
-   * 条形态桌面独有：按「三行真实高度」一次设好窗高（不逐帧涨）。
-   * 行已经按窗宽切好 ⇒ 每行都是单行，高度在两次推进之间是稳定的。
-   * ★ 每行取「实测高度」与「该角色标称行高」的较大者：章首/章末有空的占位行时
-   *   窗高不跟着缩（否则每章要缩一下再涨回，肉眼就是跳两下），超长换行也不会被裁。
+   * 条形态桌面独有：按**视口高度 + 卡片 padding** 一次设好窗高（不逐帧涨）。
+   * 与 `syncBarViewHeight` 共用 `barViewHeight()` ⇒ 视口与窗口永远严丝合缝，
+   * 不会出现「窗口比三行高 ⇒ 露出第 4 行」。
    */
   function requestBarFitHeight() {
     if (mode !== 'bar' || !el.track) return;
-    const rows = Array.from(el.track.children).slice(0, 3);
-    if (!rows.length) return;
-    const fs = Math.round(Number(prefsCache?.fontSize) || 22);
-    const roleH = [barBasePx() * 1.3, fs * 1.35, barBasePx() * 1.3].map((v) => Math.round(v));
-    let h = 12 + 2 * BAR_GAP; // .bar-card 上下 6px + 可见三行之间的两个 gap
-    for (let i = 0; i < 3; i += 1) h += Math.max(roleH[i], rows[i] ? rows[i].offsetHeight : 0);
-    const target = Math.ceil(h);
+    if (!el.track.children.length) return;
+    const target = Math.ceil(12 + barViewHeight()); // .bar-card 上下各 6px padding
     if (target === lastBarFitH) return;
     lastBarFitH = target;
     window.yueduLyrics.fitHeight(target);
@@ -572,6 +612,15 @@
   function tick() {
     timer = null;
     if (mode !== 'bar' || animating || !lines.length || index >= lines.length - 1) return;
+    /* 关掉前后句：没有「下一行」可看，滑动只会把当前行推出视野、留一片空白 ⇒ 直接换词 */
+    if (!barNeighbors) {
+      index = Math.min(lines.length - 1, index + 1);
+      barGen += 1;
+      renderRows();
+      if (index < lines.length - 1) timer = setTimeout(tick, speedMs);
+      else schedule();
+      return;
+    }
     animating = true;
     const animMs = BAR_ANIM_MS;
     const gen = barGen;
@@ -642,7 +691,13 @@
       el.ignoreBtn.hidden = !(mode === 'regular' || mode === 'bar') || prefsCache?.clickThroughSupported === false;
     }
     const neighbors = el.dock.querySelector('[data-tool="neighbors"]');
-    if (neighbors) neighbors.classList.toggle('on', prefsCache?.showNeighbors === true);
+    if (neighbors) {
+      const on = prefsCache?.showNeighbors === true;
+      neighbors.classList.toggle('on', on);
+      neighbors.textContent = on ? '👁' : '◌';
+      neighbors.title = `显示前后句：${on ? '开' : '关'}`;
+      neighbors.setAttribute('aria-label', neighbors.title);
+    }
     if (el.toggle) {
       el.toggle.innerHTML = lastPlaying
         ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>'
@@ -711,6 +766,10 @@
     clickThrough = prefs.clickThrough === true;
     applyAppearance(prefs);
     updateIgnoreLabel();
+    /* 显示前后句：与歌词态同一份偏好（顶部 👁 开关） */
+    const nb = prefs.showNeighbors === true;
+    const nbChanged = nb !== barNeighbors;
+    barNeighbors = nb;
 
     const stamp = Number(reading && reading.updatedAt) || 0;
     const fs = Math.round(Number(prefs.fontSize) || 22);
@@ -755,7 +814,13 @@
       schedule();
       return;
     }
-    // 仅速度/穿透变化：不重置进度，只刷新节奏
+    // 仅速度/穿透/显示前后句变化：不重置进度，只按新可见行数重排并刷新节奏
+    if (nbChanged) {
+      barGen += 1;
+      animating = false;
+      lastBarFitH = 0;
+      renderRows();
+    }
     if (el.speedLabel) el.speedLabel.textContent = SPEED_LABEL[prefs.speed] || '中';
     schedule();
   }

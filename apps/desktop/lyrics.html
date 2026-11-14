@@ -413,10 +413,19 @@
      * 视口 = 3 行：上一行 / 当前行 / 下一行；轨道多放一行让「向上滚动」连续。
      * 行高按真实内容（已按窗宽切好，单行）自然排布，由渲染层把「当前行」垂直居中。
      * ------------------------------------------------------------------ */
-    .bar-card { padding: 6px 10px; }
+    .bar-card {
+      padding: 6px 10px;
+      display: flex;
+      flex-direction: column;
+      /* 窗高有下限（主进程还会按屏幕夹取）⇒ 多出来的高度留白，只让视口正好三行 */
+      justify-content: center;
+    }
 
+    /* ★ 视口高度 = 可见行的实测高度（渲染层写 --bar-view-h）：窗再高也只露 3 行，
+       不会因为主进程的下限多露出第 4 行的半截。 */
     .bar-viewport {
-      height: 100%;
+      height: var(--bar-view-h, 100%);
+      max-height: 100%;
       overflow: hidden;
       position: relative;
     }
@@ -505,7 +514,7 @@
     <button type="button" data-tool="fontUp" data-modes="lyrics regular bar" title="增大字号" aria-label="增大字号">A+</button>
     <button type="button" data-tool="color" data-modes="lyrics regular bar" title="文字 / 背景 / 透明度" aria-label="文字 / 背景 / 透明度">🎨</button>
     <button type="button" data-tool="tier" data-modes="regular bar" title="切换常规态 / 条形态" aria-label="切换常规态 / 条形态">▤</button>
-    <button type="button" data-tool="neighbors" data-modes="lyrics" title="显示 / 隐藏前后句" aria-label="显示 / 隐藏前后句">👁</button>
+    <button type="button" data-tool="neighbors" data-modes="lyrics bar" title="显示 / 隐藏前后句" aria-label="显示 / 隐藏前后句">👁</button>
     <button type="button" data-tool="sentencePrev" data-modes="lyrics" title="上一句" aria-label="上一句">
       <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zm3.5 7 10.5 7V5z"/></svg>
     </button>
