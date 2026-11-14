@@ -34,7 +34,6 @@ import {
   type VoiceLangScope,
 } from '../utils/read-aloud-core';
 import { toast } from '../toast';
-import { getDesktopPrefs, setDesktopPrefs, type DesktopPrefs } from '../desktop';
 import { listEdgeVoices, type EdgeVoice } from '../utils/tts';
 
 const emit = defineEmits<{
@@ -111,52 +110,16 @@ const props = defineProps<{
 /* ------------------------------------------------------------------ *
  * 歌词浮窗入口（用户 2026-11-08：从「阅读界面 → 更多」搬到朗读控制条 → 设置面板）
  * · 开关状态**不在这里另存一份**：显示用 prop，点击 emit 回 ReaderOverlay 改真源；
- * · 「歌词响应设置」只有歌词开启时才加载，数据与设置页/歌词浮条面板共用同一份 desktop-prefs。
+ * · 2026-11-14：字号 / 透明度 / 显示前后句 三项控件已移除（歌词窗自己有这些功能），
+ *   本组件不再读写 desktop-prefs，只保留开关与「刷新真源」。
  * ------------------------------------------------------------------ */
 const lyricsOn = computed(() => props.lyricsEnabled === true);
 const lyricsDesktop = computed(() => props.lyricsDesktop === true);
-const lyricsFont = ref(22);
-const lyricsOpacity = ref(0.72);
-const lyricsNeighbors = ref(true);
-let lyricsPrefsLoading = false;
 
-async function loadLyricsPrefs(): Promise<void> {
-  if (!lyricsDesktop.value || lyricsPrefsLoading) return;
-  lyricsPrefsLoading = true;
-  try {
-    const res = await getDesktopPrefs();
-    const pref = res?.prefs;
-    if (!pref) return;
-    const n = Number(pref.floatFontSize);
-    if (Number.isFinite(n)) lyricsFont.value = Math.min(40, Math.max(14, n));
-    const a = Number(pref.floatBgOpacity);
-    if (Number.isFinite(a)) lyricsOpacity.value = Math.min(1, Math.max(0, a));
-    lyricsNeighbors.value = pref.floatShowNeighbors !== false;
-  } catch { /* 旧外壳/读取失败：保留默认值，不打断朗读 */ }
-  finally { lyricsPrefsLoading = false; }
-}
-
-async function patchLyricsPrefs(patch: Partial<DesktopPrefs>): Promise<void> {
-  try {
-    const res = await setDesktopPrefs(patch);
-    if (res && res.ok === false) toast(`歌词设置保存失败：${res.error || '未知原因'}`, 'warn', 8000);
-  } catch (e) {
-    toast(`歌词设置保存失败：${e instanceof Error ? e.message : String(e)}`, 'warn', 8000);
-  }
-}
-
-function onLyricsOpacityChange(): void { void patchLyricsPrefs({ floatBgOpacity: lyricsOpacity.value }); }
-function onLyricsNeighborsChange(e: Event): void {
-  const on = (e.target as HTMLInputElement).checked === true;
-  lyricsNeighbors.value = on;
-  void patchLyricsPrefs({ floatShowNeighbors: on });
-}
-
-// 设置面板一开就刷新开关真源；歌词开着才去加载响应设置（用户原话：歌词开启时才加载）
+// 设置面板一开就刷新开关真源
 watch([settingsOpen, lyricsOn], () => {
   if (!settingsOpen.value) return;
   emit('lyrics-refresh');
-  if (lyricsOn.value) void loadLyricsPrefs();
 }, { immediate: true });
 /**
  * B18：迷你态**只做显示层覆盖** —— 整条控制条强制折叠成圆形气泡，
@@ -729,42 +692,10 @@ watch(() => [al.usingHttpTts, al.usingEdgeTts], checkEngine);
         <span class="al-set-unit">{{ lyricsDesktop ? '朗读时另开置顶浮窗' : '朗读时页内浮窗显示当前句' }}</span>
       </label>
 
-      <!-- 歌词响应设置：只有歌词开启时才加载（桌面；与设置页/歌词浮条面板同一份 desktop-prefs） -->
+      <!-- 歌词响应设置：字号 / 透明度 / 显示前后句 已移除（歌词窗自带这三项），分组壳与其它内容保持不动 -->
       <template v-if="lyricsOn && lyricsDesktop">
         <div class="al-ly-set" data-al-lyrics-set>
           <span class="al-ly-title">歌词响应设置</span>
-          <label class="al-set-row">
-            <span class="al-set-label">字号</span>
-            <input
-              class="al-range"
-              data-al-lyrics-font
-              type="range"
-              min="14"
-              max="40"
-              step="1"
-              v-model.number="lyricsFont"
-              @change="patchLyricsPrefs({ floatFontSize: lyricsFont })"
-            />
-            <span class="al-set-num">{{ lyricsFont }}</span>
-          </label>
-          <label class="al-set-row">
-            <span class="al-set-label">透明度</span>
-            <input
-              class="al-range"
-              data-al-lyrics-opacity
-              type="range"
-              min="0"
-              max="1"
-              step="0.05"
-              v-model.number="lyricsOpacity"
-              @change="onLyricsOpacityChange"
-            />
-            <span class="al-set-num">{{ Math.round(lyricsOpacity * 100) }}%</span>
-          </label>
-          <label class="al-set-check">
-            <input type="checkbox" data-al-lyrics-neighbors :checked="lyricsNeighbors" @change="onLyricsNeighborsChange" />
-            显示前后句（关掉后只留当前句，歌词窗高度随之变矮）
-          </label>
         </div>
       </template>
     </div>

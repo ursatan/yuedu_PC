@@ -459,7 +459,8 @@ function applyView(): void {
     const def = FLOAT_TOOLS.find((t) => t.id === id)!;
     btn.hidden = !def.modes.includes(m);
     const p = presentTool(def, st);
-    btn.textContent = p.icon;
+    // 图标表里既有文字（‹‹ / A+ / ☰）也有内联 SVG（歌词三键与 PC 同一组 path）⇒ 统一走 innerHTML
+    btn.innerHTML = p.icon;
     btn.title = p.title;
   }
   s.speedLabel.textContent = `速度 ${SPEED_LABEL[speed.value] ?? SPEED_LABEL[2]}`;

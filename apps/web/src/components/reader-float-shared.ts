@@ -136,19 +136,30 @@ export interface FloatToolDef {
   modes: readonly FloatMode[];
 }
 
+/**
+ * 歌词控制图标 —— **与 PC 端同一组 path**（`apps/desktop/lyrics.html` 的按钮 +
+ * `lyrics.js` 切换播放/暂停时的 innerHTML），不再用近似字符（`◀ / ▶` 与 PC 对不上）。
+ */
+const ICON_SENTENCE_PREV = '<svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zm3.5 7 10.5 7V5z"/></svg>';
+const ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>';
+const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+const ICON_SENTENCE_NEXT = '<svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>';
+
 export const FLOAT_TOOLS: readonly FloatToolDef[] = [
   { id: 'toc', icon: '☰', title: '目录', modes: ['read', 'bar', 'lyrics'] },
-  { id: 'chapterPrev', icon: '⇤', title: '上一章', modes: ['read', 'bar', 'lyrics'] },
-  { id: 'chapterNext', icon: '⇥', title: '下一章', modes: ['read', 'bar', 'lyrics'] },
+  // 上一章 / 下一章：沿用 PC 端 `‹‹ / ››`（用户 2026-11-14 要求三态统一）
+  { id: 'chapterPrev', icon: '‹‹', title: '上一章', modes: ['read', 'bar', 'lyrics'] },
+  { id: 'chapterNext', icon: '››', title: '下一章', modes: ['read', 'bar', 'lyrics'] },
   { id: 'fontDown', icon: 'A−', title: '字号减小', modes: ['read', 'bar', 'lyrics'] },
   { id: 'fontUp', icon: 'A+', title: '字号增大', modes: ['read', 'bar', 'lyrics'] },
   { id: 'color', icon: '🎨', title: '文字颜色', modes: ['read', 'bar', 'lyrics'] },
   { id: 'tier', icon: '▤', title: '切换条形阅读', modes: ['read', 'bar'] },
   { id: 'speed', icon: '⏱', title: '滚动速度', modes: ['bar'] },
   { id: 'neighbors', icon: '👁', title: '显示前后句：开', modes: ['lyrics'] },
-  { id: 'playPause', icon: '⏸', title: '暂停朗读', modes: ['lyrics'] },
-  { id: 'sentencePrev', icon: '◀', title: '上一句', modes: ['lyrics'] },
-  { id: 'sentenceNext', icon: '▶', title: '下一句', modes: ['lyrics'] },
+  // 歌词：上一句 → 暂停/继续 → 下一句（与 PC 端 lyrics.html 的按钮顺序一致）
+  { id: 'sentencePrev', icon: ICON_SENTENCE_PREV, title: '上一句', modes: ['lyrics'] },
+  { id: 'playPause', icon: ICON_PAUSE, title: '暂停朗读', modes: ['lyrics'] },
+  { id: 'sentenceNext', icon: ICON_SENTENCE_NEXT, title: '下一句', modes: ['lyrics'] },
 ];
 
 export interface FloatToolState {
@@ -166,7 +177,7 @@ export function presentTool(def: FloatToolDef, s: FloatToolState): { icon: strin
       : { icon: '▤', title: '切换条形阅读' };
   }
   if (def.id === 'playPause') {
-    return s.playing ? { icon: '⏸', title: '暂停朗读' } : { icon: '▶', title: '继续朗读' };
+    return s.playing ? { icon: ICON_PAUSE, title: '暂停朗读' } : { icon: ICON_PLAY, title: '继续朗读' };
   }
   if (def.id === 'neighbors') {
     return s.neighbors
@@ -312,6 +323,8 @@ export const FLOAT_CSS = `
   .yf-dock button:hover { background: rgba(255,255,255,.12); }
   .yf-dock button[hidden] { display: none; }
   .yf-dock button.yf-tool-on { background: rgba(255,255,255,.22); }
+  /* 歌词控制图标是内联 SVG（与 PC 端同一组 path），按 13px 居中渲染 */
+  .yf-dock button svg { width: 13px; height: 13px; display: block; fill: currentColor; }
 
   /* 颜色设置浮层（三态同一份）：贴底浮出，高度由内容决定；打开时视口自动让位 */
   .yf-panel { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; box-sizing: border-box;
