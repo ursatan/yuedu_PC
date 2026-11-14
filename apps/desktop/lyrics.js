@@ -688,7 +688,8 @@
     }
     if (el.speedLabel) el.speedLabel.textContent = SPEED_LABEL[prefsCache?.speed] || '中';
     if (el.ignoreBtn) {
-      el.ignoreBtn.hidden = !(mode === 'regular' || mode === 'bar') || prefsCache?.clickThroughSupported === false;
+      // 条形：点击穿透（Linux 无 forward，隐藏）；歌词/常规：锁定窗口（只锁拖动），全平台可用
+      el.ignoreBtn.hidden = mode === 'bar' && prefsCache?.clickThroughSupported === false;
     }
     const neighbors = el.dock.querySelector('[data-tool="neighbors"]');
     if (neighbors) {
@@ -756,8 +757,15 @@
 
   function updateIgnoreLabel() {
     if (!el.ignoreBtn) return;
-    el.ignoreBtn.textContent = clickThrough ? '🔒' : '🔓';
-    el.ignoreBtn.title = clickThrough ? '点击穿透：开（点击关闭）' : '点击穿透：关（可拖动/选字）';
+    if (mode === 'bar') {
+      el.ignoreBtn.textContent = clickThrough ? '🔒' : '🔓';
+      el.ignoreBtn.title = clickThrough ? '点击穿透：开（点击关闭）' : '点击穿透：关（可拖动/选字）';
+      return;
+    }
+    // 歌词 / 常规：锁定 = 只锁窗口拖动，正文滚动/选字不受影响
+    const locked = prefsCache?.dragLocked === true;
+    el.ignoreBtn.textContent = locked ? '🔒' : '🔓';
+    el.ignoreBtn.title = locked ? '窗口已锁定（点击解锁，可拖动）' : '窗口未锁定（点击锁定，禁止拖动）';
   }
 
   function renderBar(reading, prefs) {
@@ -1000,9 +1008,15 @@
         return;
       }
       case 'clickThrough':
-        clickThrough = !clickThrough;
-        updateIgnoreLabel();
-        window.yueduLyrics.floatCommand({ cmd: 'click-through', value: clickThrough });
+        // 歌词/常规：切换「窗口拖动锁定」（主进程 floatDragLocked）；
+        // 条形：维持点击穿透（条形态本来就不需要滚动正文）。
+        if (mode === 'bar') {
+          clickThrough = !clickThrough;
+          updateIgnoreLabel();
+          window.yueduLyrics.floatCommand({ cmd: 'click-through', value: clickThrough });
+        } else {
+          patchPrefs({ floatDragLocked: prefsCache?.dragLocked !== true });
+        }
         return;
       case 'close':
         // ★ 歌词态走独立通道 `close()`；`command()` 那条通道只认上一句/播放/下一句/章节，

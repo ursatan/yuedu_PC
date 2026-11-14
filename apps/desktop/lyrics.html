@@ -537,7 +537,8 @@
       <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>
     </button>
     <button type="button" data-tool="speed" data-modes="bar" title="切换滚动速度（慢 / 中 / 快）" aria-label="切换滚动速度">⏱</button>
-    <button type="button" data-tool="clickThrough" data-modes="regular bar" title="点击穿透" aria-label="点击穿透" id="barIgnoreBtn">🔒</button>
+    <!-- 歌词/常规：锁定窗口（只锁拖动，不影响正文滚动）；条形：点击穿透 -->
+    <button type="button" data-tool="clickThrough" data-modes="lyrics regular bar" title="锁定 / 解锁窗口" aria-label="锁定 / 解锁窗口" id="barIgnoreBtn">🔒</button>
     <button type="button" data-tool="close" data-modes="lyrics regular bar" title="关闭浮窗（不退出应用）" aria-label="关闭浮窗">
       <svg viewBox="0 0 24 24"><path d="M18.3 5.71 12 12l6.3 6.29-1.41 1.42L10.59 13.4 4.3 19.71 2.89 18.3 9.17 12 2.89 5.71 4.3 4.29l6.29 6.3 6.3-6.3z"/></svg>
     </button>
