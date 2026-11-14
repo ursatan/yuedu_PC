@@ -379,17 +379,24 @@ function ensureFloatWindow(mode) {
 /** 两态可缩放、歌词不可；最小尺寸随形态切换 */
 function applyFloatWindowSize() {
   if (!lyricsWin || lyricsWin.isDestroyed()) return;
+  const wantResizable = floatMode !== 'lyrics';
+  const min = floatMode === 'lyrics'
+    ? { width: 320, height: 48 }
+    : floatMode === 'bar'
+      ? lib.FLOAT_BAR_MIN_SIZE
+      : lib.FLOAT_MIN_SIZE;
   try {
-    if (floatMode === 'lyrics') {
-      lyricsWin.setResizable(false);
-      lyricsWin.setMinimumSize(320, 48);
-    } else if (floatMode === 'bar') {
-      lyricsWin.setResizable(true);
-      lyricsWin.setMinimumSize(lib.FLOAT_BAR_MIN_SIZE.width, lib.FLOAT_BAR_MIN_SIZE.height);
-    } else {
-      lyricsWin.setResizable(true);
-      lyricsWin.setMinimumSize(lib.FLOAT_MIN_SIZE.width, lib.FLOAT_MIN_SIZE.height);
-    }
+    /**
+     * ★ 只在值真的变化时才调 `setResizable`。
+     * 首次进入常规态时窗口是**先以 `resizable:false` 创建、显示后再切成 true**，
+     * Windows 会为这次原生风格切换重绘一次非客户区 —— 用户看到的顶部「悦读 · 浮条」
+     * 横条就是这次切换留下的原生标题；切一次条形态再回来时窗口早已是 resizable，
+     * 不再发生切换，所以横条消失。现在创建时就按形态给 resizable，后续只做无操作跳过。
+     */
+    let current = null;
+    try { current = lyricsWin.isResizable(); } catch { current = null; }
+    if (current !== wantResizable) lyricsWin.setResizable(wantResizable);
+    lyricsWin.setMinimumSize(min.width, min.height);
   } catch { /* ignore */ }
 }
 
@@ -435,7 +442,9 @@ function createFloatWindow() {
       backgroundColor: '#00000000',
       alwaysOnTop: true,
       skipTaskbar: true,
-      resizable: false,
+      // ★ 按目标形态给 resizable（此前恒 false，首次进常规态要等 did-finish-load 再切 true，
+      //   Windows 会为这次风格切换重绘非客户区 ⇒ 顶部冒出原生标题栏，见 applyFloatWindowSize 注释）
+      resizable: floatMode !== 'lyrics',
       minimizable: false,
       maximizable: false,
       fullscreenable: false,
