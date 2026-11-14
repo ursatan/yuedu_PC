@@ -519,7 +519,6 @@ function syncLyricsWindow() {
   const shouldShow = lib.lyricsShouldShow({
     enabled: lyricsEnabled(),
     active: lyricsState.active,
-    playing: lyricsState.playing,
     hasContent: lyricsState.hasContent,
     screenLocked: lyricsLocked,
     floatReading: floatOpen,

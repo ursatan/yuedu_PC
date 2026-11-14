@@ -572,12 +572,14 @@ test('normalizeLyricsState：IPC 另一头是网页上下文 ⇒ 字段逐个白
   assert.equal(empty.active, false);
 });
 
-test('★ lyricsShouldShow：单一出口——开关 / 朗读中 / 非暂停 / 有内容 / 未锁屏，缺一不可（不再要求主窗失焦）', () => {
+test('★ lyricsShouldShow：单一出口——开关 / 朗读会话 / 有内容 / 未锁屏，缺一不可（暂停不隐藏）', () => {
   const base = { enabled: true, active: true, playing: true, hasContent: true, screenLocked: false };
   assert.equal(lib.lyricsShouldShow(base), true);
-  for (const key of ['enabled', 'active', 'playing', 'hasContent']) {
+  for (const key of ['enabled', 'active', 'hasContent']) {
     assert.equal(lib.lyricsShouldShow({ ...base, [key]: false }), false, `${key}=false 必须隐藏`);
   }
+  // 用户 2026-11-14：点「暂停」不隐藏歌词窗（active 仍为 true，只是 playing=false）
+  assert.equal(lib.lyricsShouldShow({ ...base, playing: false }), true, '暂停必须留下窗口');
   // 用户 2026-11-08 拍板：歌词窗是浮条的一种模式，用户主动开启 ⇒ 主窗有焦点也显示
   assert.equal(lib.lyricsShouldShow({ ...base, focused: true }), true, '主窗有焦点仍显示（开关是用户主动开的）');
   assert.equal(lib.lyricsShouldShow({ ...base, screenLocked: true }), false, '锁屏/休眠必须隐藏');

@@ -730,7 +730,7 @@ test('★ 桌面歌词：默认关；开着 + 朗读中即显示（与主窗焦�
   assert.equal(lw.isDestroyed(), false, '没有来回销毁重建');
 });
 
-test('★ 桌面歌词：暂停即隐藏、恢复即回来；锁屏/休眠隐藏、解锁后才回来', () => {
+test('★ 桌面歌词：暂停不隐藏（2026-11-14）、朗读结束才隐藏；锁屏/休眠隐藏、解锁后才回来', () => {
   const win = windows[0];
   const lw = lyricsWinOf();
   const emitState = (patch = {}) => {
@@ -741,11 +741,18 @@ test('★ 桌面歌词：暂停即隐藏、恢复即回来；锁屏/休眠隐藏
   emitState();
   assert.equal(lw.isVisible(), true, '失焦 + 播放中 ⇒ 显示');
 
+  // 用户 2026-11-14：点「暂停」只停声音，窗必须留在原位（从朗读控制条点「继续」能接着念）
   emitState({ playing: false, paused: true });
-  assert.equal(lw.isVisible(), false, '暂停即隐藏（不用等回焦）');
+  assert.equal(lw.isVisible(), true, '暂停不隐藏（active 仍为 true）');
 
   emitState({ playing: true, paused: false });
-  assert.equal(lw.isVisible(), true, '恢复播放且仍失焦 ⇒ 回来');
+  assert.equal(lw.isVisible(), true, '恢复播放仍显示');
+
+  // 也只有「朗读会话结束」（state=idle ⇒ active=false）才隐藏
+  emitState({ active: false, playing: false, paused: false });
+  assert.equal(lw.isVisible(), false, '朗读结束（active=false）才隐藏');
+  emitState({ playing: true, paused: false });
+  assert.equal(lw.isVisible(), true, '重新开始朗读 ⇒ 回来');
 
   ctx.powerMonitor.emit('lock-screen');
   assert.equal(lw.isVisible(), false, '锁屏必须隐藏（别把歌词留在锁屏界面上）');
