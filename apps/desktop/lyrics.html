@@ -143,6 +143,9 @@
     /* 长句按容器宽度换行、多行完整可见（对齐 Web 端歌词：white-space: normal + overflow-wrap:anywhere） */
     .fl-line {
       margin: 0;
+      /* 歌词三行一律居中（与常规/条形一致）：卡片是 flex 拉伸的满宽行，
+         不给 text-align 时文字会贴左，长句折行后也左对齐。 */
+      text-align: center;
       white-space: normal;
       overflow-wrap: anywhere;
       word-break: break-word;
