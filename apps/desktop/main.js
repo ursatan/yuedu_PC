@@ -260,6 +260,8 @@ let floatLyricsUserSized = false;
  * 非客户区重算（表现为窗口顶端多出一条原生标题样式的横条），因此值不变就不再调。
  */
 let floatIgnoreApplied = null;
+/** 常规态「进工具条热区 ⇒ 强落可交互」的节流时间戳（见 `yuedu:float-hover`） */
+let floatHoverHealAt = 0;
 let floatMinApplied = '';
 
 /** 正常窗的原生标题栏控件（浮窗是独立无边框窗，自己画工具条） */
@@ -318,21 +320,31 @@ function floatBoundsForMode() {
 /**
  * 唯一落穿透值的入口（值不变不重复调）：Windows 上对已可见窗口反复
  * `setIgnoreMouseEvents` 会触发分层/非客户区重算，是顶部横条的嫌疑路径之一。
+ *
+ * `force` 只给「窗口刚重新亮相」这种极少数时机用：值没变也重落一次。窗口隐藏期间
+ * 若 Windows 侧留下了 `WS_EX_TRANSPARENT`，常规态就会「工具条能浮现但整条点不动」
+ * ——forward 转发的是 move（hover 照常有），click 却被整窗吞掉；靠这一步兜住。
  */
-function setFloatIgnore(ignore) {
+function setFloatIgnore(ignore, force) {
   if (!lyricsWin || lyricsWin.isDestroyed()) return;
   const v = ignore === true;
-  if (floatIgnoreApplied === v) return;
+  if (!force && floatIgnoreApplied === v) return;
+  // forward 只在该形态真的可能要转发 move 时才开：条形档（穿透时可 hover 收回交互）。
+  // 常规/歌词恒可交互，没有转发需求 —— 一直挂着全局鼠标钩子只会多一条被系统吞点击的路径。
+  const forward = v || floatMode === 'bar';
   try {
-    lyricsWin.setIgnoreMouseEvents(v, { forward: true });
+    lyricsWin.setIgnoreMouseEvents(v, { forward });
+    if (floatIgnoreApplied !== v) {
+      log(`[float] 穿透 ${floatIgnoreApplied === null ? '(默认)' : floatIgnoreApplied} → ${v} forward=${forward} mode=${floatMode}${force ? ' force' : ''}`);
+    }
     floatIgnoreApplied = v;
   } catch { /* 旧 Electron 忽略 */ }
 }
 
 /** 穿透只对条形档生效；常规/歌词恒为可交互（否则正文滚轮、按钮都收不到） */
-function applyFloatClickThrough() {
+function applyFloatClickThrough(options) {
   if (!lyricsWin || lyricsWin.isDestroyed()) return;
-  setFloatIgnore(floatMode === 'bar' && prefs.floatClickThrough === true);
+  setFloatIgnore(floatMode === 'bar' && prefs.floatClickThrough === true, options?.force === true);
 }
 
 function sendFloatUpdate() {
@@ -550,8 +562,10 @@ function syncLyricsWindow() {
         setTimeout(() => { lyricsApplyingBounds = false; }, 300);
       }
     } catch { /* ignore */ }
-    if (!win.isVisible()) win.showInactive();
-    applyFloatClickThrough();
+    const wasHidden = !win.isVisible();
+    if (wasHidden) win.showInactive();
+    // 每次重新亮相都强落一次（常规/歌词恒 false）：见 setFloatIgnore 的 force 说明
+    applyFloatClickThrough({ force: wasHidden });
     sendFloatUpdate();
     return;
   }
@@ -583,9 +597,10 @@ function syncLyricsWindow() {
   }
   const win = lyricsWin && !lyricsWin.isDestroyed() ? lyricsWin : createFloatWindow();
   if (!win || win.isDestroyed()) return;
-  if (!win.isVisible()) win.showInactive();
+  const wasHidden = !win.isVisible();
+  if (wasHidden) win.showInactive();
   // 从阅读形态切回歌词时，穿透可能还停在 true ⇒ 歌词形态必须始终可点
-  applyFloatClickThrough();
+  applyFloatClickThrough({ force: wasHidden });
   sendFloatUpdate();
 }
 
@@ -604,8 +619,8 @@ function installLyricsPowerWatch() {
  *
  * 与旧的「主窗变形」根本区别（用户 2026-11-09 拍板）：
  *  ① 进入 = 主窗 `hide()` + 浮窗显示；退出 = 浮窗 `hide()` + 主窗 `show()`；
- *     主窗几何**全程不被碰** ⇒ 不需要快照、不需要 `restoreWithoutFlash`、
- *     不需要往渲染层注入小窗 CSS（那套已整链删除）。
+ *     主窗几何**全程不被碰** ⇒ 不需要任何几何快照 / 无闪恢复 / 渲染层小窗 CSS 注入
+ *     （旧的「主窗变形」链路已整链删除）。
  *  ② 两态都是**同一扇浮窗**，只换内容源；歌词形态复用同一扇窗。
  *  ③ 形态本身不落盘：重启回正常主窗，只记两套几何。
  * ========================================================================= */
@@ -2153,7 +2168,16 @@ ipcMain.on('yuedu:float-hover', (_e, active) => {
   if (!lyricsWin || lyricsWin.isDestroyed() || floatMode === 'lyrics') return;
   // 穿透时也要让交互区能点：hover 进工具条/面板 ⇒ 临时取消穿透；移出 ⇒ 恢复条形档的偏好值。
   // 常规态从不穿透，这里恒为 false。
-  setFloatIgnore(active !== true && floatMode === 'bar' && prefs.floatClickThrough === true);
+  const ignore = active !== true && floatMode === 'bar' && prefs.floatClickThrough === true;
+  // 进交互区 = 用户马上要点。常规态在这里**强落**一次 false（1.5s 节流）：
+  // 窗口隐藏期间系统侧可能留下 WS_EX_TRANSPARENT（句柄值没变 ⇒ 普通缓存路径会直接 return），
+  // 表现为工具条能浮现（forward 转发 move）但整条按钮点不动（click 被整窗吞）。
+  let force = false;
+  if (active === true && floatMode !== 'bar' && Date.now() - floatHoverHealAt > 1500) {
+    floatHoverHealAt = Date.now();
+    force = true;
+  }
+  setFloatIgnore(ignore, force);
 });
 
 ipcMain.on('yuedu:float-command', (_e, raw) => {

@@ -439,7 +439,7 @@ test('★ B18 浮窗阅读两态：常规 / 条形都是独立无边框窗，主
   assert.deepEqual(win.getBounds(), mainBefore, '主窗几何全程不被碰');
   // 穿透两键：常规默认不穿透（穿透会漏滚轮、无法选字）
   assert.equal(fw._ignore.v, false, '常规默认不穿透');
-  assert.deepEqual(fw._ignore.opts, { forward: true }, '即使不穿透也带 forward（切形态时不用重建窗口）');
+  assert.deepEqual(fw._ignore.opts, { forward: false }, '常规/歌词不挂鼠标转发钩子（只有条形档穿透时需要 forward 把 move 送进来）');
 
   // 程序性 setBounds 的 300ms 保护窗过去后，再模拟用户拖动/缩放
   await sleep(320);
@@ -460,6 +460,7 @@ test('★ B18 浮窗阅读两态：常规 / 条形都是独立无边框窗，主
   assert.deepEqual({ width: fw.getBounds().width, height: fw.getBounds().height }, { width: 920, height: 140 }, '条形态默认 920×140');
   assert.deepEqual(fw._minSize, { width: 320, height: 48 }, '条形态下限 320×48（窗高由内容实测上报，下限要让三行内容能落地）');
   assert.equal(fw._ignore.v, true, '条形态默认穿透');
+  assert.deepEqual(fw._ignore.opts, { forward: true }, '条形态穿透必须带 forward：move 要能进来，hover 才能把交互收回来');
   onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
   assert.equal(onDisk.floatRegularW, 500, '切形态前必须先把常规几何落盘');
 
@@ -490,6 +491,16 @@ test('★ B18 浮窗阅读两态：常规 / 条形都是独立无边框窗，主
   assert.equal(onDisk.floatMode, undefined, '形态本身不落盘（重启回正常主窗）');
   assert.equal(onDisk.smallX, undefined, 'mini/small 几何键已彻底删除');
   assert.equal(onDisk.miniX, undefined, 'mini/small 几何键已彻底删除');
+
+  // ★ 2026-11-14：常规态重新亮相时必须**强落**一次穿透值。
+  //   场景：窗口隐藏期间 Windows 侧留下了 WS_EX_TRANSPARENT（用户实机：工具条能浮现
+  //   ——forward 转发 move；但整条按钮点不动——click 被整窗吞）。窗口值没变 ⇒ 旧实现
+  //   靠缓存直接 return，永远纠不回来。
+  fw.setIgnoreMouseEvents(true); // 模拟系统侧残留（绕过我们的缓存）
+  assert.equal(fw._ignore.v, true);
+  const again = await handlers.get('yuedu:float-open')(null, 'regular');
+  assert.equal(again.open, true);
+  assert.equal(fw._ignore.v, false, '重新亮相必须把交互区接管回来（force 不看缓存）');
 });
 
 /**
@@ -885,6 +896,13 @@ test('★ 2026-11-08 浮条：整块可拖（增量 IPC）/ 拖动锁定 / 设�
   send('yuedu:float-patch', { floatRegularClickThrough: true });
   send('yuedu:float-hover', false);
   assert.equal(lw._ignore.v, false, '旧偏好里的常规穿透值必须失效（否则正文滚不动）');
+  // ★ 进工具条热区 = 用户马上要点：常规态在这里强落一次 false。
+  //   场景同 float-open 的 force：窗口隐藏期间系统侧可能留下 WS_EX_TRANSPARENT，
+  //   句柄值没变 ⇒ 普通缓存路径永远纠不回来（工具条能浮现、整条按钮点不动）。
+  lw.setIgnoreMouseEvents(true); // 模拟系统侧残留（绕过我们的缓存）
+  assert.equal(lw._ignore.v, true);
+  send('yuedu:float-hover', true);
+  assert.equal(lw._ignore.v, false, 'hover 进交互区必须把常规态交互区接管回来（不靠缓存）');
   send('yuedu:float-patch', { floatDragLocked: true });
   const lockedBounds = lw.getBounds();
   send('yuedu:float-move', { dx: 60, dy: 60 });

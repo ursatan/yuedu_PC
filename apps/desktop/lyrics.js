@@ -1099,6 +1099,10 @@
     if (mode !== 'bar' && prefsCache && prefsCache.dragLocked === true) return;
     const target = e.target;
     if (target && target.closest && target.closest(DRAG_IGNORE)) return;
+    // 常规/歌词态：工具条条面（按钮之间的空隙、左侧渐变区）不当拖动柄。
+    // 那里按下会拖窗 ⇒ 窗体挪走、click 落空，用户看到的就是「按了没反应」；
+    // 条形态只有 ~86px 高，必须整条能抓，所以只在 bar 保留。
+    if (mode !== 'bar' && target && target.closest && target.closest('.fl-actions')) return;
     drag = { id: e.pointerId, x: e.screenX, y: e.screenY };
     document.body.classList.add('fl-dragging');
   }
