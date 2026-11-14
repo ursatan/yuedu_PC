@@ -692,12 +692,6 @@ watch(() => [al.usingHttpTts, al.usingEdgeTts], checkEngine);
         <span class="al-set-unit">{{ lyricsDesktop ? '朗读时另开置顶浮窗' : '朗读时页内浮窗显示当前句' }}</span>
       </label>
 
-      <!-- 歌词响应设置：字号 / 透明度 / 显示前后句 已移除（歌词窗自带这三项），分组壳与其它内容保持不动 -->
-      <template v-if="lyricsOn && lyricsDesktop">
-        <div class="al-ly-set" data-al-lyrics-set>
-          <span class="al-ly-title">歌词响应设置</span>
-        </div>
-      </template>
     </div>
   </div>
 </template>
@@ -862,15 +856,6 @@ watch(() => [al.usingHttpTts, al.usingEdgeTts], checkEngine);
 .al-set-unit { color: var(--faint); }
 .al-set-num { font-family: var(--mono); color: var(--text-0); min-width: 26px; }
 .al-set-check { display: flex; gap: 6px; align-items: center; color: var(--text-1); }
-/* 歌词响应设置：挂在开关下方，用左侧竖线表示「从属于上面那个开关」 */
-.al-ly-set {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-left: 10px;
-  border-left: 2px solid var(--line, rgba(255, 255, 255, 0.14));
-}
-.al-ly-title { font-size: 12px; color: var(--faint); }
 /* 「歌词浮窗」四个字比常规 42px 标签宽，单独放宽，避免折行 */
 [data-al-lyrics-row] > .al-set-label { width: 56px; }
 .al-set-tip { margin: 0; color: var(--faint); }
