@@ -67,10 +67,16 @@
     body[data-mode="regular"] .fl-card,
     body[data-mode="regular"] .bar-card { display: none; }
 
-    /* 浮层打开：内容视口让出底部高度（面板不压正文/三行） */
+    /* 浮层打开：内容视口让出底部高度（面板不压正文/三行）。
+       ★ 卡片下缘改成直角、面板下缘同圆角 ⇒ 卡片 + 面板在窗内拼成同一个圆角矩形，
+         不再像「贴在窗口外面的一条」。 */
     body.fl-panel-on .fl-card,
     body.fl-panel-on .rd-card,
-    body.fl-panel-on .bar-card { height: calc(100% - var(--fl-panelh, 0px)); }
+    body.fl-panel-on .bar-card {
+      height: calc(100% - var(--fl-panelh, 0px));
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+    }
 
     /* ---------------- 常规形态（自绘正文，可滚动） ---------------- */
     .rd-card {
@@ -187,6 +193,8 @@
       z-index: 4;
       box-sizing: border-box;
       height: 48px;
+      /* 与窗体同圆角的上缘：工具条浮在窗口顶部，不再露出方形直角 */
+      border-radius: 14px 14px 0 0;
       display: flex;
       align-items: center;
       justify-content: flex-end;
@@ -320,9 +328,10 @@
       z-index: 5;
       box-sizing: border-box;
       padding: 7px 10px;
-      border-radius: 10px 10px 0 0;
+      /* ★ 在窗口内部浮出：下缘与窗体同圆角，上缘不切（与上方卡片拼成同一块） */
+      border-radius: 0 0 14px 14px;
       border-top: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(8, 10, 14, 0.94);
+      background: var(--float-bg-rgba);
       -webkit-backdrop-filter: blur(10px);
       backdrop-filter: blur(10px);
       color: var(--float-text);

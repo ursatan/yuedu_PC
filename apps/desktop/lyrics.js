@@ -264,16 +264,16 @@
     settingsOpen = on;
     if (el.settings) el.settings.classList.toggle('on', on);
     document.body.classList.toggle('fl-panel-on', on);
-    // 面板高度是渲染结果（字号/换行会变）⇒ 打开后量一次，正文按它让位
+    // 面板高度是渲染结果（换行会变）⇒ 打开后量一次，正文按它让位；
+    // 主进程再按同一高度把窗加高（面板落在窗内、底边不动），不会「拼在窗口外面」。
     refreshPanelHeight();
     window.yueduLyrics.panel(on, settingsOpen && el.settings ? Math.ceil(el.settings.offsetHeight) : 0);
-    if (on) {
-      // 打开时窗口可能临时加高；关掉后按真实三行高度缩回
-      return;
-    }
-    // 主进程已把窗高缩回基准，去重基准作废 ⇒ 强制按当前内容重报一次
+    if (on) return;
+    // 关掉面板：主进程已把窗缩回正文高度 ⇒ 去重基准作废，按当前内容重报一次
     lastFitH = 0;
+    lastBarFitH = 0;
     requestFitHeight();
+    requestBarFitHeight();
   }
 
   function patchPrefs(patch) {
