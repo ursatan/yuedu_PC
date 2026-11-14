@@ -27,6 +27,11 @@ contextBridge.exposeInMainWorld('yueduLyrics', {
    * 不依赖 `-webkit-app-region`，避免 drag 区吞鼠标事件导致按钮点不到。
    */
   moveBy: (dx, dy) => ipcRenderer.send('yuedu:float-move', { dx, dy }),
+  /**
+   * 歌词形态自定义缩放：贴边拖动时发边与增量（透明无边框窗没有系统缩放边框，
+   * 主进程按形态/锁定状态决定是否受理）。
+   */
+  resizeBy: (edge, dx, dy) => ipcRenderer.send('yuedu:float-resize', { edge, dx, dy }),
   /** 浮条设置面板：外观/拖动开关（与设置页共用同一份 prefs） */
   setPrefs: (patch) => ipcRenderer.send('yuedu:float-patch', patch),
   /** 设置面板开合 ⇒ 主进程按实测面板高度临时加高（歌词窗只有三行高，装不下面板） */

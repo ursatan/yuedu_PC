@@ -1046,13 +1046,57 @@
     el.opacity.addEventListener('change', () => patchPrefs({ floatBgOpacity: Number(el.opacity.value) }));
   }
 
-  /* ---- 拖动：整块歌词可拖；主进程按增量 setBounds（不用 app-region，避免吞点击） ---- */
-  const DRAG_IGNORE = 'button, input, .fl-settings, .fl-actions, .fl-toc, .rd-body';
+  /* ---- 拖动：整块歌词可拖；主进程按增量 setBounds（不用 app-region，避免吞点击） ----
+     ★ `.fl-actions` 不在忽略列表里：条形态只有 ~86px 高，鼠标一进顶部 48px 热区
+       工具条就整宽浮现，若把它也算「不可拖」，条形态几乎无处可抓（用户实机：未锁定也拖不动）。
+       工具条里的按钮仍由 `button` 选择器排除，点按钮不会触发拖动。 */
+  const DRAG_IGNORE = 'button, input, .fl-settings, .fl-toc, .rd-body';
   let drag = null;
+
+  /* ---- 歌词形态自定义缩放 ----
+     浮窗是透明无边框窗，Windows 上连 `WS_THICKFRAME` 都没有 ⇒ 没有可抓的系统缩放边缘，
+     只把 `resizable` 置 true 用户仍然拉不动。这里自己判定鼠标是否贴着四条边/四个角，
+     发增量给主进程改几何（主进程按「歌词形态 + 未锁定」放行）。 */
+  const RESIZE_EDGE = 5;
+  const RESIZE_CURSOR = {
+    n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize',
+    ne: 'nesw-resize', sw: 'nesw-resize', nw: 'nwse-resize', se: 'nwse-resize',
+  };
+  let resizing = null;
+
+  function resizeEdgeAt(e) {
+    if (mode !== 'lyrics' || (prefsCache && prefsCache.dragLocked === true)) return '';
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const x = Number(e.clientX);
+    const y = Number(e.clientY);
+    const l = x <= RESIZE_EDGE;
+    const r = x >= w - RESIZE_EDGE;
+    const t = y <= RESIZE_EDGE;
+    const b = y >= h - RESIZE_EDGE;
+    if (t && l) return 'nw';
+    if (t && r) return 'ne';
+    if (b && l) return 'sw';
+    if (b && r) return 'se';
+    if (l) return 'w';
+    if (r) return 'e';
+    if (t) return 'n';
+    if (b) return 's';
+    return '';
+  }
 
   function onPointerDown(e) {
     if (e.button !== 0) return;
-    if (prefsCache && prefsCache.dragLocked === true) return;
+    // 贴边优先：未锁定的歌词形态从边缘按下 ⇒ 缩放而不是拖动
+    const edge = resizeEdgeAt(e);
+    if (edge) {
+      resizing = { id: e.pointerId, edge, x: e.screenX, y: e.screenY };
+      document.body.style.cursor = RESIZE_CURSOR[edge];
+      e.preventDefault();
+      return;
+    }
+    // 条形态的 🔒 是「点击穿透」，不是拖动锁定 ⇒ 条形态永远允许拖（穿透开着时收不到事件）
+    if (mode !== 'bar' && prefsCache && prefsCache.dragLocked === true) return;
     const target = e.target;
     if (target && target.closest && target.closest(DRAG_IGNORE)) return;
     drag = { id: e.pointerId, x: e.screenX, y: e.screenY };
@@ -1060,7 +1104,21 @@
   }
 
   function onPointerMove(e) {
-    if (!drag || e.pointerId !== drag.id) return;
+    if (resizing && e.pointerId === resizing.id) {
+      const dx = e.screenX - resizing.x;
+      const dy = e.screenY - resizing.y;
+      if (dx === 0 && dy === 0) return;
+      resizing.x = e.screenX;
+      resizing.y = e.screenY;
+      window.yueduLyrics.resizeBy(resizing.edge, dx, dy);
+      return;
+    }
+    if (!drag || e.pointerId !== drag.id) {
+      // 空闲时把边缘光标提示出来（锁定/其他形态自动落回默认）
+      const edge = resizeEdgeAt(e);
+      document.body.style.cursor = edge ? RESIZE_CURSOR[edge] : '';
+      return;
+    }
     const dx = e.screenX - drag.x;
     const dy = e.screenY - drag.y;
     if (dx === 0 && dy === 0) return;
@@ -1070,6 +1128,11 @@
   }
 
   function onPointerUp(e) {
+    if (resizing && (!e || e.pointerId === resizing.id)) {
+      resizing = null;
+      document.body.style.cursor = '';
+      return;
+    }
     if (!drag || (e && e.pointerId !== drag.id)) return;
     drag = null;
     document.body.classList.remove('fl-dragging');

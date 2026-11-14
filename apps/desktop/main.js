@@ -249,6 +249,18 @@ let floatMode = 'lyrics';
 let floatOpen = false;
 /** 阅读正文流（常规 / 条形共用，阅读页推送，主进程只做白名单归一与转发） */
 let floatReading = lib.normalizeFloatReadingState(null);
+/**
+ * 歌词形态是否被用户手动拉过尺寸（未锁定期间「以用户尺寸为准，不再按内容自动量高」）。
+ * 复位点：锁定窗口 / 切走歌词形态 / 退出浮窗 —— 之后重新按内容量高。
+ */
+let floatLyricsUserSized = false;
+/**
+ * 上次真正落到窗口上的穿透值与最小尺寸。
+ * Windows 上对**已可见**窗口重复调 `setIgnoreMouseEvents` / `setMinimumSize` 会触发
+ * 非客户区重算（表现为窗口顶端多出一条原生标题样式的横条），因此值不变就不再调。
+ */
+let floatIgnoreApplied = null;
+let floatMinApplied = '';
 
 /** 正常窗的原生标题栏控件（浮窗是独立无边框窗，自己画工具条） */
 const TITLE_BAR_OVERLAY_NORMAL = Object.freeze({ color: '#16161A', symbolColor: '#E6E6E6', height: 32 });
@@ -303,13 +315,24 @@ function floatBoundsForMode() {
   return lib.lyricsBoundsFromPrefs(prefs, wa);
 }
 
+/**
+ * 唯一落穿透值的入口（值不变不重复调）：Windows 上对已可见窗口反复
+ * `setIgnoreMouseEvents` 会触发分层/非客户区重算，是顶部横条的嫌疑路径之一。
+ */
+function setFloatIgnore(ignore) {
+  if (!lyricsWin || lyricsWin.isDestroyed()) return;
+  const v = ignore === true;
+  if (floatIgnoreApplied === v) return;
+  try {
+    lyricsWin.setIgnoreMouseEvents(v, { forward: true });
+    floatIgnoreApplied = v;
+  } catch { /* 旧 Electron 忽略 */ }
+}
+
 /** 穿透只对条形档生效；常规/歌词恒为可交互（否则正文滚轮、按钮都收不到） */
 function applyFloatClickThrough() {
   if (!lyricsWin || lyricsWin.isDestroyed()) return;
-  try {
-    const ignore = floatMode === 'bar' && prefs.floatClickThrough === true;
-    lyricsWin.setIgnoreMouseEvents(ignore, { forward: true });
-  } catch { /* 旧 Electron 忽略 */ }
+  setFloatIgnore(floatMode === 'bar' && prefs.floatClickThrough === true);
 }
 
 function sendFloatUpdate() {
@@ -339,6 +362,8 @@ function lyricsBaseHeight() {
  */
 function refreshLyricsWindowHeight(prevFontSize, prevShowNeighbors) {
   if (floatMode !== 'lyrics' || !lyricsWin || lyricsWin.isDestroyed()) return false;
+  // 未锁定且用户手动拉过尺寸 ⇒ 以用户尺寸为准，字号/前后句变化也不再改窗高
+  if (floatLyricsUserSized && prefs.floatDragLocked !== true) return false;
   const changed = prefs.floatFontSize !== prevFontSize
     || (prefs.floatShowNeighbors === true) !== (prevShowNeighbors === true);
   if (!changed) return false;
@@ -376,7 +401,15 @@ function ensureFloatWindow(mode) {
   return createFloatWindow();
 }
 
-/** 两态可缩放、歌词不可；最小尺寸随形态切换 */
+/**
+ * 常规/条形可缩放；歌词恒为 `resizable:false`。
+ *
+ * 歌词的「手动调宽高」不走系统缩放：浮窗是透明无边框窗，Windows 上 `GWL_STYLE`
+ * 里连 `WS_THICKFRAME` 都没有（实测 STYLE=0x14000000）⇒ 原生的缩放边框根本不存在，
+ * 置 `resizable:true` 也拉不动，反而会在已可见窗口上触发一次原生框架重算
+ * （顶部「悦读 · 浮条」横条的嫌疑路径）。所以歌词改由渲染层贴边发增量、
+ * 主进程 `yuedu:float-resize` 自己 `setBounds`（见该 IPC）。
+ */
 function applyFloatWindowSize() {
   if (!lyricsWin || lyricsWin.isDestroyed()) return;
   const wantResizable = floatMode !== 'lyrics';
@@ -387,16 +420,19 @@ function applyFloatWindowSize() {
       : lib.FLOAT_MIN_SIZE;
   try {
     /**
-     * ★ 只在值真的变化时才调 `setResizable`。
-     * 首次进入常规态时窗口是**先以 `resizable:false` 创建、显示后再切成 true**，
-     * Windows 会为这次原生风格切换重绘一次非客户区 —— 用户看到的顶部「悦读 · 浮条」
-     * 横条就是这次切换留下的原生标题；切一次条形态再回来时窗口早已是 resizable，
-     * 不再发生切换，所以横条消失。现在创建时就按形态给 resizable，后续只做无操作跳过。
+     * ★ 只在值真的变化时才调 `setResizable` / `setMinimumSize`。
+     * 这两者在 Windows 上都会让已可见的窗口重算一次原生框架（非客户区），
+     * 首次切形态时顶部冒出的「悦读 · 浮条」横条就是这类重算留下的残影；
+     * 第二次切换时值已相同 ⇒ 不再发生，横条消失。
      */
     let current = null;
     try { current = lyricsWin.isResizable(); } catch { current = null; }
     if (current !== wantResizable) lyricsWin.setResizable(wantResizable);
-    lyricsWin.setMinimumSize(min.width, min.height);
+    const key = `${min.width}x${min.height}`;
+    if (floatMinApplied !== key) {
+      lyricsWin.setMinimumSize(min.width, min.height);
+      floatMinApplied = key;
+    }
   } catch { /* ignore */ }
 }
 
@@ -442,8 +478,7 @@ function createFloatWindow() {
       backgroundColor: '#00000000',
       alwaysOnTop: true,
       skipTaskbar: true,
-      // ★ 按目标形态给 resizable（此前恒 false，首次进常规态要等 did-finish-load 再切 true，
-      //   Windows 会为这次风格切换重绘非客户区 ⇒ 顶部冒出原生标题栏，见 applyFloatWindowSize 注释）
+      // ★ 按目标形态给 resizable：常规/条形可缩放；歌词恒不可缩放（改用贴边增量缩放）
       resizable: floatMode !== 'lyrics',
       minimizable: false,
       maximizable: false,
@@ -462,6 +497,9 @@ function createFloatWindow() {
     });
     lyricsWin.setAlwaysOnTop(true, 'screen-saver');
     lyricsReady = false;
+    // 新窗的穿透/最小尺寸都没应用过，缓存要作废（否则旧值会让 apply* 误判为「值没变」）
+    floatIgnoreApplied = null;
+    floatMinApplied = '';
     lyricsWin.loadFile(path.join(__dirname, 'lyrics.html')).catch((e) => log('[float] 页面加载失败：', msg(e)));
     lyricsWin.webContents.on('did-finish-load', () => {
       lyricsReady = true;
@@ -471,9 +509,13 @@ function createFloatWindow() {
     });
     // 拖动/缩放后落盘（250ms 防抖；程序性 setBounds 不算用户操作）。
     // ★ 同一扇窗三种形态：歌词记 `floatLyricsX/Y`，常规/条形各记自己的 X/Y/W/H。
+    // ★ 歌词形态未锁定时被用户拉起尺寸 ⇒ 记下来，之后不再按内容自动量高（见 float-height）。
     for (const ev of ['move', 'resize']) {
       lyricsWin.on(ev, () => {
         if (lyricsApplyingBounds) return;
+        if (ev === 'resize' && floatMode === 'lyrics' && prefs.floatDragLocked !== true) {
+          floatLyricsUserSized = true;
+        }
         scheduleFloatGeometrySave();
       });
     }
@@ -625,16 +667,31 @@ function enterFloatReading(mode) {
 
   floatOpen = true;
   floatMode = target;
-  // 离开歌词形态：歌词的实测高度不再适用（回来时由渲染层重新上报）
+  // 离开歌词形态：歌词的实测高度/用户尺寸都不再适用（回来时按歌词形态重新算）
   floatFitHeight = 0;
   floatBarFitHeight = 0;
   floatPanelExtra = 0;
+  floatLyricsUserSized = false;
   try { mainWindow.hide(); } catch { /* ignore */ }
+  // ★ 窗口已可见时先藏，再改几何/风格，最后 showInactive（见 switchFloatMode 注释）
+  hideFloatWindowForGeometryChange();
   syncLyricsWindow(); // 建/显浮窗、摆位置、应用穿透、推送正文
 
   sendFloatState();
   rebuildTrayMenu();
   return floatStatePayload();
+}
+
+/**
+ * 切形态前把**已可见**的浮窗先藏起来：随后的 `setResizable` / `setMinimumSize` /
+ * `setBounds` 都发生在窗口不可见时，Windows 不会为已可见窗口的原生框架重算
+ * 留下一条「悦读 · 浮条」式的标题横条（实机 release-823：首次 常规→条 才有，
+ * 第二次切换已无值变化所以不复现）。窗没显示时是空操作。
+ */
+function hideFloatWindowForGeometryChange() {
+  try {
+    if (lyricsWin && !lyricsWin.isDestroyed() && lyricsWin.isVisible()) lyricsWin.hide();
+  } catch { /* ignore */ }
 }
 
 /** 在浮窗内切换形态（常规 ⇄ 条形） */
@@ -647,11 +704,14 @@ function switchFloatMode(mode) {
   persistFloatGeometryNow();
   if (floatGeoTimer) { clearTimeout(floatGeoTimer); floatGeoTimer = null; }
 
+  // ★ 先藏窗再改几何/风格，最后由 syncLyricsWindow 里的 showInactive 重新亮相
+  hideFloatWindowForGeometryChange();
   floatMode = target;
   // 形态变了 ⇒ 歌词/条形的实测高度都作废（新形态由渲染层重新上报）
   floatFitHeight = 0;
   floatBarFitHeight = 0;
   floatPanelExtra = 0;
+  floatLyricsUserSized = false;
   syncLyricsWindow();
 
   sendFloatState();
@@ -671,6 +731,7 @@ function exitFloatReading() {
   floatPanelExtra = 0;
   floatFitHeight = 0;
   floatBarFitHeight = 0;
+  floatLyricsUserSized = false; // 回到歌词形态：重新按内容量高
   applyFloatWindowSize();
   // 同一扇窗：把几何换回歌词形态（记忆位置 / 默认底部居中 + 按字号算高），
   // 否则下次歌词出现时会沿用条形态的 1000×160 大小。
@@ -2090,12 +2151,9 @@ ipcMain.on('yuedu:float-reading', (_e, raw) => {
 
 ipcMain.on('yuedu:float-hover', (_e, active) => {
   if (!lyricsWin || lyricsWin.isDestroyed() || floatMode === 'lyrics') return;
-  try {
-    // 穿透时也要让交互区能点：hover 进工具条/面板 ⇒ 临时取消穿透；移出 ⇒ 恢复条形档的偏好值。
-    // 常规态从不穿透，这里恒为 false。
-    const ignore = active !== true && floatMode === 'bar' && prefs.floatClickThrough === true;
-    lyricsWin.setIgnoreMouseEvents(ignore, { forward: true });
-  } catch { /* ignore */ }
+  // 穿透时也要让交互区能点：hover 进工具条/面板 ⇒ 临时取消穿透；移出 ⇒ 恢复条形档的偏好值。
+  // 常规态从不穿透，这里恒为 false。
+  setFloatIgnore(active !== true && floatMode === 'bar' && prefs.floatClickThrough === true);
 });
 
 ipcMain.on('yuedu:float-command', (_e, raw) => {
@@ -2333,7 +2391,8 @@ ipcMain.handle('yuedu:webview-inject', async (_e, payload) => {
  */
 ipcMain.on('yuedu:float-move', (_e, raw) => {
   if (!lyricsWin || lyricsWin.isDestroyed()) return;
-  if (prefs.floatDragLocked === true) return; // 锁定拖动：主进程也拦，渲染层判断只是省一次 IPC
+  // 锁定拖动只约束歌词/常规；条形态的 🔒 是「点击穿透」，穿透关掉就该能拖（用户实机反馈）
+  if (floatMode !== 'bar' && prefs.floatDragLocked === true) return;
   const dx = Math.round(Number(raw && raw.dx));
   const dy = Math.round(Number(raw && raw.dy));
   if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
@@ -2347,6 +2406,48 @@ ipcMain.on('yuedu:float-move', (_e, raw) => {
       ? lib.clampWindowBounds({ ...b, x: b.x + dx, y: b.y + dy }, wa, min)
       : lib.clampLyricsBounds({ ...b, x: b.x + dx, y: b.y + dy }, wa);
     lyricsWin.setBounds(next);
+  } catch { /* ignore */ }
+});
+
+/**
+ * 歌词形态自定义缩放（只在未锁定时允许）。
+ *
+ * 为什么不用系统缩放边框：浮窗是 `frame:false + transparent:true`，Windows 上
+ * 实测 `GWL_STYLE` 里连 `WS_THICKFRAME` 都没有（STYLE=0x14000000），
+ * 透明无边框窗没有可抓的原生缩放边缘 —— 只把 `resizable` 置 true 用户也拉不动。
+ * 所以由渲染层贴边 pointerdown 发增量，主进程自己改几何（与拖动同一条 IPC 思路）。
+ */
+const FLOAT_RESIZE_EDGES = new Set(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
+
+ipcMain.on('yuedu:float-resize', (_e, raw) => {
+  if (!lyricsWin || lyricsWin.isDestroyed()) return;
+  if (floatMode !== 'lyrics' || prefs.floatDragLocked === true) return;
+  const edge = String((raw && raw.edge) || '');
+  const dx = Math.round(Number(raw && raw.dx));
+  const dy = Math.round(Number(raw && raw.dy));
+  if (!FLOAT_RESIZE_EDGES.has(edge) || !Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
+  try {
+    const b = lyricsWin.getBounds();
+    const wa = lyricsWorkArea(b, b.x, b.y);
+    const min = { width: 320, height: 48 };
+    let x = b.x;
+    let y = b.y;
+    let width = b.width;
+    let height = b.height;
+    if (edge.includes('e')) width = Math.max(min.width, b.width + dx);
+    if (edge.includes('s')) height = Math.max(min.height, b.height + dy);
+    if (edge.includes('w')) { width = Math.max(min.width, b.width - dx); x = b.x + b.width - width; }
+    if (edge.includes('n')) { height = Math.max(min.height, b.height - dy); y = b.y + b.height - height; }
+    width = Math.min(width, wa.width);
+    height = Math.min(height, wa.height);
+    x = Math.min(Math.max(x, wa.x), wa.x + wa.width - width);
+    y = Math.min(Math.max(y, wa.y), wa.y + wa.height - height);
+    // 用户手动改过尺寸 ⇒ 未锁定期间不再按内容自动量高（锁定后复位）
+    floatLyricsUserSized = true;
+    lyricsApplyingBounds = true;
+    lyricsWin.setBounds({ x, y, width, height });
+    setTimeout(() => { lyricsApplyingBounds = false; }, 300);
+    scheduleFloatGeometrySave();
   } catch { /* ignore */ }
 });
 
@@ -2367,6 +2468,11 @@ ipcMain.on('yuedu:float-patch', (_e, raw) => {
   prefsWarnings = normalized.warnings;
   const saved = savePrefs();
   if (saved.ok === false) log('[float] 偏好落盘失败：', saved.error);
+  // 锁定 ⇒ 复位「用户尺寸」标记：下一次内容高度上报重新按内容量高
+  // （解锁/锁定本身不动 bounds，所以不会跳位置/尺寸）
+  if ((before.floatDragLocked === true) !== (prefs.floatDragLocked === true) && prefs.floatDragLocked === true) {
+    floatLyricsUserSized = false;
+  }
   refreshLyricsWindowHeight(before.floatFontSize, before.floatShowNeighbors);
   if (floatMode === 'bar' || floatMode === 'regular') applyFloatClickThrough();
   syncLyricsWindow();
@@ -2390,6 +2496,8 @@ ipcMain.on('yuedu:float-panel', (_e, payload) => {
       ? Math.min(260, Math.max(80, Math.round(measured)))
       : FLOAT_PANEL_EXTRA_H;
     floatPanelExtra = extra;
+    // 未锁定且用户手动拉过尺寸 ⇒ 面板开合也不改窗高（由用户自己决定窗口多大）
+    if (floatMode === 'lyrics' && floatLyricsUserSized && prefs.floatDragLocked !== true) return;
     let base;
     if (floatMode === 'bar') {
       // 基准 = 条形态实测内容高；还没上报时按当前窗高（面板敞着则先减掉面板）反推
@@ -2453,6 +2561,9 @@ ipcMain.on('yuedu:float-height', (_e, raw) => {
   } else {
     // 记下实测内容高：面板开合/字号变化都以它为基准，避免长句时反而缩高
     floatFitHeight = target;
+    // ★ 未锁定且用户手动拉过尺寸 ⇒ 以用户尺寸为准：只记住内容高，不再改窗高。
+    //   （锁定窗口后 floatLyricsUserSized 复位，下一次上报重新按内容量高。）
+    if (floatLyricsUserSized && prefs.floatDragLocked !== true) return;
     if (floatPanelOpen) return; // 面板敞着时由面板那套高度负责，正文高度先记着
   }
   try {

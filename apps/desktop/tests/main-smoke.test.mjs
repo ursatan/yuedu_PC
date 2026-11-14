@@ -480,7 +480,9 @@ test('★ B18 浮窗阅读两态：常规 / 条形都是独立无边框窗，主
   assert.equal(fw.isVisible(), false, '退出必须收起浮窗');
   assert.equal(win.isVisible(), true, '退出必须把主窗叫回来');
   assert.deepEqual(win.getBounds(), mainBefore, '主窗几何没被改过 ⇒ 直接回来');
-  assert.equal(fw._resizable, false, '退出后回歌词形态：不可缩放');
+  // 2026-11-14：歌词恒不可「系统缩放」（透明无边框窗没有原生缩放边框）；
+  // 手动调宽高改由渲染层贴边发 `yuedu:float-resize`（见下一条测试）。
+  assert.equal(fw._resizable, false, '歌词形态不启用系统缩放');
   assert.deepEqual(fw._minSize, { width: 320, height: 48 }, '歌词形态最小尺寸');
   onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
   assert.equal(onDisk.floatBarW, 1000, '退出后条形态记录仍在');
@@ -851,6 +853,7 @@ test('★ 2026-11-08 浮条：整块可拖（增量 IPC）/ 拖动锁定 / 设�
 
   // ② 拖动锁定：主进程直接拒绝（渲染层判断只是省一次 IPC）
   send('yuedu:float-patch', { floatDragLocked: true });
+  assert.equal(lw._resizable, false, '歌词形态恒不启用系统缩放（改为贴边增量）');
   send('yuedu:float-move', { dx: 100, dy: 100 });
   assert.deepEqual(lw.getBounds(), { x: 340, y: 170, width: 720, height: 88 }, '锁定后纹丝不动');
   assert.equal((await handlers.get('yuedu:desktop-status')()).prefs.floatDragLocked, true, '锁定开关落盘');
@@ -887,7 +890,59 @@ test('★ 2026-11-08 浮条：整块可拖（增量 IPC）/ 拖动锁定 / 设�
   send('yuedu:float-move', { dx: 60, dy: 60 });
   assert.deepEqual(lw.getBounds(), lockedBounds, '锁定只冻结窗口位置');
   send('yuedu:float-patch', { floatDragLocked: false });
+  assert.equal(lw._resizable, true, '常规形态仍由系统缩放');
+
+  // ⑥ 条形态的 🔒 是「点击穿透」，不是拖动锁定 ⇒ dragLocked 不能拦条形态拖动
+  send('yuedu:float-patch', { floatDragLocked: true });
+  await handlers.get('yuedu:float-mode')(null, 'bar');
+  const barBefore = lw.getBounds();
+  send('yuedu:float-move', { dx: -25, dy: -10 });
+  assert.equal(lw.getBounds().x, barBefore.x - 25, '条形态可拖动（锁定拖动只约束歌词/常规）');
+  assert.equal(lw.getBounds().y, barBefore.y - 10);
   await handlers.get('yuedu:float-close')();
+});
+
+/**
+ * ★ 2026-11-14 歌词形态「用户手动尺寸」语义：
+ * · 未锁定：贴边增量 IPC 真的能改宽高；手动拉过尺寸后不再按内容自动量高；
+ * · 锁定：切回按内容自动量高（底边锚定），且锁定/解锁本身不改 bounds（不跳位置/尺寸）。
+ */
+test('★ 2026-11-14 歌词未锁定可手动缩放；拉过尺寸后不再自动量高，锁定后恢复', async () => {
+  const lw = lyricsWinOf();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const send = (channel, payload) => {
+    for (const fn of listeners.get(`ipc:${channel}`) || []) fn({}, payload);
+  };
+  await handlers.get('yuedu:desktop-prefs-set')(null, { lyricsEnabled: true });
+  assert.ok(lw && lw.isVisible(), '歌词窗可见');
+  send('yuedu:float-patch', { floatDragLocked: false });
+  assert.equal(lw._resizable, false, '歌词不启用系统缩放（没有原生缩放边框，改走贴边增量）');
+
+  await sleep(350); // 等上一条测试的程序性 setBounds 防抖窗口过去（300ms 内不算用户缩放）
+  lw.setBounds({ x: 300, y: 300, width: 640, height: 200 });
+  lw.emit('resize'); // 用户手动拉过尺寸（真实窗口会由 Electron 发该事件）
+  await sleep(20);
+  send('yuedu:float-height', 120);
+  assert.deepEqual(lw.getBounds(), { x: 300, y: 300, width: 640, height: 200 }, '未锁定：以用户尺寸为准，不再自动量高');
+
+  // 自定义缩放（透明无边框窗没有系统缩放边框，由渲染层贴边发增量）
+  send('yuedu:float-resize', { edge: 'e', dx: -100, dy: 0 });
+  assert.equal(lw.getBounds().width, 540, '西缘不动、右缘跟手');
+  send('yuedu:float-resize', { edge: 's', dx: 0, dy: 60 });
+  assert.equal(lw.getBounds().height, 260);
+  assert.deepEqual(lw.getBounds(), { x: 300, y: 300, width: 540, height: 260 });
+
+  // 锁定：本身不跳位置/尺寸，之后恢复按内容量高（底边锚定）
+  send('yuedu:float-patch', { floatDragLocked: true });
+  assert.equal(lw._resizable, false, '锁定后不可缩放');
+  assert.deepEqual(lw.getBounds(), { x: 300, y: 300, width: 540, height: 260 }, '锁定本身不改 bounds');
+  send('yuedu:float-height', 150);
+  const b = lw.getBounds();
+  assert.equal(b.height, 150, '锁定后恢复按内容量高');
+  assert.equal(b.y + b.height, 300 + 260, '底边固定、向上缩');
+  // 锁定状态下缩放/拖动都不再生效
+  send('yuedu:float-resize', { edge: 'e', dx: 40, dy: 0 });
+  assert.equal(lw.getBounds().width, 540, '锁定后缩放被拒');
 });
 
 test('★ 歌词外部开关：便携 exe 同目录旗标运行中即时生效；env 最高；冲突按关闭', async () => {
