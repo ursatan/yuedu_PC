@@ -23,10 +23,8 @@
     settings: document.querySelector('[data-settings]'),
     toc: document.querySelector('[data-toc]'),
     tocList: document.getElementById('tocList'),
-    fontVal: document.getElementById('flFontVal'),
     opacity: document.getElementById('flOpacity'),
     opacityVal: document.getElementById('flOpacityVal'),
-    lockBtn: document.getElementById('flLockBtn'),
     rdBody: document.getElementById('rdBody'),
     rdTitle: document.getElementById('rdTitle'),
     rdCount: document.getElementById('rdCount'),
@@ -187,17 +185,12 @@
     return kind === 'text' ? DEFAULT_TEXT_COLOR : DEFAULT_BG_COLOR;
   }
 
-  /** 设置面板：把当前偏好回填到控件（字号 / 色块选中态 / 自定义取色 / 透明度 / 锁定文案） */
+  /** 设置面板：把当前偏好回填到控件（色块选中态 / 自定义取色 / 透明度 / 锁定态） */
   function renderSettings(prefs) {
     if (!prefs) return;
     document.body.classList.toggle('fl-locked', prefs.dragLocked === true);
-    if (el.fontVal) el.fontVal.textContent = String(Math.round(Number(prefs.fontSize) || 22));
     if (el.opacity) el.opacity.value = String(prefs.bgOpacity);
     if (el.opacityVal) el.opacityVal.textContent = `${Math.round(Number(prefs.bgOpacity) * 100)}%`;
-    if (el.lockBtn) {
-      el.lockBtn.textContent = prefs.dragLocked === true ? '🔒 拖动已锁定' : '🔓 拖动未锁定';
-      el.lockBtn.title = prefs.dragLocked === true ? '点一下解除锁定，整块浮窗可拖动' : '点一下锁定，防止误拖';
-    }
     const palette = prefs.palette && Array.isArray(prefs.palette.text) ? prefs.palette : null;
     if (palette && !swatchesBuilt && palette.text.length && Array.isArray(palette.bg) && palette.bg.length) {
       buildSwatches(palette);
@@ -961,25 +954,6 @@
   el.toc?.querySelector('[data-toc-close]')?.addEventListener('click', () => setTocOpen(false));
 
   /* ---- 浮条设置面板（外观全部写回主进程 prefs，与设置页共用；三态同一份 DOM） ---- */
-  document.querySelectorAll('.fl-settings [data-set]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const act = btn.dataset.set;
-      const prefs = prefsCache;
-      if (!prefs) return;
-      if (act === 'font-') {
-        patchPrefs({ floatFontSize: Math.max(FONT_MIN, Number(prefs.fontSize) - 1) });
-        return;
-      }
-      if (act === 'font+') {
-        patchPrefs({ floatFontSize: Math.min(FONT_MAX, Number(prefs.fontSize) + 1) });
-        return;
-      }
-      if (act === 'lock') {
-        patchPrefs({ floatDragLocked: prefs.dragLocked !== true });
-      }
-    });
-  });
-
   if (el.opacity) {
     // 拖动滑块时先本地预览（不写盘），松手才落盘：避免每像素一次 JSON 写
     el.opacity.addEventListener('input', () => {

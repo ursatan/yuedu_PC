@@ -529,14 +529,9 @@
     <div class="fl-toc-list" id="tocList"></div>
   </div>
 
-  <!-- 浮条设置面板：与设置页读写**同一份** prefs（不另开第二套配置） -->
+  <!-- 浮条设置面板：与设置页读写**同一份** prefs（不另开第二套配置）。
+       字号 / 拖动锁定不在这里：顶部工具条已有 A−/A+ 与「点击穿透[可拖动/选字]」。 -->
   <div class="fl-settings" data-settings>
-    <div class="fl-set-row">
-      <span class="fl-set-label">字号</span>
-      <button type="button" data-set="font-" title="减小字号">A−</button>
-      <span id="flFontVal">22</span>
-      <button type="button" data-set="font+" title="增大字号">A+</button>
-    </div>
     <div class="fl-set-row">
       <span class="fl-set-label">文字</span>
       <div class="fl-swatches" data-swatches="text"></div>
@@ -551,9 +546,6 @@
       <span class="fl-set-label">透明度</span>
       <input type="range" min="0" max="1" step="0.05" id="flOpacity" />
       <span id="flOpacityVal">72%</span>
-    </div>
-    <div class="fl-set-row">
-      <button type="button" data-set="lock" id="flLockBtn" title="锁定后整块浮窗不再随鼠标拖动">🔓 拖动未锁定</button>
     </div>
   </div>
 
