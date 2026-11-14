@@ -450,7 +450,9 @@
       text-align: center;
       line-height: var(--fl-lh-bar);
       font-size: var(--fl-fs-bar);
-      color: var(--float-muted);
+      /* 前后句 = 当前文字色的同色系降透明度（与歌词态一致）；当前行直接用文字色，
+         这样色盘里点「文字预设颜色」时条形态会真的跟着变（此前写死 muted/accent）。 */
+      color: var(--float-dim);
       transition: font-size var(--bar-anim-ms, 280ms) cubic-bezier(.33, .05, .24, 1),
         line-height var(--bar-anim-ms, 280ms) cubic-bezier(.33, .05, .24, 1),
         color var(--bar-anim-ms, 280ms) cubic-bezier(.33, .05, .24, 1);
@@ -460,7 +462,7 @@
       font-size: var(--fl-fs-cur);
       line-height: var(--fl-lh-cur);
       font-weight: 600;
-      color: var(--float-accent);
+      color: var(--float-text);
     }
 
     /* 章节标题行：与正文共用轨道/字号角色，只换字重与字色（同 Web PiP） */
