@@ -24,12 +24,13 @@
   --nav-w: 220px;
   --header-h: 52px;
 
-  /* ---- 右上角浮层（toast 等）的安全偏移 ----
-     浏览器里页面顶部没有窗口按钮 ⇒ 14px；
-     桌面外壳（Electron）右上角是 WCO 原生窗口按钮（`titleBarOverlay.height = 32`），
-     由 `html.is-desktop-shell` 把顶部偏移让到 44px（32 按钮 + 12 间隙），避免遮挡。
-     改窗口按钮高度时只改这一处，不要给单条 toast 加内联 top。 */
-  --overlay-safe-top: 14px;
+  /* ---- 右上角安全区（toast / 阅读界面标题栏共用）----
+     `--wco-h` = 桌面外壳 WCO 原生窗口按钮（最小化/最大化/关闭）占用的顶部高度
+     （来自 `apps/desktop/main.js` 的 `titleBarOverlay.height: 32`）；浏览器里没有 ⇒ 0px。
+     改窗口按钮高度时只改 `html.is-desktop-shell` 里的 `--wco-h` 一处，
+     不要给单条 toast / 单个按钮各写一份数字。 */
+  --wco-h: 0px;
+  --overlay-safe-top: 14px; /* 浏览器：没有窗口按钮，保持 14px */
   --overlay-safe-right: 14px;
 
   /* ---- `#163` 界面主题（App.vue 会把 uiThemeVars() 写到 <html> 上覆盖这里）----
@@ -64,8 +65,11 @@
 }
 
 /* 桌面外壳：右上角 WCO 窗口按钮（最小化/最大化/关闭）会盖住页面内容，
-   固定右上角的浮层统一下移（本仓唯一用法：ToastHost）。 */
-html.is-desktop-shell { --overlay-safe-top: 44px; }
+   固定右上角的浮层/阅读标题栏按同一份 `--wco-h` 下移避让。 */
+html.is-desktop-shell {
+  --wco-h: 32px;
+  --overlay-safe-top: calc(var(--wco-h) + 12px); /* 32 按钮 + 12 间隙 = 44px */
+}
 
 * { box-sizing: border-box; }
 html, body, #app { height: 100%; margin: 0; padding: 0; }

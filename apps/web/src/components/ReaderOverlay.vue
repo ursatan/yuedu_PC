@@ -9783,6 +9783,12 @@ watch(
   border-radius: var(--r) var(--r) 0 0;
 }
 .se-mask.rd-view > .se-panel.maxed > .rd-head-dock > .se-head { border-radius: 0; }
+/* 桌面外壳最大化时面板贴到窗口 (0,0)，标题栏右上角的「还原 / 更多 / 关闭」会落进
+   WCO 窗口按钮区（高 `--wco-h`，浏览器为 0）⇒ 只把标题栏内容整体下移让出这段，
+   按钮自身定位/顺序不变；普通态面板已有 4vh 顶部留白，不受影响。 */
+.se-mask.rd-view > .se-panel.maxed > .rd-head-dock > .se-head {
+  padding-top: calc(12px + var(--wco-h, 0px));
+}
 
 /* ---- `#250` 栏位底色：透明开关的落点 ----
  * 变量由 store 的 `readerBarVars` 注入：透明 ⇒ `transparent`；不透明 ⇒ 按各自 alpha 预混的底色。
