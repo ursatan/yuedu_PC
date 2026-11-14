@@ -87,6 +87,19 @@ test('切分边界：转义括号 / 字符类里的括号 / 字符串字面量�
   assert.equal(fallback.replacement, 'y');
 });
 
+test('JS 段里字符类中的 ## 不得触发扁平切分（软件库-岚揍云 ruleArticles）', () => {
+  // 语料原文第 64 行：`[^##]` 是正则字符类，不是 Legado 的替换分隔符。
+  // 旧实现扫描器（正确地）不切，但「无顶层 ## ⇒ 扁平兜底」又把它从 `[^` 处切开
+  // ⇒ `Invalid regular expression: missing /`。
+  const line = 'mat = baseUrl.match(/^(.*?\\.com)[^##]*\\/(.+)$/)';
+  const c = splitClean(line);
+  assert.equal(c.rule, line, '整行必须原样保留（不得被 ## 截断）');
+  assert.equal(c.replaceRegex, '', '不得误切出替换正则');
+  assert.equal(c.replacement, '', '不得误切出替换文本');
+  // 截断后的 `[^` 会直接编不过；这里锁住「切完仍可编译」
+  assert.doesNotThrow(() => new Function(c.rule), '切分结果必须是合法 JS');
+});
+
 test('切分边界：第 4 段 = replaceFirst；无替换段时原样返回', () => {
   const four = splitClean('$.title##a##b##');
   assert.equal(four.rule, '$.title');

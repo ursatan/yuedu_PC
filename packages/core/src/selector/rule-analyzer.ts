@@ -660,8 +660,16 @@ export function splitClean(rule: string): {
     i++;
   }
   seg.push(cur);
-  // 兜底：扫描器（因引号/转义未闭合而）没找到分隔符时，退回 Legado 的扁平切分
-  const parts = seg.length > 1 ? seg : rule.split('##');
+  /**
+   * 兜底：**只有扫描器自身状态被破坏**（引号/字符类/括号未闭合）时，才退回 Legado 的扁平切分。
+   *
+   * ⚠️ 扫描**干净结束**且没找到顶层 `##` = 「这条规则确实没有替换段」，此时绝不能扁平切 ——
+   * JS 段里的 `##` 可能合法地出现在正则字符类中（`[^##]`），扁平切会把 JS 从 `[^` 处截断
+   * ⇒ `Invalid regular expression: missing /`（实测 软件库-岚揍云 ruleArticles 第 64 行）。
+   * 扁平切只用于「扫描不可信」的场景（如未闭合引号 `.replace("a##x##y`）。
+   */
+  const scannerBroken = quote !== '' || brackets !== 0 || parens !== 0;
+  const parts = seg.length > 1 || !scannerBroken ? seg : rule.split('##');
   const replaceFirst = parts.length > 3;
   return {
     rule: (parts[0] ?? '').trim(),
