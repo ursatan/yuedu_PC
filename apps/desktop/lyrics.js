@@ -1150,7 +1150,10 @@
   document.addEventListener('dragstart', (e) => e.preventDefault());
 
   /* ---- 工具条浮现：常规/条形只认顶部 48px，歌词态整窗（与 Web PiP 一致） ---- */
+  /** 最后一次指针位置：窗口在指针底下被程序性改高矮后，要靠它自愈（见 repairDockAfterResize） */
+  let lastPt = null;
   function updateDockFromPointer(e) {
+    lastPt = { x: e.clientX, y: e.clientY };
     if (mode === 'lyrics') {
       setDockOn(true);
       return;
@@ -1159,7 +1162,23 @@
   }
   document.addEventListener('pointermove', updateDockFromPointer, { passive: true });
   document.addEventListener('pointerleave', () => setDockOn(false));
+  // 指针离开窗口时 relatedTarget 必为 null；比 pointerleave 多一路兜底
+  document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) setDockOn(false); });
   el.dock?.addEventListener('mouseenter', () => setDockOn(true));
+
+  /**
+   * 窗口在指针底下被程序性改高矮时，Chromium **不会**重算 hover：
+   * 实测歌词窗 show 时先按三行 125px 亮相、随后按实测内容缩到 59px；指针停在旧范围内时
+   * 一条 `pointerleave` 都不发 ⇒ `dock-on` 永远挂着（鼠标再到窗外时 OS 已不再投递事件）。
+   * 所以每次 resize 都用「最后一次指针位置」重判一次：已落到新视口外就收起。
+   */
+  function repairDockAfterResize() {
+    if (!lastPt) return;
+    const outside = lastPt.x < 0 || lastPt.y < 0 || lastPt.x > innerWidth || lastPt.y > innerHeight;
+    if (outside) setDockOn(false);
+    else if (mode !== 'lyrics') setDockOn(lastPt.y <= 48);
+  }
+  window.addEventListener('resize', repairDockAfterResize);
 
   // 点击穿透时，只有鼠标移入交互区（工具条 / 设置浮层 / 目录）才临时接收点击
   // （主进程 setIgnoreMouseEvents 切换；forward:true 保证穿透状态下仍能收到 move/enter）
