@@ -593,12 +593,14 @@ function syncLyricsWindow() {
       }
     } catch { /* ignore */ }
     const wasHidden = !win.isVisible();
+    // 每次重新亮相都强落一次（常规/歌词恒 false）：见 setFloatIgnore 的 force 说明。
+    // ★ 必须排在 showInactive 之前：这是一扇无边框透明窗，在**可见态**改 EXSTYLE 会触发
+    //   非客户区重算，历史上表现为窗口顶端冒出带标题的原生横条（44805b8）；隐藏态应用不碰可见窗。
+    applyFloatClickThrough({ force: wasHidden });
     if (wasHidden) {
       win.showInactive();
       reassertFloatBounds(win, target);
     }
-    // 每次重新亮相都强落一次（常规/歌词恒 false）：见 setFloatIgnore 的 force 说明
-    applyFloatClickThrough({ force: wasHidden });
     sendFloatUpdate();
     return;
   }
@@ -631,12 +633,13 @@ function syncLyricsWindow() {
   const win = lyricsWin && !lyricsWin.isDestroyed() ? lyricsWin : createFloatWindow();
   if (!win || win.isDestroyed()) return;
   const wasHidden = !win.isVisible();
+  // 从阅读形态切回歌词时，穿透可能还停在 true ⇒ 歌词形态必须始终可点。
+  // 与阅读分支同理：先在隐藏态落穿透，再 showInactive，避免在可见窗上碰 EXSTYLE。
+  applyFloatClickThrough({ force: wasHidden });
   if (wasHidden) {
     win.showInactive();
     reassertFloatBounds(win, win.getBounds());
   }
-  // 从阅读形态切回歌词时，穿透可能还停在 true ⇒ 歌词形态必须始终可点
-  applyFloatClickThrough({ force: wasHidden });
   sendFloatUpdate();
 }
 
