@@ -552,6 +552,26 @@ function createFloatWindow() {
 }
 
 /**
+ * 首次按「保存几何」亮相后，补一次原生重算。
+ *
+ * 实测（release-825、OS 真鼠标、单实例）：带 `floatRegularW/H`（302×908）启动时，
+ * 常规态工具条**每个**按钮都是 `pointerdown=0 / pointerup+1 / click=0`、无任何 IPC；
+ * 只要一次 `setBounds`（哪怕随后改回原尺寸）就恢复。干净偏好（默认 420×320）不复现。
+ * 相同 bounds 会被 Electron 直接跳过、不产生 `SetWindowPos`，所以用 1px 往返逼出重算。
+ * 只在**从隐藏到显示**的那一帧做，之后不再动（避免用户拖动时被拉回）。
+ */
+function reassertFloatBounds(win, target) {
+  try {
+    lyricsApplyingBounds = true;
+    win.setBounds({ ...target, width: target.width + 1 });
+    win.setBounds(target);
+  } catch { /* ignore */ }
+  // 同步放开：这里两次 setBounds 都是程序性；而事件异步派发时读到的已是最终 target，
+  // 让它们照常走防抖落盘也不会写错值（早期用 300ms 定时器会吞掉紧随其后的用户拖动）
+  lyricsApplyingBounds = false;
+}
+
+/**
  * 唯一的显隐出口：暂停/主窗口回焦/锁屏/关开关都只改条件，最后都走这里。
  * 不再在多个事件里各写一份 `show()/hide()`。
  */
@@ -573,7 +593,10 @@ function syncLyricsWindow() {
       }
     } catch { /* ignore */ }
     const wasHidden = !win.isVisible();
-    if (wasHidden) win.showInactive();
+    if (wasHidden) {
+      win.showInactive();
+      reassertFloatBounds(win, target);
+    }
     // 每次重新亮相都强落一次（常规/歌词恒 false）：见 setFloatIgnore 的 force 说明
     applyFloatClickThrough({ force: wasHidden });
     sendFloatUpdate();
@@ -608,7 +631,10 @@ function syncLyricsWindow() {
   const win = lyricsWin && !lyricsWin.isDestroyed() ? lyricsWin : createFloatWindow();
   if (!win || win.isDestroyed()) return;
   const wasHidden = !win.isVisible();
-  if (wasHidden) win.showInactive();
+  if (wasHidden) {
+    win.showInactive();
+    reassertFloatBounds(win, win.getBounds());
+  }
   // 从阅读形态切回歌词时，穿透可能还停在 true ⇒ 歌词形态必须始终可点
   applyFloatClickThrough({ force: wasHidden });
   sendFloatUpdate();
