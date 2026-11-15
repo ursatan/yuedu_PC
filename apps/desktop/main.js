@@ -512,6 +512,16 @@ function createFloatWindow() {
     // 新窗的穿透/最小尺寸都没应用过，缓存要作废（否则旧值会让 apply* 误判为「值没变」）
     floatIgnoreApplied = null;
     floatMinApplied = '';
+    /**
+     * ★ 趁窗口还没显示（`showInactive()` 之前）把最小尺寸/穿透落下去：
+     * 这两步是「首次可见帧」的原生状态来源；did-finish-load 晚于 show，只做兜底。
+     * 注：实测（release-825 隔离实例）在**已可见**的无边框透明窗上补调
+     * setMinimumSize / setIgnoreMouseEvents(false) / setResizable 不会产生非客户区
+     * （ncTop/ncH 恒 0、contentBounds==bounds），所以「常规态顶部横条」不能归因到这里；
+     * 这里只是让首帧状态更确定。
+     */
+    applyFloatWindowSize();
+    applyFloatClickThrough();
     lyricsWin.loadFile(path.join(__dirname, 'lyrics.html')).catch((e) => log('[float] 页面加载失败：', msg(e)));
     lyricsWin.webContents.on('did-finish-load', () => {
       lyricsReady = true;
