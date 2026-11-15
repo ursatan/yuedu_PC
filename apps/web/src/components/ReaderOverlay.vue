@@ -5714,6 +5714,14 @@ const smallTierButton = computed(() => {
 });
 /** 小窗阅读当前是否已开启（「更多」菜单里的状态文案用） */
 const smallEntryOn = computed(() => (isDesktop() ? smallMode.value : webSmallOpen.value));
+/**
+ * 页内小窗 UI 是否生效。
+ * 桌面端的小窗是**独立浮窗**（主窗 hide），主窗页面只保留 `smallMode` 供菜单/退出逻辑用，
+ * **不能再把 `.rd-small` / 小窗专属按钮渲染进主窗** —— 否则从任务栏唤回主窗会看到
+ * 「上一章 / 下一章 / 字号 / 迷你 / 退出 / 关闭」这套旧窗口变形界面（release-825 实机复现）。
+ * Web 端没有独立浮窗，仍按原逻辑走页内/PiP 小窗。
+ */
+const inPageSmall = computed(() => smallMode.value && !isDesktop());
 const smallTierHint = computed(() => smallTierButton.value.hint);
 
 function applySmallState(s: { small: boolean; tier?: DesktopSmallTier }): void {
@@ -5725,14 +5733,18 @@ function applySmallState(s: { small: boolean; tier?: DesktopSmallTier }): void {
     // （这一档是「换个窗口继续看正文」，不是听书面板；朗读入口留在正常窗。）
     if (!wasSmall && al.active) al.stop();
     alOpen.value = false;
-    // 三档都没有顶部标题栏：控制条默认收起，鼠标进顶部热区才浮现（含右上角关闭）
-    smallHeadHover.value = false;
-    headHidden.value = true;
-    moreOpen.value = false;
-    toolSettingsOpen.value = false;
-    // 小窗只有几百像素：整屏侧滑与样式浮层会把正文挤没 ⇒ 进入即收
-    sidePanel.value = false;
-    readStyleOpen.value = false;
+    // 以下都是「页内小窗」的版面动作：桌面端主窗只是被 hide()，恢复时必须是正常阅读界面，
+    // 不能把这些收起状态带过去（否则从任务栏唤回主窗，标题栏/侧栏还是小窗的样子）。
+    if (!isDesktop()) {
+      // 三档都没有顶部标题栏：控制条默认收起，鼠标进顶部热区才浮现（含右上角关闭）
+      smallHeadHover.value = false;
+      headHidden.value = true;
+      moreOpen.value = false;
+      toolSettingsOpen.value = false;
+      // 小窗只有几百像素：整屏侧滑与样式浮层会把正文挤没 ⇒ 进入即收
+      sidePanel.value = false;
+      readStyleOpen.value = false;
+    }
     if (smallTier.value === 'bar') void nextTick(() => publishBarState(true));
   } else {
     smallHeadHover.value = false;
@@ -5748,7 +5760,7 @@ function applySmallState(s: { small: boolean; tier?: DesktopSmallTier }): void {
  * 整条工具条（含最右 ✕）都在热区内，鼠标在条内任意位置移动都不收起。
  */
 function onSmallMouseMove(e: MouseEvent): void {
-  if (!smallMode.value) return;
+  if (!inPageSmall.value) return;
   smallHeadHover.value = e.clientY <= DOCK_REVEAL_H;
 }
 function onSmallMouseLeave(): void {
@@ -6040,14 +6052,14 @@ function onHeadZoneLeave(): void {
 function scheduleHeadHide(): void {
   clearHeadHideTimer();
   // B18：两档小窗都禁用悬停隐藏（否则小窗里标题栏一收，用户找不到退出/切档/关闭）
-  if (smallMode.value) return;
+  if (inPageSmall.value) return;
   if (!headAutoHide.value || !r.chapter) return;
   // 触屏没有 hover：收起后用户没有「移入」这个动作，会点不到按钮 ⇒ 不启用
   if (window.matchMedia && !window.matchMedia('(hover: hover)').matches) return;
   headHideTimer = window.setTimeout(() => {
     headHideTimer = 0;
     if (!headAutoHide.value || !r.chapter) return;
-    if (smallMode.value || headHovering.value) return; // 小窗态 / 手还在顶部：这次定时作废
+    if (inPageSmall.value || headHovering.value) return; // 小窗态 / 手还在顶部：这次定时作废
     if (moreOpen.value || toolSettingsOpen.value || addShelfOpen.value) return;
     headHidden.value = true;
   }, HEAD_HIDE_DELAY);
@@ -6060,7 +6072,7 @@ function toggleHeadAutoHide(): void {
 }
 /** 真正应用「收起」：子浮层开着 / 详情态 / 关闭开关时都不收 */
 const headCollapsed = computed(() =>
-  !smallMode.value // B18：两档小窗标题栏常显（它是唯一的退出/切档/关闭入口）
+  !inPageSmall.value // B18：两档小窗标题栏常显（它是唯一的退出/切档/关闭入口）
   && headAutoHide.value
   && !!r.chapter
   && headHidden.value
@@ -6871,7 +6883,7 @@ watch(
   <!-- `#459`：去掉「点遮罩关闭」—— 只能由「关闭」按钮 / Esc（且只退当前层）关闭 -->
   <div
     class="se-mask" v-if="r.open"
-    :class="{ maxed: maximized, 'rd-view': !!r.chapter, 'se-mask-detail': !r.chapter || readerFromDetail, 'rd-small': smallMode, 'rd-small-mini': smallMode && smallTier === 'mini', 'rd-small-head-on': smallMode && smallHeadHover }"
+    :class="{ maxed: maximized, 'rd-view': !!r.chapter, 'se-mask-detail': !r.chapter || readerFromDetail, 'rd-small': inPageSmall, 'rd-small-mini': inPageSmall && smallTier === 'mini', 'rd-small-head-on': inPageSmall && smallHeadHover }"
     @mousemove="onSmallMouseMove($event)"
     @mouseleave="onSmallMouseLeave()"
   >
@@ -6997,7 +7009,7 @@ watch(
         <template v-if="r.chapter && !r.rssArticle">
           <!-- 小窗·阅读：小窗里不朗读，只留「换章 / 目录 / 进度 / 字号」这些阅读动作。
                迷你档由 CSS 隐藏进度与字号（240×180 只放得下换章 + 目录 + 切档 + 退出 + 关闭）。 -->
-          <span v-if="smallMode" class="rd-small-nav rd-small-keep" data-small-nav>
+          <span v-if="inPageSmall" class="rd-small-nav rd-small-keep" data-small-nav>
             <button
               class="btn mini rd-small-navbtn" data-small-ch-prev title="上一章"
               :disabled="r.chapterIdx <= 0" @click="r.chOffset(-1)"
@@ -7011,7 +7023,7 @@ watch(
             <button class="btn mini rd-small-navbtn rd-small-font" data-small-font title="字号 / 阅读样式" @click="readStyleOpen = true">A</button>
           </span>
           <button
-            v-if="smallMode"
+            v-if="inPageSmall"
             class="btn mini rd-small-keep" data-small-tier
             :title="smallTierHint" :disabled="smallBusy"
             @click="switchSmallTier()"
@@ -7025,7 +7037,7 @@ watch(
             @click="toggleSmallWindow()"
           >{{ smallEntryLabel }}</button>
           <button
-            v-if="smallMode"
+            v-if="inPageSmall"
             class="btn mini rd-small-keep" data-small-exit
             title="退出小窗模式，恢复正常窗口（Esc 同效）"
             @click="exitSmallWindow()"
@@ -8202,9 +8214,9 @@ watch(
                内部 ref 不会同步 ⇒ watch 永不 fire，实测「点了入口只出 FAB、整条不展开」。）
          ★ B18 Web：小窗阅读打开期间本条**让位**（小窗是阅读，不是听书面板；同时铺开会被当成两套控制面）。 -->
     <ReadAloudBar
-      v-if="(alOpen || al.active) && !isMedia && !isComic && !webSmallOpen && !smallMode"
+      v-if="(alOpen || al.active) && !isMedia && !isComic && !webSmallOpen && !inPageSmall"
       :open="alOpen"
-      :compact="smallMode"
+      :compact="inPageSmall"
       :lyrics-enabled="isDesktop() ? lyricsFloatEnabled : webLyricsOpen"
       :lyrics-desktop="isDesktop()"
       @update:open="alOpen = $event"
