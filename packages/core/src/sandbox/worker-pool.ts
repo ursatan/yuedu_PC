@@ -241,7 +241,10 @@ function httpRpcSpec(raw, fallback) {
   // #387c：java.get/post 要求不跟随重定向（上游 JsExtensions followRedirects(false)）
   // #742：URL 选项 dnsIp（IP 直连）随请求一起回宿主；宿主出口的消费点见 selector/js.ts 的 http 分支
   var dn = p.option && p.option.dnsIp != null ? String(p.option.dnsIp) : '';
-  return httpRpc(r.method, p.url, r.body, r.headers, !!(fallback && fallback.noRedirect), dn);
+  // URL 选项 timeout（毫秒）：与 L1 的 syncHttpSpec 同一规则；缺省/非法不写，保持宿主默认超时
+  var tmo = p.option && p.option.timeout != null ? Number(p.option.timeout) : 0;
+  if (!(isFinite(tmo) && tmo > 0)) tmo = 0;
+  return httpRpc(r.method, p.url, r.body, r.headers, !!(fallback && fallback.noRedirect), dn, tmo);
 }
 
 // 「当前在 worker 线程里」标记：java.lang.Thread.sleep 据此决定能否长阻塞
@@ -2073,7 +2076,7 @@ function strResponse(body, headers, code, req) {
   };
   return out;
 }
-function httpRpc(method, url, body, headers, noRedirect, dnsIp) {
+function httpRpc(method, url, body, headers, noRedirect, dnsIp, timeoutMs) {
   const r = rpc('http', {
     method,
     url: String(url),
@@ -2081,6 +2084,7 @@ function httpRpc(method, url, body, headers, noRedirect, dnsIp) {
     headers: headers || {},
     ...(noRedirect ? { noRedirect: true } : {}),
     ...(dnsIp ? { dnsIp: String(dnsIp) } : {}),
+    ...(timeoutMs > 0 ? { timeoutMs: Number(timeoutMs) } : {}),
   });
   return strResponse(r.body, r.headers || {}, r.code || 0, { url: String(url), method, body: body === undefined ? '' : String(body), headers: headers || {} });
 }

@@ -1511,7 +1511,23 @@ function syncHttpSpec(
   // `#742` URL 选项 `dnsIp`（IP 直连）—— L1 没有别的地方能拿到它，必须在这里并进 `extra`
   const optObj = spec.option as Record<string, unknown> | undefined;
   const dnsIp = typeof optObj?.['dnsIp'] === 'string' ? String(optObj['dnsIp']).trim() : '';
-  return syncHttp(spec.method, spec.url, spec.body, spec.headers, defaultHeaders, dnsIp ? { ...(extra ?? {}), dnsIp } : extra);
+  /**
+   * URL 选项 `timeout`（毫秒，Legado `UrlOption` 语义）：此前被**静默丢弃** ⇒
+   * `java.ajax(url+',{"timeout":8000}')` 仍按默认 15s 走。
+   * 与 `dnsIp` 同一处消费即可覆盖全部同步出口（ajax/post/get/head/getStrResponse/ajaxAll/fetchText）；
+   * 选项缺省/非法时**不写** `timeoutMs`，行为与从前逐字一致（不把超时改短）。
+   */
+  const optTimeout = ((): number | undefined => {
+    const n = Number(optObj?.['timeout']);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+  })();
+  if (!dnsIp && optTimeout === undefined) return syncHttp(spec.method, spec.url, spec.body, spec.headers, defaultHeaders, extra);
+  return syncHttp(spec.method, spec.url, spec.body, spec.headers, defaultHeaders, {
+    ...(extra ?? {}),
+    ...(dnsIp ? { dnsIp } : {}),
+    // URL 选项是**本次请求**的显式意图 ⇒ 优先于调用方给的默认超时（Legado 同语义）
+    ...(optTimeout !== undefined ? { timeoutMs: optTimeout } : {}),
+  });
 }
 
 /**
@@ -4363,9 +4379,13 @@ function attachExtendedJavaApi(
    * 所以这里必须传 `noRedirect`（否则 HEAD 的 3xx 判据形同虚设，见 `#387c`）。
    */
   base.head = (url: unknown, headers?: unknown, timeout?: unknown) => {
-    // Legado `head(url, headers, timeout)` 的 timeout 单位是 ms，缺省 15s
-    const timeoutMs = typeof timeout === 'number' && timeout > 0 ? timeout : SYNC_HTTP_TIMEOUT_DEFAULT_MS;
     const spec = prepareRequest(String(url), { method: 'HEAD', headers: headers as Record<string, unknown> });
+    // Legado `head(url, headers, timeout)` 的 timeout 单位是 ms，缺省 15s；
+    // 未显式给 timeout 时沿用 URL 选项 `,{"timeout":N}`（与 syncHttpSpec 同一规则）
+    const optTimeout = Number((spec.option as Record<string, unknown> | undefined)?.['timeout']);
+    const timeoutMs = typeof timeout === 'number' && timeout > 0
+      ? timeout
+      : (Number.isFinite(optTimeout) && optTimeout > 0 ? Math.round(optTimeout) : SYNC_HTTP_TIMEOUT_DEFAULT_MS);
     // `#464` 坏地址必须抛（上游 `Jsoup.connect` 语义）—— 18AV「获取网址」靠这个 catch 写默认域名
     assertHttpUrl(spec.url);
     /**
@@ -4436,11 +4456,15 @@ function attachExtendedJavaApi(
    */
   base.ajaxTestAll = (urlList: unknown, timeout?: unknown, _skipRateLimit?: unknown) => {
     const list = Array.isArray(urlList) ? urlList : [urlList];
-    const timeoutMs = typeof timeout === 'number' && timeout > 0 ? timeout : SYNC_HTTP_TIMEOUT_DEFAULT_MS;
     const transport = sync?.transport ?? defaultSyncFetch;
     return list.map((item) => {
       const raw = String(item ?? '');
       const spec = prepareRequest(raw, { method: 'GET', headers: (baseHeaders?.(raw) ?? {}) as Record<string, unknown> });
+      // 显式第二参优先；未给时沿用 URL 选项 `,{"timeout":N}`（与 syncHttpSpec 同一规则）
+      const optTimeout = Number((spec.option as Record<string, unknown> | undefined)?.['timeout']);
+      const timeoutMs = typeof timeout === 'number' && timeout > 0
+        ? timeout
+        : (Number.isFinite(optTimeout) && optTimeout > 0 ? Math.round(optTimeout) : SYNC_HTTP_TIMEOUT_DEFAULT_MS);
       try {
         const res = transport({ method: 'GET', url: spec.url, headers: spec.headers, timeoutMs, noRedirect: false });
         const body = typeof res.body === 'string' ? res.body : Buffer.from(res.body ?? []).toString('utf-8');
