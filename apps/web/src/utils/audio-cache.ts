@@ -27,6 +27,9 @@ export interface AudioCacheBookStat {
   title: string;
   items: number;
   bytes: number;
+  /** 手动离线（永不自动淘汰）的章数与字节 */
+  manualItems: number;
+  manualBytes: number;
 }
 
 export interface AudioCacheStats {
@@ -35,7 +38,45 @@ export interface AudioCacheStats {
   books: number;
   maxBytes: number;
   unsupported: number;
+  /** 按模式拆分：manual 永不自动淘汰 */
+  manualItems: number;
+  manualBytes: number;
+  streamItems: number;
+  streamBytes: number;
+  /** 已超配额且只剩 manual（淘汰已停手） */
+  overQuota: boolean;
   bookList: AudioCacheBookStat[];
+}
+
+export interface AudioCachePruneResult {
+  tmpFiles: number;
+  emptyDirs: number;
+  emptyBooks: number;
+  bytes: number;
+}
+
+/** 无主缓存（书已不在书架）：清理时**含手动下载**，需用户确认 */
+export interface AudioOrphan {
+  bookKey: string;
+  bookUrl: string;
+  title: string;
+  items: number;
+  bytes: number;
+  manualItems: number;
+  manualBytes: number;
+}
+
+export interface AudioOrphanTotals {
+  books: number;
+  items: number;
+  bytes: number;
+  manualItems: number;
+  manualBytes: number;
+}
+
+export interface AudioPurgeResult {
+  cleared: { books: number; items: number; bytes: number; manualItems: number; manualBytes: number };
+  skipped: number;
 }
 
 /** 本地缓存直出地址（未命中返回 404，调用方回落到普通 `/api/proxy` 流式播放） */
@@ -260,17 +301,77 @@ export async function setAudioCacheQuota(maxBytes: number): Promise<AudioCacheSt
   }
 }
 
-/** 清音频缓存：给 `bookUrl` 只清那一本，不给则全清 */
-export async function clearAudioCache(bookUrl?: string): Promise<{ items: number; bytes: number } | null> {
+/**
+ * 清空音频缓存：不带参数 = 全清；带 `bookUrl` = 按书清；
+ * `bookKey` = 按目录精确清（索引重建后 `bookUrl` 为空的条目只能走这条）。
+ */
+export async function clearAudioCache(
+  bookUrl?: string,
+  bookKey?: string,
+): Promise<{ items: number; bytes: number } | null> {
   try {
     const r = await fetch('/api/audio/clear', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(bookUrl ? { bookUrl } : {}),
+      body: JSON.stringify({
+        ...(bookUrl ? { bookUrl } : {}),
+        ...(bookKey ? { bookKey } : {}),
+      }),
     });
     if (!r.ok) return null;
     const data = (await r.json()) as { cleared?: { items: number; bytes: number } };
     return data.cleared ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * P2：清理残留（中断的临时文件 / 空书目录 / 空索引项）。
+ * 与 `clearAudioCache` 不同：**不会删除任何已记账的音频文件**。
+ */
+export async function pruneAudioCache(): Promise<AudioCachePruneResult | null> {
+  try {
+    const r = await fetch('/api/audio/prune', { method: 'POST' });
+    if (!r.ok) return null;
+    const data = (await r.json()) as { pruned?: AudioCachePruneResult };
+    return data.pruned ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** 无主缓存预览（只读）：返回待删清单与合计，由 UI 展示后让用户确认 */
+export async function fetchAudioOrphans(): Promise<{
+  orphans: AudioOrphan[];
+  totals: AudioOrphanTotals;
+  /** 索引丢失、无法归属的书：不进删除清单，只做展示 */
+  unattributed: { books: number; items: number; bytes: number };
+} | null> {
+  try {
+    const r = await fetch('/api/audio/orphans', { method: 'POST' });
+    if (!r.ok) return null;
+    return (await r.json()) as {
+      orphans: AudioOrphan[];
+      totals: AudioOrphanTotals;
+      unattributed: { books: number; items: number; bytes: number };
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 删除无主缓存（**含手动下载**）；服务端会二次校验，已回到书架的书自动跳过 */
+export async function purgeAudioOrphans(bookKeys: string[]): Promise<AudioPurgeResult | null> {
+  if (!bookKeys.length) return null;
+  try {
+    const r = await fetch('/api/audio/purge-orphans', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ bookKeys }),
+    });
+    if (!r.ok) return null;
+    return (await r.json()) as AudioPurgeResult;
   } catch {
     return null;
   }

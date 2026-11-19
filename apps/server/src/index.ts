@@ -29,7 +29,7 @@ import { createSourceSubsStore } from './source-subscriptions';
 // `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
 import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
 // **音频缓存**（对齐上游 `AudioCacheManager`）：独立根目录 + 文件存在即权威 + 后台整章落盘
-import { createAudioCache, audioBookKey, audioChapterKey, audioExtOf, isStreamOnlyAudio } from './audio-cache';
+import { createAudioCache, audioBookKey, audioChapterKey, audioExtOf, isStreamOnlyAudio, makeShelfMatcher } from './audio-cache';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -8162,30 +8162,59 @@ async function prefetchAudioChapter(
   if (!url) return { ok: false, cached: false, reason: 'NO_MEDIA_URL' };
 
   const srcHeaders = await sourceProxyHeaders(sid);
+  const mediaHeaders = media?.headers ?? {};
   const headers: Record<string, string> = {
     'User-Agent': PROXY_UA_MOBILE,
     Accept: '*/*',
     ...srcHeaders,
-    ...(media?.headers ?? {}),
+    ...mediaHeaders,
   };
-  // 没显式 Referer 时按「源站点」补一跳（与 `/api/proxy` 的阶梯同源）
-  if (!Object.keys(headers).some((k) => k.toLowerCase() === 'referer')) {
-    const srcRaw = hub.sources.get(sid)?.raw as Record<string, unknown> | undefined;
-    const site = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
-    if (site) headers['Referer'] = site;
+  /**
+   * Referer 不在发请求前写死：走**和 `/api/proxy` 同一条阶梯**（`refererChain` +
+   * `REFERER_RETRY_STATUS`/`isRateLimited`，唯一实现见 proxy-referer/proxy-status）。
+   * 真实反例（2026-11-16）：书音M 的 aikeu 直链带源站 Referer → 403，带资源自身
+   * origin → 200；预取此前只写源站 Referer 且不重试，结果「能播不能离线」。
+   */
+  const pickReferer = (h: Record<string, string>): string =>
+    Object.entries(h).find(([k]) => k.toLowerCase() === 'referer')?.[1] ?? '';
+  const declaredRef = pickReferer(mediaHeaders) || pickReferer(srcHeaders);
+  for (const k of Object.keys(headers)) {
+    if (k.toLowerCase() === 'referer') delete headers[k];
   }
-  let res: Awaited<ReturnType<typeof proxyHttp.request>>;
+  const srcRaw = hub.sources.get(sid)?.raw as Record<string, unknown> | undefined;
+  const srcSite = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
+  const refChain = refererChain({ headerRef: declaredRef, srcSite, assetOrigin: originOf(url) });
+  let res: Awaited<ReturnType<typeof proxyHttp.request>> | undefined;
   try {
-    res = await proxyHttp.request(url, {
-      headers,
-      responseType: 'stream',
-      timeout: 60_000,
-      ...(job ? { signal: job.controller.signal } : {}),
-      ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
-    });
+    for (let attemptRef = 0; attemptRef < refChain.length; attemptRef++) {
+      const attemptHeaders: Record<string, string> = { ...headers };
+      const ref = refChain[attemptRef] ?? '';
+      if (ref && /^https?:\/\//i.test(ref)) attemptHeaders['Referer'] = ref;
+      res = await proxyHttp.request(url, {
+        headers: attemptHeaders,
+        responseType: 'stream',
+        timeout: 60_000,
+        ...(job ? { signal: job.controller.signal } : {}),
+        ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
+      });
+      if (res.status < 400 || attemptRef >= refChain.length - 1) break;
+      // 判据与 `/api/proxy` 完全一致：只有防盗链类 4xx 才升级；限流/5xx 换 Referer 无用
+      if (!REFERER_RETRY_STATUS.has(res.status)) break;
+      if (isRateLimited(res.status, res.headers)) break;
+      console.warn(
+        `[audio-cache] 上游 ${res.status}，换 Referer 重试：${ref || '(无)'} → ${refChain[attemptRef + 1] || '(无)'}` +
+          `（sid=${sid} · 档 ${attemptRef + 1}/${refChain.length}）`,
+      );
+      try {
+        await res.stream?.cancel();
+      } catch {
+        /* 已取消/已结束 */
+      }
+    }
   } catch (e) {
     return { ok: false, cached: false, reason: `FETCH_FAILED:${String(e instanceof Error ? e.message : e).slice(0, 120)}` };
   }
+  if (!res) return { ok: false, cached: false, reason: 'FETCH_FAILED:NO_RESPONSE' };
   if (res.status >= 400 || !res.stream) {
     try {
       await res.stream?.cancel();
@@ -8382,26 +8411,86 @@ app.post<{ Body: { bookUrl?: string; chapterUrl?: string; chapterTitle?: string 
 
 app.get('/api/audio/stats', async () => audioCache.stats());
 
+/**
+ * P2：清理残留（进程中断的 `.tmp-*`、空书目录、空索引项）。
+ * 已记账的音频文件一个都不动 —— 与 `clear` 区分开，避免用户误以为会删缓存。
+ */
+app.post('/api/audio/prune', async () => {
+  const pruned = await audioCache.prune();
+  return { ok: true, pruned, stats: await audioCache.stats() };
+});
+
+/**
+ * P2：无主缓存**预览**（只读）。
+ * 无主 = 目录里有缓存、但对应书已不在书架；用户拍板要「先给清单再确认」，
+ * 且清理范围包含 `mode:'manual'`。这里绝不删东西，只回报清单与合计。
+ */
+app.post('/api/audio/orphans', async (_req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const books = await store.listBooks();
+  const scan = await audioCache.listOrphans(makeShelfMatcher(books.map((b) => b.bookUrl)));
+  const totals = scan.orphans.reduce(
+    (acc, o) => ({
+      books: acc.books + 1,
+      items: acc.items + o.items,
+      bytes: acc.bytes + o.bytes,
+      manualItems: acc.manualItems + o.manualItems,
+      manualBytes: acc.manualBytes + o.manualBytes,
+    }),
+    { books: 0, items: 0, bytes: 0, manualItems: 0, manualBytes: 0 },
+  );
+  return { orphans: scan.orphans, totals, unattributed: scan.unattributed };
+});
+
+/**
+ * P2：确认后删除无主缓存（**含 manual**，与配额淘汰的「只删 stream」是两套语义）。
+ * 双重校验：拿客户端回传的 bookKeys 去重新算一次无主集合，
+ * 确认后又被加回书架的书（或 key 不存在）一律跳过，避免误删。
+ */
+app.post<{ Body: { bookKeys?: string[] } }>('/api/audio/purge-orphans', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const keys = Array.isArray(req.body?.bookKeys) ? req.body.bookKeys.filter((k) => typeof k === 'string') : [];
+  if (!keys.length) return reply.code(400).send({ error: 'BAD_BODY' });
+  const books = await store.listBooks();
+  const scan = await audioCache.listOrphans(makeShelfMatcher(books.map((b) => b.bookUrl)));
+  const allowed = new Set(scan.orphans.map((o) => o.bookKey));
+  const target = keys.filter((k) => allowed.has(k));
+  const cleared = await audioCache.removeBooks(target);
+  return {
+    ok: true,
+    cleared,
+    skipped: keys.length - target.length,
+    stats: await audioCache.stats(),
+  };
+});
+
 app.put<{ Body: { maxBytes?: unknown } }>('/api/audio/config', async (req) => {
   await audioCache.updateConfig(req.body ?? {});
   return { ok: true, stats: await audioCache.stats() };
 });
 
-app.post<{ Body: { bookUrl?: string } }>('/api/audio/clear', async (req) => {
+app.post<{ Body: { bookUrl?: string; bookKey?: string } }>('/api/audio/clear', async (req) => {
   const bookUrl = String(req.body?.bookUrl ?? '').trim();
-  // 清理前先停掉这本书在跑的任务，避免清完又被写回来
-  for (const [key, job] of audioJobs) {
-    if (bookUrl && job.bookUrl !== bookUrl) continue;
-    if (job.status === 'queued' || job.status === 'running') {
-      try {
-        job.controller.abort();
-      } catch {
-        /* 已完成 */
+  const bookKey = String(req.body?.bookKey ?? '').trim();
+  const byKey = /^[0-9a-f]{16}$/i.test(bookKey);
+  // 清理前先停掉这本书在跑的任务，避免清完又被写回来（按 bookKey 精确删时无法对应任务，跳过）
+  if (!byKey) {
+    for (const [key, job] of audioJobs) {
+      if (bookUrl && job.bookUrl !== bookUrl) continue;
+      if (job.status === 'queued' || job.status === 'running') {
+        try {
+          job.controller.abort();
+        } catch {
+          /* 已完成 */
+        }
       }
+      audioJobs.delete(key);
     }
-    audioJobs.delete(key);
   }
-  const cleared = await audioCache.clear(bookUrl || undefined);
+  // 按 bookKey 精确删：索引重建后 `bookUrl` 为空的条目只能走这条路（按 URL 会误清全盘）
+  const cleared = byKey ? await audioCache.removeBooks([bookKey]) : await audioCache.clear(bookUrl || undefined);
   return { ok: true, cleared, stats: await audioCache.stats() };
 });
 

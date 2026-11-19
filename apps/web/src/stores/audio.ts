@@ -208,6 +208,8 @@ export const useAudioStore = defineStore('audio', () => {
       chapterTitle: t.title,
       payload: t.payload,
     });
+    // 跟着任务轮询：落盘完成后云端/目录云朵要立刻按真实文件消掉
+    schedulePoll();
   }
 
   // ---- P1.5 手动离线（`mode:'manual'`：永不参与配额自动淘汰）----
@@ -267,10 +269,16 @@ export const useAudioStore = defineStore('audio', () => {
     const url = bookUrlOf();
     const next = { ...downloadJobs.value };
     for (const j of list) {
-      // 只关心手动任务：自动预取（stream）不该出现在「离线到本机」的 UI 里
-      if (j.mode !== 'manual') continue;
       const k = j.chapterUrl || j.title;
       if (!k) continue;
+      // 自动预取（stream）不进「离线到本机」的 UI，但完成后要让云朵消掉（P2 联动）
+      if (j.mode !== 'manual') {
+        if (j.status === 'done' && !cachedChapters.value.has(k)) {
+          cachedChapters.value.add(k);
+          if (url) emitAudioCacheChanged(url);
+        }
+        continue;
+      }
       const prev = downloadJobs.value[k];
       const same =
         prev &&
@@ -310,7 +318,9 @@ export const useAudioStore = defineStore('audio', () => {
     const list = await fetchAudioDownloads(url);
     if (bookUrlOf() !== url) return; // 换书：结果作废
     ingestJobs(list);
-    if (hasActiveDownloads()) {
+    // 自动预取（stream）也算「还在跑」⇒ 继续轮询，完成后云朵才能及时消掉
+    const anyActive = list.some((j) => j.status === 'queued' || j.status === 'running');
+    if (anyActive || hasActiveDownloads()) {
       schedulePoll();
       return;
     }
@@ -413,6 +423,8 @@ export const useAudioStore = defineStore('audio', () => {
     let unsupported = 0;
     let failed = 0;
     for (const { t, id } of todo) {
+      // 入队途中用户点了「取消整本」⇒ 立刻停手，不再往服务端塞新任务
+      if (!batchRunning.value) return;
       const r = await startAudioDownload({
         sid: b.sourceId,
         bookUrl: b.bookUrl ?? b.key,

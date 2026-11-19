@@ -9,9 +9,15 @@
  *
  * 根目录：`<YUEDU_DATA_DIR>/audio-cache/`（**不**进 `data/cache/`，也不进浏览器 IndexedDB）。
  *
- * ## 键规则（与上游一致）
+ * ## 键规则
  * - 书键 `bookKey = md5_16(bookUrl)`（`bookUrl` 缺失时回落 `itemKey`）
- * - 章键 `chapterKey = md5_16(chapterUrl)`（`chapterUrl` 缺失时回落 `title`）
+ * - 章键 `chapterKey = md5_16(稳定地址)`（`chapterUrl` 缺失时回落 `title`）
+ * - **稳定地址** = 去掉签名/一次性查询参数（`sign`/`timestamp`/`token`/`t` 等，
+ *   见 {@link VOLATILE_QUERY_PARAMS}）后的 URL。真实源里喜马拉雅、书音M 的
+ *   `chapterUrl` 每次详情都会换签名，用原始地址做键会让同一章每次都是新键
+ *   （云朵消失、旧文件永远不参与淘汰）—— 2026-11-16 真实源抽测实证。
+ * - 老文件兼容：`locate`/`status` 同时尝试「稳定键 → 旧原始键」，升级前落盘的文件
+ *   仍能命中、仍能被统计/清理；新写入一律用稳定键。
  * - `md5_16` = 32 位十六进制 MD5 的**中间 16 位**（`slice(8, 24)`）
  *
  * 磁盘布局：`<dir>/<bookKey>/<chapterKey>.<ext>`。
@@ -31,6 +37,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { encodeItemKey } from '@yuedu/core';
 
 /** 默认配额 2GB（用户拍板） */
 export const DEFAULT_AUDIO_QUOTA_BYTES = 2 * 1024 * 1024 * 1024;
@@ -89,6 +96,9 @@ export interface AudioCacheBookStat {
   title: string;
   items: number;
   bytes: number;
+  /** 手动离线（永不自动淘汰）的章数与字节 */
+  manualItems: number;
+  manualBytes: number;
 }
 
 export interface AudioCacheStats {
@@ -98,7 +108,50 @@ export interface AudioCacheStats {
   maxBytes: number;
   /** P1 不缓存（m3u8）的章节数 */
   unsupported: number;
+  /** 按模式拆分：manual 永不自动淘汰（设置页要让用户看得见） */
+  manualItems: number;
+  manualBytes: number;
+  streamItems: number;
+  streamBytes: number;
+  /** 已超配额且只剩 manual（淘汰已停手）⇒ 设置页如实提示 */
+  overQuota: boolean;
   bookList: AudioCacheBookStat[];
+}
+
+export interface AudioCachePruneResult {
+  /** 清掉的临时文件数（进程中断残留） */
+  tmpFiles: number;
+  /** 清掉的空书目录数 */
+  emptyDirs: number;
+  /** 清掉的空索引项（有键无章节） */
+  emptyBooks: number;
+  bytes: number;
+}
+
+/** 无主缓存（书已不在书架）——只用于「给用户看清单 + 确认后删」 */
+export interface AudioCacheOrphan {
+  bookKey: string;
+  bookUrl: string;
+  title: string;
+  items: number;
+  bytes: number;
+  /** 其中手动离线（清理时**一起删**，与配额淘汰语义不同） */
+  manualItems: number;
+  manualBytes: number;
+}
+
+export interface AudioCacheRemoveResult {
+  books: number;
+  items: number;
+  bytes: number;
+  manualItems: number;
+  manualBytes: number;
+}
+
+/** 无主扫描结果：只能证明「书不在书架」的才是 orphan；无法归属的单独计数，不进删除清单 */
+export interface AudioCacheOrphanScan {
+  orphans: AudioCacheOrphan[];
+  unattributed: { books: number; items: number; bytes: number };
 }
 
 export interface AudioCacheClearResult {
@@ -153,10 +206,103 @@ export function audioBookKey(bookUrl: string | undefined | null, fallback?: stri
   return md5_16(s);
 }
 
-/** 章键：`chapterUrl` 优先，缺失回落标题（与上游 `chapter.url.ifBlank { chapter.title }` 一致） */
+/**
+ * 书架主键与音频缓存的 `bookUrl` **不是同一种形态**：
+ *  - 书架存的是 `encodeItemKey('sourceId\u0000bookUrl')`（`%00` 转义，见 core 契约）；
+ *  - 播放器传给音频缓存的是引擎原始 `bookUrl`，个别链路给的是**未转义**的 itemKey。
+ * 所以两边都展开成「原样 / 转义后 / 反转义后 / 反转义后的尾段」再取交集，
+ * 直接字符串相等会把所有缓存都判成无主。
+ */
+export function audioBookVariants(value: string | null | undefined): string[] {
+  const raw = String(value ?? '').trim();
+  if (!raw) return [];
+  // 与 `apps/web/src/utils/user-map.ts` 的 decodeItemKey 互逆（encode 侧用 core 的唯一实现）
+  const decoded = raw.split('%00').join('\u0000').split('%25').join('%');
+  const out = new Set<string>([raw, encodeItemKey(raw), decoded]);
+  const tail = decoded.split('\u0000').pop();
+  if (tail) out.add(tail);
+  return [...out];
+}
+
+/** 书架匹配器：返回 true = 这本书还在书架（无主清理要跳过）；空 bookUrl 一律视为无主 */
+export function makeShelfMatcher(
+  shelfBookUrls: Array<string | null | undefined>,
+): (bookUrl: string | null | undefined) => boolean {
+  const known = new Set<string>();
+  for (const u of shelfBookUrls) {
+    for (const v of audioBookVariants(u)) known.add(v);
+  }
+  return (bookUrl) => audioBookVariants(bookUrl).some((v) => known.has(v));
+}
+
+/**
+ * 每次详情都会变的签名/一次性查询参数（**按真实源观察到的形态**，见
+ * `docs/ref/audio-cache-plan-2026-11-16.md` §6.2）：
+ *  · 喜马拉雅：`…m4a?buy_key=…&sign=…&timestamp=…&token=…&duration=…`
+ *  · 书音M 章页：`…index.php?act=wapseries&…&t=<epoch>&token=<…>`
+ *  · aikeu 媒体：`…api.php?kw=…&t=<epoch>&sign=…`
+ * `buy_key` / `duration` 是稳定参数，保留在键里。
+ */
+const VOLATILE_QUERY_PARAMS: ReadonlySet<string> = new Set([
+  'sign',
+  'signature',
+  'sig',
+  'timestamp',
+  'ts',
+  'token',
+  'access_token',
+  'accesstoken',
+  'auth',
+  'expires',
+  'expire',
+  't',
+  'nonce',
+]);
+
+/**
+ * 稳定地址：去掉 {@link VOLATILE_QUERY_PARAMS} 并把剩余参数按名排序。
+ * 没有可去参数时**原样返回**（不改变老源/老文件的键）。
+ */
+export function audioStableChapterUrl(chapterUrl: string): string {
+  const s = String(chapterUrl ?? '').trim();
+  if (!/^https?:\/\//i.test(s)) return s;
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return s;
+  }
+  let dropped = false;
+  for (const k of [...u.searchParams.keys()]) {
+    if (VOLATILE_QUERY_PARAMS.has(k.toLowerCase())) {
+      u.searchParams.delete(k);
+      dropped = true;
+    }
+  }
+  if (!dropped) return s;
+  const pairs = [...u.searchParams.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  u.search = '';
+  for (const [k, v] of pairs) u.searchParams.append(k, v);
+  return u.toString();
+}
+
+/** 章键：`chapterUrl` 优先（先规范化），缺失回落标题 */
 export function audioChapterKey(chapterUrl: string | undefined | null, fallbackTitle?: string): string {
+  const s = String(chapterUrl ?? '').trim();
+  return md5_16(audioStableChapterUrl(s) || String(fallbackTitle ?? '').trim() || 'unknown');
+}
+
+/** 旧口径章键（原始地址原样 md5）：**只用于兼容升级前落盘的文件** */
+export function legacyAudioChapterKey(chapterUrl: string | undefined | null, fallbackTitle?: string): string {
   const s = String(chapterUrl ?? '').trim() || String(fallbackTitle ?? '').trim() || 'unknown';
   return md5_16(s);
+}
+
+/** 查找顺序：稳定键 → 旧键（两者相同时只留一个） */
+export function audioChapterKeys(chapterUrl: string | undefined | null, fallbackTitle?: string): string[] {
+  const stable = audioChapterKey(chapterUrl, fallbackTitle);
+  const legacy = legacyAudioChapterKey(chapterUrl, fallbackTitle);
+  return stable === legacy ? [stable] : [stable, legacy];
 }
 
 /** m3u8 / HLS 判定（P1 只标记不缓存） */
@@ -293,7 +439,7 @@ export class AudioCache {
           file,
           bytes,
           mime: typeof e['mime'] === 'string' ? e['mime'] : 'application/octet-stream',
-          mode: e['mode'] === 'manual' ? 'manual' : 'stream',
+          mode: e['mode'] === 'stream' ? 'stream' : 'manual',
           at: Number.isFinite(Number(e['at'])) ? Number(e['at']) : this.now(),
         };
       }
@@ -309,6 +455,9 @@ export class AudioCache {
    * 扫描目录，把 index 里没有的文件补进来（**文件是权威**）。
    * index 丢失时这里会重建出「键 + 大小 + 时间」，只是 URL/标题为空。
    * 同时清掉「索引有、文件没了」的条目。
+   *
+   * ⚠️ 重建条目的模式一律记 `manual`（用户拍板）：索引都丢了就无法证明它是
+   * 「播放时顺手缓存的」，宁可让它不参与自动淘汰，也不能把用户手动下载的东西删掉。
    */
   private async scan(): Promise<void> {
     let bookDirs: string[];
@@ -357,7 +506,8 @@ export class AudioCache {
           file: name,
           bytes: st.size,
           mime: `audio/${extOfFile(name) === 'mp3' ? 'mpeg' : extOfFile(name)}`,
-          mode: 'stream',
+          // 见方法注释：重建一律按 manual，避免配额把无法归属的文件当后台缓存删掉
+          mode: 'manual',
           at: st.mtimeMs || this.now(),
         };
       }
@@ -421,36 +571,66 @@ export class AudioCache {
   }
 
   /**
+   * 索引里「稳定地址 → 章键」的反查表。
+   * 升级前落盘的老文件，章键是**原始签名地址**的 md5，无法由当前地址直接算出；
+   * 但索引里存了当时的 `chapterUrl`，按稳定地址归并后就能找到那把旧键
+   * （= 需求里的「原始地址 → 稳定键」映射，不需要额外持久化字段）。
+   */
+  private stableKeyIndex(bookKey: string): Map<string, string[]> {
+    const map = new Map<string, string[]>();
+    const book = this.index.books[bookKey];
+    if (!book) return map;
+    for (const [key, entry] of Object.entries(book.chapters)) {
+      const raw = String(entry?.chapterUrl ?? '').trim();
+      if (!raw) continue;
+      const stable = audioStableChapterUrl(raw);
+      const list = map.get(stable);
+      if (list) list.push(key);
+      else map.set(stable, [key]);
+    }
+    return map;
+  }
+
+  /**
    * 查缓存（文件存在即命中）。命中会前移 LRU 时间（异步防抖写索引）。
    * 调用方无需先 `init()`。
    */
   async locate(bookUrl: string, chapterUrl: string, fallbackTitle?: string): Promise<AudioCacheHit | null> {
     await this.init();
     const bookKey = audioBookKey(bookUrl);
-    const chapterKey = audioChapterKey(chapterUrl, fallbackTitle);
-    const found = await this.findChapterFile(bookKey, chapterKey);
-    if (!found) return null;
-    let st: fs.Stats;
-    try {
-      st = await fsp.stat(found.path);
-    } catch {
-      return null;
+    const keys = audioChapterKeys(chapterUrl, fallbackTitle);
+    const wanted = audioStableChapterUrl(String(chapterUrl ?? '').trim());
+    if (wanted) {
+      for (const k of this.stableKeyIndex(bookKey).get(wanted) ?? []) {
+        if (!keys.includes(k)) keys.push(k);
+      }
     }
-    if (!st.isFile() || st.size <= 0) return null;
-    const entry = this.index.books[bookKey]?.chapters[chapterKey];
-    if (entry) {
-      entry.at = this.now();
-      entry.bytes = st.size;
-      this.schedulePersist();
+    for (const chapterKey of keys) {
+      const found = await this.findChapterFile(bookKey, chapterKey);
+      if (!found) continue;
+      let st: fs.Stats;
+      try {
+        st = await fsp.stat(found.path);
+      } catch {
+        continue;
+      }
+      if (!st.isFile() || st.size <= 0) continue;
+      const entry = this.index.books[bookKey]?.chapters[chapterKey];
+      if (entry) {
+        entry.at = this.now();
+        entry.bytes = st.size;
+        this.schedulePersist();
+      }
+      return {
+        path: found.path,
+        bytes: st.size,
+        mime: entry?.mime ?? `audio/${extOfFile(found.file) === 'mp3' ? 'mpeg' : extOfFile(found.file)}`,
+        mode: entry?.mode ?? 'manual',
+        chapterKey,
+        bookKey,
+      };
     }
-    return {
-      path: found.path,
-      bytes: st.size,
-      mime: entry?.mime ?? `audio/${extOfFile(found.file) === 'mp3' ? 'mpeg' : extOfFile(found.file)}`,
-      mode: entry?.mode ?? 'stream',
-      chapterKey,
-      bookKey,
-    };
+    return null;
   }
 
   /**
@@ -478,12 +658,17 @@ export class AudioCache {
       if (/^[0-9a-f]{16}$/i.test(k)) present.add(k.toLowerCase());
     }
     const book = this.index.books[bookKey];
+    const byStable = this.stableKeyIndex(bookKey);
     for (const ch of chapters) {
       const chapterUrl = String(ch.chapterUrl ?? '');
       const title = String(ch.title ?? '');
       if (!chapterUrl && !title) continue;
-      const chapterKey = audioChapterKey(chapterUrl, title);
-      if (present.has(chapterKey.toLowerCase())) {
+      const keys = audioChapterKeys(chapterUrl, title);
+      const wanted = audioStableChapterUrl(chapterUrl.trim());
+      if (wanted) {
+        for (const k of byStable.get(wanted) ?? []) if (!keys.includes(k)) keys.push(k);
+      }
+      if (keys.some((k) => present.has(k.toLowerCase()))) {
         cached.push(chapterUrl || title);
         continue;
       }
@@ -491,8 +676,7 @@ export class AudioCache {
         unsupported.push(chapterUrl || title);
         continue;
       }
-      const entry = book?.chapters[chapterKey];
-      if (entry?.unsupported === 'hls') unsupported.push(chapterUrl || title);
+      if (keys.some((k) => book?.chapters[k]?.unsupported === 'hls')) unsupported.push(chapterUrl || title);
     }
     return { cached, unsupported };
   }
@@ -501,10 +685,21 @@ export class AudioCache {
   async markUnsupported(bookUrl: string, chapterUrl: string, title?: string): Promise<void> {
     await this.init();
     const bookKey = audioBookKey(bookUrl);
-    const chapterKey = audioChapterKey(chapterUrl, title);
+    const keys = audioChapterKeys(chapterUrl, title);
+    const wanted = audioStableChapterUrl(String(chapterUrl ?? '').trim());
+    if (wanted) {
+      const book0 = this.index.books[bookKey];
+      if (book0) {
+        for (const k of this.stableKeyIndex(bookKey).get(wanted) ?? []) if (!keys.includes(k)) keys.push(k);
+      }
+    }
     const book = (this.index.books[bookKey] ??= { bookUrl, title: '', chapters: {} });
-    const existing = book.chapters[chapterKey];
-    if (existing && !existing.unsupported && existing.file) return; // 已有真缓存就不覆盖
+    // 任一键下已有真缓存 ⇒ 不覆盖（稳定键/旧键都看）
+    for (const k of keys) {
+      const e = book.chapters[k];
+      if (e && !e.unsupported && e.file) return;
+    }
+    const chapterKey = keys[0]!;
     book.chapters[chapterKey] = {
       chapterUrl,
       title: String(title ?? ''),
@@ -515,6 +710,11 @@ export class AudioCache {
       at: this.now(),
       unsupported: 'hls',
     };
+    // 旧键下的同章标记清掉，避免 stats 重复计数
+    for (const k of keys.slice(1)) {
+      const e = book.chapters[k];
+      if (e?.unsupported && !e.file) delete book.chapters[k];
+    }
     this.schedulePersist();
   }
 
@@ -575,6 +775,12 @@ export class AudioCache {
       mode: opts.mode,
       at: this.now(),
     };
+    // 同一章在旧键下可能残留「不支持离线」标记：已有真文件就清掉，避免 stats 重复计数
+    for (const k of audioChapterKeys(opts.chapterUrl, opts.chapterTitle)) {
+      if (k === chapterKey) continue;
+      const e = book.chapters[k];
+      if (e?.unsupported && !e.file) delete book.chapters[k];
+    }
     await this.evict(bookKey, chapterKey);
     this.schedulePersist();
     // 淘汰可能把刚写进来的唯一一份 stream 缓存删掉 ⇒ 如实返回
@@ -639,9 +845,13 @@ export class AudioCache {
     let items = 0;
     let bytes = 0;
     let unsupported = 0;
+    let manualItems = 0;
+    let manualBytes = 0;
     for (const [bookKey, book] of Object.entries(this.index.books)) {
       let bItems = 0;
       let bBytes = 0;
+      let bManualItems = 0;
+      let bManualBytes = 0;
       for (const e of Object.values(book.chapters)) {
         if (e.unsupported) {
           unsupported += 1;
@@ -650,11 +860,25 @@ export class AudioCache {
         if (!e.file) continue;
         bItems += 1;
         bBytes += e.bytes;
+        if (e.mode === 'manual') {
+          bManualItems += 1;
+          bManualBytes += e.bytes;
+        }
       }
       if (!bItems) continue;
       items += bItems;
       bytes += bBytes;
-      bookList.push({ bookKey, bookUrl: book.bookUrl, title: book.title, items: bItems, bytes: bBytes });
+      manualItems += bManualItems;
+      manualBytes += bManualBytes;
+      bookList.push({
+        bookKey,
+        bookUrl: book.bookUrl,
+        title: book.title,
+        items: bItems,
+        bytes: bBytes,
+        manualItems: bManualItems,
+        manualBytes: bManualBytes,
+      });
     }
     bookList.sort((a, b) => b.bytes - a.bytes);
     return {
@@ -663,8 +887,152 @@ export class AudioCache {
       books: bookList.length,
       maxBytes: this.config.maxBytes,
       unsupported,
+      manualItems,
+      manualBytes,
+      streamItems: items - manualItems,
+      streamBytes: bytes - manualBytes,
+      overQuota: this.config.maxBytes > 0 && bytes > this.config.maxBytes,
       bookList: bookList.slice(0, 50),
     };
+  }
+
+  /**
+   * 清理残留：进程中断留下的 `.tmp-*` 文件、空书目录、无章节的空索引项。
+   * **不动**任何已记账的音频文件（manual/stream 都不动）。
+   */
+  async prune(): Promise<AudioCachePruneResult> {
+    await this.init();
+    let tmpFiles = 0;
+    let emptyDirs = 0;
+    let emptyBooks = 0;
+    let bytes = 0;
+    let bookDirs: string[] = [];
+    try {
+      bookDirs = await fsp.readdir(this.dir);
+    } catch {
+      bookDirs = [];
+    }
+    for (const bookKey of bookDirs) {
+      if (!/^[0-9a-f]{16}$/i.test(bookKey)) continue;
+      const bookDir = path.join(this.dir, bookKey);
+      let names: string[] = [];
+      try {
+        names = await fsp.readdir(bookDir);
+      } catch {
+        continue;
+      }
+      let hasCacheFile = false;
+      for (const name of names) {
+        const full = path.join(bookDir, name);
+        if (name.includes('.tmp-')) {
+          try {
+            const st = await fsp.stat(full);
+            if (st.isFile()) bytes += st.size;
+            await fsp.rm(full, { force: true });
+            tmpFiles += 1;
+          } catch {
+            /* 已被删/权限不足：跳过 */
+          }
+          continue;
+        }
+        if (/^[0-9a-f]{16}\.[a-z0-9]{2,6}$/i.test(name)) hasCacheFile = true;
+      }
+      if (hasCacheFile) continue;
+      // 没有合法缓存文件：目录是空的（或只剩未知残留）才删，未知文件一律不动
+      try {
+        const rest = await fsp.readdir(bookDir);
+        if (!rest.length) {
+          await fsp.rmdir(bookDir);
+          emptyDirs += 1;
+        }
+      } catch {
+        /* 目录已被删 */
+      }
+    }
+    for (const [bookKey, b] of Object.entries(this.index.books)) {
+      if (Object.keys(b.chapters).length === 0 && !b.bookUrl && !b.title) {
+        delete this.index.books[bookKey];
+        emptyBooks += 1;
+      }
+    }
+    if (tmpFiles || emptyDirs || emptyBooks) this.schedulePersist();
+    return { tmpFiles, emptyDirs, emptyBooks, bytes };
+  }
+
+  /**
+   * 列出「无主缓存」：目录里有、但对应书**已不在书架**（用户拍板：显式清理，不做启动自动删）。
+   * 只读，不删任何东西；调用方先给用户看清单再确认。
+   *
+   * ⚠️ 索引丢失后重建的条目 `bookUrl` 为空，**无法证明它不在书架**：这类只计入
+   * `unattributed`，绝不放进删除清单（否则一次确认会把整盘缓存删光，与「索引丢失按
+   * manual 兜底」的保护口径冲突）。这类只能走「清空音频缓存」或按书清理。
+   */
+  async listOrphans(isOnShelf: (bookUrl: string) => boolean): Promise<AudioCacheOrphanScan> {
+    await this.init();
+    const orphans: AudioCacheOrphan[] = [];
+    const unattributed = { books: 0, items: 0, bytes: 0 };
+    for (const [bookKey, book] of Object.entries(this.index.books)) {
+      let items = 0;
+      let bytes = 0;
+      let manualItems = 0;
+      let manualBytes = 0;
+      for (const e of Object.values(book.chapters)) {
+        if (!e.file) continue;
+        items += 1;
+        bytes += e.bytes;
+        if (e.mode === 'manual') {
+          manualItems += 1;
+          manualBytes += e.bytes;
+        }
+      }
+      if (!items) continue; // 只有 unsupported 标记/空索引的书：没有可删文件，不进清单
+      if (!book.bookUrl) {
+        unattributed.books += 1;
+        unattributed.items += items;
+        unattributed.bytes += bytes;
+        continue;
+      }
+      if (isOnShelf(book.bookUrl)) continue;
+      orphans.push({
+        bookKey,
+        bookUrl: book.bookUrl,
+        title: book.title,
+        items,
+        bytes,
+        manualItems,
+        manualBytes,
+      });
+    }
+    return { orphans: orphans.sort((a, b) => b.bytes - a.bytes), unattributed };
+  }
+
+  /**
+   * 按 `bookKey` 精确删书（无主清理的落点）。
+   * ⚠️ 这里**不区分 manual / stream**（用户拍板：无主缓存连手动下载的一起删），
+   * 与配额淘汰（只删 stream）是两套完全不同的语义。
+   */
+  async removeBooks(bookKeys: string[]): Promise<AudioCacheRemoveResult> {
+    await this.init();
+    const result: AudioCacheRemoveResult = { books: 0, items: 0, bytes: 0, manualItems: 0, manualBytes: 0 };
+    for (const bookKey of bookKeys) {
+      if (!/^[0-9a-f]{16}$/i.test(bookKey)) continue;
+      const book = this.index.books[bookKey];
+      if (!book) continue;
+      for (const e of Object.values(book.chapters)) {
+        if (!e.file) continue;
+        result.items += 1;
+        result.bytes += e.bytes;
+        if (e.mode === 'manual') {
+          result.manualItems += 1;
+          result.manualBytes += e.bytes;
+        }
+      }
+      await fsp.rm(path.join(this.dir, bookKey), { recursive: true, force: true }).catch(() => {});
+      delete this.index.books[bookKey];
+      result.books += 1;
+    }
+    this.schedulePersist();
+    return result;
   }
 
   /**

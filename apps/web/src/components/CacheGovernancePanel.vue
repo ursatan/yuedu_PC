@@ -68,13 +68,28 @@
         </span>
         <span class="cache-usage">
           占用：{{ fmtBytes(audioStats.bytes) }} · {{ audioStats.items }} 章 / {{ audioStats.books }} 本
+          <template v-if="audioStats.manualItems > 0">
+            · 手动 {{ audioStats.manualItems }} 章 {{ fmtBytes(audioStats.manualBytes) }}
+          </template>
+          <template v-if="audioStats.streamItems > 0">
+            · 后台 {{ audioStats.streamItems }} 章 {{ fmtBytes(audioStats.streamBytes) }}
+          </template>
           <template v-if="audioStats.unsupported > 0"> · 流式源 {{ audioStats.unsupported }} 章不可离线</template>
+        </span>
+        <span v-if="audioStats.overQuota" class="cache-warn">
+          已超出配额：自动淘汰只清「后台缓存」，<b>手动内容不计入自动淘汰</b>（要释放空间请用下方的按书清理或清空）。
         </span>
       </div>
       <div class="cache-actions">
         <label>配额 <input v-model.number="audioMb" type="number" min="0" step="100" /> MB</label>
         <button class="btn sm" :disabled="busy || audioBusy" @click="saveAudioQuota">
           {{ audioBusy ? '保存中…' : '保存配额' }}
+        </button>
+        <button class="btn sm" :disabled="busy || audioBusy" title="只清进程中断留下的临时文件与空目录，不删已缓存的音频" @click="pruneAudio">
+          清理残留
+        </button>
+        <button class="btn sm" :disabled="busy || audioBusy" title="先把「书已不在书架」的缓存列出来给你确认，再删除（含手动下载）" @click="purgeOrphans">
+          清理无主缓存
         </button>
         <button class="btn sm danger" :disabled="busy || audioBusy" @click="clearAudioAll">清空音频缓存</button>
       </div>
@@ -87,7 +102,10 @@
         <div class="cache-audio-books">
           <div v-for="b in audioStats.bookList" :key="b.bookKey" class="cache-audio-book">
             <span class="cache-audio-name" :title="b.bookUrl || b.bookKey">{{ b.title || b.bookKey }}</span>
-            <span class="cache-audio-meta">{{ fmtBytes(b.bytes) }} · {{ b.items }} 章</span>
+            <span class="cache-audio-meta">
+              {{ fmtBytes(b.bytes) }} · {{ b.items }} 章
+              · 手动 {{ b.manualItems }} 章 / 后台 {{ b.items - b.manualItems }} 章
+            </span>
             <button class="btn sm danger" :disabled="busy || audioBusy" @click="clearAudioBook(b)">
               清理
             </button>
@@ -127,6 +145,9 @@ import { toast } from '../toast';
 import {
   clearAudioCache,
   fetchAudioCacheStats,
+  fetchAudioOrphans,
+  pruneAudioCache,
+  purgeAudioOrphans,
   setAudioCacheQuota,
   type AudioCacheBookStat,
   type AudioCacheStats,
@@ -171,7 +192,8 @@ const writeFail = ref(chapterCacheWriteFailures());
 
 // ---- 音频缓存（独立目录；见 apps/server/src/audio-cache.ts）----
 const emptyAudioStats = (): AudioCacheStats => ({
-  items: 0, bytes: 0, books: 0, maxBytes: 2 * 1024 * MB, unsupported: 0, bookList: [],
+  items: 0, bytes: 0, books: 0, maxBytes: 2 * 1024 * MB, unsupported: 0,
+  manualItems: 0, manualBytes: 0, streamItems: 0, streamBytes: 0, overQuota: false, bookList: [],
 });
 const audioStats = ref<AudioCacheStats>(emptyAudioStats());
 const audioMb = ref(2048);
@@ -214,14 +236,11 @@ async function clearAudioAll(): Promise<void> {
 }
 
 async function clearAudioBook(b: AudioCacheBookStat): Promise<void> {
-  if (!b.bookUrl) {
-    toast('这本书缺少 bookUrl，无法精确清理（可用「清空音频缓存」）', 'error');
-    return;
-  }
+  // 一律按 bookKey 精确删：索引重建后的条目没有 bookUrl，按 URL 走会误清全盘
   if (!confirm(`清空《${b.title || b.bookKey}》的音频缓存？\n\n只删这本已落盘的音频文件。`)) return;
   audioBusy.value = true;
   try {
-    const r = await clearAudioCache(b.bookUrl);
+    const r = await clearAudioCache(undefined, b.bookKey);
     if (!r) throw new Error('接口不可用');
     toast(`已清空《${b.title || b.bookKey}》：${r.items} 章 · ${fmtBytes(r.bytes)}`, 'info');
     applyAudioStats(await fetchAudioCacheStats());
@@ -231,6 +250,76 @@ async function clearAudioBook(b: AudioCacheBookStat): Promise<void> {
     audioBusy.value = false;
   }
 }
+async function pruneAudio(): Promise<void> {
+  audioBusy.value = true;
+  try {
+    const r = await pruneAudioCache();
+    if (!r) throw new Error('接口不可用');
+    const parts: string[] = [];
+    if (r.tmpFiles) parts.push(`临时文件 ${r.tmpFiles} 个`);
+    if (r.emptyDirs) parts.push(`空目录 ${r.emptyDirs} 个`);
+    if (r.emptyBooks) parts.push(`空索引 ${r.emptyBooks} 项`);
+    toast(
+      parts.length ? `已清理残留：${parts.join('，')}（释放 ${fmtBytes(r.bytes)}）` : '没有需要清理的残留',
+      'info',
+    );
+    applyAudioStats(await fetchAudioCacheStats());
+  } catch (e) {
+    toast('清理失败：' + String(e instanceof Error ? e.message : e), 'error');
+  } finally {
+    audioBusy.value = false;
+  }
+}
+
+async function purgeOrphans(): Promise<void> {
+  audioBusy.value = true;
+  try {
+    // 第一步：只读预览——先让用户看到「要删哪些书、多少章、多少字节、其中手动多少」
+    const preview = await fetchAudioOrphans();
+    if (!preview) throw new Error('接口不可用');
+    const u = preview.unattributed;
+    const unNote = u.books
+      ? `\n\n另有 ${u.books} 本无法归属（索引丢失、bookUrl 为空）：${u.items} 章 ${fmtBytes(u.bytes)}。` +
+        '\n这类无法证明「不在书架」，不会列入本次清理；要清它们请用下方的按书清理或「清空音频缓存」。'
+      : '';
+    if (!preview.orphans.length) {
+      toast(
+        u.books
+          ? `没有可判定的无主缓存；另有 ${u.books} 本无法归属（索引丢失），需按书清理或清空`
+          : '没有无主缓存：已缓存的音频都能对应到书架上的书',
+      );
+      return;
+    }
+    const t = preview.totals;
+    const lines = preview.orphans
+      .slice(0, 10)
+      .map((o) => `· ${o.title || o.bookUrl || o.bookKey}：${o.items} 章 ${fmtBytes(o.bytes)}（手动 ${o.manualItems} 章）`);
+    const more = preview.orphans.length > 10 ? `\n…另有 ${preview.orphans.length - 10} 本` : '';
+    const ok = confirm(
+      `待删除的无主缓存（这些书已不在书架）：\n${lines.join('\n')}${more}\n\n` +
+        `合计 ${t.books} 本 / ${t.items} 章 / ${fmtBytes(t.bytes)}，其中手动下载 ${t.manualItems} 章 ${fmtBytes(t.manualBytes)}。\n\n` +
+        '手动下载的内容也会一起删除，且删除后无法恢复。确定继续？' +
+        unNote,
+    );
+    if (!ok) return;
+    // 第二步：带 bookKey 删除；服务端会重新校验「是否仍在书架」，期间被加回书架的书自动跳过
+    const res = await purgeAudioOrphans(preview.orphans.map((o) => o.bookKey));
+    if (!res) throw new Error('接口不可用');
+    const c = res.cleared;
+    toast(
+      `已清理无主缓存 ${c.books} 本：${c.items} 章 · ${fmtBytes(c.bytes)}` +
+        (c.manualItems ? `（含手动 ${c.manualItems} 章）` : '') +
+        (res.skipped ? `；${res.skipped} 本已回到书架，已跳过` : ''),
+      'info',
+    );
+    applyAudioStats(await fetchAudioCacheStats());
+  } catch (e) {
+    toast('清理失败：' + String(e instanceof Error ? e.message : e), 'error');
+  } finally {
+    audioBusy.value = false;
+  }
+}
+
 function fmtTime(ms: number): string {
   try {
     return new Date(ms).toLocaleTimeString();
@@ -473,6 +562,14 @@ onMounted(() => {
   border: 1px solid var(--line, #333);
   background: var(--bg-input, transparent);
   color: var(--fg, #eee);
+}
+/* 超配额提示（手动内容不计入自动淘汰） */
+.cache-governance .setting-info > .cache-warn {
+  display: block;
+  margin-top: 4px;
+  color: var(--orange, #e6a23c);
+  font-size: 12px;
+  line-height: 1.5;
 }
 /* 音频缓存「按书清理」列表 */
 .cache-audio-books {
