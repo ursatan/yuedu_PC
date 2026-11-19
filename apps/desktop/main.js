@@ -49,11 +49,22 @@ process.on('uncaughtException', (e) => {
 process.on('unhandledRejection', (e) => {
   try { require('node:fs').appendFileSync(path.join(os.tmpdir(), 'yuedu-main-crash.log'), new Date().toISOString() + ' [rejection] ' + String(e && e.stack || e) + String.fromCharCode(10)); } catch { /* ignore */ }
 });
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const http = require('node:http');
 
-const PORT = Number(process.env.PORT ?? 3000);
-const URL_BASE = `http://127.0.0.1:${PORT}`;
+/**
+ * 本地服务端口：环境变量 `PORT` 最高优先；否则用桌面偏好 `serverPort`（默认 3100）。
+ * 必须**运行期**解析：端口可由设置页修改，模块顶层只能先放一个占位默认值。
+ */
+let PORT = Number(process.env.PORT) || 3100;
+let URL_BASE = `http://127.0.0.1:${PORT}`;
+/**
+ * `--server-only`：只做「服务 + 托盘」的壳。
+ * 不建主窗口、不做文件关联、不注册全局快捷键；单实例锁仍与普通模式共用
+ * （同一个 exe 双开不会起两套服务，第二次启动只把界面叫出来）。
+ */
+const SERVER_ONLY = lib.isServerOnlyArgv(process.argv)
+  || (typeof app.commandLine?.hasSwitch === 'function' && app.commandLine.hasSwitch('server-only'));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 /**
  * 桌面歌词的开关优先级（便携端可用，见 `desktop-lib.resolveLyricsEnabled`）：
@@ -121,6 +132,8 @@ function loadPrefs() {
   }
   const n = lib.normalizePrefs(raw);
   prefs = n.prefs;
+  // 端口也要跟着偏好走（env PORT 仍然最高优先）
+  applyServerAddress();
   // 归一告警 + 读取告警都留痕（铁律 3：静默兜底 = 反复出现形同问题的温床）
   prefsWarnings = [...prefsWarnings, ...n.warnings];
   // 外部配置（env / 便携旗标）在偏好之上再生效；来源日志见 [lyrics]
@@ -347,7 +360,7 @@ function applyFloatClickThrough(options) {
   setFloatIgnore(floatMode === 'bar' && prefs.floatClickThrough === true, options?.force === true);
 }
 
-function sendFloatUpdate() {
+function sendFloatUpdate(extra) {
   try {
     if (!lyricsWin || lyricsWin.isDestroyed() || !lyricsReady) return;
     lyricsWin.webContents.send('yuedu:float-update', {
@@ -355,6 +368,7 @@ function sendFloatUpdate() {
       state: lyricsState,
       reading: floatReading,
       prefs: floatPrefsPayload(),
+      ...(extra || {}),
     });
   } catch { /* 窗口正在销毁 */ }
 }
@@ -821,30 +835,47 @@ function trayIconPath() {
 
 const TRAY_ACTIONS = {
   toggle: () => toggleMainWindow(),
+  'open-ui': () => showMainWindow(),
   'open-local': () => { void openLocalBookDialog(); },
-  settings: () => {
-    showMainWindow();
-    try { mainWindow?.webContents.send('yuedu:navigate', '/settings'); } catch (e) { log('[tray] 跳设置页失败：', msg(e)); }
+  'restart-server': () => { void restartServer('托盘菜单'); },
+  'open-data-dir': () => { void shell.openPath(resolveDataDir()); },
+  'auto-launch': () => {
+    const on = !autoLaunchState().openAtLogin;
+    const r = setAutoLaunch(on);
+    if (!r.ok) notifyTray('开机自启设置失败', r.error || '未知错误');
+    rebuildTrayMenu();
   },
+  settings: () => openSettingsWindow(),
   quit: () => quitApp(),
 };
 
 function rebuildTrayMenu() {
   if (!tray) return;
   const spec = lib.trayMenuSpec({
+    serverOnly: SERVER_ONLY,
     windowVisible: !!(mainWindow && mainWindow.isVisible()),
     shortcutEnabled: prefs.shortcutEnabled,
     shortcutOk: shortcutState.ok,
     shortcut: prefs.shortcut,
+    autoLaunch: autoLaunchState().openAtLogin,
   });
   const template = spec.map((it) => {
     if (it.type === 'separator') return { type: 'separator' };
     const item = { label: it.label };
+    if (it.type === 'checkbox') item.type = 'checkbox';
+    if (it.type === 'checkbox') item.checked = !!it.checked;
     if (it.enabled === false) item.enabled = false;
     else item.click = TRAY_ACTIONS[it.id] || (() => log('[tray] 未处理的菜单项', it.id));
     return item;
   });
   try { tray.setContextMenu(Menu.buildFromTemplate(template)); } catch (e) { log('[tray] 菜单构建失败：', msg(e)); }
+}
+
+/** 托盘气泡（看门狗超限 / 托盘动作失败时用；托盘不存在就只落日志） */
+function notifyTray(title, content) {
+  log('[tray]', title, '·', content);
+  if (!tray) return;
+  try { tray.displayBalloon({ title, content }); } catch (e) { log('[tray] 气泡提示失败：', msg(e)); }
 }
 
 /**
@@ -918,6 +949,13 @@ function applyShortcut() {
  * ========================================================================= */
 
 function showMainWindow() {
+  // `--server-only` 没有主窗口：把界面交给系统默认浏览器（服务仍在本地监听）
+  if (SERVER_ONLY) {
+    if (typeof shell?.openExternal === 'function') {
+      shell.openExternal(URL_BASE).catch((e) => log('[server-only] 打开界面失败：', msg(e)));
+    }
+    return;
+  }
   if (!mainWindow) { createWindow(); return; }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
@@ -1247,6 +1285,12 @@ app.on('second-instance', (_e, argv, cwd) => {
   // `#347`：点导入链接时，Windows 起的是**第二个进程**并把 URL 当 argv ⇒ 与书文件同一通路
   const urls = lib.schemeUrlsFromArgv(argv);
   log(`[single-instance] 第二次启动：书文件 ${files.length} 个 · 深链 ${urls.length} 条（cwd=${cwd}）`);
+  if (SERVER_ONLY) {
+    // 服务壳模式不处理文件关联：只把界面叫出来（单实例锁仍与普通模式共用）
+    if (files.length || urls.length) log('[server-only] 忽略书文件 / 深链（本模式不注册文件关联）');
+    showMainWindow();
+    return;
+  }
   showMainWindow();
   if (files.length) sendOpenFiles(files.map(readBookFileForRenderer));
   for (const u of urls) sendSchemeUrl(u);
@@ -1620,6 +1664,50 @@ function ping() {
   });
 }
 
+/** 读一个本地 JSON（身份端点等）。失败一律 null —— 调用方按「不是我们的服务」处理。 */
+function getJson(pathname, timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    const req = http.get(`${URL_BASE}${pathname}`, { timeout: timeoutMs }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); resolve(null); return; }
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { buf += c; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(buf)); } catch { resolve(null); }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+  });
+}
+
+/** 端口解析：环境变量 `PORT` 优先，其次桌面偏好 `serverPort`，最后 3100。 */
+function applyServerAddress() {
+  const fromEnv = Number(process.env.PORT);
+  const fromPrefs = Number(prefs && prefs.serverPort);
+  PORT = Number.isFinite(fromEnv) && fromEnv > 0
+    ? fromEnv
+    : (Number.isFinite(fromPrefs) && fromPrefs > 0 ? fromPrefs : 3100);
+  URL_BASE = `http://127.0.0.1:${PORT}`;
+}
+
+/** 本客户端当前生效的数据目录（与 startServer 注入的 YUEDU_DATA_DIR 同口径）。 */
+function resolveDataDir() {
+  if (process.env.YUEDU_DATA_DIR) return path.resolve(process.env.YUEDU_DATA_DIR);
+  if (prefs && prefs.dataDir) return path.resolve(prefs.dataDir);
+  return app.isPackaged
+    ? path.resolve(app.getPath('userData'), 'yuedu-data')
+    : path.resolve(REPO_ROOT, 'data');
+}
+
+const expectedDataDir = resolveDataDir;
+
+/** Windows 路径比较：忽略大小写与末尾分隔符。 */
+function sameDir(a, b) {
+  const norm = (p) => path.resolve(String(p || '')).replace(/[\\/]+$/, '').toLowerCase();
+  return norm(a) === norm(b);
+}
+
 async function waitReady(maxMs = 30000) {
   const deadline = Date.now() + maxMs;
   while (Date.now() < deadline) {
@@ -1628,6 +1716,13 @@ async function waitReady(maxMs = 30000) {
   }
   return false;
 }
+
+/** 看门狗：连续自动重启次数上限（手动重启会清零） */
+const MAX_SERVER_RESTARTS = 5;
+let serverRestartAttempts = 0;
+let serverStableTimer = null;
+/** 看门狗用尽额度后停在这里：托盘「重启服务」仍要能手动救回来 */
+let serverCrashStopped = false;
 
 function startServer() {
   // 打包态：资源在 resourcesPath（extraResources）；开发态：仓库相对路径
@@ -1647,22 +1742,22 @@ function startServer() {
       ? path.join(app.getPath('userData'), 'cookies.json')
       : path.join(REPO_ROOT, 'data', 'cookies.json'),
   };
-  // `#303`（D9 方案 A）：打包态数据目录 → `userData/yuedu-data`。
-  // 便携版每次启动解压到随机 %TEMP%，服务端缺省 `DATA_DIR=REPO_ROOT/data` 在打包态必然落错
-  // ⇒ 用户导入的源（imported-sources.json）、书架 DB、kv 全部随删随走。
-  // userData 在便携版下是稳定的（exe 同目录的 userData 文件夹），桌面安装版则是 %APPDATA%。
-  // 仅在打包态且用户未显式覆盖时设置；开发态继续用仓库 data/。
-  if (isPackaged && !env.YUEDU_DATA_DIR) {
-    const dataDir = path.join(app.getPath('userData'), 'yuedu-data');
-    try { fs.mkdirSync(dataDir, { recursive: true }); } catch { /* 让服务端自己报缺目录的错 */ }
-    env.YUEDU_DATA_DIR = dataDir;
-    if (!env.YUEDU_KV_FILE) env.YUEDU_KV_FILE = path.join(dataDir, 'kv.json');
-  }
+  /*
+   * 数据目录按「env → 设置页覆盖 → 默认」解析（`resolveDataDir` 唯一实现）。
+   * 设置页改了目录后，这里必须同步，否则会出现「界面显示 A、服务写 B」。
+   */
+  const dataDir = resolveDataDir();
+  try { fs.mkdirSync(dataDir, { recursive: true }); } catch { /* 让服务端自己报缺目录的错 */ }
+  env.YUEDU_DATA_DIR = dataDir;
+  if (!env.YUEDU_KV_FILE) env.YUEDU_KV_FILE = path.join(dataDir, 'kv.json');
   if (fs.existsSync(webDist)) env.YUEDU_WEB_DIST = webDist;
   if (renderPort) env.YUEDU_RENDER_PORT = String(renderPort);
 
-  // 服务日志落盘（黑屏/崩溃时可查 server.log）
-  const out = fs.openSync(logFile(), 'a');
+  // 服务日志落盘（黑屏/崩溃时可查 server.log）；壳级开关关掉时直接丢弃
+  const logDisabled = prefs.logsEnabled === false;
+  // 服务端自己的日志 sink 也跟着关（否则壳不落盘、服务端仍在写文件，开关会骗人）
+  if (logDisabled) env.YUEDU_LOG_SINK = '0';
+  const out = logDisabled ? 'ignore' : fs.openSync(logFile(), 'a');
   const spawnOpts = { cwd: REPO_ROOT, env, stdio: ['ignore', out, out], windowsHide: true, detached: false };
   // 打包态 spawn 的相对定位基 = bundle 所在目录（asar 解包目录）
 
@@ -1671,38 +1766,134 @@ function startServer() {
   const bundle = isPackaged
     ? path.join(process.resourcesPath, 'app.asar.unpacked', 'server-bundle.mjs')
     : path.join(__dirname, 'server-bundle.mjs');
+  let proc;
   if (fs.existsSync(bundle)) {
     const nodeExe = isPackaged ? process.execPath : (process.env.YUEDU_NODE_EXE ?? 'node');
     const spawnEnv = isPackaged ? { ...spawnOpts.env, ELECTRON_RUN_AS_NODE: '1' } : spawnOpts.env;
-    serverProc = spawn(nodeExe, [bundle], { ...spawnOpts, env: spawnEnv });
+    proc = spawn(nodeExe, [bundle], { ...spawnOpts, env: spawnEnv });
   } else {
     const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
-    serverProc = spawn(pnpm, ['--filter', '@yuedu/server', 'start'], spawnOpts);
+    proc = spawn(pnpm, ['--filter', '@yuedu/server', 'start'], spawnOpts);
   }
-  log('server 已启动 pid=' + serverProc.pid);
-  // 崩溃自动重启（窗口还开着就拉起，保住阅读会话）
-  serverProc.on('exit', (code) => {
+  serverProc = proc;
+  serverCrashStopped = false;
+  log(`server 已启动 pid=${proc.pid}${logDisabled ? '（日志已关闭）' : ''}`);
+
+  // 稳定运行 60s ⇒ 清零看门狗计数（避免「很久以前崩过一次」永久占用额度）
+  if (serverStableTimer) clearTimeout(serverStableTimer);
+  serverStableTimer = setTimeout(() => {
+    serverStableTimer = null;
+    serverRestartAttempts = 0;
+  }, 60_000);
+  serverStableTimer.unref?.();
+
+  proc.on('exit', (code) => {
+    // 已被替换 / 主动结束的旧进程：不是崩溃，不触发看门狗
+    if (serverProc !== proc) { log('[server] 旧进程退出（已被替换）code=' + code); return; }
     serverProc = null;
+    if (serverStableTimer) { clearTimeout(serverStableTimer); serverStableTimer = null; }
     log('server 退出码', code);
+    if (quitting) return;
+    // 桌面模式：窗口还开着才拉起（保住阅读会话）；服务壳模式：没有窗口也要拉起
+    const wantRestart = SERVER_ONLY || BrowserWindow.getAllWindows().length > 0;
+    if (!wantRestart) return;
+    if (serverRestartAttempts >= MAX_SERVER_RESTARTS) {
+      log(`[watchdog] 已连续自动重启 ${serverRestartAttempts} 次，停止自动重启`);
+      serverCrashStopped = true;
+      notifyTray('本地服务反复崩溃', `已停止自动重启（上限 ${MAX_SERVER_RESTARTS} 次）。请查看 server.log，或用托盘「重启服务」再试。`);
+      rebuildTrayMenu();
+      return;
+    }
+    serverRestartAttempts += 1;
+    log(`自动重启 server…（第 ${serverRestartAttempts}/${MAX_SERVER_RESTARTS} 次）`);
     setTimeout(() => {
-      if (!serverProc && BrowserWindow.getAllWindows().length > 0) {
-        log('自动重启 server…');
-        startServer();
-        void registerRenderer();
-      }
+      if (serverProc || quitting) return;
+      if (!SERVER_ONLY && BrowserWindow.getAllWindows().length === 0) return;
+      startServer();
+      if (!SERVER_ONLY) void registerRenderer();
     }, 3000);
   });
 }
 
+/**
+ * 结束服务子进程树。
+ * Windows 上 `child.kill()` 只终止直接子进程，bundle 还会拉起 batch-child / dom-worker，
+ * 留着它们会占住数据目录与端口 ⇒ 统一用 `taskkill /T /F`。
+ */
+function killServerTree() {
+  const proc = serverProc;
+  if (!proc || !proc.pid) return;
+  serverProc = null; // 先摘引用：exit 回调看到「已被替换」就不会当崩溃重启
+  try {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 });
+    } else {
+      proc.kill('SIGTERM');
+    }
+  } catch (e) {
+    log('[server] 结束进程树失败：', msg(e));
+    try { proc.kill(); } catch { /* 已经没了 */ }
+  }
+}
+
+/** 手动重启服务：清零看门狗 → 结束进程树 → 重新拉起 → 等就绪 */
+async function restartServer(reason) {
+  log(`[server] 手动重启（${reason}）`);
+  if (!serverProc && !serverCrashStopped) {
+    // 复用的外部服务不归本壳管：不乱杀，交给用户原来的启动方式
+    log('[server] 当前服务不是本壳拉起，拒绝重启');
+    notifyTray('无法重启服务', '当前连接的服务不是由本壳启动的，请用原来的方式（start-server.bat / 桌面端）重启。');
+    return false;
+  }
+  serverRestartAttempts = 0;
+  killServerTree();
+  await new Promise((r) => setTimeout(r, 500));
+  startServer();
+  if (!SERVER_ONLY) void registerRenderer();
+  const ok = await waitReady(20000);
+  log(`[server] 重启${ok ? '完成' : '失败'}：${URL_BASE}`);
+  rebuildTrayMenu();
+  if (!ok) notifyTray('服务重启失败', '服务没有在 20 秒内回来，详见 server.log。');
+  return ok;
+}
+
 async function ensureServer() {
   if (await ping()) {
-    // 复用外部/已有服务：渲染桥端口必须**主动告诉它**（`#209` 之前这里调了一个不存在的函数）
-    return;
+    /*
+     * 端口上有服务 ≠ 可以直接复用：必须确认「是同一套悦读 + 同一份数据」。
+     * 端口只能证明有人在听；若直接复用，用户会在毫不知情的情况下读写另一套数据。
+     * 判定失败时**明确拒绝并退出**（同机只允许一种形态），而不是把另一套数据当成自己的。
+     */
+    const id = await getJson('/api/system/identity');
+    if (!id || id.app !== 'yuedu') {
+      dialog.showMessageBoxSync({
+        type: 'error',
+        title: '端口被占用',
+        message: `端口 ${PORT} 已被其他程序占用`,
+        detail: '无法确认占用者是悦读服务。请关闭该程序，或在设置中修改端口后重试。',
+        buttons: ['退出'],
+      });
+      return false;
+    }
+    if (sameDir(id.dataDir, expectedDataDir())) return true;
+    dialog.showMessageBoxSync({
+      type: 'warning',
+      title: '已有一套悦读在运行',
+      message: '检测到另一套悦读服务，数据目录不同',
+      detail:
+        `端口：${PORT}\n` +
+        `正在运行：${id.dataDir}\n` +
+        `本客户端：${expectedDataDir()}\n\n` +
+        '同一时间只允许一种形态运行（桌面端 / Web+server）。请退出另一套后再打开本客户端。',
+      buttons: ['退出'],
+    });
+    return false;
   }
   startServer();
   if (!(await waitReady())) {
     log('内置服务启动失败（详见 server.log）');
   }
+  return true;
 }
 
 // 离线兜底页：服务未就绪时显示，服务就绪后由**主进程**换回应用。
@@ -1848,6 +2039,13 @@ function createWindow() {
     },
   });
   mainWindow.loadURL(URL_BASE).catch(() => showOffline());
+  // 窗口标题带数据目录尾名：用户一眼能看出这一窗在用哪份数据（三形态并存时尤其重要）
+  const windowTitle = () => `悦读 · ${path.basename(resolveDataDir()) || 'data'} · ${PORT}`;
+  try { mainWindow.setTitle(windowTitle()); } catch { /* 窗口已销毁时忽略 */ }
+  mainWindow.on('page-title-updated', (e) => {
+    e.preventDefault();
+    try { mainWindow.setTitle(windowTitle()); } catch { /* 同上 */ }
+  });
   mainWindow.once('ready-to-show', () => { mainWindow.show(); closeSplash(); });
   // 加载失败（服务中途挂掉）→ 离线页轮询，服务恢复自动回到应用
   mainWindow.webContents.on('did-fail-load', (_e, code, desc, url, isMain) => {
@@ -2112,6 +2310,15 @@ async function desktopStatus() {
     singleInstance: { allowedMulti: singleInstance.allowedMulti, lost: singleInstance.lost },
     // 浮窗形态是**运行态**（不写盘），随桌面状态一起回给渲染层
     float: floatStatePayload(),
+    // 本地服务的**生效**配置（设置页显示「现在到底跑在哪」；env 覆盖也要如实标出）
+    server: {
+      port: PORT,
+      urlBase: URL_BASE,
+      dataDir: resolveDataDir(),
+      sourceDb: path.join(resolveDataDir(), 'yuedu.db'),
+      envPort: Number(process.env.PORT) || null,
+      envDataDir: process.env.YUEDU_DATA_DIR ? path.resolve(process.env.YUEDU_DATA_DIR) : null,
+    },
     paths: { exe: process.execPath, portableExe: portableExe(), userData: (() => { try { return app.getPath('userData'); } catch { return null; } })(), repoRoot: REPO_ROOT },
     versions: { electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node },
   };
@@ -2123,6 +2330,19 @@ ipcMain.handle('yuedu:desktop-prefs-get', () => {
   resolveLyricsGate();
   refreshGateWarning();
   return { prefs: prefsForUi(), warnings: prefsWarnings, file: desktopPrefsFile() };
+});
+
+/** 选择数据目录（只返回路径；是否切换由渲染层确认后走 prefs-set，避免误点即迁移） */
+ipcMain.handle('yuedu:desktop-pick-data-dir', async () => {
+  const opts = { title: '选择数据目录', properties: ['openDirectory', 'createDirectory'] };
+  try {
+    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    const r = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts);
+    if (r.canceled || !r.filePaths || !r.filePaths.length) return { ok: false, canceled: true };
+    return { ok: true, path: r.filePaths[0] };
+  } catch (e) {
+    return { ok: false, error: msg(e) };
+  }
 });
 
 ipcMain.handle('yuedu:desktop-prefs-set', async (_e, patch) => {
@@ -2143,6 +2363,18 @@ ipcMain.handle('yuedu:desktop-prefs-set', async (_e, patch) => {
   resolveLyricsGate();
   refreshGateWarning();
   const saved = savePrefs();
+  /**
+   * 端口 / 数据目录变化 ⇒ 必须重启整套壳：
+   * · 服务端要重新注入 PORT / YUEDU_DATA_DIR；
+   * · 主窗口的 `URL_BASE` 也要跟着换；
+   * · app 内存里的绝对路径（身份判定、日志、`/api/diag` 显示）全部要重建。
+   * 直接 relaunch 比「热改 URL」少一类半生效状态（用户已选择「确认后立即重启」）。
+   */
+  const serverCfgChanged = prefs.serverPort !== before.serverPort || prefs.dataDir !== before.dataDir;
+  if (serverCfgChanged) {
+    log('[server] 端口/数据目录变更，重启外壳…');
+    setTimeout(() => { quitting = true; app.relaunch(); app.quit(); }, 200);
+  }
   const shortcutTouched = prefs.shortcut !== before.shortcut || prefs.shortcutEnabled !== before.shortcutEnabled;
   if (shortcutTouched) applyShortcut();
   else rebuildTrayMenu();
@@ -2160,6 +2392,164 @@ ipcMain.handle('yuedu:desktop-prefs-set', async (_e, patch) => {
   sendFloatUpdate();
   return { ok: saved.ok !== false, error: saved.error, prefs: prefsForUi(), warnings: prefsWarnings, shortcut: { ...shortcutState } };
 });
+
+/* =========================================================================
+ * `--server-only` 壳级设置（本地 `server-settings.html` + preload IPC）
+ *
+ * 这里只承载**壳级**配置：端口 / 数据目录 / 进程与路径 / 音频缓存 / 开机自启 / 日志开关。
+ * 业务设置（书源、阅读偏好等）仍在 Web 设置页 —— 两边不重复实现。
+ * ========================================================================= */
+
+let serverSettingsWin = null;
+
+function openSettingsWindow() {
+  if (SERVER_ONLY) { openServerSettingsWindow(); return; }
+  showMainWindow();
+  try { mainWindow?.webContents.send('yuedu:navigate', '/settings'); } catch (e) { log('[tray] 跳设置页失败：', msg(e)); }
+}
+
+function openServerSettingsWindow() {
+  if (serverSettingsWin && !serverSettingsWin.isDestroyed()) {
+    serverSettingsWin.show();
+    serverSettingsWin.focus();
+    return serverSettingsWin;
+  }
+  serverSettingsWin = new BrowserWindow({
+    width: 620,
+    height: 720,
+    title: '悦读 · 服务设置',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      contextIsolation: true,
+      preload: path.join(__dirname, 'server-settings-preload.js'),
+    },
+  });
+  serverSettingsWin.loadFile(path.join(__dirname, 'server-settings.html'))
+    .catch((e) => log('[settings] 打开失败：', msg(e)));
+  serverSettingsWin.once('ready-to-show', () => serverSettingsWin?.show());
+  serverSettingsWin.on('closed', () => { serverSettingsWin = null; });
+  return serverSettingsWin;
+}
+
+/** 壳级状态（设置小窗只读展示 + 表单初值） */
+function shellConfig() {
+  const dataDir = resolveDataDir();
+  const auto = autoLaunchState();
+  return {
+    mode: SERVER_ONLY ? 'server-only' : 'desktop',
+    serverOnly: SERVER_ONLY,
+    port: PORT,
+    urlBase: URL_BASE,
+    portSource: process.env.PORT ? 'env' : (prefs.serverPort ? 'prefs' : 'default'),
+    envPort: Number(process.env.PORT) || null,
+    dataDir,
+    sourceDb: path.join(dataDir, 'yuedu.db'),
+    logFile: logFile(),
+    kvFile: path.join(dataDir, 'kv.json'),
+    audioDir: path.join(dataDir, 'audio-cache'),
+    pid: serverProc?.pid ?? null,
+    autoLaunch: auto,
+    logsEnabled: prefs.logsEnabled !== false,
+    prefsFile: desktopPrefsFile(),
+  };
+}
+
+/** 主进程 → 本地服务的最小 JSON 客户端（设置小窗不直接 fetch：file:// origin 会被 CORS 挡） */
+function shellHttp(method, pathname, body) {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(URL_BASE + pathname); } catch (e) { resolve({ ok: false, error: msg(e) }); return; }
+    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const req = http.request({
+      hostname: u.hostname,
+      port: u.port,
+      path: u.pathname + u.search,
+      method,
+      timeout: 20000,
+      headers: data ? { 'content-type': 'application/json', 'content-length': data.length } : {},
+    }, (res) => {
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { buf += c; });
+      res.on('end', () => {
+        let json = null;
+        try { json = buf ? JSON.parse(buf) : null; } catch { /* 非 JSON 原样给 null */ }
+        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, data: json });
+      });
+    });
+    req.on('error', (e) => resolve({ ok: false, error: msg(e) }));
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: '请求超时' }); });
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+ipcMain.handle('yuedu:shell-get', () => shellConfig());
+
+ipcMain.handle('yuedu:shell-restart', () => restartServer('设置小窗'));
+
+ipcMain.handle('yuedu:shell-open-data-dir', async () => {
+  const r = await shell.openPath(resolveDataDir());
+  return { ok: !r, error: r || null };
+});
+
+ipcMain.handle('yuedu:shell-open-log', async () => {
+  const r = await shell.openPath(logFile());
+  return { ok: !r, error: r || null };
+});
+
+ipcMain.handle('yuedu:shell-set-port', async (_e, port) => {
+  const v = Number(port);
+  if (!Number.isInteger(v) || v < 1024 || v > 65535) return { ok: false, error: '端口需要 1024~65535 的整数' };
+  if (process.env.PORT) return { ok: false, error: `PORT 环境变量已固定为 ${process.env.PORT}，改设置不会生效` };
+  prefs.serverPort = v;
+  const saved = savePrefs();
+  if (!saved.ok) return { ok: false, error: saved.error || '保存失败' };
+  applyServerAddress();
+  const ok = await restartServer(`端口改为 ${v}`);
+  return { ok, error: ok ? null : '服务没有在 20 秒内回来', config: shellConfig() };
+});
+
+ipcMain.handle('yuedu:shell-set-data-dir', async (_e, dir) => {
+  const s = typeof dir === 'string' ? dir.trim() : '';
+  if (!s || !path.isAbsolute(s)) return { ok: false, error: '数据目录需要绝对路径' };
+  prefs.dataDir = s;
+  const saved = savePrefs();
+  if (!saved.ok) return { ok: false, error: saved.error || '保存失败' };
+  try { fs.mkdirSync(resolveDataDir(), { recursive: true }); } catch (e) {
+    return { ok: false, error: `目录不可用：${msg(e)}` };
+  }
+  const ok = await restartServer('数据目录变更');
+  return { ok, error: ok ? null : '服务没有在 20 秒内回来', config: shellConfig() };
+});
+
+ipcMain.handle('yuedu:shell-set-auto-launch', (_e, on) => {
+  const r = setAutoLaunch(!!on);
+  rebuildTrayMenu();
+  return { ...r, config: shellConfig() };
+});
+
+ipcMain.handle('yuedu:shell-set-logs', (_e, on) => {
+  prefs.logsEnabled = !!on;
+  const r = savePrefs();
+  rebuildTrayMenu();
+  return { ok: r.ok !== false, error: r.error, config: shellConfig() };
+});
+
+ipcMain.handle('yuedu:shell-settings-close', () => {
+  try { serverSettingsWin?.close(); } catch { /* 已经关了 */ }
+});
+
+/* ---- 音频缓存（配额 / prune / 无主缓存清理）· 由主进程转给本地服务 ---- */
+ipcMain.handle('yuedu:audio-stats', () => shellHttp('GET', '/api/audio/stats'));
+ipcMain.handle('yuedu:audio-prune', () => shellHttp('POST', '/api/audio/prune'));
+ipcMain.handle('yuedu:audio-orphans', () => shellHttp('POST', '/api/audio/orphans'));
+ipcMain.handle('yuedu:audio-purge-orphans', (_e, keys) => shellHttp('POST', '/api/audio/purge-orphans', {
+  bookKeys: Array.isArray(keys) ? keys.filter((k) => typeof k === 'string') : [],
+}));
+ipcMain.handle('yuedu:audio-config', (_e, maxBytes) => shellHttp('PUT', '/api/audio/config', { maxBytes }));
+ipcMain.handle('yuedu:audio-clear', () => shellHttp('POST', '/api/audio/clear', {}));
 
 /* ---- 桌面朗读歌词：渲染进程 → 主进程 → 歌词窗 ---- */
 ipcMain.on('yuedu:lyrics-state', (_e, raw) => {
@@ -2247,6 +2637,32 @@ ipcMain.on('yuedu:float-command', (_e, raw) => {
     prefs.floatDragLocked = cmd.value === true;
     savePrefs();
     sendFloatUpdate();
+    return;
+  }
+  if (cmd.cmd === 'reset-pos') {
+    // 歌词窗工具条「重置位置」：清掉位置偏好 ⇒ 回到默认（水平居中、底部留 72）与内容高度。
+    // 只在歌词形态受理；锁定态也受理 —— 锁定只拦拖动/缩放，不拦工具条上的显式动作。
+    if (floatMode !== 'lyrics' || !lyricsWin || lyricsWin.isDestroyed()) return;
+    prefs.floatLyricsX = null;
+    prefs.floatLyricsY = null;
+    // 之前手动拉过尺寸 ⇒ 复位后重新按内容量高（与「锁定」复位同一口径）
+    floatLyricsUserSized = false;
+    savePrefs();
+    try {
+      const cur = lyricsWin.getBounds();
+      const wa = lyricsWorkArea(lyricsWin, cur.x, cur.y);
+      const base = lib.lyricsBoundsFromPrefs(prefs, wa); // 宽 720 + 水平居中
+      // 面板敞着时保留面板加高（与字号变化同一口径）
+      const extra = floatPanelOpen ? (floatPanelExtra > 0 ? floatPanelExtra : FLOAT_PANEL_EXTRA_H) : 0;
+      const height = lyricsBaseHeight() + extra;
+      const y = Math.min(Math.max(wa.y, wa.y + wa.height - height - 72), Math.max(wa.y, wa.y + wa.height - height));
+      lyricsApplyingBounds = true;
+      lyricsWin.setBounds({ x: base.x, y, width: base.width, height });
+      setTimeout(() => { lyricsApplyingBounds = false; }, 300);
+    } catch { /* ignore */ }
+    // 窗宽可能被改回默认 720 ⇒ 折行变了，让渲染层清掉高度去重、按新折行重报一次
+    sendFloatUpdate({ forceFit: true });
+    sendFloatState();
     return;
   }
   // 阅读动作（目录 / 章节 / 跳转）交回主窗的阅读页处理
@@ -2704,17 +3120,34 @@ ipcMain.handle('yuedu:webview-cookies', async (_e, payload) => {
  */
 async function bootstrap() {
   // `#463②`：**先给用户一个可见的窗口**，再去做那些要几秒的启动步骤（旧实现这段全黑）
-  createSplash();
+  // `--server-only` 没有主窗口，splash 也不开（否则屏幕上会多一扇无处可去的窗）
+  if (!SERVER_ONLY) createSplash();
   try { loadPrefs(); } catch (e) { log('[desktop-prefs] 读取异常：', msg(e)); }
-  splashStep('正在启动渲染桥…');
-  try { await startRenderBridge(); } catch (e) { log('[render-bridge] 启动异常：', msg(e)); }
+  if (!SERVER_ONLY) {
+    splashStep('正在启动渲染桥…');
+    try { await startRenderBridge(); } catch (e) { log('[render-bridge] 启动异常：', msg(e)); }
+  }
   splashStep('正在启动本地服务…');
-  try { await ensureServer(); } catch (e) { log('[server] 启动异常：', msg(e)); }
-  splashStep('正在注册渲染桥…');
-  try { await registerRenderer(); } catch (e) { log('[render-bridge] 注册异常：', msg(e)); }
+  let serverReady = true;
+  try { serverReady = await ensureServer(); } catch (e) { log('[server] 启动异常：', msg(e)); }
+  // 互斥：端口上是另一套悦读 / 别的程序 ⇒ 已给出明确提示，直接退出，不要开一个空窗口
+  if (serverReady === false) { app.quit(); return; }
+  if (!SERVER_ONLY) {
+    splashStep('正在注册渲染桥…');
+    try { await registerRenderer(); } catch (e) { log('[render-bridge] 注册异常：', msg(e)); }
+  }
   splashStep('正在准备托盘与快捷键…');
   try { createTray(); } catch (e) { trayError = msg(e); log('[tray] 创建异常：', trayError); }
-  try { applyShortcut(); } catch (e) { log('[shortcut] 应用异常：', msg(e)); }
+  if (!SERVER_ONLY) {
+    try { applyShortcut(); } catch (e) { log('[shortcut] 应用异常：', msg(e)); }
+  }
+  if (SERVER_ONLY) {
+    // 服务壳模式到此为止：不建主窗口、不注册文件关联、不装歌词/验证码窗口
+    log(`[server-only] 就绪：仅托盘 + 服务（${URL_BASE}）；点托盘双击/「打开界面」用系统浏览器打开`);
+    if (!tray) log('[server-only] 托盘不可用 —— 只能靠任务管理器结束进程');
+    if (process.env.YUEDU_SELFCHECK) await writeSelfcheck();
+    return;
+  }
   splashStep('正在打开界面…');
   createWindow();
   // 桌面歌词：锁屏/休眠隐藏，恢复后按播放状态回来（失败不影响主界面）
@@ -2843,11 +3276,18 @@ app.on('before-quit', (e) => {
 app.on('will-quit', () => {
   quitting = true;
   if (verifyCodeWatch) { clearInterval(verifyCodeWatch); verifyCodeWatch = null; }
+  if (serverStableTimer) { clearTimeout(serverStableTimer); serverStableTimer = null; }
   try { globalShortcut.unregisterAll(); } catch { /* 退都退了 */ }
-  // 我们自己拉起的服务随窗口退出；复用的外部服务保持运行
-  if (serverProc) serverProc.kill();
+  /*
+   * 退出顺序的最后两步：**结束服务进程树**（含 batch-child / dom-worker）→ 托盘清理。
+   * 这里不能再直接 `serverProc.kill()`：那只杀直接子进程，batch-child 会变成孤儿继续占数据目录。
+   */
+  killServerTree();
+  if (tray) { try { tray.destroy(); } catch { /* 已销毁 */ } tray = null; }
 });
 
 app.on('window-all-closed', () => {
+  // `--server-only` 没有主窗口：设置小窗关掉不等于退出服务
+  if (SERVER_ONLY) return;
   quitApp();
 });

@@ -2925,6 +2925,64 @@ app.get('/api/system/errors', async () => ({
 }));
 
 /**
+ * **运行形态与实例身份**（只读）。
+ *
+ * 端口只能证明「有东西在听」，不能证明「这是同一套悦读、同一份数据」。
+ * 桌面端与 `start-server.bat` 都拿它做复用/互斥判定：
+ *   · `mode=desktop`：由 Electron 外壳托管（`YUEDU_MANAGED_BY_SHELL=1`）；
+ *   · `mode=standalone`：裸 node（`start-server.bat` / 手动启动）。
+ * `instanceId` 取数据目录的短哈希 —— 两端界面同时显示它，用户可直接比对是否同一套。
+ */
+const SERVER_MODE = process.env.YUEDU_MANAGED_BY_SHELL === '1' ? 'desktop' : 'standalone';
+const SERVER_INSTANCE_ID = createHash('sha1').update(path.resolve(DATA_DIR)).digest('hex').slice(0, 8);
+const SERVER_STARTED_AT = new Date().toISOString();
+
+/**
+ * 探测「另一套默认端口」上的身份（只读、best-effort）。
+ *
+ * 只用于界面上的「两端是否共用同一数据目录」提示；握手/互斥判定**不依赖**它
+ * （那两条路径必须只看本进程自己的身份）。结果缓存 10s，避免每次开页面都扫端口。
+ */
+let peerIdentityCacheAt = 0;
+let peerIdentityCache: unknown = null;
+const PEER_IDENTITY_TTL_MS = 10_000;
+async function probePeerIdentity(): Promise<unknown> {
+  const peerPort = PORT === 3000 ? 3100 : (PORT === 3100 ? 3000 : null);
+  if (!peerPort) return null;
+  const now = Date.now();
+  if (now - peerIdentityCacheAt < PEER_IDENTITY_TTL_MS) return peerIdentityCache;
+  peerIdentityCacheAt = now;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 600);
+  try {
+    const r = await fetch(`http://127.0.0.1:${peerPort}/api/system/identity`, { signal: ac.signal });
+    peerIdentityCache = r.ok ? await r.json() : null;
+  } catch {
+    peerIdentityCache = null;
+  } finally {
+    clearTimeout(timer);
+  }
+  return peerIdentityCache;
+}
+
+app.get<{ Querystring: { peer?: string } }>('/api/system/identity', async (req) => {
+  const payload = {
+    app: 'yuedu',
+    mode: SERVER_MODE,
+    instanceId: SERVER_INSTANCE_ID,
+    pid: process.pid,
+    port: PORT,
+    dataDir: path.resolve(DATA_DIR),
+    sourceDb: SOURCE_DB_FILE,
+    startedAt: SERVER_STARTED_AT,
+  };
+  // `?peer=1` 才扫另一套默认端口；握手路径保持零副作用、低延迟
+  return String(req.query?.peer ?? '') === '1'
+    ? { ...payload, peer: await probePeerIdentity() }
+    : payload;
+});
+
+/**
  * `#246` **「请重启我」的退出码**。
  *
  * `start-server.bat` 在循环里跑 node，并用 `if errorlevel 42` 判断「这次退出是用户点了重启」

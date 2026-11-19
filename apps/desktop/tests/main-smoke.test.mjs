@@ -244,7 +244,7 @@ function makeElectronStub(ctx) {
       isRegistered: (acc) => ctx.registerResult && acc === ctx.shortcutRegistered,
       unregisterAll() { ctx.shortcutRegistered = null; },
     },
-    dialog: { showOpenDialog: async () => ctx.dialogResult },
+    dialog: { showOpenDialog: async () => ctx.dialogResult, showMessageBoxSync: () => 0 },
   };
 
   return { electron, handlers, listeners, windows, app };
@@ -266,7 +266,7 @@ const waitFor = async (pred, timeoutMs, what) => {
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yuedu-209-main-'));
 
 /** 假服务端：只回答 main.js 真正会打的两个口，并**记录**渲染桥注册请求 */
-const seen = { engines: 0, renderer: [], other: [] };
+const seen = { engines: 0, identity: 0, renderer: [], other: [] };
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (d) => { body += d; });
@@ -275,6 +275,22 @@ const server = http.createServer((req, res) => {
       seen.engines++;
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('[]');
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/system/identity') {
+      // 复用判定要求「身份 + 数据目录都匹配」；开发态期望目录就是仓库 data/
+      seen.identity++;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        app: 'yuedu',
+        mode: 'standalone',
+        instanceId: 'stub0000',
+        pid: 1,
+        port: stubPort,
+        dataDir: path.resolve(ctx.repoRoot, 'data'),
+        sourceDb: path.resolve(ctx.repoRoot, 'data', 'yuedu.db'),
+        startedAt: '2026-01-01T00:00:00.000Z',
+      }));
       return;
     }
     if (req.method === 'POST' && req.url === '/api/internal/renderer') {
@@ -322,7 +338,11 @@ Module._load = function (request, parent, isMain) {
   if (request === 'electron') return electron;
   // 绝不能真 spawn（会去拉服务端、写用户数据）——桩掉它，同时记录调用便于断言
   if (request === 'node:child_process') {
-    return { spawn: (...args) => { ctx.spawnArgs = args; return { pid: 4242, on() {}, kill() {} }; } };
+    return {
+      spawn: (...args) => { ctx.spawnArgs = args; return { pid: 4242, on() {}, kill() {} }; },
+      // `--server-only` 的退出/重启走 taskkill /T /F；桩里只记录命令，绝不真杀
+      spawnSync: (cmd, args) => { ctx.spawnSyncCalls = ctx.spawnSyncCalls || []; ctx.spawnSyncCalls.push({ cmd, args }); return { status: 0 }; },
+    };
   }
   return origLoad.apply(this, arguments);
 };
@@ -376,6 +396,7 @@ test('★ 渲染桥端口真的 POST 给了服务端（这是 `registerRenderer`
   const port = seen.renderer[0]?.port;
   assert.equal(typeof port, 'number');
   assert.ok(port > 0 && port !== stubPort, `注册的应是渲染桥端口（≠ 服务端口 ${stubPort}），实际 ${port}`);
+  assert.ok(seen.identity > 0, '复用前必须先核对身份端点（不能只看端口通不通）');
   // 注册失败必须留痕 ⇒ 这条走的是成功路径，不该出现其它未预期的请求
   assert.deepEqual(seen.other, [], `不该有别的请求：${JSON.stringify(seen.other)}`);
 });
@@ -383,7 +404,7 @@ test('★ 渲染桥端口真的 POST 给了服务端（这是 `registerRenderer`
 test('IPC 通道齐备（界面调用前先确认「口子都开着」）', () => {
   const need = [
     'yuedu:ensure-server', 'yuedu:login',
-    'yuedu:desktop-status', 'yuedu:desktop-prefs-get', 'yuedu:desktop-prefs-set',
+    'yuedu:desktop-status', 'yuedu:desktop-prefs-get', 'yuedu:desktop-prefs-set', 'yuedu:desktop-pick-data-dir',
     'yuedu:open-local-book', 'yuedu:file-assoc-set', 'yuedu:auto-launch-set', 'yuedu:toggle-window',
     // `D4` F11 全屏
     'yuedu:fullscreen',
@@ -638,6 +659,10 @@ test('状态查询把「真实状态」交出去（托盘 ok / 快捷键 ok+held
   assert.equal(st.autoLaunch.supported, false);
   assert.equal(st.singleInstance.allowedMulti, true);
   assert.ok(String(st.versions.electron ?? '').length >= 0);
+  // 本地服务生效配置必须如实交出去（设置页据此显示「现在跑在哪」）
+  assert.equal(st.server.port, Number(process.env.PORT));
+  assert.ok(path.isAbsolute(st.server.dataDir), `dataDir 必须是绝对路径：${st.server.dataDir}`);
+  assert.equal(st.server.envPort, Number(process.env.PORT));
 });
 
 test('偏好写入**真的落盘**（改一项后再读回来是新的）', async () => {
@@ -652,6 +677,13 @@ test('偏好写入**真的落盘**（改一项后再读回来是新的）', asyn
   const bad = await handlers.get('yuedu:desktop-prefs-set')(null, { shortcut: 'Y' });
   assert.equal(bad.prefs.shortcut, 'CommandOrControl+Shift+Y');
   assert.ok(bad.warnings.some((w) => w.includes('快捷键')), `应有快捷键告警：${JSON.stringify(bad.warnings)}`);
+  // 端口/数据目录归一：非法值不落盘，合法值落盘
+  const badPort = await handlers.get('yuedu:desktop-prefs-set')(null, { serverPort: 80 });
+  assert.equal(badPort.prefs.serverPort, 3100);
+  assert.ok(badPort.warnings.some((w) => w.includes('serverPort')), `应有端口告警：${JSON.stringify(badPort.warnings)}`);
+  const badDir = await handlers.get('yuedu:desktop-prefs-set')(null, { dataDir: 'relative/dir' });
+  assert.equal(badDir.prefs.dataDir, '');
+  assert.ok(badDir.warnings.some((w) => w.includes('dataDir')), `应有目录告警：${JSON.stringify(badDir.warnings)}`);
 });
 
 test('★ 「点 X 收进托盘」：拦得住窗口关闭，并落一次托盘气泡提示', async () => {
@@ -841,6 +873,29 @@ test('★ 桌面歌词：拖动位置落盘；「重置位置」回默认且不�
   onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
   assert.equal(onDisk.floatLyricsX, null, '程序性 setBounds 不许被当成用户拖动');
   assert.equal(onDisk.floatLyricsY, null);
+
+  // ★ 「重置位置」已收进歌词窗工具条：命令路径与设置页原实现同效（宽也回默认 720）
+  const sendIpc = (channel, payload) => {
+    for (const fn of listeners.get(`ipc:${channel}`) || []) fn({}, payload);
+  };
+  // 让主进程记下当前内容高度（真实的渲染层也会这样上报），再故意拖到别处并拉宽
+  sendIpc('yuedu:float-height', 88);
+  lw.setBounds({ x: 500, y: 300, width: 900, height: 120 });
+  await new Promise((r) => setTimeout(r, 320));
+  sendIpc('yuedu:float-command', { cmd: 'reset-pos' });
+  assert.deepEqual(lw.getBounds(), { x: 280, y: 640, width: 720, height: 88 }, '工具条重置：默认位置 + 内容高度');
+  await new Promise((r) => setTimeout(r, 320));
+  onDisk = JSON.parse(fs.readFileSync(process.env.YUEDU_DESKTOP_PREFS, 'utf8'));
+  assert.equal(onDisk.floatLyricsX, null);
+  assert.equal(onDisk.floatLyricsY, null);
+
+  // 锁定态：拖动被拒，但工具条的显式「重置位置」仍受理（锁定只拦拖动/缩放）
+  sendIpc('yuedu:float-patch', { floatDragLocked: true });
+  lw.setBounds({ x: 500, y: 300, width: 720, height: 88 });
+  sendIpc('yuedu:float-command', { cmd: 'reset-pos' });
+  assert.deepEqual(lw.getBounds(), { x: 280, y: 640, width: 720, height: 88 }, '锁定不拦重置');
+  sendIpc('yuedu:float-patch', { floatDragLocked: false });
+  await new Promise((r) => setTimeout(r, 320));
 });
 
 test('★ 2026-11-08 浮条：整块可拖（增量 IPC）/ 拖动锁定 / 设置面板开合 / 外观写回同一份 prefs', async () => {

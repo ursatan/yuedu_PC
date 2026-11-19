@@ -15,6 +15,7 @@ import VDetailOverlay from '../components/VDetailOverlay.vue';
 import SchemeImportHost from '../components/SchemeImportHost.vue';
 import PlayerOverlay from '../components/PlayerOverlay.vue';
 import { isDesktop } from '../desktop';
+import { getSystemIdentity, type SystemIdentity } from '../ops-api';
 
 const route = useRoute();
 const router = useRouter();
@@ -93,6 +94,45 @@ const groups: Array<{ title: string; items: NavItem[] }> = [
 ];
 const flat = groups.flatMap((g) => g.items);
 const currentTitle = computed(() => flat.find((i) => i.path === route.path)?.label ?? '阅读 YueDu');
+
+/* ---- 数据徽标（顶栏）：形态 · 端口 · 目录尾名 ----
+ * 为什么常驻：同一台机器上可能存在「桌面端 / 独立 Web+server」两套服务，
+ * 只有把当前页面连的**是哪一套、读哪个目录**摆在明面上，用户才不会看错库/改错源。
+ * 悬停给完整路径与 instanceId 用于核对；两端 dataDir 相同则转红（不是真隔离）。
+ */
+const identity = ref<SystemIdentity | null>(null);
+const idDirTail = computed(() => {
+  const d = identity.value?.dataDir ?? '';
+  if (!d) return '';
+  const parts = d.replace(/[\\/]+$/, '').split(/[\\/]/);
+  return parts[parts.length - 1] ?? d;
+});
+const idModeLabel = computed(() => (identity.value?.mode === 'desktop' ? '桌面' : '独立'));
+const normDir = (s: string) => s.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+const sameDirAsPeer = computed(() => {
+  const own = identity.value?.dataDir;
+  const peer = identity.value?.peer?.dataDir;
+  return !!own && !!peer && normDir(own) === normDir(peer);
+});
+const identityTip = computed(() => {
+  const v = identity.value;
+  if (!v) return '尚未读到服务身份（服务可能已停止）';
+  const lines = [
+    `形态：${v.mode === 'desktop' ? '桌面端托管' : '独立 Web+server'}（PID ${v.pid}）`,
+    `端口：${v.port}`,
+    `数据目录：${v.dataDir}`,
+    `源库：${v.sourceDb}`,
+    `实例：${v.instanceId} · 启动于 ${v.startedAt}`,
+  ];
+  if (v.peer) lines.push(`另一端口 ${v.peer.port}：${v.peer.dataDir}`);
+  if (sameDirAsPeer.value) lines.push('⚠ 两端共用同一数据目录，并非独立');
+  return lines.join('\n');
+});
+function refreshIdentity() {
+  getSystemIdentity()
+    .then((v) => { identity.value = v; })
+    .catch(() => { /* 老服务没有该端点 ⇒ 保持上一次的值，徽标显示 — */ });
+}
 
 /* ---- 全局搜索（顶栏） ---- */
 const keyword = ref((route.query.q as string) || '');
@@ -210,6 +250,7 @@ const serviceTip = computed(() => {
 
 onMounted(() => {
   void st.loadMeta();
+  refreshIdentity();
 });
 watch(() => route.query.q, (q) => {
   if (route.path === '/search' && typeof q === 'string') keyword.value = q;
@@ -420,6 +461,20 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
         >
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
+        <!-- 数据徽标：形态 · 端口 · 目录尾名（悬停看完整路径/源库/instanceId） -->
+        <div
+          class="data-badge"
+          :class="{ danger: sameDirAsPeer }"
+          :title="identityTip"
+          data-identity-badge
+        >
+          <span class="db-mode">{{ identity ? idModeLabel : '—' }}</span>
+          <span class="db-sep">·</span>
+          <span class="db-port">{{ identity?.port ?? '—' }}</span>
+          <span class="db-sep">·</span>
+          <span class="db-dir">{{ idDirTail || '—' }}</span>
+          <span v-if="sameDirAsPeer" class="db-warn">同目录</span>
+        </div>
       </el-header>
       <el-main class="omni-content">
         <router-view />
@@ -611,5 +666,21 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 /* 顶栏右侧动作（新建源 / 设置）已移除：搜索框保持原来的 640px 上限，
    不随空出来的位置拉长（`flex: 1` 只吃剩余空间，到达上限就停）。 */
 .global-search { flex: 1; max-width: 640px; }
+/* 顶栏右侧常驻数据徽标：告诉用户「这页连的是哪一套、读哪个目录」 */
+.data-badge {
+  margin-left: auto;
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--bg-2); color: var(--muted);
+  font-size: 12px; line-height: 1.6; white-space: nowrap; cursor: default;
+  -webkit-app-region: no-drag;
+}
+.data-badge .db-port { font-variant-numeric: tabular-nums; }
+.data-badge .db-dir { color: var(--text-0); font-weight: 600; }
+.data-badge.danger {
+  background: var(--red, #e5484d); border-color: var(--red, #e5484d); color: #fff;
+}
+.data-badge.danger .db-dir { color: #fff; }
+.data-badge .db-warn { font-weight: 700; }
 .omni-content { padding: 20px 24px; background: var(--ui-page-bg); overflow: auto; height: calc(100vh - 52px); }
 </style>

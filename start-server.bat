@@ -6,7 +6,7 @@ rem Pure ASCII line, safe for cmd.exe ANSI parsing.
 chcp 65001 >nul
 rem ============================================================
 rem  YueDu EngineHub - backend server only (no desktop window)
-rem  Open http://127.0.0.1:3000 in a browser when it is up.
+rem  Open http://127.0.0.1:3000 (default PORT) in a browser when it is up.
 rem
 rem  IMPORTANT: closing this window STOPS the server.
 rem  Keep it open (minimize is fine) while you use the web UI.
@@ -15,6 +15,12 @@ rem ============================================================
 rem  NOTE: keep this file pure ASCII. cmd.exe reads .bat as ANSI(GBK);
 rem  non-ASCII bytes here break line parsing and the script fails.
 cd /d F:\yuedu_PC
+
+rem ---- configurable port / explicit data dir --------------------------
+rem PORT can be overridden from the environment; default stays 3000.
+rem YUEDU_DATA_DIR is now explicit (no longer relies on the server's cwd default).
+if not defined PORT set "PORT=3000"
+set "YUEDU_DATA_DIR=F:\yuedu_PC\data"
 
 rem ---- pick a node interpreter (no hardcoded version) ----------------
 rem  1) WorkBuddy managed pointer file: versions\current (holds version dir name)
@@ -39,11 +45,23 @@ rem NOTE: kept FLAT (no parenthesised blocks) on purpose -- inside a block,
 rem %VAR% is expanded at parse time, so a value set inside the block reads
 rem back empty. Labels + goto are the reliable way in a .bat.
 set "BUSY_PID="
-for /f "tokens=5" %%P in ('netstat -ano ^| findstr /r /c:":3000 .*LISTENING" 2^>nul') do set "BUSY_PID=%%P"
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr /r /c:":%PORT% .*LISTENING" 2^>nul') do set "BUSY_PID=%%P"
 if not defined BUSY_PID goto :portok
 
 echo.
-echo [YueDu] Port 3000 is ALREADY in use. by PID %BUSY_PID%
+echo [YueDu] Port %PORT% is ALREADY in use. by PID %BUSY_PID%
+
+rem ---- identity handshake: NEVER kill a desktop-managed server ---------
+rem Read /api/system/identity; mode=desktop means YueDu.exe owns it. Its
+rem watchdog would restart it 3s after a kill, so killing only creates a
+rem kill/restart loop. Ask the user to quit the desktop app instead.
+set "MODE="
+set "MODEFILE=%TEMP%\yuedu-server-mode.txt"
+del "%MODEFILE%" >nul 2>&1
+powershell -NoProfile -NonInteractive -Command "$r=$null; try{$r=Invoke-RestMethod 'http://127.0.0.1:%PORT%/api/system/identity' -TimeoutSec 2}catch{}; if($r){Set-Content -Path '%MODEFILE%' -Value $r.mode -Encoding ASCII}" >nul 2>&1
+if exist "%MODEFILE%" set /p MODE=<"%MODEFILE%"
+del "%MODEFILE%" >nul 2>&1
+if /i "%MODE%"=="desktop" goto :desktopport
 
 set "OWN_PID="
 if exist "F:\yuedu_PC\data\server.pid" (
@@ -62,7 +80,7 @@ if errorlevel 2 goto :abandon
 echo [YueDu] Stopping pid %BUSY_PID% ...
 taskkill /PID %BUSY_PID% /F /T >nul 2>&1
 for /l %%I in (1,1,20) do (
-  netstat -ano ^| findstr /r /c:":3000 .*LISTENING" >nul 2>&1 || goto :portfree
+  netstat -ano ^| findstr /r /c:":%PORT% .*LISTENING" >nul 2>&1 || goto :portfree
   ping -n 2 127.0.0.1 >nul
 )
 :portfree
@@ -72,6 +90,15 @@ rem ---- #242 fallthrough: port taken but server.pid cannot prove ownership ----
 rem This happens when the listener was started by an OLD build (before server.pid
 rem existed). We must NOT auto-kill: the listener may be someone else's program.
 rem So ask, and state plainly what we could and could not verify.
+:desktopport
+echo.
+echo [YueDu] Port %PORT% is managed by the DESKTOP app (identity mode=desktop).
+echo [YueDu] Refusing to kill it: the desktop watchdog would restart it anyway.
+echo [YueDu] Please quit YueDu.exe first, then run this script again.
+echo.
+pause
+exit /b 1
+
 :unknownpid
 echo [YueDu] No matching record in data\server.pid, so ownership is UNCONFIRMED.
 echo [YueDu] That is expected if the old server was started before this feature.
@@ -81,7 +108,7 @@ if errorlevel 2 goto :abandon
 echo [YueDu] Stopping pid %BUSY_PID% ...
 taskkill /PID %BUSY_PID% /F /T >nul 2>&1
 for /l %%I in (1,1,20) do (
-  netstat -ano ^| findstr /r /c:":3000 .*LISTENING" >nul 2>&1 || goto :portfree
+  netstat -ano ^| findstr /r /c:":%PORT% .*LISTENING" >nul 2>&1 || goto :portfree
   ping -n 2 127.0.0.1 >nul
 )
 goto :portfree
@@ -89,14 +116,13 @@ goto :portfree
 :abandon
 echo.
 echo [YueDu] Aborted. The existing server keeps running.
-echo [YueDu] If it is yours, just open http://127.0.0.1:3000
+echo [YueDu] If it is yours, just open http://127.0.0.1:%PORT%
 echo.
 pause
 exit /b 1
 
 :portok
 
-set PORT=3000
 set YUEDU_SERVER_DIR=F:\yuedu_PC\apps\desktop
 
 rem ---- #787: CPU priority for the server-side node ---------------------

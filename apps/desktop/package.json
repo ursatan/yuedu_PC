@@ -37,6 +37,8 @@
       "lyrics.html",
       "lyrics.js",
       "lyrics-preload.js",
+      "server-settings.html",
+      "server-settings-preload.js",
       "assets/**/*",
       "server-bundle.mjs",
       "dom-worker.mjs",

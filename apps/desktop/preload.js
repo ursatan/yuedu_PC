@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('yuedu', {
   getDesktopPrefs: () => ipcRenderer.invoke('yuedu:desktop-prefs-get'),
   /** 只传要改的项；非法值由主进程归一后**如实回报**告警，不会静默吞掉 */
   setDesktopPrefs: (patch) => ipcRenderer.invoke('yuedu:desktop-prefs-set', patch),
+  /** 选择数据目录（只返回路径，不直接切换） */
+  pickDataDir: () => ipcRenderer.invoke('yuedu:desktop-pick-data-dir'),
 
   /** 打开系统文件对话框挑 txt/epub → 交回主进程走「双击打开」同一条导入路径 */
   openLocalBook: () => ipcRenderer.invoke('yuedu:open-local-book'),

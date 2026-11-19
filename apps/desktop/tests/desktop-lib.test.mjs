@@ -15,7 +15,7 @@ import lib from '../desktop-lib.js';
 
 const {
   BOOK_EXTS, MAX_BOOK_BYTES, DEFAULT_PREFS, isBookFile, normalizeAccelerator, normalizePrefs,
-  bookFilesFromArgv, planFileAssoc, regArgsFor, parseRegQueryValue, trayMenuSpec,
+  bookFilesFromArgv, planFileAssoc, regArgsFor, parseRegQueryValue, trayMenuSpec, isServerOnlyArgv,
   // `#347`
   IMPORT_SCHEMES, isImportSchemeUrl, schemeUrlsFromArgv, planProtocolAssoc,
 } = lib;
@@ -251,6 +251,27 @@ test('trayMenuSpec：快捷键没抢到时，托盘上直接挂一条（不能�
 
   assert.equal(trayMenuSpec({ windowVisible: true, shortcutEnabled: true, shortcutOk: true }).some((i) => i.id === 'shortcut-broken'), false);
   assert.equal(trayMenuSpec({ windowVisible: true, shortcutEnabled: false, shortcutOk: false }).some((i) => i.id === 'shortcut-broken'), false, '用户主动关掉的快捷键不是故障');
+});
+
+test('trayMenuSpec：--server-only 只留服务壳该有的项（无显隐/本地书），双击打开界面', () => {
+  const spec = trayMenuSpec({ serverOnly: true, autoLaunch: false, windowVisible: true });
+  const ids = spec.filter((i) => i.id).map((i) => i.id);
+  assert.deepEqual(ids, ['open-ui', 'restart-server', 'open-data-dir', 'auto-launch', 'settings', 'quit']);
+  assert.equal(ids.includes('toggle'), false, '服务壳没有主窗口，不该有显隐项');
+  assert.equal(ids.includes('open-local'), false, '服务壳不注册文件关联');
+  const chk = spec.find((i) => i.id === 'auto-launch');
+  assert.equal(chk.type, 'checkbox');
+  assert.equal(chk.checked, false, '开机自启默认关');
+  assert.equal(spec[spec.length - 1].id, 'quit');
+});
+
+test('isServerOnlyArgv：认 --server-only（含 =1/=true），普通启动与其它开关不误判', () => {
+  assert.equal(isServerOnlyArgv(['electron .', '--server-only']), true);
+  assert.equal(isServerOnlyArgv(['YueDu.exe', '--server-only=1']), true);
+  assert.equal(isServerOnlyArgv(['YueDu.exe', '--server-only=true']), true);
+  assert.equal(isServerOnlyArgv(['YueDu.exe', '--server-only-mode']), false);
+  assert.equal(isServerOnlyArgv(['YueDu.exe']), false);
+  assert.equal(isServerOnlyArgv(null), false);
 });
 
 /* ---------------- `#347` 导入链接协议（唤起 yuedu:// / legado://） ---------------- */
@@ -850,6 +871,41 @@ test('★ 818 回归：歌词窗高度一步到位（同步测量 / 行不压缩
   assert.match(main, /function lyricsBaseHeight\(\)/, '基准高要有唯一出口');
   assert.match(main, /lyricsBaseHeight\(\) \+ extra/, '面板加高要叠在实测基准上，不能退回静态三行');
   assert.match(main, /floatFitHeight = 0;/, '离开歌词形态要清掉实测高');
+});
+
+/**
+ * ★ 设置页「显示上下句 / 重置位置」整行删除；「重置位置」收进歌词窗工具条。
+ * 重置是歌词窗唯一的位置重置入口（工具条原本没有），所以是**搬**过来而不是删掉。
+ */
+test('★ 「重置位置」收进歌词窗工具条（仅歌词形态；320 宽不挤掉按钮）', () => {
+  const html = fs.readFileSync(path.join(HERE, '..', 'lyrics.html'), 'utf8');
+  const js = fs.readFileSync(path.join(HERE, '..', 'lyrics.js'), 'utf8');
+  const main = fs.readFileSync(path.join(HERE, '..', 'main.js'), 'utf8');
+  const settings = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'web', 'src', 'views', 'SettingsView.vue'), 'utf8');
+
+  // ① 设置页那一整行已删干净（控件与标记都不留）
+  assert.ok(!settings.includes('data-desk-lyrics-reset-pos'), '设置页不该再有重置按钮');
+  assert.ok(!settings.includes('data-desk-lyrics-neighbors'), '设置页不该再有上下句开关');
+  assert.ok(!settings.includes('<b>显示上下句</b>'), '设置页不该再有这一行');
+
+  // ② 工具条按钮与既有按钮同构：data-tool 分发 + data-modes 控制形态（只在歌词形态出现）
+  assert.match(html, /<button[^>]*data-tool="resetPos"[^>]*data-modes="lyrics"[^>]*>⌖<\/button>/);
+
+  // ③ 点击走既有 floatCommand（不新造通道）
+  assert.match(js, /case 'resetPos':[\s\S]{0,260}floatCommand\(\{ cmd: 'reset-pos' \}\)/);
+
+  // ④ 主进程：清位置偏好 + 用户尺寸复位 + 按内容高；锁定不拦显式重置
+  const block = main.match(/cmd\.cmd === 'reset-pos'[\s\S]*?sendFloatState\(\);/)?.[0] || '';
+  assert.ok(block, 'main.js 缺 reset-pos 分支');
+  assert.match(block, /prefs\.floatLyricsX = null;/);
+  assert.match(block, /prefs\.floatLyricsY = null;/);
+  assert.match(block, /floatLyricsUserSized = false;/);
+  assert.match(block, /lyricsBaseHeight\(\)/);
+  assert.ok(!/floatDragLocked/.test(block), '锁定不该阻止重置');
+
+  // ⑤ 最窄 320px：窄屏下收紧按钮/间距（13×22 + 12×2 + 6 = 316），不裁掉/挤掉任何按钮
+  const narrow = html.match(/@media \(max-width: 440px\) \{[\s\S]*?\n    \}/)?.[0] || '';
+  assert.match(narrow, /\.fl-actions button \{ width: 22px; height: 24px;/);
 });
 
 

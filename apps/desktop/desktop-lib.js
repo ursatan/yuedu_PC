@@ -131,6 +131,21 @@ const NORMAL_MIN_SIZE = Object.freeze({ width: 420, height: 320 });
 const BAR_SPEED_MS = Object.freeze({ 1: 4200, 2: 2600, 3: 1600 });
 
 const DEFAULT_PREFS = Object.freeze({
+  /**
+   * 本地服务端口。默认 **3100**（PC 客户端）—— Web+server 那一套默认占 3000，
+   * 两者同时存在时不需要抢同一个端口。环境变量 `PORT` 仍然优先。
+   */
+  serverPort: 3100,
+  /**
+   * 数据目录覆盖；空串 = 用默认（打包态 `userData/yuedu-data`，开发态仓库 `data/`）。
+   * 改这里只切目录、不复制旧数据；旧数据留在原目录，由用户自行迁移。
+   */
+  dataDir: '',
+  /**
+   * 壳级日志开关（`server.log`）。关掉后不再把子进程 stdout/stderr 落盘；
+   * 只做开/关，不做分级/轮转（需要时再扩）。
+   */
+  logsEnabled: true,
   closeToTray: true,
   minimizeToTray: false,
   shortcutEnabled: true,
@@ -289,6 +304,24 @@ function normalizePrefs(raw) {
     if (typeof DEFAULT_PREFS[k] !== 'boolean' || !(k in src)) continue;
     if (typeof src[k] === 'boolean') prefs[k] = src[k];
     else warnings.push(`${k} 需要 true/false，读到 ${JSON.stringify(src[k])} ⇒ 已用默认值 ${DEFAULT_PREFS[k]}`);
+  }
+
+  if ('serverPort' in src) {
+    const v = Number(src.serverPort);
+    if (Number.isInteger(v) && v >= 1024 && v <= 65535) prefs.serverPort = v;
+    else warnings.push(`serverPort 需要 1024~65535 的整数，读到 ${JSON.stringify(src.serverPort)} ⇒ 已用默认值 ${DEFAULT_PREFS.serverPort}`);
+  }
+
+  if ('dataDir' in src) {
+    const v = src.dataDir;
+    if (typeof v !== 'string') {
+      warnings.push(`dataDir 需要字符串，读到 ${JSON.stringify(v)} ⇒ 已用默认目录`);
+    } else {
+      const s = v.trim();
+      if (!s) prefs.dataDir = '';
+      else if (path.isAbsolute(s)) prefs.dataDir = s;
+      else warnings.push(`dataDir 需要绝对路径，读到 ${JSON.stringify(v)} ⇒ 已用默认目录`);
+    }
   }
 
   if ('shortcut' in src) {
@@ -898,23 +931,48 @@ function normalizeFloatReadingState(raw) {
  * ------------------------------------------------------------------ */
 
 /**
+ * `--server-only`：只做「服务 + 托盘」的壳（不建主窗口、不注册文件关联）。
+ * 纯 argv 判定，便于单测；Electron 的 `app.commandLine.hasSwitch` 由 main.js 兜底。
+ */
+function isServerOnlyArgv(argv) {
+  if (!Array.isArray(argv)) return false;
+  return argv.some((a) => a === '--server-only' || a === '--server-only=1' || a === '--server-only=true');
+}
+
+/**
  * 托盘菜单的**结构**（纯数据）。
  *
  * `toggle` 的文案跟着窗口当前可见状态走 —— 菜单是用户唯一的「窗口去哪了」答案，
  * 写成固定的「显示主窗口」在窗口已经显示时就是错的。
  */
 function trayMenuSpec(state) {
-  const visible = !!(state && state.windowVisible);
+  const s = state || {};
+  // `--server-only`：没有主窗口，菜单只留「服务壳」该有的东西
+  if (s.serverOnly) {
+    return [
+      { id: 'open-ui', label: '打开界面' },
+      { id: 'restart-server', label: '重启服务' },
+      { id: 'open-data-dir', label: '打开数据目录' },
+      { id: 'auto-launch', label: '开机自启', type: 'checkbox', checked: !!s.autoLaunch },
+      { type: 'separator' },
+      { id: 'settings', label: '服务设置…' },
+      { id: 'quit', label: '退出阅读' },
+    ];
+  }
+  const visible = !!s.windowVisible;
   const items = [
     { id: 'toggle', label: visible ? '隐藏主窗口' : '显示主窗口' },
     { id: 'open-local', label: '打开本地书籍（txt / epub）…' },
     { type: 'separator' },
   ];
-  if (state && state.shortcutEnabled && !state.shortcutOk) {
+  if (s.shortcutEnabled && !s.shortcutOk) {
     // ★ 注册失败必须**在托盘上就说**：托盘是常驻入口，用户多半看不到日志
-    items.push({ id: 'shortcut-broken', label: `⚠ 全局快捷键未生效（${state.shortcut || ''}）`, enabled: false });
+    items.push({ id: 'shortcut-broken', label: `⚠ 全局快捷键未生效（${s.shortcut || ''}）`, enabled: false });
   }
   items.push(
+    { id: 'restart-server', label: '重启服务' },
+    { id: 'open-data-dir', label: '打开数据目录' },
+    { id: 'auto-launch', label: '开机自启', type: 'checkbox', checked: !!s.autoLaunch },
     { id: 'settings', label: '桌面端设置…' },
     { type: 'separator' },
     { id: 'quit', label: '退出阅读' },
@@ -940,6 +998,7 @@ module.exports = {
   regArgsFor,
   parseRegQueryValue,
   trayMenuSpec,
+  isServerOnlyArgv,
   // 桌面朗读歌词（纯判定；Electron 侧的建窗/显隐在 main.js）
   LYRICS_WINDOW_SIZE,
   LYRICS_FLAG_FILES,

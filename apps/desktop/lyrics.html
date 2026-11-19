@@ -246,6 +246,14 @@
     .fl-actions button[hidden] { display: none; }
     .fl-actions svg { width: 15px; height: 15px; fill: currentColor; pointer-events: none; }
 
+    /* 最窄档（歌词窗最小 320px）要装下全部按钮：收紧间距与按钮尺寸，
+       而不是裁掉/挤掉任何一个（13 个按钮：13×22 + 12×2 + 6 = 316 ≤ 320） */
+    @media (max-width: 440px) {
+      .fl-actions { gap: 2px; padding: 4px 3px; }
+      .fl-actions button { width: 22px; height: 24px; font-size: 12px; border-radius: 6px; }
+      .fl-actions svg { width: 13px; height: 13px; }
+    }
+
     /* ---------------- 目录浮层（三态共用；数据来自桌面桥推送） ---------------- */
     .fl-toc {
       position: absolute;
@@ -537,6 +545,8 @@
       <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>
     </button>
     <button type="button" data-tool="speed" data-modes="bar" title="切换滚动速度（慢 / 中 / 快）" aria-label="切换滚动速度">⏱</button>
+    <!-- 歌词：回到默认位置与内容高度（原「设置 → 桌面端 → 重置位置」，入口收进窗内） -->
+    <button type="button" data-tool="resetPos" data-modes="lyrics" title="重置位置（回到默认位置与内容高度）" aria-label="重置位置">⌖</button>
     <!-- 歌词/常规：锁定窗口（只锁拖动，不影响正文滚动）；条形：点击穿透 -->
     <button type="button" data-tool="clickThrough" data-modes="lyrics regular bar" title="锁定 / 解锁窗口" aria-label="锁定 / 解锁窗口" id="barIgnoreBtn">🔒</button>
     <button type="button" data-tool="close" data-modes="lyrics regular bar" title="关闭浮窗（不退出应用）" aria-label="关闭浮窗">

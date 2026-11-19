@@ -151,3 +151,26 @@ export const getSystemErrors = () =>
   json<{ recent: CrashEntry[]; logDir: string; files: { name: string; sizeKB: number; mtime: string }[] }>(
     '/api/system/errors',
   );
+
+/* ---------------- /api/system/identity ---------------- */
+
+/**
+ * 本服务实例的只读身份（桌面端 / 独立 Web 两张形态靠它区分）。
+ * `peer` 仅在 `?peer=1` 时出现：服务端会顺手探一下**另一默认端口**（3000↔3100），
+ * 用来判断「两端是否共用同一数据目录」。
+ */
+export interface SystemIdentity {
+  app: string;
+  mode: 'desktop' | 'standalone';
+  /** `sha1(dataDir).slice(0,8)` */
+  instanceId: string;
+  pid: number;
+  port: number;
+  dataDir: string;
+  sourceDb: string;
+  startedAt: string;
+  peer?: SystemIdentity | null;
+}
+
+export const getSystemIdentity = (withPeer = true) =>
+  json<SystemIdentity>(`/api/system/identity${withPeer ? '?peer=1' : ''}`);

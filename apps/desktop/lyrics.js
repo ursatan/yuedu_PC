@@ -943,6 +943,9 @@
 
   function render(payload) {
     if (!payload) return;
+    // 主进程显式要求重排（如「重置位置」把窗宽改回 720 ⇒ 折行变了）：
+    // 清掉窗高去重基准，让本次 renderLyrics 末尾按新折行重新上报一次
+    if (payload.forceFit === true) lastFitH = 0;
     setMode(payload.mode);
     applyAppearance(payload.prefs);
     syncTocData(payload.reading);
@@ -1007,6 +1010,11 @@
         window.yueduLyrics.floatCommand({ cmd: 'speed', value: next });
         return;
       }
+      case 'resetPos':
+        // 歌词窗自身能力：清掉位置偏好 ⇒ 主进程回到「底部居中 + 按内容量高」。
+        // 锁定态也受理（锁定只拦拖动/缩放，不拦工具条上的显式动作）。
+        window.yueduLyrics.floatCommand({ cmd: 'reset-pos' });
+        return;
       case 'clickThrough':
         // 歌词/常规：切换「窗口拖动锁定」（主进程 floatDragLocked）；
         // 条形：维持点击穿透（条形态本来就不需要滚动正文）。
