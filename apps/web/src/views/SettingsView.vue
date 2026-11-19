@@ -74,7 +74,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
   isDesktop, getDesktopStatus, setDesktopPrefs, setFileAssoc, setProtocolAssoc, setAutoLaunch,
-  toggleMainWindow, pickAndOpenLocalBook, onLyricsEnabledChange,
+  toggleMainWindow, pickAndOpenLocalBook, pickDataDir,
   type DesktopStatus, type DesktopPrefs,
 } from '../desktop';
 
@@ -363,7 +363,7 @@ function go(s: string) {
  * 界面**不自己推断**（按「是不是打包版」推出来的口径迟早和真实情况不一致）。
  */
 const desk = ref<DesktopStatus | null>(null);
-const deskBusy = ref<'' | 'refresh' | 'shortcut' | 'assoc' | 'protocol' | 'autolaunch'>('');
+const deskBusy = ref<'' | 'refresh' | 'shortcut' | 'assoc' | 'protocol' | 'autolaunch' | 'server'>('');
 const deskMsg = ref<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
 /**
  * 快捷键输入框。
@@ -371,6 +371,9 @@ const deskMsg = ref<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
  *   （还会把中间态写进配置文件）。
  */
 const deskShortcutDraft = ref('');
+/** 本地服务：端口/数据目录草稿（点「应用并重启」才提交，避免边输入边重启） */
+const deskPortDraft = ref<number | ''>('');
+const deskDataDirDraft = ref('');
 
 async function refreshDesktop(): Promise<void> {
   const p = getDesktopStatus();
@@ -380,6 +383,8 @@ async function refreshDesktop(): Promise<void> {
     const st = await p;
     desk.value = st;
     deskShortcutDraft.value = st.prefs.shortcut;
+    deskPortDraft.value = st.prefs.serverPort ?? 3100;
+    deskDataDirDraft.value = st.prefs.dataDir ?? '';
   } catch (e) {
     deskMsg.value = { kind: 'err', text: `读取桌面端状态失败：${e instanceof Error ? e.message : String(e)}` };
   } finally {
@@ -417,6 +422,45 @@ async function applyDesktopShortcut(): Promise<void> {
   } finally {
     deskBusy.value = '';
   }
+}
+
+async function applyServerPort(): Promise<void> {
+  const n = Number(deskPortDraft.value);
+  if (!Number.isInteger(n) || n < 1024 || n > 65535) {
+    deskMsg.value = { kind: 'warn', text: '端口需要 1024~65535 的整数' };
+    return;
+  }
+  if (!window.confirm(`端口改为 ${n}？\n\n确认后会立即重启桌面端；若端口被占用，重启会失败并提示。`)) return;
+  deskBusy.value = 'server';
+  deskMsg.value = { kind: 'ok', text: `正在改用端口 ${n} 并重启…` };
+  try { await patchDesktop({ serverPort: n }); } finally { deskBusy.value = ''; }
+}
+
+async function pickDeskDataDir(): Promise<void> {
+  const r = await pickDataDir();
+  if (!r || !r.ok || !r.path) {
+    if (r && r.error) deskMsg.value = { kind: 'err', text: `选择目录失败：${r.error}` };
+    return;
+  }
+  deskDataDirDraft.value = r.path;
+}
+
+async function applyDataDir(): Promise<void> {
+  const v = deskDataDirDraft.value.trim();
+  if (!window.confirm(
+    '切换数据目录？\n\n只改目录，不复制旧数据；旧数据留在原处（需要时请自行迁移或走导入/导出）。\n确认后立即重启桌面端。',
+  )) return;
+  deskBusy.value = 'server';
+  deskMsg.value = { kind: 'ok', text: '正在切换数据目录并重启…' };
+  try { await patchDesktop({ dataDir: v }); } finally { deskBusy.value = ''; }
+}
+
+async function resetDataDir(): Promise<void> {
+  if (!window.confirm('恢复默认数据目录？\n\n只改目录，不复制旧数据；当前目录里的数据不会被删除。')) return;
+  deskDataDirDraft.value = '';
+  deskBusy.value = 'server';
+  deskMsg.value = { kind: 'ok', text: '正在恢复默认目录并重启…' };
+  try { await patchDesktop({ dataDir: '' }); } finally { deskBusy.value = ''; }
 }
 
 async function toggleFileAssoc(on: boolean): Promise<void> {
@@ -784,15 +828,6 @@ onMounted(async () => {
   // `#209`：桌面端状态只在桌面端外壳里有意义（浏览器下 `desk` 保持 null，分区也不渲染）
   if (isDesktop()) void refreshDesktop();
 });
-
-/**
- * 歌词窗点了「关闭」⇒ 主进程已把开关落盘为 false，这里同步勾选框。
- * 只改本地显示，不再回写一次（避免把主进程刚做的事又绕一圈）。
- */
-const offLyricsEnabled = onLyricsEnabledChange((enabled) => {
-  if (desk.value) desk.value = { ...desk.value, prefs: { ...desk.value.prefs, lyricsEnabled: enabled } };
-});
-onBeforeUnmount(() => offLyricsEnabled());
 
 function clearWatch() {
   if (!confirm('清空观影历史？')) return;
@@ -2270,6 +2305,55 @@ watch(section, (s) => {
         </div>
 
         <template v-else>
+          <!-- 本地服务：端口 / 数据目录（改完确认后立即重启外壳） -->
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>本地服务端口</b>
+              <span>
+                当前生效：<code class="mono" data-desk-server-port-now>{{ desk.server?.port ?? '—' }}</code>
+                <template v-if="desk.server?.envPort">（被环境变量 PORT={{ desk.server.envPort }} 覆盖）</template>
+                <br />默认 3100，避免和 Web+server 的 3000 抢端口；改完确认后立即重启桌面端。
+              </span>
+            </div>
+            <div class="setting-input" style="display: flex; gap: 8px; align-items: center">
+              <input
+                v-model.number="deskPortDraft" data-desk-server-port type="number" min="1024" max="65535"
+                style="width: 110px" :disabled="!!desk.server?.envPort"
+              />
+              <button
+                class="btn sm" data-desk-server-port-apply
+                :disabled="!!desk.server?.envPort || deskBusy === 'server'" @click="applyServerPort"
+              >
+                {{ desk.server?.envPort ? '由环境变量控制' : (deskBusy === 'server' ? '重启中…' : '应用并重启') }}
+              </button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>数据目录</b>
+              <span>
+                当前生效：<code class="mono" data-desk-data-dir-now>{{ desk.server?.dataDir ?? '—' }}</code>
+                <template v-if="desk.server?.envDataDir">（被环境变量 YUEDU_DATA_DIR 覆盖）</template>
+                <br />切换只改目录，<b>不复制旧数据</b>；旧数据留在原处。
+              </span>
+            </div>
+            <div class="setting-input" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+              <input
+                v-model="deskDataDirDraft" data-desk-data-dir spellcheck="false"
+                style="width: 250px" placeholder="留空 = 默认目录" :disabled="!!desk.server?.envDataDir"
+              />
+              <button class="btn sm" :disabled="!!desk.server?.envDataDir" @click="pickDeskDataDir">浏览…</button>
+              <button
+                class="btn sm" data-desk-data-dir-apply
+                :disabled="!!desk.server?.envDataDir || deskBusy === 'server'" @click="applyDataDir"
+              >
+                {{ deskBusy === 'server' ? '重启中…' : '应用并重启' }}
+              </button>
+              <button class="btn sm" :disabled="!!desk.server?.envDataDir" @click="resetDataDir">恢复默认</button>
+            </div>
+          </div>
+
           <!-- 托盘 -->
           <div class="setting-row">
             <div class="setting-info">
@@ -2415,105 +2499,6 @@ watch(section, (s) => {
               <button class="btn sm" data-desk-open-local @click="pickAndOpenLocalBook()">📄 选择文件…</button>
               <button class="btn sm" data-desk-hide-window @click="toggleMainWindow(false)">收进托盘</button>
               <button class="btn sm" data-desk-show-window @click="toggleMainWindow(true)">显示窗口</button>
-            </div>
-          </div>
-
-          <!-- B18 小窗模式（说明性入口；真正开关在阅读页「更多」菜单里，避免在设置页把小窗缩小后迷路） -->
-          <div class="setting-row">
-            <div class="setting-info">
-              <b>小窗阅读（三档）</b>
-              <span>
-                阅读页「⋯ 更多」菜单里只有<b>「🪟 小窗阅读」一个入口</b>（三档在浮窗内部切换，不再是两个并列入口）。
-                小窗内顶部「⤢ 迷你」按<b>常规 420×320 → 迷你 240×180 → 条形档</b>轮换（条形档由浮条自身的「↩」切回常规）。
-                三档都无标题栏：鼠标移到顶部 44px 才浮现控制条（含右上角关闭），都会停掉朗读并隐藏歌词浮窗。
-                <b>常规/迷你显示阅读正文（可滚、不朗读）</b>；<b>条形档</b>宽度 = 阅读界面正文栏宽、约 3 行：
-                当前行大字、前后行小字、整体向上滚动，可调<b>滚动速度（慢/中/快）</b>、切换<b>点击穿透</b>、拖动位置。
-                桌面端 = Electron 系统级小窗；Web 端 = 页内浮窗（无系统级置顶，可拖动、可改尺寸）。
-                三档尺寸/位置分别落盘，但<b>模式不落盘</b> ⇒ 重启回正常窗口。
-              </span>
-            </div>
-          </div>
-
-          <!--
-            桌面朗读歌词（独立置顶窗）。
-            ★ 只在 Electron 分区里出现：浏览器下整个桌面端分区都不渲染（`isDesktop()`），
-              所以 Web 端没有这个功能的入口、也不影响布局 —— 歌词窗是外壳的独立 BrowserWindow，
-              不是网页里的浮层。
-          -->
-          <div class="setting-row">
-            <div class="setting-info">
-              <b>桌面朗读歌词浮窗</b>
-              <span>
-                朗读时另开一个置顶浮窗，显示「上一句 / 当前句 / 下一句」与当前句进度。
-                它和「条形档」是<b>同一扇浮窗</b>的两种内容源：这里控制朗读当前句，条形档显示正文流（不朗读）。
-                窗口高度按字号自动等于<b>三行文字</b>；鼠标移入文字区才浮现控制条（带模糊底色），可拖动位置。
-                开启后<b>朗读中就出现</b>（不再要求主窗失焦）；暂停朗读、进入浮窗阅读或锁屏即隐藏。
-                首次打开默认关闭 —— 系统级置顶窗的打扰比「找不到入口」更大。
-                入口在「朗读控制条 → 设置面板 → 歌词浮窗」，其下「歌词响应设置」只在歌词开启后加载
-                （Web 端为页内浮窗，无系统级置顶），不用再回来翻设置。
-              </span>
-            </div>
-            <div class="setting-input">
-              <label class="rr-global">
-                <input
-                  type="checkbox" data-desk-lyrics-enabled :checked="desk.prefs.lyricsEnabled"
-                  @change="patchDesktop({ lyricsEnabled: ($event.target as HTMLInputElement).checked })"
-                />启用
-              </label>
-            </div>
-          </div>
-
-          <div v-if="desk.prefs.lyricsEnabled" class="setting-row">
-            <div class="setting-info">
-              <b>字号与颜色</b>
-              <span>透明度只作用于背景：文字始终不透明，避免整窗半透明后看不清。</span>
-            </div>
-            <div class="setting-input" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
-              <label class="rr-global">
-                字号
-                <input
-                  type="number" min="14" max="40" step="1" style="width: 64px"
-                  data-desk-lyrics-font :value="desk.prefs.floatFontSize"
-                  @change="patchDesktop({ floatFontSize: Number(($event.target as HTMLInputElement).value) })"
-                />
-              </label>
-              <label class="rr-global">
-                文字
-                <input
-                  type="color" data-desk-lyrics-text-color :value="desk.prefs.floatTextColor"
-                  @change="patchDesktop({ floatTextColor: ($event.target as HTMLInputElement).value })"
-                />
-              </label>
-            </div>
-          </div>
-
-          <div v-if="desk.prefs.lyricsEnabled" class="setting-row">
-            <div class="setting-info">
-              <b>背景透明度</b>
-              <span>{{ Math.round(desk.prefs.floatBgOpacity * 100) }}% —— 越低越透（文字不受影响）</span>
-            </div>
-            <div class="setting-input" style="display: flex; gap: 8px; align-items: center">
-              <input
-                type="range" min="0" max="100" step="1" style="width: 180px"
-                data-desk-lyrics-bg-opacity :value="Math.round(desk.prefs.floatBgOpacity * 100)"
-                @change="patchDesktop({ floatBgOpacity: Number(($event.target as HTMLInputElement).value) / 100 })"
-              />
-            </div>
-          </div>
-
-          <div v-if="desk.prefs.lyricsEnabled" class="setting-row">
-            <div class="setting-info">
-              <b>显示上下句</b>
-              <span>关掉后只显示当前句（窗更矮、更不挡内容）</span>
-            </div>
-            <div class="setting-input" style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap">
-              <label class="rr-global">
-                <input
-                  type="checkbox" data-desk-lyrics-neighbors :checked="desk.prefs.floatShowNeighbors"
-                  @change="patchDesktop({ floatShowNeighbors: ($event.target as HTMLInputElement).checked })"
-                />显示
-              </label>
-              <button class="btn sm" data-desk-lyrics-reset-pos @click="patchDesktop({ floatLyricsX: null, floatLyricsY: null })">重置位置</button>
             </div>
           </div>
 
