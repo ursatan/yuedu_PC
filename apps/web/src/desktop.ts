@@ -36,6 +36,10 @@ import router from './router';
 
 export interface DesktopPrefs {
   closeToTray: boolean;
+  /** 本地服务端口（默认 3100；环境变量 PORT 优先） */
+  serverPort?: number;
+  /** 数据目录覆盖（空串 = 默认 userData/yuedu-data；只切目录，不复制旧数据） */
+  dataDir?: string;
   minimizeToTray: boolean;
   shortcutEnabled: boolean;
   shortcut: string;
@@ -140,6 +144,15 @@ export interface DesktopStatus {
   singleInstance: { allowedMulti: boolean; lost: boolean };
   /** B18 小窗模式运行态 */
   small: DesktopSmallState;
+  /** 本地服务**生效**配置（端口/数据目录可能被环境变量覆盖，主进程如实回报） */
+  server?: {
+    port: number;
+    urlBase: string;
+    dataDir: string;
+    sourceDb: string;
+    envPort: number | null;
+    envDataDir: string | null;
+  };
   paths: { exe: string; portableExe: string | null; userData: string | null; repoRoot: string };
   versions: { electron?: string; chrome?: string; node: string };
 }
@@ -196,6 +209,8 @@ interface YueduBridge {
   desktopStatus(): Promise<DesktopStatus>;
   getDesktopPrefs(): Promise<{ prefs: DesktopPrefs; warnings: string[]; file: string }>;
   setDesktopPrefs(patch: Partial<DesktopPrefs>): Promise<{ ok: boolean; error?: string; prefs: DesktopPrefs; warnings: string[]; shortcut: DesktopShortcutState }>;
+  /** 选择数据目录（只返回路径；切换由设置页确认后走 setDesktopPrefs） */
+  pickDataDir?(): Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
   openLocalBook(): Promise<{ ok: boolean; sent?: number; canceled?: boolean; failed?: { name: string; error: string }[]; error?: string }>;
   setFileAssoc(enable: boolean): Promise<FileAssocOpResult>;
   setProtocolAssoc(enable: boolean): Promise<FileAssocOpResult>;
@@ -257,6 +272,7 @@ function bridge(): YueduBridge | null {
 export const getDesktopStatus = (): Promise<DesktopStatus> | null => bridge()?.desktopStatus() ?? null;
 export const getDesktopPrefs = () => bridge()?.getDesktopPrefs() ?? null;
 export const setDesktopPrefs = (patch: Partial<DesktopPrefs>) => bridge()?.setDesktopPrefs(patch) ?? null;
+export const pickDataDir = () => bridge()?.pickDataDir?.() ?? Promise.resolve(null);
 export const openLocalBookDialog = () => bridge()?.openLocalBook() ?? null;
 export const setFileAssoc = (on: boolean): Promise<FileAssocOpResult> | null => bridge()?.setFileAssoc(on) ?? null;
 /** `#347` 导入链接协议注册（`yuedu://` / `legado://`） */
