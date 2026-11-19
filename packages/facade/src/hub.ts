@@ -634,10 +634,14 @@ export class EngineHub {
       }
     });
 
-    const note =
+    const noteParts = [
+      // 显式选了与内容不符的格式时，解析层给的「你该选哪个」提示优先展示
+      parsed.hint,
       parsed.rows.length > COMPILE_SAMPLE
         ? `已对前 ${COMPILE_SAMPLE} 条做完整编译校验，其余 ${parsed.rows.length - COMPILE_SAMPLE} 条仅做了结构解析（导入时会逐条编译，确保最终正确）`
-        : undefined;
+        : undefined,
+    ].filter((s): s is string => !!s);
+    const note = noteParts.length ? noteParts.join('；') : undefined;
 
     return {
       format: parsed.format,

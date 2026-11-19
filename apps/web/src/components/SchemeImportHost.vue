@@ -16,6 +16,7 @@
  */
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 
+import type { ImportFormatHint } from '../api';
 import { toast } from '../toast';
 import { useSourcesStore } from '../stores/sources';
 import { classifySchemeImport, detectJsonImportType, setSchemeImportHandler } from '../utils/scheme-import';
@@ -45,8 +46,8 @@ function onReplaceImported(r: { inserted: number; updated: number; skipped: numb
 const srcImportOpen = ref(false);
 const srcImportUrl = ref('');
 const srcImportText = ref('');
-/** 唤起链接已判定的格式提示（URL 形状的 rssSource 链接直接锁 rss 解析路径以省一次试探） */
-const srcImportFormat = ref<'auto' | 'legado' | 'maccms'>('auto');
+/** 唤起链接已判定的格式提示（判出 rssSource 就锁 rss，别锁成 legado 后满屏「缺 bookSourceUrl」） */
+const srcImportFormat = ref<ImportFormatHint>('auto');
 function onSourcesImported(r: { inserted: number; updated: number; skipped: number; failed: number }): void {
   const tail = r.failed ? ` · 失败 ${r.failed}` : '';
   toast(`源已导入：新增 ${r.inserted} · 更新 ${r.updated} · 跳过 ${r.skipped}${tail}`, 'ok');
@@ -62,7 +63,7 @@ function openSourceImportByUrl(url: string): void {
 }
 
 /** 用已抓文本打开「导入源」对话框（determine 通道：我们已下载，避免对话框二次抓取） */
-function openSourceImportByText(text: string, format: 'auto' | 'legado' | 'maccms' = 'auto'): void {
+function openSourceImportByText(text: string, format: ImportFormatHint = 'auto'): void {
   srcImportText.value = text;
   srcImportUrl.value = '';
   srcImportFormat.value = format;
@@ -109,8 +110,12 @@ async function onLegadoUrl(raw: string): Promise<void> {
       }
       const t = detectJsonImportType(text);
       if (t === 'bookSource' || t === 'rssSource') {
-        // 已抓文本 ⇒ 直接喂对话框预览（不二次抓取）；原文语言锁 legado 解析路径
-        openSourceImportByText(text, 'legado');
+        /**
+         * 已抓文本 ⇒ 直接喂对话框预览（不二次抓取）。格式提示必须**按判型结果**给：
+         * 旧实现两种都锁 `legado`，于是导入 Legado 订阅源时对话框停在「Legado 书源」，
+         * 每条都报缺 bookSourceUrl、导入 0 条（用户实测）；切到「自动识别」才正常。
+         */
+        openSourceImportByText(text, t === 'rssSource' ? 'rss' : 'legado');
       } else if (t === 'replaceRule') {
         replaceImportText.value = text;
         replaceImportUrl.value = '';

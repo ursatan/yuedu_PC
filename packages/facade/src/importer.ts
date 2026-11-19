@@ -21,7 +21,7 @@ export type ImportFormatHint = 'auto' | ImportFormat;
 export interface ImportRow {
   /** 入库 id（与 hub 的 deriveId 同一规则，便于前端预览时判定重复） */
   id: string;
-  /** 引擎 kind：legado / maccms */
+  /** 引擎 kind：legado / maccms / rss */
   kind: string;
   name: string;
   group?: string;
@@ -80,6 +80,11 @@ export interface ImportParseResult {
   errors: Array<{ index: number; reason: string }>;
   /** 原文前 140 字符（UI 预览） */
   preview: string;
+  /**
+   * 格式层面的提示（可空）：**显式指定格式与内容实际形态不符**时给出。
+   * 逐条错误只说明「缺哪个字段」，这里补一句「你选的格式不对，应该选哪个」。
+   */
+  hint?: string;
 }
 
 /**
@@ -229,8 +234,14 @@ function looksRss(o: Record<string, unknown>): boolean {
 
 // （TVBox 配置导入已移除：本仓库没有 TVBox 引擎，相关源无法落地，故不再做 TVBox 识别/展开）
 
-/** 格式识别：数组时按前 10 条样本投票（避免首条占位条误判） */
-export function detectImportFormat(raw: unknown): ImportFormat {
+/**
+ * 格式识别：数组时按前 10 条样本投票（避免首条占位条误判）。
+ * 一条都对不上时返回 `null`（调用方 `detectImportFormat` 兜底成 legado）。
+ *
+ * ★ 保留 `null` 是为了区分「真有 legado 特征」与「谁都不认」：
+ *   后者不能拿来说「内容更像 Legado」—— 那是假提示，会把用户带偏。
+ */
+function voteImportFormat(raw: unknown): ImportFormat | null {
   if (Array.isArray(raw)) {
     const sample = raw.slice(0, 10).filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
     let legado = 0;
@@ -241,6 +252,7 @@ export function detectImportFormat(raw: unknown): ImportFormat {
       else if (looksMaccms(it)) maccms++;
       else if (looksRss(it)) rss++;
     }
+    if (legado + maccms + rss === 0) return null;
     if (rss > 0 && rss >= legado && rss >= maccms) return 'rss';
     if (maccms > legado) return 'maccms';
     return 'legado';
@@ -251,20 +263,61 @@ export function detectImportFormat(raw: unknown): ImportFormat {
     if (looksMaccms(o)) return 'maccms';
     if (looksLegado(o)) return 'legado';
   }
-  return 'legado';
+  return null;
+}
+
+export function detectImportFormat(raw: unknown): ImportFormat {
+  return voteImportFormat(raw) ?? 'legado';
+}
+
+/** 格式的中文名（错误/提示文案统一用词，避免各处叫法不一） */
+export function formatLabel(f: ImportFormat): string {
+  return f === 'legado' ? 'Legado 书源' : f === 'rss' ? 'RSS 订阅源' : 'CMS 影视源';
+}
+
+/**
+ * 单条「实际像什么」（`null` = 什么特征都不够）。
+ * 仅用于**显式选错格式**时把报错说清楚：不是靠它做识别（识别用 `voteImportFormat`）。
+ */
+function looksLikeKind(o: Record<string, unknown>): ImportFormat | null {
+  if (looksLegado(o)) return 'legado';
+  if (looksRss(o)) return 'rss';
+  if (looksMaccms(o)) return 'maccms';
+  return null;
+}
+
+/**
+ * 显式指定格式 `want` 但该条缺主键时，返回一句「选错类型」的原因。
+ *
+ * 用户原话（2026-11-16）：导入 Legado 订阅源时选了「legado 书源」，只看到
+ * 「缺少 bookSourceUrl」这类字段级报错，不知道其实是**格式选错**。
+ * ⇒ 认出这条其实是 RSS/CMS 时直接点名该选哪个。
+ */
+function mismatchReason(o: Record<string, unknown>, want: ImportFormat, index: number): string {
+  const actual = looksLikeKind(o);
+  if (actual && actual !== want) {
+    const key = actual === 'legado' ? 'bookSourceUrl' : actual === 'rss' ? 'sourceUrl' : 'apiUrl';
+    return `第 ${index} 条是 ${formatLabel(actual)}（含 ${key}），与所选格式「${formatLabel(want)}」不符：请选择「${formatLabel(actual)}」或「自动识别」`;
+  }
+  const key = want === 'legado' ? 'bookSourceUrl' : want === 'rss' ? 'sourceUrl' : 'apiUrl';
+  return `第 ${index} 条缺少 ${key}（${formatLabel(want)}必需）`;
 }
 
 // （MacCMS 接口有效性交由引擎运行时校验；导入层只要求 apiUrl 为非空 http(s) 地址）
 
 function groupOf(raw: Record<string, unknown>): string {
-  return str(raw['bookSourceGroup']) || str(raw['group']);
+  // RSS 订阅源的分组字段是 `sourceGroup`（`RssSource.kt`），读过 `group` 也兼容手工整理的清单
+  return str(raw['bookSourceGroup']) || str(raw['sourceGroup']) || str(raw['group']);
 }
 
 /** 把默认分组写进 raw（仅在源自身没有分组时；id 保持稳定不受分组影响） */
 function withDefaultGroup(raw: Record<string, unknown>, kind: string, defaultGroup?: string): Record<string, unknown> {
   const g = defaultGroup?.trim();
   if (!g || groupOf(raw)) return raw;
-  return kind === 'legado' ? { ...raw, bookSourceGroup: g } : { ...raw, group: g };
+  // 每种引擎读的分组字段不同：写错键 = 默认分组静默失效
+  if (kind === 'legado') return { ...raw, bookSourceGroup: g };
+  if (kind === 'rss') return { ...raw, sourceGroup: g };
+  return { ...raw, group: g };
 }
 
 /**
@@ -314,13 +367,13 @@ export function parseImportText(
     if (!t) {
       return { format: 'legado', parsedTotal: 0, rows: [], errors: [{ index: 0, reason: '内容为空' }], preview };
     }
-    // XML/RSS/Atom 之类：本仓库还没有对应引擎，如实说清楚，不要假装解析出 0 条
+    // XML/RSS/Atom 之类：这是**订阅内容本身**，不是可导入的源配置，如实说清楚
     if (/^\s*<(\?xml|rss|feed|html)\b/i.test(t)) {
       return {
         format: 'legado',
         parsedTotal: 0,
         rows: [],
-        errors: [{ index: 0, reason: '这是 XML / RSS / HTML 文本，本版本还没有 RSS 引擎（仅支持 Legado 书源、MacCMS 影视源，以及「name,apiUrl」文本清单）' }],
+        errors: [{ index: 0, reason: '这是 XML / RSS / HTML 文本（网页或订阅内容本身），不是源配置 JSON；导入 Legado 订阅源请提供含 sourceUrl 字段的订阅源 JSON' }],
         preview,
       };
     }
@@ -344,7 +397,21 @@ export function parseImportText(
     }
   }
 
-  const format: ImportFormat = forcedFormat ?? (opts.format && opts.format !== 'auto' ? opts.format : detectImportFormat(parsed));
+  const explicitFormat: ImportFormat | null = opts.format && opts.format !== 'auto' ? opts.format : null;
+  const format: ImportFormat = forcedFormat ?? explicitFormat ?? detectImportFormat(parsed);
+
+  /**
+   * 显式指定的格式与内容实际特征不符 ⇒ 给一句整体提示（逐条 errors 只说明缺哪个字段，
+   * 不足以让用户意识到「是格式选错了」）。`voteImportFormat` 返回 null（谁都不认）时不给，
+   * 免得编出「内容更像 Legado」这种假提示。
+   */
+  let hint: string | undefined;
+  if (explicitFormat && !forcedFormat) {
+    const actual = voteImportFormat(parsed);
+    if (actual && actual !== explicitFormat) {
+      hint = `检测到这批内容更像「${formatLabel(actual)}」，与所选格式「${formatLabel(explicitFormat)}」不符：请把格式切到「${formatLabel(actual)}」或「自动识别」`;
+    }
+  }
 
   const push = (raw: Record<string, unknown>, kind: string): void => {
     const withGroup = withDefaultGroup(raw, kind, opts.defaultGroup);
@@ -368,20 +435,20 @@ export function parseImportText(
       const o = it as Record<string, unknown>;
       if (format === 'legado') {
         if (!str(o['bookSourceUrl'])) {
-          errors.push({ index: i + 1, reason: `第 ${i + 1} 条缺少 bookSourceUrl（Legado 书源必需）` });
+          errors.push({ index: i + 1, reason: mismatchReason(o, 'legado', i + 1) });
           return;
         }
         push(o, 'legado');
       } else if (format === 'rss') {
         if (!str(o['sourceUrl'])) {
-          errors.push({ index: i + 1, reason: `第 ${i + 1} 条缺少 sourceUrl（RSS 订阅源必需）` });
+          errors.push({ index: i + 1, reason: mismatchReason(o, 'rss', i + 1) });
           return;
         }
         push(o, 'rss');
       } else {
         const api = str(o['apiUrl']) || str(o['api']);
         if (!api) {
-          errors.push({ index: i + 1, reason: `第 ${i + 1} 条缺少 apiUrl / api（MacCMS 影视源必需）` });
+          errors.push({ index: i + 1, reason: mismatchReason(o, 'maccms', i + 1) });
           return;
         }
         push(o, 'maccms');
@@ -391,19 +458,19 @@ export function parseImportText(
     const o = parsed as Record<string, unknown>;
     parsedTotal = 1;
     if (format === 'legado') {
-      if (!str(o['bookSourceUrl'])) errors.push({ index: 1, reason: '缺少 bookSourceUrl（Legado 书源必需）' });
+      if (!str(o['bookSourceUrl'])) errors.push({ index: 1, reason: mismatchReason(o, 'legado', 1) });
       else push(o, 'legado');
     } else if (format === 'rss') {
-      if (!str(o['sourceUrl'])) errors.push({ index: 1, reason: '缺少 sourceUrl（RSS 订阅源必需）' });
+      if (!str(o['sourceUrl'])) errors.push({ index: 1, reason: mismatchReason(o, 'rss', 1) });
       else push(o, 'rss');
     } else {
       const api = str(o['apiUrl']) || str(o['api']);
-      if (!api) errors.push({ index: 1, reason: '缺少 apiUrl / api（MacCMS 影视源必需）' });
+      if (!api) errors.push({ index: 1, reason: mismatchReason(o, 'maccms', 1) });
       else push(o, 'maccms');
     }
   } else {
     errors.push({ index: 0, reason: '顶层必须是 JSON 对象或数组' });
   }
 
-  return { format, parsedTotal, rows, errors, preview };
+  return { format, parsedTotal, rows, errors, preview, ...(hint ? { hint } : {}) };
 }

@@ -1133,7 +1133,7 @@ export async function getSourceHealth(): Promise<Array<SourceHealth & { id: stri
 }
 
 // ---- 导入源（格式识别 + 预览 + 提交）：解析在服务端做一份权威实现 ----
-export type ImportFormat = 'legado' | 'maccms';
+export type ImportFormat = 'legado' | 'maccms' | 'rss';
 export type ImportFormatHint = 'auto' | ImportFormat;
 
 export interface ImportPreviewItem {

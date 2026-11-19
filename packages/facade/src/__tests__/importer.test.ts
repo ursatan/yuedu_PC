@@ -428,3 +428,26 @@ test('#640 老 id（无指纹）已在库 ⇒ 再导同一份源仍判「重复�
   assert.deepEqual([r.inserted, r.skipped], [0, 1]);
   assert.equal(hub.sources.size(), 1);
 });
+
+/**
+ * RSS 订阅源导入（用户实测）：显式选「Legado 书源」时以前只报「缺少 bookSourceUrl」，
+ * 现在必须点名「这是 RSS 订阅源，请选择 RSS 订阅源或自动识别」；选对格式则正常解析。
+ */
+test('RSS 订阅源：显式选错格式要说清该选哪个，选对则能解析且分组走 sourceGroup', () => {
+  const rss = [{ sourceUrl: 'https://r.example.com/feed', sourceName: '订阅A', ruleArticles: '//entry' }];
+  assert.equal(detectImportFormat(rss), 'rss', '自动识别必须认成 rss（书源 detect 不带 bookSourceUrl）');
+
+  const wrong = parseImportText(JSON.stringify(rss), { format: 'legado' });
+  assert.equal(wrong.rows.length, 0);
+  assert.match(wrong.errors[0]!.reason, /是 RSS 订阅源/);
+  assert.match(wrong.errors[0]!.reason, /请选择「RSS 订阅源」或「自动识别」/);
+  assert.match(wrong.hint ?? '', /更像「RSS 订阅源」/);
+
+  const ok = parseImportText(JSON.stringify(rss), { format: 'rss', defaultGroup: '新闻' });
+  assert.equal(ok.rows.length, 1);
+  assert.equal(ok.rows[0]!.kind, 'rss');
+  assert.equal(ok.rows[0]!.name, '订阅A');
+  assert.equal(ok.rows[0]!.group, '新闻');
+  assert.equal((ok.rows[0]!.raw as Record<string, unknown>)['sourceGroup'], '新闻', '默认分组要写进 RSS 引擎读的 sourceGroup');
+  assert.equal(ok.hint, undefined, '选对格式时不得出现「格式不符」提示');
+});

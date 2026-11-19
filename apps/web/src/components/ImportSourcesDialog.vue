@@ -37,6 +37,7 @@ const FORMATS: Array<{ v: ImportFormatHint; label: string; icon: string }> = [
   { v: 'auto', label: '自动识别', icon: '✨' },
   { v: 'legado', label: 'Legado 书源', icon: '📚' },
   { v: 'maccms', label: 'CMS 影视源', icon: '🎬' },
+  { v: 'rss', label: 'RSS 订阅源', icon: '📰' },
 ];
 
 type Mode = 'text' | 'file' | 'url';
@@ -126,7 +127,7 @@ const allRows = computed<Row[]>(() => {
 /** 提交用的勾选集（就是 `checked` 本身，保留此别名让模板/提交处语义清晰） */
 const checkedIds = checked;
 
-const FMT_LABEL: Record<string, string> = { legado: 'Legado 书源', maccms: 'CMS 影视源' };
+const FMT_LABEL: Record<string, string> = { legado: 'Legado 书源', maccms: 'CMS 影视源', rss: 'RSS 订阅源' };
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 function schedulePreview(delay = 400): void {
@@ -318,7 +319,7 @@ onBeforeUnmount(() => {
     <div class="dlg card">
       <div class="dlg-head">
         <b>＋ 导入源</b>
-        <span class="sub">支持 Legado 书源 JSON / MacCMS 影视源（含「name,apiUrl」文本清单）</span>
+        <span class="sub">支持 Legado 书源 / Legado RSS 订阅源 JSON、MacCMS 影视源（含「name,apiUrl」文本清单）</span>
         <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
       </div>
 
@@ -347,7 +348,7 @@ onBeforeUnmount(() => {
         <template v-if="mode === 'text'">
           <textarea
             v-model="text" class="ta" rows="7" spellcheck="false"
-            placeholder="粘贴 Legado 书源 JSON 数组、单个书源对象、MacCMS 影视源（apiUrl/name），或每行「name,apiUrl」的 CMS 文本清单……"
+            placeholder="粘贴 Legado 书源 JSON 数组、RSS 订阅源 JSON（含 sourceUrl）、单个书源对象、MacCMS 影视源（apiUrl/name），或每行「name,apiUrl」的 CMS 文本清单……"
             @input="schedulePreview()"
           ></textarea>
         </template>
@@ -363,7 +364,7 @@ onBeforeUnmount(() => {
           >
             <div class="drop-icon">⬆</div>
             <div class="drop-t">拖入文件到此处，或点击选择</div>
-            <div class="drop-s">.json / .txt / .csv　最大 60MB（Legado 书源 / MacCMS 影视源 含「name,apiUrl」清单）</div>
+            <div class="drop-s">.json / .txt / .csv　最大 60MB（Legado 书源 / RSS 订阅源 / MacCMS 影视源 含「name,apiUrl」清单）</div>
             <input ref="fileInput" type="file" :accept="ACCEPT" style="display: none" @change="onFileChange" />
           </div>
           <div v-if="fileName" class="picked">
@@ -377,7 +378,7 @@ onBeforeUnmount(() => {
           <div class="row">
             <input
               v-model="url" style="flex: 1; min-width: 220px"
-              placeholder="https://…/sources.json（书源合集 / CMS 影视源清单的直链）"
+              placeholder="https://…/sources.json（书源合集 / RSS 订阅源 / CMS 影视源清单的直链）"
               @keyup.enter="fetchUrl"
             />
             <button class="btn sm primary" :disabled="fetching" @click="fetchUrl">
