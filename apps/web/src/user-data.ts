@@ -74,7 +74,7 @@ function isMissingRoute(j: unknown, status: number): boolean {
 
 /** 路由不存在时给用户的提示（可执行：重启服务端）—— 见 `isMissingRoute` */
 const ROUTE_MISSING_HINT =
-  '服务端没有这个接口（HTTP 404）—— 多半是服务端还是旧版本：请关闭并重新运行 start-server.bat，再刷新页面重试';
+  '服务端没有这个接口（HTTP 404）—— 多半是服务端还是旧版本：请重启悦读服务（托盘「重启服务」或重新打开客户端），再刷新页面重试';
 
 async function req<T>(method: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
   let r: Response;

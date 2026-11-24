@@ -174,7 +174,7 @@ async function doRestart(): Promise<void> {
       await new Promise((res) => setTimeout(res, 500));
       if (await sync.ping()) { window.location.reload(); return; }
     }
-    window.alert('服务没有在 30 秒内回来 —— 请手动重启（双击 start-server.bat）。');
+    window.alert('服务没有在 30 秒内回来 —— 请在托盘菜单点「重启服务」，或重新打开悦读客户端。');
   } finally {
     restarting.value = false;
   }
@@ -199,7 +199,7 @@ async function doStop(): Promise<void> {
   const ok = window.confirm(
     '停止服务？\r\n\r\n'
     + '· 后端会真的退出，网页将无法继续使用（本地缓存的已下载内容仍可读）；\r\n'
-    + '· 想再起来，双击 start-server.bat 即可。\r\n\r\n'
+    + '· 想再起来：托盘菜单「重启服务」，或重新打开 YueDu.exe / YueDu-Server.exe。\r\n\r\n'
     + '确定要停止吗？',
   );
   if (!ok) return;
@@ -217,7 +217,7 @@ async function doStop(): Promise<void> {
       return;
     }
     // 服务已收到退出指令：给个明确落点，别让用户对着「仍在线」的界面怀疑人生
-    window.alert('服务已停止。\n\n要再启动：双击 F:\\yuedu_PC\\start-server.bat');
+    window.alert('服务已停止。\n\n要再启动：托盘菜单「重启服务」，或重新打开 YueDu.exe / YueDu-Server.exe。');
     sync.online = false;
   } finally {
     stopping.value = false;
@@ -245,7 +245,7 @@ const serviceLabel = computed(() => {
 const serviceTip = computed(() => {
   if (restarting.value) return '正在重启服务…';
   if (stopping.value) return '正在停止服务…';
-  return '服务：重启（改了前端/服务端后用它生效）· 停止（真退出，再启动请双击 start-server.bat）';
+  return '服务：重启（改了前端/服务端后用它生效）· 停止（真退出；再启动用托盘「重启服务」或重新打开客户端）';
 });
 
 onMounted(() => {
