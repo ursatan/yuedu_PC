@@ -38,14 +38,17 @@
 import {
   emptyBookGroup,
   emptyBookHighlight,
+  emptyBookMemo,
   emptyBookmark,
   emptyGlobalReaderPrefs,
   emptyHighlightRule,
   emptyReplaceRule,
+  emptySearchHistoryEntry,
   emptyShelfBook,
   emptyShelfChapter,
   type BookGroup,
   type BookHighlight,
+  type BookMemo,
   type Bookmark,
   type DictRule,
   type ImportCounts,
@@ -53,6 +56,7 @@ import {
   type GlobalReaderPrefs,
   type ReadRecord,
   type ReplaceRule,
+  type SearchHistoryEntry,
   type ShelfBook,
   type ShelfChapter,
 } from '../contract/user-data';
@@ -71,6 +75,10 @@ export interface UserSnapshotInput {
   dictRules?: unknown[];
   bookGroups?: unknown[];
   readRecords?: unknown[];
+  /** 书内备注（Legado `BookMemo`） */
+  bookMemos?: unknown[];
+  /** 搜索历史（Legado `SearchKeyword`） */
+  searchHistory?: unknown[];
   prefs?: Record<string, unknown>;
 }
 
@@ -127,6 +135,8 @@ export async function importSnapshot(
     dictRules: zero(),
     bookGroups: zero(),
     readRecords: zero(),
+    bookMemos: zero(),
+    searchHistory: zero(),
     prefs: { applied: false, fields: 0, policy: 'none' },
   };
 
@@ -216,6 +226,46 @@ export async function importSnapshot(
         await store.upsertHighlight(h);
         res.highlights.updated++;
       } else res.highlights.kept++;
+    }
+  }
+
+  /* ---- 书内备注（主键 time）---- */
+  {
+    const cur = new Set((await store.listBookMemos()).map((m) => String(m.time)));
+    for (const raw of snap.bookMemos ?? []) {
+      const m: BookMemo = fill(emptyBookMemo(), raw);
+      if (!m.time) {
+        res.bookMemos.skipped++;
+        continue;
+      }
+      if (!cur.has(String(m.time))) {
+        await store.upsertBookMemo(m);
+        cur.add(String(m.time));
+        res.bookMemos.added++;
+      } else if (overwrite) {
+        await store.upsertBookMemo(m);
+        res.bookMemos.updated++;
+      } else res.bookMemos.kept++;
+    }
+  }
+
+  /* ---- 搜索历史（主键 word）---- */
+  {
+    const cur = new Set((await store.listSearchHistory()).map((e) => e.word));
+    for (const raw of snap.searchHistory ?? []) {
+      const e: SearchHistoryEntry = fill(emptySearchHistoryEntry(), raw);
+      if (!e.word) {
+        res.searchHistory.skipped++;
+        continue;
+      }
+      if (!cur.has(e.word)) {
+        await store.upsertSearchHistory(e);
+        cur.add(e.word);
+        res.searchHistory.added++;
+      } else if (overwrite) {
+        await store.upsertSearchHistory(e);
+        res.searchHistory.updated++;
+      } else res.searchHistory.kept++;
     }
   }
 

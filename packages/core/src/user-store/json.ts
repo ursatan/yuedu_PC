@@ -28,6 +28,7 @@ import {
   type BookGroup,
   type BookHighlight,
   type Bookmark,
+  type BookMemo,
   type CacheEntry,
   type DictRule,
   type GlobalReaderPrefs,
@@ -38,6 +39,7 @@ import {
   type ReadSession,
   type ReadStatsSnapshot,
   type ReplaceRule,
+  type SearchHistoryEntry,
   type ShelfBook,
   type ShelfChapter,
   type UserReadStat,
@@ -65,6 +67,10 @@ interface UserDataDoc {
   chapters: ShelfChapter[];
   bookmarks: Bookmark[];
   highlights: BookHighlight[];
+  /** 书内备注（Legado `BookMemo`） */
+  bookMemos: BookMemo[];
+  /** 搜索历史（Legado `SearchKeyword`） */
+  searchHistory: SearchHistoryEntry[];
   replaceRules: ReplaceRule[];
   /** `#262` 高亮规则 */
   highlightRules: HighlightRule[];
@@ -91,6 +97,8 @@ function emptyDoc(): UserDataDoc {
     chapters: [],
     bookmarks: [],
     highlights: [],
+    bookMemos: [],
+    searchHistory: [],
     replaceRules: [],
     highlightRules: [],
     dictRules: [],
@@ -183,6 +191,9 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
       readSessions: Array.isArray(parsed.readSessions) ? parsed.readSessions : [],
       bookReadStats: Array.isArray(parsed.bookReadStats) ? parsed.bookReadStats : [],
       userReadStats: Array.isArray(parsed.userReadStats) ? parsed.userReadStats : [],
+      // 旧文件没有备注/搜索历史 ⇒ 补空数组（否则 findIndex 直接 TypeError）
+      bookMemos: Array.isArray(parsed.bookMemos) ? parsed.bookMemos : [],
+      searchHistory: Array.isArray(parsed.searchHistory) ? parsed.searchHistory : [],
     };
   } catch {
     // 首次运行 / 文件损坏 → 空文档（不删旧文件，便于人工抢救）
@@ -423,6 +434,75 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
       doc.highlights = doc.highlights.filter((h) => h.time !== time);
       touch();
       return doc.highlights.length < before;
+    },
+
+    /* ---- 书内备注 ---- */
+
+    async listBookMemos(bookUrl?: string): Promise<BookMemo[]> {
+      const list = bookUrl === undefined ? doc.bookMemos : doc.bookMemos.filter((m) => m.bookUrl === bookUrl);
+      return list.slice().sort((a, b) => b.time - a.time).map((m) => ({ ...m }));
+    },
+
+    async upsertBookMemo(m: BookMemo): Promise<void> {
+      const i = doc.bookMemos.findIndex((x) => x.time === m.time);
+      if (i >= 0) doc.bookMemos[i] = { ...m };
+      else doc.bookMemos.push({ ...m });
+      touch();
+    },
+
+    async deleteBookMemo(time: number): Promise<boolean> {
+      const before = doc.bookMemos.length;
+      doc.bookMemos = doc.bookMemos.filter((m) => m.time !== time);
+      touch();
+      return doc.bookMemos.length < before;
+    },
+
+    /* ---- 搜索历史 ---- */
+
+    async listSearchHistory(limit?: number): Promise<SearchHistoryEntry[]> {
+      const list = doc.searchHistory.slice().sort((a, b) => b.lastUseTime - a.lastUseTime);
+      const sliced = typeof limit === 'number' && limit > 0 ? list.slice(0, limit) : list;
+      return sliced.map((e) => ({ ...e }));
+    },
+
+    async recordSearch(word: string, now: number = Date.now()): Promise<SearchHistoryEntry | null> {
+      const w = String(word ?? '').trim();
+      if (!w) return null;
+      const i = doc.searchHistory.findIndex((x) => x.word === w);
+      let row: SearchHistoryEntry;
+      if (i >= 0) {
+        row = { ...doc.searchHistory[i]!, usage: doc.searchHistory[i]!.usage + 1, lastUseTime: now };
+        doc.searchHistory[i] = row;
+      } else {
+        row = { word: w, lastUseTime: now, usage: 1 };
+        doc.searchHistory.push(row);
+      }
+      touch();
+      return { ...row };
+    },
+
+    async upsertSearchHistory(entry: SearchHistoryEntry): Promise<void> {
+      const w = String(entry?.word ?? '').trim();
+      if (!w) return;
+      const i = doc.searchHistory.findIndex((x) => x.word === w);
+      const row: SearchHistoryEntry = { ...entry, word: w };
+      if (i >= 0) doc.searchHistory[i] = row;
+      else doc.searchHistory.push(row);
+      touch();
+    },
+
+    async deleteSearchHistory(word: string): Promise<boolean> {
+      const before = doc.searchHistory.length;
+      doc.searchHistory = doc.searchHistory.filter((x) => x.word !== word);
+      if (doc.searchHistory.length !== before) touch();
+      return doc.searchHistory.length !== before;
+    },
+
+    async clearSearchHistory(): Promise<number> {
+      const n = doc.searchHistory.length;
+      doc.searchHistory = [];
+      if (n) touch();
+      return n;
     },
 
     /* ---- 字典规则（`#189`） ---- */

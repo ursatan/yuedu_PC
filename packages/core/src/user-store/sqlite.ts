@@ -34,6 +34,7 @@ import {
   type BookGroup,
   type BookHighlight,
   type Bookmark,
+  type BookMemo,
   type BookReadConfig,
   type BookReadStat,
   type CacheEntry,
@@ -48,6 +49,7 @@ import {
   type ReadStatsSnapshot,
   type ReadStyleOverride,
   type ReplaceRule,
+  type SearchHistoryEntry,
   type ShelfBook,
   type ShelfChapter,
   type UserReadStat,
@@ -72,8 +74,10 @@ const YIELD_EVERY = 2000;
  *  · v3 → v4（`#141`）：`books` 增加扩展列 `progressSec`/`durationSec`（影视播放进度/时长，秒）。
  *  · v4 → v5（`#189`）：新增表 `dict_rules`（字典规则，此前只存前端 localStorage ⇒ 跨 origin 不同步）。
  *  · v6 → v7（`#863` 阅读统计 P1）：新增表 `read_session` / `book_read_stat` / `user_read_stat`。
- *    这三张表由 {@link DDL} 的 `CREATE TABLE IF NOT EXISTS` 幂等建立，v7 主要是版本标记。 */
-const SCHEMA_VERSION = 7;
+ *    这三张表由 {@link DDL} 的 `CREATE TABLE IF NOT EXISTS` 幂等建立，v7 主要是版本标记。
+ *  · v7 → v8：新增表 `book_memos`（书内备注，Legado `BookMemo`）与 `search_history`
+ *    （搜索历史，Legado `SearchKeyword`）。同样是幂等建表，v8 主要是版本标记。 */
+const SCHEMA_VERSION = 8;
 
 /**
  * 让出事件循环。
@@ -322,6 +326,31 @@ CREATE TABLE IF NOT EXISTS highlights (
 );
 CREATE INDEX IF NOT EXISTS idx_highlights_book ON highlights(bookUrl);
 
+-- 书内备注（Legado BookMemo，bookMemo.json）。主键 time。
+-- bookUrl 是本仓扩展列（Legado 实体没有），用来稳定挂书；跨端按书名+作者认领。
+CREATE TABLE IF NOT EXISTS book_memos (
+  time         INTEGER PRIMARY KEY,
+  bookUrl      TEXT NOT NULL DEFAULT '',
+  bookName     TEXT NOT NULL DEFAULT '',
+  bookAuthor   TEXT NOT NULL DEFAULT '',
+  chapterIndex INTEGER NOT NULL DEFAULT 0,
+  chapterPos   INTEGER NOT NULL DEFAULT 0,
+  chapterName  TEXT NOT NULL DEFAULT '',
+  bookText     TEXT NOT NULL DEFAULT '',
+  title        TEXT NOT NULL DEFAULT '',
+  content      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_book_memos_book ON book_memos(bookUrl);
+CREATE INDEX IF NOT EXISTS idx_book_memos_name ON book_memos(bookName, bookAuthor);
+
+-- 搜索历史（Legado SearchKeyword，searchHistory.json）。主键 word。
+CREATE TABLE IF NOT EXISTS search_history (
+  word        TEXT PRIMARY KEY,
+  lastUseTime INTEGER NOT NULL DEFAULT 0,
+  usage       INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_search_history_time ON search_history(lastUseTime DESC);
+
 -- #189 字典规则（主键 = 字典名，与前端 store 的 upsertRule 一致）
 CREATE TABLE IF NOT EXISTS dict_rules (
   name          TEXT PRIMARY KEY,
@@ -531,6 +560,18 @@ ON CONFLICT(bookUrl) DO UPDATE SET deletedAt = MAX(book_tombstones.deletedAt, ex
     VALUES (:time, :bookUrl, :chapterUrl, :bookName, :bookAuthor, :chapterIndex, :chapterPos,
      :chapterPosEnd, :layoutTitleLength, :chapterName, :bookText, :style, :note)`,
   deleteHighlight: 'DELETE FROM highlights WHERE time = ?',
+
+  upsertBookMemo: `INSERT OR REPLACE INTO book_memos
+    (time, bookUrl, bookName, bookAuthor, chapterIndex, chapterPos, chapterName, bookText, title, content)
+    VALUES (:time, :bookUrl, :bookName, :bookAuthor, :chapterIndex, :chapterPos, :chapterName, :bookText, :title, :content)`,
+  deleteBookMemo: 'DELETE FROM book_memos WHERE time = ?',
+
+  upsertSearchHistory: `INSERT OR REPLACE INTO search_history (word, lastUseTime, usage)
+    VALUES (:word, :lastUseTime, :usage)`,
+  recordSearch: `INSERT INTO search_history (word, lastUseTime, usage) VALUES (:word, :now, 1)
+    ON CONFLICT(word) DO UPDATE SET lastUseTime = excluded.lastUseTime, usage = search_history.usage + 1`,
+  deleteSearchHistory: 'DELETE FROM search_history WHERE word = ?',
+  clearSearchHistory: 'DELETE FROM search_history',
 
   upsertReplaceRule: `INSERT OR REPLACE INTO replace_rules
     (id, name, "group", pattern, replacement, scope, scopeTitle, scopeSource, scopeContent,
@@ -1308,6 +1349,84 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
 
     async deleteHighlight(time: number): Promise<boolean> {
       return n(stmt(SQL.deleteHighlight).run(time).changes) > 0;
+    },
+
+    /* ---- 书内备注 ---- */
+
+    async listBookMemos(bookUrl?: string): Promise<BookMemo[]> {
+      const list = bookUrl === undefined
+        ? all('SELECT * FROM book_memos ORDER BY time DESC')
+        : all('SELECT * FROM book_memos WHERE bookUrl = ? ORDER BY time DESC', bookUrl);
+      return list.map((r) => ({
+        time: n(r['time']),
+        bookUrl: s(r['bookUrl']),
+        bookName: s(r['bookName']),
+        bookAuthor: s(r['bookAuthor']),
+        chapterIndex: n(r['chapterIndex']),
+        chapterPos: n(r['chapterPos']),
+        chapterName: s(r['chapterName']),
+        bookText: s(r['bookText']),
+        title: s(r['title']),
+        content: s(r['content']),
+      }));
+    },
+
+    async upsertBookMemo(m: BookMemo): Promise<void> {
+      stmt(SQL.upsertBookMemo).run({
+        time: m.time,
+        bookUrl: m.bookUrl ?? '',
+        bookName: m.bookName ?? '',
+        bookAuthor: m.bookAuthor ?? '',
+        chapterIndex: m.chapterIndex ?? 0,
+        chapterPos: m.chapterPos ?? 0,
+        chapterName: m.chapterName ?? '',
+        bookText: m.bookText ?? '',
+        title: m.title ?? '',
+        content: m.content ?? '',
+      });
+    },
+
+    async deleteBookMemo(time: number): Promise<boolean> {
+      return n(stmt(SQL.deleteBookMemo).run(time).changes) > 0;
+    },
+
+    /* ---- 搜索历史 ---- */
+
+    async listSearchHistory(limit?: number): Promise<SearchHistoryEntry[]> {
+      const rows = typeof limit === 'number' && limit > 0
+        ? all('SELECT * FROM search_history ORDER BY lastUseTime DESC LIMIT ?', limit)
+        : all('SELECT * FROM search_history ORDER BY lastUseTime DESC');
+      return rows.map((r) => ({
+        word: s(r['word']),
+        lastUseTime: n(r['lastUseTime']),
+        usage: n(r['usage']),
+      }));
+    },
+
+    async recordSearch(word: string, now: number = Date.now()): Promise<SearchHistoryEntry | null> {
+      const w = String(word ?? '').trim();
+      if (!w) return null;
+      stmt(SQL.recordSearch).run({ word: w, now });
+      const row = one('SELECT * FROM search_history WHERE word = ?', w);
+      return row ? { word: s(row['word']), lastUseTime: n(row['lastUseTime']), usage: n(row['usage']) } : null;
+    },
+
+    async upsertSearchHistory(entry: SearchHistoryEntry): Promise<void> {
+      const w = String(entry?.word ?? '').trim();
+      if (!w) return;
+      stmt(SQL.upsertSearchHistory).run({
+        word: w,
+        lastUseTime: entry.lastUseTime ?? Date.now(),
+        usage: entry.usage ?? 1,
+      });
+    },
+
+    async deleteSearchHistory(word: string): Promise<boolean> {
+      return n(stmt(SQL.deleteSearchHistory).run(word).changes) > 0;
+    },
+
+    async clearSearchHistory(): Promise<number> {
+      return n(stmt(SQL.clearSearchHistory).run().changes);
     },
 
     /* ---- 净化规则 ---- */

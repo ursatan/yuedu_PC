@@ -644,6 +644,52 @@ export interface BookHighlight {
   note: string;
 }
 
+/**
+ * 书内备注（Legado `BookMemo`，`bookMemo.json`）。
+ *
+ * 与书签/划线的区别：备注是**用户自己写的一段文字**，可以脱离正文（`bookText` 可空），
+ * 是「书评 / 摘抄本」的载体。主键 `time`（毫秒）。
+ *
+ * `bookUrl` 是本仓扩展字段（Legado 实体没有）：用来把备注稳定挂到某本书上；
+ * 导出 Legado 格式时**不写**该字段（Gson 会忽略多余字段，反向也不读）。
+ */
+export interface BookMemo {
+  /** 创建时间（毫秒）。**主键**。默认 = 当前时间 */
+  time: number;
+  /** 书籍地址（本仓扩展；Legado 没有该字段，跨端时按书名+作者认领） */
+  bookUrl: string;
+  /** 书名。默认 `""` */
+  bookName: string;
+  /** 作者。默认 `""` */
+  bookAuthor: string;
+  /** 章节索引。默认 0 */
+  chapterIndex: number;
+  /** 章内位置。默认 0 */
+  chapterPos: number;
+  /** 章节名。默认 `""` */
+  chapterName: string;
+  /** 摘录的正文（可空）。默认 `""` */
+  bookText: string;
+  /** 备注标题。默认 `""` */
+  title: string;
+  /** 备注正文。默认 `""` */
+  content: string;
+}
+
+/**
+ * 搜索历史（Legado `SearchKeyword`，`searchHistory.json`）。
+ *
+ * 主键 `word`；`usage` 是使用次数，用于排序（上游按 `lastUseTime` 倒序，次数只做展示）。
+ */
+export interface SearchHistoryEntry {
+  /** 搜索词。**主键** */
+  word: string;
+  /** 最近使用时间（毫秒）。默认 = 当前时间 */
+  lastUseTime: number;
+  /** 使用次数。默认 1 */
+  usage: number;
+}
+
 /** `layoutTitleLength` 的「未知」哨兵值（`BookHighlight.kt:81-83`） */
 export const UNKNOWN_TITLE_LENGTH = -1;
 
@@ -1079,6 +1125,10 @@ export interface ImportResult {
   dictRules: ImportCounts;
   bookGroups: ImportCounts;
   readRecords: ImportCounts;
+  /** 书内备注（主键 time） */
+  bookMemos: ImportCounts;
+  /** 搜索历史（主键 word） */
+  searchHistory: ImportCounts;
   prefs: {
     applied: boolean;
     fields: number;
@@ -2629,6 +2679,27 @@ export function emptyBookHighlight(now: number = Date.now()): BookHighlight {
     style: '',
     note: '',
   };
+}
+
+/** {@link BookMemo} 默认值 */
+export function emptyBookMemo(now: number = Date.now()): BookMemo {
+  return {
+    time: now,
+    bookUrl: '',
+    bookName: '',
+    bookAuthor: '',
+    chapterIndex: 0,
+    chapterPos: 0,
+    chapterName: '',
+    bookText: '',
+    title: '',
+    content: '',
+  };
+}
+
+/** {@link SearchHistoryEntry} 默认值 */
+export function emptySearchHistoryEntry(word = '', now: number = Date.now()): SearchHistoryEntry {
+  return { word, lastUseTime: now, usage: 1 };
 }
 
 /** {@link ReplaceRule} 默认值（`ReplaceRule.kt:26-65`；`order` 默认 `Int.MIN_VALUE`） */

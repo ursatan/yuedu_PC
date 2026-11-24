@@ -24,6 +24,7 @@ import type {
   BookGroup,
   BookHighlight,
   Bookmark,
+  BookMemo,
   BookTombstone,
   CacheEntry,
   GlobalReaderPrefs,
@@ -34,6 +35,7 @@ import type {
   ReadSession,
   ReadStatsSnapshot,
   ReplaceRule,
+  SearchHistoryEntry,
   ShelfBook,
   ShelfChapter,
 } from '../contract/user-data';
@@ -203,6 +205,22 @@ export interface UserDataStore {
   listHighlights(bookUrl?: string): Promise<BookHighlight[]>;
   upsertHighlight(h: BookHighlight): Promise<void>;
   deleteHighlight(time: number): Promise<boolean>;
+
+  // ---------------- 书内备注（book_memos，Legado `BookMemo`） ----------------
+  /** 全部备注；传 `bookUrl` 只取该书的（按 time 倒序） */
+  listBookMemos(bookUrl?: string): Promise<BookMemo[]>;
+  upsertBookMemo(m: BookMemo): Promise<void>;
+  deleteBookMemo(time: number): Promise<boolean>;
+
+  // ---------------- 搜索历史（search_history，Legado `SearchKeyword`） ----------------
+  /** 全部（`lastUseTime` 倒序）；`limit` 缺省 = 全部（服务端接口默认传 20） */
+  listSearchHistory(limit?: number): Promise<SearchHistoryEntry[]>;
+  /** 记录一次搜索：不存在则新增（usage=1），存在则 usage+1 并刷新 lastUseTime */
+  recordSearch(word: string, now?: number): Promise<SearchHistoryEntry | null>;
+  /** 置值写一条（导入备份用；不累加 usage） */
+  upsertSearchHistory(entry: SearchHistoryEntry): Promise<void>;
+  deleteSearchHistory(word: string): Promise<boolean>;
+  clearSearchHistory(): Promise<number>;
 
   // ---------------- 高亮规则（highlightRules，`#262`） ----------------
   /** 全部规则（`order` 升序，同 id 升序 —— 对齐上游 DAO `all` 的 `ORDER BY sortOrder ASC, id ASC`） */
