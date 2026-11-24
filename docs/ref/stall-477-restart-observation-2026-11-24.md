@@ -217,6 +217,7 @@ $phaseRows | Format-Table -AutoSize
 | 时间（+08:00） | PID | 原因 / 备注 |
 |---|---:|---|
 | 2026-11-24 15:50:08 | 7584 | 收口任务一：用当前产物重启，开始固定观察窗；bundle `E650EA66…01CF92`，前端 `index-lnecoAGL.js` |
+| 2026-11-24 20:43:32 | 16428 | 备份/恢复功能上线后换产物重启；bundle `87310A2C…3A97F8`（dom-worker/batch-child 同批重建），前端 `index-J0k4c3sB.js`；旧 PID 7584。T0 不变 |
 
 ## 6. 已知限制
 
