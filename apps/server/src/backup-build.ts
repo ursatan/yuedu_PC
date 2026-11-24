@@ -238,6 +238,10 @@ export interface BackupSnapshot {
   dictRules?: unknown[];
   bookGroups?: unknown[];
   readRecords?: unknown[];
+  /** 书内备注（Legado `BookMemo`） */
+  bookMemos?: unknown[];
+  /** 搜索历史（Legado `SearchKeyword`） */
+  searchHistory?: unknown[];
   prefs?: GlobalReaderPrefs;
 }
 
@@ -284,12 +288,16 @@ export async function buildBackup(
     snap.bookmarks = full.bookmarks;
     snap.highlights = full.highlights;
     snap.highlightRules = full.highlightRules;
+    snap.bookMemos = full.bookMemos;
   }
   if (on.has('rules')) {
     snap.replaceRules = full.replaceRules;
     snap.dictRules = full.dictRules;
   }
-  if (on.has('history')) snap.readRecords = full.readRecords;
+  if (on.has('history')) {
+    snap.readRecords = full.readRecords;
+    snap.searchHistory = full.searchHistory;
+  }
   if (on.has('settings')) snap.prefs = full.prefs as GlobalReaderPrefs;
   if (on.has('chapters') && full.chapters) snap.chapters = full.chapters;
 

@@ -9,12 +9,12 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
 import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
-import { EngineHub, createVaultStore, sealJsonFile, openJsonFile, deriveId } from '@yuedu/facade';
+import { EngineHub, createVaultStore, sealJsonFile, openJsonFile, deriveId, readZip } from '@yuedu/facade';
 import { createDoctorPatrol, type PatrolCollectRow } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
 // `#756` C：交互优先级闸（前台在飞计数 + 图片解密让路 + `/api/diag.priority` 计数）
 import { createForegroundGate } from './foreground-gate';
@@ -165,6 +165,7 @@ import type {
   ShelfChapter,
   Bookmark,
   BookHighlight,
+  BookMemo,
   ReplaceRule,
   HighlightRule, // `#262` 高亮规则
   DictRule, // #189 字典规则（上服务端时的端点用）
@@ -184,6 +185,7 @@ import {
   emptyShelfChapter,
   emptyBookmark,
   emptyBookHighlight,
+  emptyBookMemo,
   emptyReplaceRule,
   emptyHighlightRule, // `#262`
   highlightRuleIsValid, // `#262`
@@ -264,7 +266,7 @@ import {
   // `#773` DOM 解析统计（count/累计/maxMs+maxLen）——定位「哪份 HTML 最慢」不再靠 trace 日志
   parseHtmlStats,
 } from '@yuedu/core';
-import { parseImportText, type ImportFormatHint } from '@yuedu/facade';
+import { parseImportText, type ImportFormatHint, type ImportRow } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
 import { Readable } from 'node:stream';
 // `#208` 源分享：配置持久化 + 上传 + 编口令（独立文件，见其文件头注释）
@@ -283,6 +285,24 @@ import {
   UNSUPPORTED_BACKUP_OPTIONS,
   defaultBackupOptions,
 } from './backup-build';
+import {
+  BackupError,
+  FULL_OPTIONS,
+  LEGADO_OPTIONS,
+  applyFull,
+  applyLegado,
+  buildSourceIndex,
+  defaultFullRestoreOptions,
+  detectArchiveKind,
+  exportFull,
+  exportLegado,
+  normalizeFullOptions,
+  normalizeLegadoOptions,
+  previewFull,
+  previewLegado,
+  readFullArchive,
+  readLegadoArchive,
+} from './legado-backup';
 
 /**
  * `#868` **控制台代码页自愈**（Windows）。
@@ -1825,6 +1845,60 @@ app.delete<{ Querystring: { time?: string } }>('/api/user/highlights', async (re
   const time = qNum(req.query.time);
   if (time === undefined) return reply.code(400).send({ error: 'TIME_REQUIRED' });
   return { ok: await store.deleteHighlight(time), time };
+});
+
+/* ---------------- 书内备注（Legado BookMemo） ---------------- */
+
+app.get<{ Querystring: { bookUrl?: string } }>('/api/user/book-memos', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const list = await store.listBookMemos(req.query.bookUrl);
+  return { total: list.length, memos: list };
+});
+
+app.put<{ Body: Partial<BookMemo> }>('/api/user/book-memos', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const b = stripUndefined((req.body ?? {}) as Record<string, unknown>);
+  if (typeof b['time'] !== 'number') return reply.code(400).send({ error: 'TIME_REQUIRED' });
+  const memo: BookMemo = { ...emptyBookMemo(b['time'] as number), ...(b as Partial<BookMemo>) };
+  await store.upsertBookMemo(memo);
+  return { ok: true, time: memo.time };
+});
+
+app.delete<{ Querystring: { time?: string } }>('/api/user/book-memos', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const time = qNum(req.query.time);
+  if (time === undefined) return reply.code(400).send({ error: 'TIME_REQUIRED' });
+  return { ok: await store.deleteBookMemo(time), time };
+});
+
+/* ---------------- 搜索历史（服务端，跨端可用） ---------------- */
+
+app.get<{ Querystring: { limit?: string } }>('/api/user/search-history', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const limit = qNum(req.query.limit);
+  const list = await store.listSearchHistory(limit);
+  return { total: list.length, history: list };
+});
+
+app.post<{ Body: { word?: string } }>('/api/user/search-history', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const word = String(req.body?.word ?? '').trim();
+  if (!word) return reply.code(400).send({ error: 'WORD_REQUIRED' });
+  const row = await store.recordSearch(word);
+  return { ok: !!row, entry: row };
+});
+
+app.delete<{ Querystring: { word?: string; all?: string } }>('/api/user/search-history', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const word = String(req.query.word ?? '').trim();
+  if (word && !req.query.all) return { ok: await store.deleteSearchHistory(word), word };
+  return { ok: true, cleared: await store.clearSearchHistory() };
 });
 
 /* ---------------- 净化规则 ---------------- */
@@ -5277,6 +5351,211 @@ app.get('/api/backup/options', async () => ({
   defaultOn: [...defaultBackupOptions()],
   unsupported: UNSUPPORTED_BACKUP_OPTIONS,
 }));
+
+/* ------------------------------------------------------------------ *
+ * 设置 → 数据备份：Legado 兼容 + 本仓完整（文件模式）
+ * ------------------------------------------------------------------ */
+
+/** 预检缓存：zip 上传一次，确认页复用；最多留 3 份，15 分钟过期 */
+interface PendingBackup {
+  bytes: Uint8Array;
+  mode: 'legado' | 'full';
+  password: string;
+  expiresAt: number;
+}
+const pendingBackups = new Map<string, PendingBackup>();
+const PENDING_BACKUP_TTL = 15 * 60 * 1000;
+
+function putPendingBackup(bytes: Uint8Array, mode: 'legado' | 'full', password: string): string {
+  const now = Date.now();
+  for (const [k, v] of pendingBackups) if (v.expiresAt <= now) pendingBackups.delete(k);
+  if (pendingBackups.size >= 3) {
+    const oldest = [...pendingBackups.entries()].sort((a, b) => a[1].expiresAt - b[1].expiresAt)[0];
+    if (oldest) pendingBackups.delete(oldest[0]);
+  }
+  const token = randomUUID();
+  pendingBackups.set(token, { bytes, mode, password, expiresAt: now + PENDING_BACKUP_TTL });
+  return token;
+}
+
+function takePendingBackup(token: string): PendingBackup {
+  const hit = pendingBackups.get(token);
+  if (!hit) throw new BackupError('TOKEN_EXPIRED', '预检已过期，请重新选择文件');
+  if (hit.expiresAt <= Date.now()) {
+    pendingBackups.delete(token);
+    throw new BackupError('TOKEN_EXPIRED', '预检已过期，请重新选择文件');
+  }
+  return hit;
+}
+
+function sourceRuntimeList(): Array<{ id: string; kind: string; raw: Record<string, unknown> }> {
+  return hub.listSources().map((s) => ({ id: s.id, kind: s.kind, raw: (s.raw ?? {}) as Record<string, unknown> }));
+}
+
+const importDeps = {
+  sources: {
+    list: sourceRuntimeList,
+    importRows(rows: ImportRow[], opts: { dedupe: 'skip' | 'overwrite' }) {
+      const res = hub.importRows(rows as never, { dedupe: opts.dedupe } as never) as unknown as {
+        inserted: number;
+        updated: number;
+        skipped: number;
+        failed: number;
+        results: Array<{ ok: boolean; id?: string; action?: string }>;
+      };
+      for (const r of res.results) if (r.ok && r.id && r.action !== 'skipped') sourceLayer.remember(r.id);
+      sourceLayer.persist();
+      return res;
+    },
+    persist() {
+      sourceLayer.persist();
+    },
+  },
+  tts: ttsStore,
+  setCookies: (id: string, cookie: string) => hub.setSourceCookies(id, cookie),
+  setSourceVariable: (id: string, value: string) => hub.setSourceVariable(id, value),
+};
+
+function backupErrorReply(reply: FastifyReply, e: unknown) {
+  if (e instanceof BackupError) return reply.code(400).send({ error: e.code, detail: e.message });
+  return reply.code(500).send({ error: 'BACKUP_FAILED', detail: e instanceof Error ? e.message : String(e) });
+}
+
+app.get('/api/backup/modes', async () => ({
+  legado: { options: LEGADO_OPTIONS, defaultOn: LEGADO_OPTIONS.filter((o) => o.defaultOn).map((o) => o.id) },
+  full: { options: FULL_OPTIONS, defaultOn: FULL_OPTIONS.filter((o) => o.defaultOn).map((o) => o.id) },
+}));
+
+/**
+ * 预检：上传 zip（原始字节，`application/octet-stream`），只解析不写库。
+ * 头 `x-backup-password`：Legado 的敏感条目 / 本仓完整备份的加密条目需要。
+ * 查询 `options`：逗号分隔；缺省用各模式默认勾选。完整备份的默认勾选由包内实际内容推断。
+ */
+app.post<{ Querystring: { options?: string } }>('/api/backup/inspect', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const bytes = req.body as Buffer | undefined;
+  if (!bytes || !bytes.length) return reply.code(400).send({ error: 'EMPTY_BODY', detail: '备份文件是空的' });
+  const password = String((req.headers['x-backup-password'] ?? '') as string);
+  const picked = req.query.options ? req.query.options.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+  try {
+    const kind = detectArchiveKind(readZip(bytes));
+    const token = putPendingBackup(bytes, kind, password);
+    if (kind === 'legado') {
+      const archive = readLegadoArchive(bytes);
+      const index = buildSourceIndex(sourceRuntimeList());
+      const preview = await previewLegado(archive, picked, store, index, token);
+      // `options` 对客户端一律是**字符串 id**（可直接回传给 apply）；元信息另放 `optionMeta`
+      return {
+        ...preview,
+        token,
+        format: 'legado',
+        options: normalizeLegadoOptions(picked),
+        optionMeta: preview.options,
+      };
+    }
+    const archive = readFullArchive(bytes, password);
+    const preview = previewFull(archive, await store.listBooks());
+    const options = picked && picked.length ? normalizeFullOptions(picked) : defaultFullRestoreOptions(archive);
+    return {
+      ...preview,
+      token,
+      format: 'full',
+      options,
+      optionMeta: FULL_OPTIONS,
+      available: FULL_OPTIONS.filter((o) => fullOptionAvailable(o.id, archive)).map((o) => o.id),
+      entries: [...readZip(bytes).entries()].map(([name, data]) => ({
+        name: name.split(/[\\/]/).pop() ?? name,
+        bytes: data.length,
+      })),
+    };
+  } catch (e) {
+    return backupErrorReply(reply, e);
+  }
+});
+
+function fullOptionAvailable(id: string, archive: ReturnType<typeof readFullArchive>): boolean {
+  const snap = archive.snapshot;
+  if (id === 'bookshelf') return !!(snap.books || snap.bookGroups || archive.legacy);
+  if (id === 'chapters') return !!snap.chapters;
+  if (id === 'annotations') return !!(snap.bookmarks || snap.highlights || snap.highlightRules || snap.bookMemos);
+  if (id === 'rules') return !!(snap.replaceRules || snap.dictRules);
+  if (id === 'history') return !!(snap.readRecords || snap.searchHistory);
+  if (id === 'settings') return !!snap.prefs;
+  if (id === 'sources') return !!(archive.sources?.bookSources.length || archive.sources?.rssSources.length);
+  if (id === 'cmsSources') return !!archive.sources?.cmsSources.length;
+  if (id === 'tts') return !!archive.tts;
+  if (id === 'cookies') return !!archive.cookies;
+  if (id === 'sourceVariables') return !!archive.sourceVariables;
+  return false;
+}
+
+/** 确认恢复：`{ token, options?, password? }` */
+app.post<{ Body: { token?: string; options?: string[]; password?: string } }>('/api/backup/apply', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const token = String(req.body?.token ?? '');
+  if (!token) return reply.code(400).send({ error: 'TOKEN_REQUIRED', detail: '缺少预检 token' });
+  try {
+    const pending = takePendingBackup(token);
+    const password = req.body?.password ?? pending.password;
+    if (pending.mode === 'legado') {
+      const archive = readLegadoArchive(pending.bytes);
+      const result = await applyLegado(archive, req.body?.options, store, importDeps, password);
+      await sourceLayer.whenIdle();
+      markSourcesChanged('Legado 备份恢复');
+      pendingBackups.delete(token);
+      return result;
+    }
+    const archive = readFullArchive(pending.bytes, password);
+    const options = req.body?.options ?? defaultFullRestoreOptions(archive);
+    const result = await applyFull(archive, options, store, importDeps);
+    await sourceLayer.whenIdle();
+    markSourcesChanged('完整备份恢复');
+    pendingBackups.delete(token);
+    return result;
+  } catch (e) {
+    return backupErrorReply(reply, e);
+  }
+});
+
+/**
+ * 导出 zip：`{ mode, options, password? }`。响应是 zip 字节，文件名在 `content-disposition`。
+ */
+app.post<{ Body: { mode?: string; options?: string[]; password?: string } }>('/api/backup/export', async (req, reply) => {
+  const store = await userStoreOr503(reply);
+  if (!store) return;
+  const mode = req.body?.mode === 'full' ? 'full' : 'legado';
+  const password = String(req.body?.password ?? '');
+  try {
+    if (mode === 'legado') {
+      const out = await exportLegado(store, req.body?.options, buildSourceIndex(sourceRuntimeList()), ttsStore);
+      return reply
+        .header('content-type', 'application/zip')
+        .header('content-disposition', `attachment; filename="legado-backup-${new Date().toISOString().slice(0, 10)}.zip"`)
+        .header('x-backup-stats', encodeURIComponent(JSON.stringify({ stats: out.stats, warnings: out.warnings })))
+        .send(Buffer.from(out.zip));
+    }
+    const out = await exportFull(
+      store,
+      req.body?.options,
+      {
+        sources: { list: sourceRuntimeList },
+        tts: ttsStore,
+        cookies: () => hub.exportSourceCookies(),
+        sourceVariables: () => hub.exportSourceVariables(),
+      },
+      password,
+    );
+    return reply
+      .header('content-type', 'application/zip')
+      .header('content-disposition', `attachment; filename="yuedu-full-backup-${new Date().toISOString().slice(0, 10)}.zip"`)
+      .header('x-backup-stats', encodeURIComponent(JSON.stringify({ stats: out.stats, warnings: out.warnings })))
+      .send(Buffer.from(out.zip));
+  } catch (e) {
+    return backupErrorReply(reply, e);
+  }
+});
 
 /** 按魔数识别图片类型（解密后的图片上游常给 application/octet-stream） */
 function sniffImageType(b: Uint8Array): string | null {

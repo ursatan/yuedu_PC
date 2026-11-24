@@ -30,6 +30,10 @@ export interface UserSnapshot {
   dictRules: unknown[];
   bookGroups: unknown[];
   readRecords: unknown[];
+  /** 书内备注（Legado `BookMemo`；表 `book_memos`） */
+  bookMemos: unknown[];
+  /** 搜索历史（Legado `SearchKeyword`；表 `search_history`） */
+  searchHistory: unknown[];
   prefs: unknown;
 }
 
@@ -53,6 +57,8 @@ export async function buildSnapshot(store: UserDataStore, opts: BuildSnapshotOpt
     dictRules: await store.listDictRules(),
     bookGroups: await store.listBookGroups(),
     readRecords: await store.listReadRecords(),
+    bookMemos: await store.listBookMemos(),
+    searchHistory: await store.listSearchHistory(),
     prefs: await store.getReaderPrefs(),
   };
   if (opts.includeChapters) {
