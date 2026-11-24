@@ -8,6 +8,13 @@ rem ============================================================
 rem  YueDu EngineHub - backend server only (no desktop window)
 rem  Open http://127.0.0.1:3000 (default PORT) in a browser when it is up.
 rem
+rem  NOT THE OFFICIAL ENTRY (2026-11-24):
+rem    normal users should run YueDu.exe (PC client, starts its own server)
+rem    or YueDu-Server.exe (server + tray only). This .bat is kept ONLY as a
+rem    developer / last-resort fallback (e.g. no packaged build available).
+rem  It does NOT create the tray, cannot be closed to tray, and is not
+rem    protected by the shell-level data-dir lock.
+rem
 rem  IMPORTANT: closing this window STOPS the server.
 rem  Keep it open (minimize is fine) while you use the web UI.
 rem  The web UI (apps/web/dist) is served by this same process.
