@@ -383,7 +383,8 @@ async function refreshDesktop(): Promise<void> {
     const st = await p;
     desk.value = st;
     deskShortcutDraft.value = st.prefs.shortcut;
-    deskPortDraft.value = st.prefs.serverPort ?? 3100;
+    // 0 = 跟随形态默认（PC 3100 / 服务端 3000）；草稿框里直接显示生效端口更好懂
+    deskPortDraft.value = st.prefs.serverPort || st.server?.port || 3100;
     deskDataDirDraft.value = st.prefs.dataDir ?? '';
   } catch (e) {
     deskMsg.value = { kind: 'err', text: `读取桌面端状态失败：${e instanceof Error ? e.message : String(e)}` };
