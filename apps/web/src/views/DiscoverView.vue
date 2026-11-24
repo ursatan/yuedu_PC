@@ -1437,14 +1437,19 @@ watch(
 
 /* 右栏：圆角外边框 + 14/16 内边距（与书架右栏 `.bs-main` 同口径，卡片尺寸才能逐值对齐） */
 .right-col {
-  min-width: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;
+  min-width: 0; display: flex; flex-direction: column; height: 100%; min-height: 0;
+  /* `#873` 竖向是 auto 而不是 hidden：空间够时与 hidden 无差别；不够时（矮窗 + 分组多的源）
+     改为右栏整体滚，避免上方列表/功能区把内容区压成 0 高度后无处可看。 */
+  overflow-x: hidden; overflow-y: auto;
   padding: 14px 16px;
 }
 /* 分区线：标题区 → 组件区 → 分类条 → 内容区（高/色与书架 `.bs-sep` 一致） */
 .right-sep { flex: none; height: 1px; background: var(--border); margin: 10px 0; }
 /* 分类条自身不带边框（用户 2026-11-08）——只在本页覆盖，不动 SearchView 的同一组件 */
 :deep(.cat-scroller .cs-track) { border: 0; }
-.content-scroll { flex: 1; min-height: 0; overflow: auto; }
+/* `#873` 内容区**保底可见高度**：上方固定区再高也不能把它压到 0（矮窗用户实测「内容整块消失」）。
+   空间够时 `flex:1 1 auto` 照旧吃满剩余高度；不够时它保留 140px 且自身仍可滚。 */
+.content-scroll { flex: 1 1 auto; min-height: 140px; overflow: auto; }
 /* `#404` RSS 启动页 iframe：填满内容区（自身的滚动交给 iframe 内部） */
 .rss-start-frame { width: 100%; height: 100%; min-height: 480px; border: 0; display: block; background: #fff; }
 .right-head { display: flex; align-items: center; gap: 10px; padding: 0 2px; }
@@ -1559,5 +1564,22 @@ watch(
   .disc-page { grid-template-columns: 1fr; grid-template-rows: min(300px, 40vh) minmax(0, 1fr); }
   .left-panel { max-height: 100%; }
   .right-col { height: auto; min-height: 0; }
+  /* `#873` 窄窗把间距收紧一档：分组多/控件多的源在窄窗里，部分区线+工具条外距
+     能吃掉半屏，收紧后同样高度下内容区多出约 30px。 */
+  .right-sep { margin: 6px 0; }
+  .rest-cats { margin: 6px 0 0; }
+  .meta-bar { margin: 8px 0 10px; }
+  :deep(.cat-toolbar) { margin-bottom: 6px; }
+}
+
+/* `#873` 矮窗（笔记本半屏/调小高度）：左栏源列表再让出一部分高度。
+   `#873` 实测 1100×700 时左栏 280px + 功能区 ≈ 300px ⇒ 内容区正好 0；
+   矮窗下左栏压到 `min(150px, 20vh)`、区线/工具条外距再收一档，内容区才有可见高度
+   （实测数据见交付说明）。
+   ⚠️ 只在「窄 + 矮」同时成立时生效，宽窗/常规高度完全不受影响。 */
+@media (max-width: 1100px) and (max-height: 760px) {
+  .disc-page { grid-template-rows: min(150px, 20vh) minmax(0, 1fr); }
+  .right-sep { margin: 4px 0; }
+  .meta-bar { margin: 6px 0; }
 }
 </style>

@@ -28,7 +28,6 @@ import { dispatchSchemeImport } from './utils/scheme-import';
 // `D7` 桌面歌词状态上报（独立纯逻辑模块：换章后句数相同也要重绘，见文件头注）
 import { startLyricsPublisher, type DesktopLyricsPayload } from './utils/desktop-lyrics';
 import { toast } from './toast';
-import router from './router';
 
 /* ------------------------------------------------------------------ *
  * 与主进程的约定（字段名两边必须一致；改了这里要同步 preload.js/main.js）
@@ -710,8 +709,14 @@ let inited = false;
  *
  * ★ 顺序很关键：**先挂监听、再通知主进程就绪**（`rendererReady()`）——
  *   反过来的话主进程可能在我们还没监听时就把文件发出去，那批双击就被丢了。
+ *
+ * ★ `opts.navigate`：托盘菜单「桌面端设置…」要跳路由。**router 由调用方注入**（`main.ts`）
+ *   而不是本文件 `import './router'` —— 否则会形成
+ *   `router/index.ts → layouts/MainLayout.vue → desktop.ts → router/index.ts` 的循环，
+ *   开发态（vite dev，非打包后的单文件）在模块初始化顺序不利时会抛
+ *   `Cannot access 'MainLayout' before initialization` 而白屏。
  */
-export function initDesktopBridge(): void {
+export function initDesktopBridge(opts: { navigate?: (path: string) => void } = {}): void {
   const b = bridge();
   if (!b || inited) return;
   inited = true;
@@ -730,8 +735,8 @@ export function initDesktopBridge(): void {
    */
   b.onSchemeUrl((url) => dispatchSchemeImport(url));
 
-  // 托盘菜单「桌面端设置…」
-  b.onNavigate((p) => { void router.push(p); });
+  // 托盘菜单「桌面端设置…」⇒ 走调用方注入的 router（本文件不直接依赖 router，见函数头注）
+  b.onNavigate((p) => { opts.navigate?.(p); });
 
   // 桌面朗读歌词：只上报既有朗读状态，不新建播放器/窗口
   initLyricsPublisher(b);

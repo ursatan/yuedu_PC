@@ -93,8 +93,10 @@ void (async () => {
    * `#209` 桌面端能力接线（托盘/快捷键/双击打开）。**必须在挂载之后**：
    * 它要用 pinia（导入本地书要走 reader store）与 router（托盘菜单跳设置页）。
    * 浏览器里 `window.yuedu` 不存在 ⇒ 整个函数是 no-op。
+   * ★ router **由这里注入**（而不是 desktop.ts 自己 import）—— 否则
+   *   `router → MainLayout → desktop → router` 会构成循环依赖，dev 模式白屏。
    * ⚠️ 顺序也在它自己内部管着：先挂监听、再通知主进程「我准备好了」（`rendererReady`），
    *    否则主进程可能在监听还没挂上时就把「双击打开」的文件发出来。
    */
-  initDesktopBridge();
+  initDesktopBridge({ navigate: (p) => { void router.push(p); } });
 })();
