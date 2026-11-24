@@ -64,6 +64,26 @@ export function paraPosToBody(starts: readonly number[], para: number, char: num
 }
 
 /**
+ * Legado 高亮坐标（**含标题**的布局偏移）→ 本仓正文偏移。
+ *
+ * 上游 `BookHighlight.chapterPos/chapterPosEnd` 的坐标系里，章首有一段标题
+ * （`layoutTitleLength` 个字符，通常 = 标题长度 + 换行）。本仓正文不含标题，
+ * 所以导入 Legado 数据渲染前必须减掉它，否则高亮会整体后移 titleLen 个字符。
+ *
+ * `layoutTitleLength <= 0`（本仓自己落库的数据）⇒ 恒等，不影响现有行为。
+ */
+export function highlightBodyPos(
+  layoutPos: number,
+  layoutTitleLength: number,
+  maxLen?: number,
+): number {
+  const pos = Number.isFinite(layoutPos) ? layoutPos : 0;
+  const titleLen = Number.isFinite(layoutTitleLength) ? Math.max(0, layoutTitleLength) : 0;
+  const body = Math.max(0, pos - titleLen);
+  return maxLen === undefined ? body : Math.min(body, Math.max(0, maxLen));
+}
+
+/**
  * 正文偏移 → `(段下标, 段内偏移)`。
  *
  * 分会落在分隔符上（例如偏移正好指向段尾的 `\n`）：此时归到**前一段的末尾**
@@ -194,8 +214,31 @@ export function reanchor(
     if (best < 0 || Math.abs(abs - start) < Math.abs(best - start)) best = abs;
     idx = seg.indexOf(bookText, idx + 1);
   }
-  if (best < 0) return [start, end];
-  return [best, best + bookText.length];
+  if (best >= 0) return [best, best + bookText.length];
+  // 空白不敏感兜底：手机端 `bookText/content` 的段落缩进（`\n　　`）与我们正文的段落分隔不一致，
+  // 精确比较必然失败。去掉空白后再找一次，仍限定在本位置 ±window 内、取最近的一次。
+  const compact = (ch: string) => !/[\s\u3000]/.test(ch);
+  const q = [...bookText].filter(compact).join('');
+  if (!q) return [start, end];
+  let buf = '';
+  const map: number[] = [];
+  for (let i = from; i < to; i += 1) {
+    const ch = text[i] ?? '';
+    if (compact(ch)) {
+      buf += ch;
+      map.push(i);
+    }
+  }
+  let k = buf.indexOf(q);
+  if (k < 0) return [start, end];
+  let bestAbs = map[k] ?? start;
+  let next = buf.indexOf(q, k + 1);
+  while (next >= 0) {
+    const abs = map[next] ?? bestAbs;
+    if (Math.abs(abs - start) < Math.abs(bestAbs - start)) bestAbs = abs;
+    next = buf.indexOf(q, next + 1);
+  }
+  return [bestAbs, Math.min(text.length, bestAbs + bookText.length)];
 }
 
 /**

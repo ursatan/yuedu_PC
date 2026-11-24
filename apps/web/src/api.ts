@@ -1643,6 +1643,140 @@ export async function getBackupOptions(): Promise<BackupOptionsPayload> {
   return j as BackupOptionsPayload;
 }
 
+/* ------------------------------------------------------------------ *
+ * 设置 → 数据备份：Legado 兼容 / 本仓完整（文件模式）
+ * ------------------------------------------------------------------ */
+
+export interface BackupModeOption {
+  id: string;
+  label: string;
+  desc: string;
+  defaultOn: boolean;
+  /** 依赖项：勾了本项必须同时勾这些 */
+  requires?: string[];
+  /** 敏感项（Cookie / 源变量）：必须给口令 */
+  sensitive?: boolean;
+}
+
+export interface BackupModesPayload {
+  legado: { options: BackupModeOption[]; defaultOn: string[] };
+  full: { options: BackupModeOption[]; defaultOn: string[] };
+}
+
+/** 两种备份模式的勾选项（服务端下发，界面不写死） */
+export async function getBackupModes(): Promise<BackupModesPayload> {
+  const r = await fetchOrExplain(`${BASE}/backup/modes`, { method: 'GET' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return j as BackupModesPayload;
+}
+
+export type BackupFormat = 'legado' | 'full';
+
+/** 预检结果（不写库）：Legado 与完整备份的字段并集，界面按 `format` 取用 */
+export interface BackupInspectResult {
+  token: string;
+  format: BackupFormat;
+  mode: BackupFormat;
+  /** 本次将会生效的勾选项 */
+  options?: string[];
+  /** 完整备份：包内实际可恢复的项 */
+  available?: string[];
+  entries?: Array<{ name: string; bytes: number; recognized?: boolean }>;
+  unknownEntries?: string[];
+  parseErrors?: Array<{ entry: string; error: string }>;
+  skipped?: Array<{ entry: string; why: string; count: number }>;
+  warnings?: string[];
+  books?: Record<string, unknown>;
+  annotations?: Record<string, number>;
+  rules?: Record<string, number>;
+  history?: Record<string, unknown>;
+  settings?: Record<string, unknown>;
+  stats?: Record<string, number>;
+  included?: string[];
+  legacy?: boolean;
+  [k: string]: unknown;
+}
+
+/** 上传备份 zip 做预检（只解析不写库） */
+export async function inspectBackupZip(
+  file: Blob,
+  password?: string,
+  options?: string[],
+): Promise<BackupInspectResult> {
+  const qs = options?.length ? `?options=${encodeURIComponent(options.join(','))}` : '';
+  const r = await fetchOrExplain(`${BASE}/backup/inspect${qs}`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/octet-stream',
+      ...(password ? { 'x-backup-password': password } : {}),
+    },
+    body: file,
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.detail ?? j.message ?? j.error ?? r.status));
+  return j as BackupInspectResult;
+}
+
+/** 确认恢复（写库）。token 来自预检；密码只在预检时没带时才需要 */
+export async function applyBackup(
+  token: string,
+  options?: string[],
+  password?: string,
+): Promise<Record<string, unknown>> {
+  const r = await fetchOrExplain(`${BASE}/backup/apply`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token, ...(options ? { options } : {}), ...(password ? { password } : {}) }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.detail ?? j.message ?? j.error ?? r.status));
+  return j as Record<string, unknown>;
+}
+
+export interface BackupExportResult {
+  blob: Blob;
+  fileName: string;
+  stats: Record<string, unknown>;
+  warnings: string[];
+}
+
+/** 导出备份 zip（`mode: 'legado' | 'full'`） */
+export async function exportBackupZip(
+  mode: BackupFormat,
+  options: string[],
+  password?: string,
+): Promise<BackupExportResult> {
+  const r = await fetchOrExplain(`${BASE}/backup/export`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode, options, ...(password ? { password } : {}) }),
+  });
+  if (!r.ok) {
+    let detail = String(r.status);
+    try {
+      const j = await r.json();
+      detail = String(j.detail ?? j.message ?? j.error ?? detail);
+    } catch { /* 非 JSON */ }
+    throw new Error(detail);
+  }
+  const blob = await r.blob();
+  const cd = r.headers.get('content-disposition') ?? '';
+  const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd);
+  const fileName = m?.[1] ? decodeURIComponent(m[1]) : `yuedu-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+  let stats: Record<string, unknown> = {};
+  let warnings: string[] = [];
+  const raw = r.headers.get('x-backup-stats');
+  if (raw) {
+    try {
+      const j = JSON.parse(decodeURIComponent(raw)) as { stats?: Record<string, unknown>; warnings?: string[] };
+      stats = j.stats ?? {};
+      warnings = j.warnings ?? [];
+    } catch { /* 忽略坏头 */ }
+  }
+  return { blob, fileName, stats, warnings };
+}
+
 /** 从远端备份恢复（**破坏性**：走非累加管线，会覆盖现有数据） */
 export interface WebDavRestoreResult {
   fileName: string;
@@ -1674,4 +1808,91 @@ export async function webDavRestore(
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
   return j as WebDavRestoreResult;
+}
+
+/* ------------------------------------------------------------------ *
+ * 书内备注 + 搜索历史（服务端，跨端可用）
+ * ------------------------------------------------------------------ */
+
+export interface BookMemo {
+  time: number;
+  bookUrl: string;
+  bookName: string;
+  bookAuthor: string;
+  chapterIndex: number;
+  chapterPos: number;
+  chapterName: string;
+  bookText: string;
+  title: string;
+  content: string;
+}
+
+export async function getBookMemos(bookUrl?: string): Promise<BookMemo[]> {
+  const qs = bookUrl ? `?bookUrl=${encodeURIComponent(bookUrl)}` : '';
+  const r = await fetchOrExplain(`${BASE}/user/book-memos${qs}`, { method: 'GET' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return (j.memos ?? []) as BookMemo[];
+}
+
+export async function saveBookMemo(memo: BookMemo): Promise<void> {
+  const r = await fetchOrExplain(`${BASE}/user/book-memos`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(memo),
+  });
+  if (!r.ok) {
+    let detail = String(r.status);
+    try {
+      const j = await r.json();
+      detail = String(j.detail ?? j.message ?? j.error ?? detail);
+    } catch { /* ignore */ }
+    throw new Error(detail);
+  }
+}
+
+export async function deleteBookMemo(time: number): Promise<boolean> {
+  const r = await fetchOrExplain(`${BASE}/user/book-memos?time=${encodeURIComponent(String(time))}`, { method: 'DELETE' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return !!j.ok;
+}
+
+export interface SearchHistoryEntry {
+  word: string;
+  lastUseTime: number;
+  usage: number;
+}
+
+export async function getSearchHistory(limit = 20): Promise<SearchHistoryEntry[]> {
+  const r = await fetchOrExplain(`${BASE}/user/search-history?limit=${limit}`, { method: 'GET' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return (j.history ?? []) as SearchHistoryEntry[];
+}
+
+/** 记录一次搜索（服务端累加 usage / 刷新 lastUseTime） */
+export async function recordSearchHistory(word: string): Promise<SearchHistoryEntry | null> {
+  const r = await fetchOrExplain(`${BASE}/user/search-history`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ word }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return (j.entry ?? null) as SearchHistoryEntry | null;
+}
+
+export async function deleteSearchHistory(word: string): Promise<boolean> {
+  const r = await fetchOrExplain(`${BASE}/user/search-history?word=${encodeURIComponent(word)}`, { method: 'DELETE' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return !!j.ok;
+}
+
+export async function clearSearchHistory(): Promise<number> {
+  const r = await fetchOrExplain(`${BASE}/user/search-history?all=1`, { method: 'DELETE' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  return Number(j.cleared ?? 0);
 }

@@ -45,6 +45,8 @@ import type { DiagInfo, PatrolConfig, ShelfUpdateStatus } from '../ops-api';
 import {
   getWebDav, putWebDav, deleteWebDav, testWebDav, syncWebDav,
   listWebDavBackups, webDavBackup, webDavRestore, getBackupOptions,
+  getBackupModes, inspectBackupZip, applyBackup, exportBackupZip,
+  type BackupModesPayload, type BackupInspectResult, type BackupFormat,
   type BackupOptionMeta, type BackupOptionsPayload,
   getDirectLinkState, putDirectLinkRule, resetDirectLinkRule, testDirectLink,
   type WebDavPublicConfig, type WebDavSyncReport, type WebDavBackupItem,
@@ -1031,6 +1033,64 @@ const backupUnsupported = ref<BackupOptionsPayload['unsupported']>([]);
 const backupPassword = ref('');
 const backupOptionsError = ref('');
 
+/* ── 文件备份（Legado 兼容 / 本仓完整，两模式并列） ───────────────── */
+const fbMode = ref<BackupFormat>('legado');
+const fbModes = ref<BackupModesPayload | null>(null);
+const fbPicked = ref<Record<BackupFormat, string[]>>({ legado: [], full: [] });
+const fbPassword = ref('');
+const fbBusy = ref<'' | 'inspect' | 'apply' | 'export'>('');
+const fbPreview = ref<BackupInspectResult | null>(null);
+const fbFileName = ref('');
+const fbMsg = ref<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+const fbFileEl = ref<HTMLInputElement | null>(null);
+
+const fbOptions = computed(() => fbModes.value?.[fbMode.value].options ?? []);
+const fbPickedNow = computed(() => fbPicked.value[fbMode.value]);
+const fbNeedPassword = computed(() => {
+  const picked = new Set(fbPickedNow.value);
+  const avail = fbPreview.value?.available ? new Set(fbPreview.value.available) : null;
+  return fbOptions.value.some((o) => o.sensitive && picked.has(o.id) && (!avail || avail.has(o.id)));
+});
+const fbPreviewLines = computed<string[]>(() => {
+  const p = fbPreview.value;
+  if (!p) return [];
+  const lines: string[] = [];
+  if (p.format === 'legado') {
+    const b = p.books as
+      | { total: number; rebuildable: number; create: number; progress: number; claimed: number; local: number; video: number; sourceMissing: number }
+      | undefined;
+    if (b) {
+      lines.push(`可确定性重建 ${b.rebuildable}/${b.total} 本（新建 ${b.create} · 续接进度 ${b.progress} · 认领 ${b.claimed}）`);
+      if (b.local || b.video || b.sourceMissing) {
+        lines.push(`跳过：本地书 ${b.local} · 影视书 ${b.video} · 源不存在 ${b.sourceMissing}`);
+      }
+    }
+    const a = p.annotations as
+      | { bookmarks: number; orphanBookmarks: number; highlights: number; orphanHighlights: number; bookMemos?: number; orphanBookMemos?: number; highlightRules: number }
+      | undefined;
+    if (a) {
+      lines.push(
+        `书签 ${a.bookmarks}（孤立 ${a.orphanBookmarks}）· 划线 ${a.highlights}（孤立 ${a.orphanHighlights}）`
+        + ` · 备注 ${a.bookMemos ?? 0}（孤立 ${a.orphanBookMemos ?? 0}）· 高亮规则 ${a.highlightRules}`,
+      );
+    }
+    const h = p.history as { readRecords: number; conflicts: number; searchHistory?: number } | undefined;
+    if (h) lines.push(`阅读记录 ${h.readRecords}（author 冲突 ${h.conflicts}，将在恢复时拦掉）· 搜索历史 ${h.searchHistory ?? 0}`);
+    const s = p.settings as { mapped?: unknown[] } | undefined;
+    if (s) lines.push(`阅读设置白名单映射 ${s.mapped?.length ?? 0} 项（其余项不改）`);
+    for (const sk of p.skipped ?? []) {
+      if (sk.count) lines.push(`跳过 ${sk.entry}：${sk.why}（${sk.count}）`);
+    }
+  } else {
+    if (p.stats) lines.push(Object.entries(p.stats).map(([k, v]) => `${k} ${v}`).join(' · '));
+    if (p.included?.length) lines.push(`包含：${p.included.join(' · ')}`);
+    for (const e of p.parseErrors ?? []) lines.push(`解析失败 ${e.entry}：${e.error}`);
+    for (const e of p.unknownEntries ?? []) lines.push(`未识别条目 ${e}（不会导入）`);
+  }
+  for (const w of p.warnings ?? []) lines.push(`⚠ ${w}`);
+  return lines;
+});
+
 function wdSay(kind: 'ok' | 'warn' | 'err', text: string): void {
   wdMsg.value = { kind, text };
 }
@@ -1264,6 +1324,121 @@ async function loadBackupOptions(): Promise<void> {
   }
 }
 
+/* ── 文件备份：两模式勾选项 + 预检 + 恢复 + 导出 ───────────────── */
+
+async function loadFileBackupModes(): Promise<void> {
+  if (fbModes.value) return;
+  try {
+    const m = await getBackupModes();
+    fbModes.value = m;
+    fbPicked.value = { legado: [...m.legado.defaultOn], full: [...m.full.defaultOn] };
+  } catch (e) {
+    fbMsg.value = { kind: 'err', text: `读不到备份模式清单：${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+/** 勾选（依赖成组）：勾上某项自动补齐 requires；取消某项会自动取消依赖它的项 */
+function fbToggle(id: string, checked: boolean): void {
+  const mode = fbMode.value;
+  const opts = fbModes.value?.[mode].options ?? [];
+  const picked = new Set(fbPicked.value[mode]);
+  if (checked) picked.add(id);
+  else picked.delete(id);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const o of opts) {
+      if (!picked.has(o.id)) continue;
+      if (checked && o.requires?.some((r) => !picked.has(r))) {
+        for (const r of o.requires) picked.add(r);
+        changed = true;
+      }
+      if (!checked && o.requires?.some((r) => !picked.has(r))) {
+        picked.delete(o.id);
+        changed = true;
+      }
+    }
+  }
+  fbPicked.value = { ...fbPicked.value, [mode]: [...picked] };
+  // 勾选变了 ⇒ 之前那份预检的「会跳过/会覆盖」不再成立
+  fbPreview.value = null;
+}
+
+function fbSay(kind: 'ok' | 'warn' | 'err', text: string): void {
+  fbMsg.value = { kind, text };
+}
+
+async function runInspect(file: File): Promise<void> {
+  fbBusy.value = 'inspect';
+  fbPreview.value = null;
+  try {
+    const r = await inspectBackupZip(file, fbPassword.value || undefined, fbPicked.value[fbMode.value]);
+    fbPreview.value = r;
+    fbMode.value = r.format;
+    if (r.options?.length) fbPicked.value = { ...fbPicked.value, [r.format]: r.options };
+    fbSay('ok', `预检完成：识别为${r.format === 'legado' ? 'Legado 手机端备份' : '本仓完整备份'}。请核对下方明细后确认恢复。`);
+  } catch (e) {
+    fbSay('err', e instanceof Error ? e.message : String(e));
+  } finally {
+    fbBusy.value = '';
+  }
+}
+
+function fbPickFile(): void {
+  fbFileEl.value?.click();
+}
+
+async function onPickBackupFile(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  fbFileName.value = file.name;
+  await runInspect(file);
+}
+
+async function doApplyFileBackup(): Promise<void> {
+  const p = fbPreview.value;
+  if (!p) return;
+  if (!window.confirm('按预检结果恢复？同主键冲突按预检页说明处理，本机不在备份里的数据会保留。')) return;
+  fbBusy.value = 'apply';
+  try {
+    const r = await applyBackup(p.token, fbPicked.value[fbMode.value], fbPassword.value || undefined);
+    fbPreview.value = null;
+    fbSay('ok', `恢复完成：${JSON.stringify(r).slice(0, 400)}`);
+    window.dispatchEvent(new CustomEvent('yuedu:user-data-changed'));
+  } catch (e) {
+    fbSay('err', e instanceof Error ? e.message : String(e));
+  } finally {
+    fbBusy.value = '';
+  }
+}
+
+async function doExportFileBackup(): Promise<void> {
+  if (fbNeedPassword.value && !fbPassword.value) {
+    fbSay('warn', '勾选的敏感项（Cookie / 源变量）必须给口令');
+    return;
+  }
+  fbBusy.value = 'export';
+  try {
+    const r = await exportBackupZip(fbMode.value, fbPicked.value[fbMode.value], fbPassword.value || undefined);
+    const url = URL.createObjectURL(r.blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = r.fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const stats = Object.entries(r.stats).map(([k, v]) => `${k} ${v}`).join(' · ');
+    fbSay('ok', `已导出 ${r.fileName}${stats ? `（${stats}）` : ''}${r.warnings.length ? `；${r.warnings.join('；')}` : ''}`);
+  } catch (e) {
+    fbSay('err', e instanceof Error ? e.message : String(e));
+  } finally {
+    fbBusy.value = '';
+  }
+}
+
 /* ── `#208` ⑤ 源分享：直链上传规则（`D5`=B） ──────────────────
  * 这个规则决定「分享口令」把文件传到哪个网盘。上游在手机端是个独立配置对话框，
  * 本仓放设置页一个分区（值 = 与上游字段名一字不差，便于两边粘贴互通）。
@@ -1347,6 +1522,7 @@ watch(section, (s) => {
   // `#621` 可勾选清单也在这里按需拉（不和 `loadWebDav` 合并：清单是纯静态元数据，
   // 网盘没配置也该显示得出来）
   if (s === 'backup') void loadBackupOptions();
+  if (s === 'backup') void loadFileBackupModes();
   if (s === 'share' && !dl.value) void loadDirectLink();
 }, { immediate: true });
 </script>
@@ -1888,6 +2064,80 @@ watch(section, (s) => {
       <!-- 数据备份 -->
       <template v-else-if="section === 'backup'">
         <h3>数据备份</h3>
+
+        <!-- 文件备份 / 恢复：两种模式并列 -->
+        <div class="sh-sub">
+          两种模式并列：<b>Legado 兼容</b>只含 Legado 支持的项目（CMS 影视源不进）；
+          <b>本仓完整</b>含所有可备份项（CMS 影视源、TTS 等本项目独有数据）。
+          导入前一律先预检，把「会跳过什么、会覆盖什么」写在确认页。
+        </div>
+        <div class="bk-mode" data-fb-mode>
+          <label class="rr-global">
+            <input v-model="fbMode" type="radio" value="legado" @change="fbPreview = null" />
+            ① Legado 兼容备份 / 恢复
+          </label>
+          <label class="rr-global">
+            <input v-model="fbMode" type="radio" value="full" @change="fbPreview = null" />
+            ② 本项目完整备份 / 恢复
+          </label>
+        </div>
+        <div v-if="fbOptions.length" class="bk-opts" data-fb-options>
+          <div class="bk-opts-head">备份 / 恢复内容（依赖项会自动成组勾选）</div>
+          <label v-for="o in fbOptions" :key="o.id" class="bk-opt" :class="{ sens: o.sensitive }">
+            <input
+              type="checkbox"
+              :checked="fbPickedNow.includes(o.id)"
+              @change="fbToggle(o.id, ($event.target as HTMLInputElement).checked)"
+            />
+            <span class="bk-opt-label">{{ o.label }}</span>
+            <span class="bk-opt-desc">
+              {{ o.desc }}<template v-if="o.requires?.length">（依赖：{{ o.requires.join(' / ') }}）</template>
+            </span>
+          </label>
+          <div class="bk-opts-foot">
+            <label class="bk-pwd">
+              <span>口令{{ fbNeedPassword ? '（必填：含敏感项）' : '（可选：加密备份需要）' }}</span>
+              <input v-model="fbPassword" type="password" class="ops-input" placeholder="备份口令" data-fb-password />
+            </label>
+          </div>
+        </div>
+        <div v-else-if="fbMsg?.kind === 'err'" class="hint" data-fb-options-err>{{ fbMsg.text }}</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>从文件恢复</b>
+            <span>{{ fbFileName || '选择 Legado 导出的 zip 或本仓导出的 zip；只解析不写库' }}</span>
+          </div>
+          <div class="setting-input" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+            <input ref="fbFileEl" type="file" accept="application/zip,.zip" style="display: none" @change="onPickBackupFile" />
+            <button class="btn sm" :disabled="!!fbBusy" data-fb-pick @click="fbPickFile">
+              {{ fbBusy === 'inspect' ? '预检中…' : '选择文件并预检…' }}
+            </button>
+            <button
+              v-if="fbPreview"
+              class="btn sm primary"
+              :disabled="!!fbBusy || (fbNeedPassword && !fbPassword)"
+              data-fb-apply
+              @click="doApplyFileBackup"
+            >
+              {{ fbBusy === 'apply' ? '恢复中…' : '确认恢复' }}
+            </button>
+          </div>
+        </div>
+        <div v-if="fbPreview" class="fb-preview" data-fb-preview>
+          <b>预检结果（会跳过什么 / 会覆盖什么）</b>
+          <ul>
+            <li v-for="(line, i) in fbPreviewLines" :key="i">{{ line }}</li>
+          </ul>
+        </div>
+        <div class="setting-row">
+          <div class="setting-info"><b>导出到文件</b><span>按上面勾选内容打包；密码只用于加密敏感项</span></div>
+          <button class="btn sm" :disabled="!!fbBusy" data-fb-export @click="doExportFileBackup">
+            {{ fbBusy === 'export' ? '导出中…' : '导出 zip' }}
+          </button>
+        </div>
+        <div v-if="fbMsg" class="hint" :class="`fb-${fbMsg.kind}`" data-fb-msg>{{ fbMsg.text }}</div>
+
+        <h3 style="margin-top: 26px">JSON 快照</h3>
         <div class="sh-sub">用户数据（书架 / 目录 / 书签 / 划线 / 净化 / 字典 / 分组 / 阅读时长 / 偏好）</div>
         <div class="setting-row">
           <div class="setting-info">
@@ -2780,6 +3030,13 @@ watch(section, (s) => {
 .bk-pwd { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .bk-pwd input { flex: 0 1 240px; font-size: 12px; }
 .bk-opts-foot .hint { font-size: 11px; color: var(--muted); line-height: 1.6; }
+.bk-mode { display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 10px 0 2px; font-size: 12.5px; }
+.fb-preview { margin: 8px 0 2px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-0); font-size: 12px; }
+.fb-preview b { color: var(--text-1); }
+.fb-preview ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); line-height: 1.7; }
+.hint.fb-ok { color: var(--green, #3a9d5d); }
+.hint.fb-warn { color: var(--orange); }
+.hint.fb-err { color: var(--red, #d9534f); }
 .bk-unsup { margin-top: 8px; font-size: 11.5px; color: var(--muted); }
 .bk-unsup summary { cursor: pointer; }
 .bk-unsup-row { display: flex; gap: 8px; padding: 2px 0; font-size: 11px; line-height: 1.5; }

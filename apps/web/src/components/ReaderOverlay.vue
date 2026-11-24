@@ -57,7 +57,8 @@ import { isLocalBookSource } from '../utils/book-fetch';
 import { READER_THEME_MODES } from '../styles/reader-theme';
 // `#146` 划线高亮：正文偏移坐标系（**只此一份**，说明见该文件顶部）
 import {
-  bodyPosToPara, buildChapterText, domRangeToBodyEx, localRangesForPara, anchorRange, segmentText, trimRange,
+  bodyPosToPara, buildChapterText, domRangeToBodyEx, highlightBodyPos, localRangesForPara, anchorRange,
+  segmentText, trimRange,
 } from '../utils/chapter-text';
 // `#144` 净化规则：选区菜单「替换」直接新建一条规则（对齐 Legado 的菜单 Replace 项）
 import { useReplaceRulesStore } from '../stores/replaceRules';
@@ -69,6 +70,7 @@ import EffectiveReplacesDialog from './EffectiveReplacesDialog.vue';
 import ManualReplaceRulesDialog from './ManualReplaceRulesDialog.vue';
 // `#620` 导出本书（txt / epub）—— 取正文走本地缓存优先，净化复用阅读链路同一份实现
 import ExportBookDialog from './ExportBookDialog.vue';
+import BookMemosDialog from './BookMemosDialog.vue';
 // `#343` 唤起导入链接（legado:// 与 yuedu://）归类/判型的唯一实现
 import { dispatchSchemeImport } from '../utils/scheme-import';
 /* `#448` 正文内跳转的「同站 / 像不像页面」判据 —— 与发现页启动页分流**共用同一份**（utils/source-site.ts） */
@@ -2450,6 +2452,8 @@ const refreshing = ref(false);
 
 /** `#620` 导出对话框（详情页标题栏「⤓ 导出」） */
 const exportOpen = ref(false);
+/** 书内备注（详情页入口） */
+const memoOpen = ref(false);
 
 /**
  * ① **详情页刷新 ≠ 阅读页刷新**（用户 2026-09-27 要求两者隔离）。
@@ -4868,7 +4872,13 @@ const hlRanges = computed<Array<[number, number]>>(() => {
   return r.currentChapterHighlights.map((h) =>
     // `#726`：阅读模式切换会让整章文本整体变化 ⇒ 本地 ±256 窗口失效时，
     // 再按 `bookText` 的唯一命中兜底（多处命中不动，见 `anchorRange` 注释）
-    anchorRange(layout.text, h.chapterPos, h.chapterPosEnd, h.bookText),
+    // 导入的 Legado 高亮 chapterPos 含标题 ⇒ 先把 `layoutTitleLength` 减掉
+    anchorRange(
+      layout.text,
+      highlightBodyPos(h.chapterPos, h.layoutTitleLength, layout.text.length),
+      highlightBodyPos(h.chapterPosEnd, h.layoutTitleLength, layout.text.length),
+      h.bookText,
+    ),
   );
 });
 
@@ -6961,6 +6971,13 @@ watch(
             :title="r.detail?.chapters?.length ? '导出 TXT / EPUB（可只导已缓存章节）' : '目录还没加载，无法导出'"
             @click="exportOpen = true"
           >⤓ 导出</button>
+          <!-- 书内备注（Legado `BookMemo`；随书进入两种备份） -->
+          <button
+            class="btn mini" data-tool-detail="memo"
+            :disabled="!r.currentKey"
+            title="书内备注 / 书评 / 摘抄"
+            @click="memoOpen = true"
+          >📝 备注</button>
         </template>
         <!-- 可配置的按钮（**仅正文页**；哪些常显由「更多 → 按钮显示设置」决定，没常显的仍在「更多」里） -->
         <template v-else>
@@ -8068,6 +8085,15 @@ watch(
       :cover-url="r.detail?.cover"
       :chapters="r.detail?.chapters ?? []"
       @close="exportOpen = false"
+    />
+
+    <!-- 书内备注（Legado `BookMemo`） -->
+    <BookMemosDialog
+      v-if="memoOpen && r.currentKey"
+      :book-url="r.currentKey"
+      :book-name="r.detail?.title ?? ''"
+      :book-author="r.detail?.author ?? ''"
+      @close="memoOpen = false"
     />
 
     <!-- `#260` 起效的替换规则（对齐上游 `EffectiveReplacesDialog`） -->

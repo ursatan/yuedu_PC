@@ -26,7 +26,13 @@
  * 翻页按「title+bookUrl」去重，全是重复条目 ⇒ 判到底（很多源不支持翻页，第 2 页原样回第 1 页）。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { aggregateSearch } from '../api';
+import {
+  aggregateSearch,
+  getSearchHistory,
+  recordSearchHistory,
+  deleteSearchHistory,
+  clearSearchHistory,
+} from '../api';
 import { aggregatePerSrc, type MergedHit, type RawSearchItem } from '../utils/search-merge';
 import { itemAuthor, itemLastChapter } from '../utils/list-item';
 import CoverImage from './CoverImage.vue';
@@ -60,28 +66,45 @@ const ids = computed(() => props.scopeIds.slice(0, MAX_SRCS));
 // `#618` 聚合去重键恒含作者（对齐上游 `SearchModel.mergeItems` 的 `name + author` 判据）
 const hits = computed<MergedHit[]>(() => aggregatePerSrc(bySrc.value, 200, { authorAware: true }));
 
-/* ---------------- `#288` 搜索历史（localStorage；平铺 chips + 单删 + 清空，参考上游 legado） ---------------- */
-const HISTORY_KEY = 'yuedu.srcSearchHistory';
+/* ---------------- `#288` 搜索历史（**服务端**，跨端可用；平铺 chips + 单删 + 清空，参考上游 legado） ---------------- */
+/** 旧版纯本地的键：首次加载时迁移到服务端，随后删除（一次性） */
+const LEGACY_HISTORY_KEY = 'yuedu.srcSearchHistory';
 const HISTORY_MAX = 20;
-function loadHistory(): string[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]') as unknown;
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, HISTORY_MAX) : [];
-  } catch { return []; }
-}
-const history = ref<string[]>(loadHistory());
+const history = ref<string[]>([]);
 const histOpen = ref(false);
+
+/** 拉服务端历史；本地旧数据只在服务端为空时迁一次（不覆盖已有多端数据） */
+async function loadHistory(): Promise<void> {
+  try {
+    const list = await getSearchHistory(HISTORY_MAX);
+    history.value = list.map((e) => e.word).slice(0, HISTORY_MAX);
+    if (history.value.length) return;
+    let legacy: string[] = [];
+    try {
+      const v = JSON.parse(localStorage.getItem(LEGACY_HISTORY_KEY) ?? '[]') as unknown;
+      legacy = Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, HISTORY_MAX) : [];
+    } catch { legacy = []; }
+    if (!legacy.length) return;
+    // 旧数组是「新→旧」；从旧到新写，服务端按 lastUseTime 排序后才不会倒过来
+    for (const word of [...legacy].reverse()) {
+      try { await recordSearchHistory(word); } catch { return; }
+    }
+    history.value = legacy;
+    try { localStorage.removeItem(LEGACY_HISTORY_KEY); } catch { /* ignore */ }
+  } catch { /* 服务端不可用：保留内存里的列表，搜索本身不受影响 */ }
+}
+
 function saveHistory(k: string): void {
   history.value = [k, ...history.value.filter((x) => x !== k)].slice(0, HISTORY_MAX);
-  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value)); } catch { /* 隐私模式等写失败忽略 */ }
+  void recordSearchHistory(k).catch(() => { /* 记录失败不影响搜索 */ });
 }
 function delHistory(k: string): void {
   history.value = history.value.filter((x) => x !== k);
-  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value)); } catch { /* ignore */ }
+  void deleteSearchHistory(k).catch(() => { /* ignore */ });
 }
 function clearHistory(): void {
   history.value = [];
-  try { localStorage.removeItem(HISTORY_KEY); } catch { /* ignore */ }
+  void clearSearchHistory().catch(() => { /* ignore */ });
 }
 function pickHistory(k: string): void {
   histOpen.value = false;
@@ -96,7 +119,10 @@ function onDocClick(e: MouseEvent): void {
   if (t instanceof Node && barEl.value?.contains(t)) return;
   histOpen.value = false;
 }
-onMounted(() => document.addEventListener('click', onDocClick));
+onMounted(() => {
+  document.addEventListener('click', onDocClick);
+  void loadHistory();
+});
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick);
   // `#292` 组件被整个卸载（如从源管理切走路由）⇒ 同样中止搜索会话
