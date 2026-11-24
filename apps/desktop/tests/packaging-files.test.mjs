@@ -80,3 +80,25 @@ test('#818 web-dist 每次打包都要重建（旧 dist 会与新 preload 不同
   );
   assert.match(src, /'vite', 'build'/, 'prepare-dist 必须调用 web 构建');
 });
+
+/**
+ * 2026-11-24：独立服务端 exe（YueDu-Server）第二个打包目标。
+ * 这里锁住「两个 target 不能漂移」的关键点：
+ * · 不同 appId / productName / 图标（安装目录、userData、快捷方式、托盘都能区分）；
+ * · `extraMetadata.yueduShellMode=server` 是 main.js 进入服务壳模式的唯一打包标记；
+ * · 服务端 exe **不声明** txt/epub 文件关联；
+ * · files 清单与桌面端完全一致 —— 否则 server-settings 小窗会在某个 target 里缺失。
+ */
+test('服务端 target（YueDu-Server）：独立标识 + 服务壳标记 + 与桌面同一份 files', () => {
+  const yml = readFileSync(join(ROOT, 'electron-builder.server.yml'), 'utf8');
+  assert.match(yml, /^appId: com\.yuedu\.enginehub\.server$/m);
+  assert.match(yml, /^productName: YueDu-Server$/m);
+  assert.match(yml, /^extraMetadata:\r?\n  yueduShellMode: server$/m, '缺少服务壳标记 ⇒ 双击会开主窗口');
+  assert.equal(/^fileAssociations:/m.test(yml), false, '服务端 exe 不注册 txt/epub 关联');
+  assert.ok(existsSync(join(ROOT, 'assets', 'icon-server.png')), '服务端 exe 需要独立图标');
+  const m = yml.match(/^files:\n((?:  - .*\n)+)/m);
+  assert.ok(m, 'electron-builder.server.yml 必须有显式 files 清单');
+  const ymlFiles = m[1].replace(/\s+$/, '').split(/\r?\n/).map((l) => l.replace(/^  - /, ''));
+  assert.deepEqual(ymlFiles, FILES, '两个打包目标的 files 必须保持一致（含 server-settings 两份）');
+  assert.ok(String(pkg.scripts['dist:server'] || '').includes('electron-builder.server.yml'), '应提供 dist:server 脚本');
+});
