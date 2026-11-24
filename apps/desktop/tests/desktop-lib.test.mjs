@@ -257,7 +257,7 @@ test('trayMenuSpec：快捷键没抢到时，托盘上直接挂一条（不能�
 test('trayMenuSpec：--server-only 只留服务壳该有的项（无显隐/本地书），双击打开界面', () => {
   const spec = trayMenuSpec({ serverOnly: true, autoLaunch: false, windowVisible: true });
   const ids = spec.filter((i) => i.id).map((i) => i.id);
-  assert.deepEqual(ids, ['open-ui', 'restart-server', 'open-data-dir', 'auto-launch', 'settings', 'quit']);
+  assert.deepEqual(ids, ['open-ui', 'restart-server', 'settings', 'open-data-dir', 'auto-launch', 'quit']);
   assert.equal(ids.includes('toggle'), false, '服务壳没有主窗口，不该有显隐项');
   assert.equal(ids.includes('open-local'), false, '服务壳不注册文件关联');
   const chk = spec.find((i) => i.id === 'auto-launch');

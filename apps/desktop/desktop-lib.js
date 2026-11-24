@@ -950,16 +950,16 @@ function isServerOnlyArgv(argv) {
  */
 function trayMenuSpec(state) {
   const s = state || {};
-  // `--server-only`：没有主窗口，菜单只留「服务壳」该有的东西
+  // `--server-only` / 独立服务端 exe：没有主窗口，菜单只留「服务壳」该有的东西
   if (s.serverOnly) {
     return [
       { id: 'open-ui', label: '打开界面' },
       { id: 'restart-server', label: '重启服务' },
+      { id: 'settings', label: '服务设置…' },
       { id: 'open-data-dir', label: '打开数据目录' },
       { id: 'auto-launch', label: '开机自启', type: 'checkbox', checked: !!s.autoLaunch },
       { type: 'separator' },
-      { id: 'settings', label: '服务设置…' },
-      { id: 'quit', label: '退出阅读' },
+      { id: 'quit', label: '退出服务' },
     ];
   }
   const visible = !!s.windowVisible;

@@ -130,6 +130,8 @@ function desktopPrefsFile() {
 
 let prefs = { ...lib.DEFAULT_PREFS };
 let prefsWarnings = [];
+/** 本次启动前偏好文件是否存在（服务壳首次运行要给可发现的设置入口） */
+let firstRun = false;
 
 function loadPrefs() {
   prefsWarnings = [];
@@ -139,6 +141,7 @@ function loadPrefs() {
   } catch (e) {
     // ENOENT = 第一次运行，**不是**错误，不要打扰用户；其余（JSON 坏了/权限）必须说
     if (!e || e.code !== 'ENOENT') prefsWarnings.push(`读取桌面端设置失败（${msg(e)}）⇒ 本次用默认值`);
+    else firstRun = true;
   }
   const n = lib.normalizePrefs(raw);
   prefs = n.prefs;
@@ -840,6 +843,11 @@ let trayError = '';
 let trayHintInFlight = false;
 
 function trayIconPath() {
+  // 服务壳用带「S」角标的图标，任务栏里能和 PC 客户端区分开；缺图时回落通用图标
+  if (SERVER_ONLY) {
+    const s = path.join(__dirname, 'assets', 'tray-server.png');
+    if (fs.existsSync(s)) return s;
+  }
   return path.join(__dirname, 'assets', 'tray.png');
 }
 
@@ -912,7 +920,7 @@ function createTray() {
     tray = null;
     return null;
   }
-  tray.setToolTip('阅读 YueDu');
+  tray.setToolTip(SERVER_ONLY ? '悦读服务 · YueDu-Server' : '阅读 YueDu');
   /**
    * ★ 刻意**不绑单击 `click`**：Windows 上带 `setContextMenu` 的托盘图标，左键常常
    *   直接弹菜单（并可能同时派发 `click`）⇒ 绑了就会出现「点一下既弹菜单又切显隐」。
@@ -2504,6 +2512,12 @@ function openServerSettingsWindow() {
   serverSettingsWin.loadFile(path.join(__dirname, 'server-settings.html'))
     .catch((e) => log('[settings] 打开失败：', msg(e)));
   serverSettingsWin.once('ready-to-show', () => serverSettingsWin?.show());
+  // 设置小窗的「关闭」= 收回托盘，不是退出服务；真正退出只走托盘「退出服务」
+  serverSettingsWin.on('close', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    serverSettingsWin?.hide();
+  });
   serverSettingsWin.on('closed', () => { serverSettingsWin = null; });
   return serverSettingsWin;
 }
@@ -3240,7 +3254,23 @@ async function bootstrap() {
   if (SERVER_ONLY) {
     // 服务壳模式到此为止：不建主窗口、不注册文件关联、不装歌词/验证码窗口
     log(`[server-only] 就绪：仅托盘 + 服务（${URL_BASE}）；点托盘双击/「打开界面」用系统浏览器打开`);
-    if (!tray) log('[server-only] 托盘不可用 —— 只能靠任务管理器结束进程');
+    if (!tray) {
+      log('[server-only] 托盘不可用 —— 只能靠任务管理器结束进程');
+      try {
+        dialog.showMessageBoxSync({
+          type: 'warning',
+          title: '托盘不可用',
+          message: '服务已启动，但托盘图标创建失败',
+          detail: `${trayError || '未知原因'}\n\n界面地址：${URL_BASE}\n（没有托盘就无法从界面退出服务，请检查 assets/tray.png 后重试）`,
+          buttons: ['知道了'],
+        });
+      } catch { /* 无桌面会话 */ }
+    } else if (firstRun || (!prefs.dataDir && !(Number(prefs.serverPort) >= 1024))) {
+      // 首次运行 / 没有任何自定义配置：托盘是唯一入口 —— 直接把「服务设置」亮出来，别让人靠猜
+      log('[server-only] 首次运行或未配置：自动打开服务设置');
+      openServerSettingsWindow();
+      notifyTray('悦读服务已在托盘运行', '右键托盘图标 →「服务设置」可改端口与数据目录；双击托盘图标用浏览器打开界面。');
+    }
     if (process.env.YUEDU_SELFCHECK) await writeSelfcheck();
     return;
   }
