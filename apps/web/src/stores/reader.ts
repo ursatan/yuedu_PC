@@ -1829,22 +1829,17 @@ export const useReaderStore = defineStore('reader', () => {
     () => shelfPool.value.filter((b) => isUngrouped(b.group, groups.value)).length,
   );
   /**
-   * **在列分组里的书**（用户 2026-11-14：「全部分组应统计全部在列分组的书籍总数；隐藏分组不统计」）。
+   * **在列书**（用户 2026-11-24 拍板的口径）：
+   * = 未分组的书 + 所有**显示中**分组里的书，**不含被隐藏分组里的书**。
    *
-   * · 去重：一本书同时在两个在列分组里只算**一次**（「总数」按书的并集算）；
-   * · 隐藏分组里的书不算；只属于隐藏分组的书也不会落到「未分组」（它确实归了组，只是组被藏了）。
-   * ⚠️ 各分组行仍是「组内计数」（多分组书在每个组各计一次，照 Legado 位掩码语义），
-   * 所以「各在列分组行之和」可能大于本数 —— 这不是笔误。
-   */
-  const visibleGroupBooks = computed(() => {
-    const vis = groupsVisible.value;
-    return shelfPool.value.filter((b) => vis.some((g) => isInGroup(b.group, g.groupId)));
-  });
-  const visibleGroupBookCount = computed(() => visibleGroupBooks.value.length);
-  /**
-   * **在列书** = 在列分组里的书 + 未分组的书（只属于隐藏分组的书不算）。
-   * 即「我的书架 · 共 N 本」的口径，恒等于「全部分组 + 未分组」。
-   * 指向已删分组的残位按「未分组」处理（`isUngrouped` 与 {@link ungroupedCount} 同判据）。
+   * · 隐藏一个分组 = 把里面的书一起藏起来，统计跟着变；未分组的书始终计入；
+   * · 去重：一本书同时在两个在列分组里只算**一次**（「全部分组」是书的并集）；
+   * · 只属于隐藏分组的书既不在「全部分组」也不在「未分组」（它确实归了组，只是组被藏了）；
+   * · 指向已删分组的残位按「未分组」处理（`isUngrouped` 与 {@link ungroupedCount} 同判据）。
+   *
+   * 书架页**只用这一份口径**：标题「共 N 本」、「全部分组」的数字与列表。
+   * ⚠️ 各分组行是「组内计数」（多分组书在每个组各计一次，Legado 位掩码语义），
+   * 所以各分组行之和可能大于本数 —— 不是笔误。
    */
   const visibleBooks = computed(() => {
     const vis = groupsVisible.value;
@@ -3744,7 +3739,7 @@ export const useReaderStore = defineStore('reader', () => {
     saveShelf, currentKey, hasInShelf, inCurrentShelf, toggleShelf, removeFromShelf, addToShelf,
     // 书架分组（见 shelf-groups.ts）
     groups, groupsSorted, groupsVisible, groupBookCount, ungroupedCount,
-    visibleBookCount, visibleGroupBooks, visibleGroupBookCount, shelfSort, setShelfSort,
+    visibleBooks, visibleBookCount, shelfSort, setShelfSort,
     createGroup, updateGroup, deleteGroup, moveGroup, setBookGroup, progressPercentOf, noteTocLoaded,
     // Phase 1.4（#66）：启动时与服务端对齐（main.ts 在 mount 前 await；离线则保持本地）
     hydrateGroups, hydrateShelf, hydrateBookmarks, hydrateHighlights,

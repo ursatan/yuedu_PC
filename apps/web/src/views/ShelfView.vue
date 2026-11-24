@@ -414,17 +414,14 @@ const filteredBooks = computed(() => {
   const id = activeGroupId.value;
   const all = reader.bookShelf;
   /**
-   * 「全部分组」= **全部在列分组里的书**（同一本只出现一次），与它后面那个数字
-   * （{@link reader.visibleGroupBookCount}）同口径 —— 用户 2026-11-14：
-   * 「全部分组应统计全部在列分组的书籍总数；隐藏分组不统计」。
-   *
-   * · 未分组的书不在这里（在「未分组」行）；两者之和 = 头部「共 N 本」；
-   * · 2026-11-08 曾把「全部分组」改成「只显示未分组书」—— 那样数字（汇总）与列表
-   *   （只有未分组）会自相矛盾，故按新口径改回汇总。
+   * 「全部分组」= **未分组的书 + 所有显示中分组里的书**（同一本只出现一次），
+   * 与它的数字、头部「共 N 本」同用 {@link reader.visibleBooks} 这一份口径 ——
+   * 用户 2026-11-24：「隐藏一个分组就等于把里面的书一起藏起来；未分组的书始终计入」。
+   * 2026-11-08 的「全部分组只显示未分组书」已被本口径取代（否则数字与列表自相矛盾）。
    */
   const list =
     id === SHELF_ALL
-      ? reader.visibleGroupBooks
+      ? reader.visibleBooks
       : id === SHELF_UNGROUPED
         ? all.filter((b) => isUngrouped(b.group, reader.groups))
         : all.filter((b) => isInGroup(b.group, id));
@@ -434,8 +431,8 @@ const filteredBooks = computed(() => {
 
 /** 左栏条目：全部分组 / 未分组 / 各（可见）分组 */
 const groupRows = computed(() => [
-  // 「全部分组」= 全部在列分组里的书（去重），与 filteredBooks 同一份数据源
-  { id: SHELF_ALL, name: '全部分组', icon: '≡', count: reader.visibleGroupBookCount, hint: '' },
+  // 「全部分组」= 未分组 + 显示中分组的书（去重），与 filteredBooks / 头部「共 N 本」同源
+  { id: SHELF_ALL, name: '全部分组', icon: '≡', count: reader.visibleBookCount, hint: '' },
   { id: SHELF_UNGROUPED, name: '未分组', icon: '○', count: reader.ungroupedCount, hint: '' },
   ...reader.groupsVisible.map((g) => ({
     id: g.groupId,
@@ -825,7 +822,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <div class="bm-body">
           <div v-if="!filteredBooks.length" class="content-empty">
             <div class="ce-icon">🗂️</div>
-            <p v-if="activeGroupId === SHELF_ALL">在列分组里还没有书 —— 在书卡的「分组」里把书放进来；若刚隐藏了分组，可在「⚙ 分组管理」里重新显示。</p>
+            <p v-if="activeGroupId === SHELF_ALL">没有可显示的书 —— 若刚隐藏了分组，可在「⚙ 分组管理」里重新显示。</p>
             <p v-else-if="activeGroupId === SHELF_UNGROUPED">没有未分组的书籍 —— 都归好组了，从左侧选一个分组查看。</p>
             <p v-else-if="activeGroupId > 0">该分组下暂无书籍：在书卡的「分组」里把书放进来吧。</p>
             <p v-else>书架还没有书。</p>
