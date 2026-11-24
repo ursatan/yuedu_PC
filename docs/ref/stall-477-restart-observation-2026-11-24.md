@@ -58,67 +58,169 @@
 
 ### 4.1 观察窗口
 
-- 名义窗口：**2026-11-24 15:50:08 +08:00 → 2026-11-27 15:50:08 +08:00（72h）**。
-- 有效样本日：一天内必须有阅读链路活动（`server.log` 出现详情/目录/正文/图片代理等请求）才算有效日；整日无访问则不计入“有效三天”，顺延到累计 3 个有效日，并在复判记录里注明。
-- 只看时间戳 ≥ `2026-11-24T07:50:08Z` 的新增行；此前的 809 条全部是历史。
+- **T0 固定为 `2026-11-24 15:50:08 +08:00`，不因任何服务端重启改变。**
+- 固定观察窗：`2026-11-24 15:50:08 → 2026-11-27 15:50:08 +08:00（72h）`。
+- 只统计时间戳 ≥ `2026-11-24T07:50:08Z` 的新增行；此前的 809 条全部是历史。
+- 样本有效性：窗口内至少要有一次完整阅读链路活动（详情 → 目录 → 正文/图片代理）。整段没有任何阅读访问时，只能记“无样本”，不结案也不立项，补足样本后再判；不因重启顺延或重算 T0。
 
-### 4.2 看哪个日志、怎么数
+### 4.2 看哪个日志、怎么统计（可直接照跑）
 
-主判据（只看主线程 stall）：
+主日志：`F:\yuedu_PC\data\stall-report.log`；辅助日志：`F:\yuedu_PC\data\server.log`（只看 `slow`/`proxy-fail` 上下文）。
+
+把下面整段粘进 PowerShell 5 一次跑完，输出：新增条数、stall 明细、按小时分布、host 分布、模块分布、stall→recover 配对、归属到最近一次重启的阶段。`$restarts` 从台账抄；**只追加重启时间，不要改 `$t0`**。
 
 ```powershell
-$t0 = [datetime]'2026-11-24T07:50:08Z'
-Select-String -Path F:\yuedu_PC\data\stall-report.log -Pattern '^\[(.*?)\] \[stall\] (stall|recover)' |
-  ForEach-Object {
-    $ts = [datetime]::Parse($_.Matches[0].Groups[1].Value).ToUniversalTime()
-    if ($ts -ge $t0) { $_.Line }
+$log = 'F:\yuedu_PC\data\stall-report.log'
+$t0  = [datetimeoffset]'2026-11-24T15:50:08+08:00'
+
+$rows = foreach ($line in Get-Content -LiteralPath $log) {
+  $m = [regex]::Match($line, '^\[(?<ts>[^\]]+)\]\s+\[stall\]\s+(?<kind>stall|recover)\b(?<rest>.*)$')
+  if (-not $m.Success) { continue }
+  $ts = [datetimeoffset]::Parse($m.Groups['ts'].Value)
+  if ($ts -lt $t0) { continue }
+
+  $rest = $m.Groups['rest'].Value
+  $msMatch = [regex]::Match($rest, 'ms=(\d+)')
+  $ms = if ($msMatch.Success) { [int]$msMatch.Groups[1].Value } else { $null }
+
+  $hosts = @()
+  $hosts += @([regex]::Matches($line, 'https?://([^/\s,]+)') | ForEach-Object { $_.Groups[1].Value })
+  $hosts += @([regex]::Matches($line, 'u=https?%3A%2F%2F([^%]+)') | ForEach-Object { $_.Groups[1].Value })
+  $hosts = ($hosts | Sort-Object -Unique) -join ','
+
+  $blocks = @([regex]::Matches($line, '"k":"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+  $blocks = ($blocks | Sort-Object -Unique) -join ','
+
+  [pscustomobject]@{
+    Time   = $ts.ToLocalTime()
+    Kind   = $m.Groups['kind'].Value
+    Ms     = $ms
+    Hosts  = $hosts
+    Blocks = $blocks
+    Raw    = $line
   }
+}
+
+$stalls   = @($rows | Where-Object { $_.Kind -eq 'stall' })
+$recovers = @($rows | Where-Object { $_.Kind -eq 'recover' })
+
+"新增 stall = $($stalls.Count) / recover = $($recovers.Count)"
+""
+"== stall 明细 =="
+$stalls | Format-Table Time, Ms, Hosts, Blocks -AutoSize
+""
+"== 按小时分布 =="
+$stalls | Group-Object { $_.Time.ToString('yyyy-MM-dd HH:00') } | Sort-Object Name | Format-Table Name, Count -AutoSize
+""
+"== 按 host 分布 =="
+$stalls | ForEach-Object {
+  if ($_.Hosts) { $_.Hosts -split ',' } else { '(none)' }
+} | Group-Object | Sort-Object Count -Descending | Format-Table Count, Name -AutoSize
+""
+"== 按模块分布 =="
+$stalls | ForEach-Object {
+  if ($_.Blocks) { $_.Blocks -split ',' } else { '(none)' }
+} | Group-Object | Sort-Object Count -Descending | Format-Table Count, Name -AutoSize
+
+"== stall → recover 配对 =="
+$pairs = @()
+$pending = $null
+foreach ($r in ($rows | Sort-Object Time)) {
+  if ($r.Kind -eq 'stall') { $pending = $r; continue }
+  if ($r.Kind -eq 'recover' -and $pending) {
+    $pairs += [pscustomobject]@{
+      StallTime   = $pending.Time
+      StallMs     = $pending.Ms
+      RecoverTime = $r.Time
+      GapSec      = [math]::Round(($r.Time - $pending.Time).TotalSeconds, 1)
+      Hosts       = $pending.Hosts
+      Blocks      = $pending.Blocks
+    }
+    $pending = $null
+  }
+}
+$pairs | Format-Table -AutoSize
+if ($pending) { "未配对 stall：$($pending.Time) ms=$($pending.Ms)" }
+
+"== 归属到最近一次重启 =="
+$restarts = @(
+  [datetimeoffset]'2026-11-24T15:50:08+08:00'
+  # 每次重启后从台账追加一行，例如：
+  # [datetimeoffset]'2026-11-25T10:00:00+08:00'
+)
+$phaseRows = @()
+foreach ($s in $stalls) {
+  $owner = $null
+  foreach ($x in $restarts) { if ($x -le $s.Time) { $owner = $x } }
+  if (-not $owner) { continue }
+  $minutes = [math]::Round(($s.Time - $owner).TotalMinutes, 1)
+  $phase = if ($minutes -le 5) { '启动后≤5min（预热窗）' } else { '运行期' }
+  $phaseRows += [pscustomobject]@{
+    StallTime = $s.Time
+    Restart   = $owner.ToLocalTime()
+    Minutes   = $minutes
+    Phase     = $phase
+    Hosts     = $s.Hosts
+    Blocks    = $s.Blocks
+  }
+}
+$phaseRows | Format-Table -AutoSize
 ```
 
-- 统计 **`[stall] stall` 条数**，并与同时间段的 `recover` 配对；单条已恢复也算一次 stall。
-- 辅助日志：`F:\yuedu_PC\data\server.log`，只看 `[stall] slow（循环仍活）`、`[stall-watch]`、`[proxy-fail]` 作为上下文，**不把 slow 计入 stall**。
+判读要点：
+
+1. **条数**：`新增 stall = N`；`recover` 只用于配对，不单独当故障数。
+2. **时间分布**：看“按小时分布”是否集中在某几个时段；若集中在一次启动后 5 分钟内，标为预热窗，不直接算运行期必要 stall。
+3. **host / 模块**：看是否总指向同一个 `proxy`/解析段；某条明细显示 `(none)` 时，按该条时间前后去 `server.log` 人工补 host/请求，不要猜。
+4. **启动阶段**：把台账里的重启时间抄进 `$restarts`，看 `Phase` 列的“启动后≤5min”与“运行期”比例；`$t0` 始终不动。
+5. **配对**：`GapSec` 是 stall 到 recover 的间隔；无配对的 stall 要单独列出原因（进程被杀/日志截断）。
 
 ### 4.3 不计入 / 单列
 
-- `[stall] slow（循环仍活）`：事件循环仍活，是慢请求提示，不是主线程静默。
-- 冷启动预热窗口（进程启动 → 首次 `/api/run` 成功）：单独统计；若只有这里出现 stall，按“启动期一次性”另判。
+- `[stall] slow（循环仍活）`：事件循环仍活，是慢请求提示，**不计入** stall。
+- 冷启动预热窗口（进程启动 → 首次 `/api/run` 成功）：单列，不直接算运行期必要 stall。
 - `freeze={}` 为空：探针默认关，不据此判采样失效。
-- 历史 5 条无配对的 stall：进程被杀遗留，不纳入。
+- 历史 5 条无配对的 stall：进程被杀遗留，不纳入本次。
 
 ### 4.4 结案条件
 
-同时满足：
+统计期内（T0 之后，固定窗口，不因重启变化）按“条数 + 体感 + 归因”综合判断：
 
-1. 阅读链路窗口内 **0 条**新增 `[stall] stall`（或仅有冷启动预热期、且可归因为启动一次性）；
-2. 无用户可感知的 ≥5s 无响应记录；
-3. 3 个有效样本日成立。
+1. **真实 `[stall]` 条目为 0**；或
+2. 仅 **1~2 条**，且全部满足：发生在某次启动后 ≤5min 的预热窗，或能与明确的整机负载（构建/杀毒/并发探针）对应；同时用户没有 ≥5s 的体感卡顿；同一 host/模块没有重复出现。
 
-则按 **“当前产物在 3 天观察期内无必要 stall 修复”** 结案。措辞是“观察期未复现/无必要修复”，**不是“根因已修复”**；不据此关闭任何底层优化项。
+满足 1 或 2 ⇒ 按 **“统计期内无必要性 stall”** 结案。措辞是“观察期未复现/无必要修复”，**不是“根因已修复”**；不据此关闭任何底层优化项。
 
-### 4.5 重新立项条件（任一成立）
+若 ≥3 条，或同一 host/模块重复，或用户有 ≥5s 体感，则不算“无必要性”，转 4.5。
 
-1. 阅读链路窗口出现 ≥1 条新增 `[stall] stall`（≥5s）且有配对 `recover`；
-2. 冷启动预热窗口连续 ≥2 次出现 stall（独立启动性能问题）；
-3. 用户报告 ≥5s 无响应，但报告文件无 stall（判据失效/整机挂起，需补探针）；
-4. 同一 24h 内 ≥3 条 stall，即使单条 <5s 的 slow 明显增多，也要评估；
-5. stall 能与具体源/host/接口稳定关联（同一 host 重复出现）。
+### 4.5 重新立项条件（只有出现真 stall 才谈）
+
+1. 出现真实 `[stall] stall`，且不能归因为一次性启动预热或明确的整机外部负载；
+2. 同一 host / 同一模块在统计期内重复出现 ≥2 次；
+3. 用户报告 ≥5s 无响应（日志有 stall 按本条立项；日志无 stall 则先补探针/判据）；
+4. 真 stall 集中发生在某次启动后的固定阶段（例如每次启动后都出现），即使条数不多；
+5. stall 行的 `inflight` / `blocks` 指向具体解析、代理、同步段，且能复现。
 
 立项时先补：发生时刻的 `server.log` 上下文、`freeze` 是否开启、并发探针/构建负载、源与请求 URL；不得只凭“体感卡”重开。
 
-### 4.6 重启规则
+### 4.6 重启记录（不影响观察窗）
 
-- 观察期内若因打新 release/换 bundle 重启，**T0 重置为重启时刻**，旧段归档为“前一观察段”，有效日重新累计，并在下方台账追加一行。
-- 只换前端 dist、不重启服务端：不重置 T0，但记录新 dist 入口文件。
-- 任何重启都要记录：时间、PID、bundle SHA、前端入口、原因。
+- **T0 固定为 `2026-11-24 15:50:08 +08:00`；之后任何服务端重启都不重置 T0、不重算观察窗。**
+- 每次 server 进程重启（打 release、换 bundle、改配置、手工重启）都在第 5 节台账追加一行：时间、PID、原因；bundle SHA / 前端入口写在原因里备查。
+- 只换前端 dist、不重启 server：在台账备注，不算重启，也不影响 T0。
+- 重启只用于解释 stall 的时间分布和“某次启动后阶段”，不改变结案判据的时间起点。
 
-## 5. 重启台账
+## 5. 重启记录（不影响观察窗）
 
-| 时间（+08:00） | PID | server-bundle SHA256 | 前端入口 | 原因 |
-|---|---:|---|---|---|
-| 2026-11-24 15:50:08 | 7584 | `E650EA66…01CF92` | `index-lnecoAGL.js` | 收口任务一：用当前产物重启，开始三天观察 |
+> T0 固定为 `2026-11-24 15:50:08 +08:00`；下表只记录重启事实，不改变观察窗，也不重置计时。
+
+| 时间（+08:00） | PID | 原因 / 备注 |
+|---|---:|---|
+| 2026-11-24 15:50:08 | 7584 | 收口任务一：用当前产物重启，开始固定观察窗；bundle `E650EA66…01CF92`，前端 `index-lnecoAGL.js` |
 
 ## 6. 已知限制
 
-- 没有自动巡检/遥测；“无 stall”依赖实际使用，整日无访问不算有效样本。
-- 观察期内不要并发跑重负载探针；确需跑时记录时间段，复判时扣除。
+- 没有自动巡检/遥测；“无 stall”依赖实际使用；整段没有任何阅读访问时只能记“无样本”，不结案也不立项。
+- 观察期内不要并发跑重负载探针；确需跑时记录时间段，复判时在归因里标注并扣除。
+- 频繁重启不影响 T0，只追加第 5 节台账；不要把重启当作新的观察起点。
 - 本轮未改代码、未改源库；`stash@{0}`（`audio-p1-wip`）保持不动。
