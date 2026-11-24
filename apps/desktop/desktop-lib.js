@@ -132,10 +132,12 @@ const BAR_SPEED_MS = Object.freeze({ 1: 4200, 2: 2600, 3: 1600 });
 
 const DEFAULT_PREFS = Object.freeze({
   /**
-   * 本地服务端口。默认 **3100**（PC 客户端）—— Web+server 那一套默认占 3000，
-   * 两者同时存在时不需要抢同一个端口。环境变量 `PORT` 仍然优先。
+   * 本地服务端口。**0 = 跟随形态默认**（PC 客户端 3100 / 独立服务端 3000）；
+   * 一旦用户在设置里改过，就固定用改后的值。环境变量 `PORT` 仍然最高优先。
+   * 为什么要允许 0：两个壳共用同一份偏好结构，但默认端口必须按形态分开，
+   * 否则「服务端 exe + YueDu.exe 同时运行」会默认抢同一个端口。
    */
-  serverPort: 3100,
+  serverPort: 0,
   /**
    * 数据目录覆盖；空串 = 用默认（打包态 `userData/yuedu-data`，开发态仓库 `data/`）。
    * 改这里只切目录、不复制旧数据；旧数据留在原目录，由用户自行迁移。
@@ -308,8 +310,9 @@ function normalizePrefs(raw) {
 
   if ('serverPort' in src) {
     const v = Number(src.serverPort);
-    if (Number.isInteger(v) && v >= 1024 && v <= 65535) prefs.serverPort = v;
-    else warnings.push(`serverPort 需要 1024~65535 的整数，读到 ${JSON.stringify(src.serverPort)} ⇒ 已用默认值 ${DEFAULT_PREFS.serverPort}`);
+    // 0 = 跟随形态默认；其余必须是合法端口
+    if (Number.isInteger(v) && (v === 0 || (v >= 1024 && v <= 65535))) prefs.serverPort = v;
+    else warnings.push(`serverPort 需要 0（跟随形态默认）或 1024~65535 的整数，读到 ${JSON.stringify(src.serverPort)} ⇒ 已用默认值 ${DEFAULT_PREFS.serverPort}`);
   }
 
   if ('dataDir' in src) {
@@ -980,6 +983,25 @@ function trayMenuSpec(state) {
   return items;
 }
 
+/* ------------------------------------------------------------------ *
+ * 服务壳：形态默认端口 + 数据目录互斥锁
+ * ------------------------------------------------------------------ */
+
+/** 两种形态的默认端口：PC 客户端 3100，独立服务端 3000（与 Web+server 对齐） */
+function defaultPortForMode(serverOnly) {
+  return serverOnly ? 3000 : 3100;
+}
+
+/**
+ * 「同一数据目录只允许一个壳」的锁文件（放在数据目录里，随目录一起迁移）。
+ * 命名刻意避开服务端的 `server.pid`：两者语义不同（壳 vs 服务进程）。
+ */
+const SHELL_LOCK_FILE = '.yuedu-shell.lock.json';
+
+function shellLockPath(dataDir) {
+  return path.join(String(dataDir || ''), SHELL_LOCK_FILE);
+}
+
 module.exports = {
   BOOK_EXTS,
   MAX_BOOK_BYTES,
@@ -999,6 +1021,9 @@ module.exports = {
   parseRegQueryValue,
   trayMenuSpec,
   isServerOnlyArgv,
+  defaultPortForMode,
+  SHELL_LOCK_FILE,
+  shellLockPath,
   // 桌面朗读歌词（纯判定；Electron 侧的建窗/显隐在 main.js）
   LYRICS_WINDOW_SIZE,
   LYRICS_FLAG_FILES,

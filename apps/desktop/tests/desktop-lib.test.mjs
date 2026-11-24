@@ -16,6 +16,7 @@ import lib from '../desktop-lib.js';
 const {
   BOOK_EXTS, MAX_BOOK_BYTES, DEFAULT_PREFS, isBookFile, normalizeAccelerator, normalizePrefs,
   bookFilesFromArgv, planFileAssoc, regArgsFor, parseRegQueryValue, trayMenuSpec, isServerOnlyArgv,
+  defaultPortForMode, SHELL_LOCK_FILE, shellLockPath,
   // `#347`
   IMPORT_SCHEMES, isImportSchemeUrl, schemeUrlsFromArgv, planProtocolAssoc,
 } = lib;
@@ -272,6 +273,18 @@ test('isServerOnlyArgv：认 --server-only（含 =1/=true），普通启动与�
   assert.equal(isServerOnlyArgv(['YueDu.exe', '--server-only-mode']), false);
   assert.equal(isServerOnlyArgv(['YueDu.exe']), false);
   assert.equal(isServerOnlyArgv(null), false);
+});
+
+test('形态默认端口与数据目录锁：服务端 3000 / PC 3100；锁文件跟数据目录走', () => {
+  assert.equal(defaultPortForMode(true), 3000, '独立服务端默认 3000，才能和 Web+server 对齐');
+  assert.equal(defaultPortForMode(false), 3100, 'PC 客户端默认 3100，避免与 3000 抢端口');
+  assert.equal(SHELL_LOCK_FILE, '.yuedu-shell.lock.json');
+  assert.equal(shellLockPath('F:\\yuedu_PC\\data'), 'F:\\yuedu_PC\\data\\.yuedu-shell.lock.json');
+  // 两种形态的默认端口不同 ⇒ 偏好里的 0（跟随形态默认）不会让两个壳抢同一端口
+  assert.notEqual(defaultPortForMode(true), defaultPortForMode(false));
+  const n0 = normalizePrefs({ serverPort: 0 });
+  assert.equal(n0.prefs.serverPort, 0);
+  assert.equal(n0.warnings.length, 0, '0 是合法值（跟随形态默认），不该告警');
 });
 
 /* ---------------- `#347` 导入链接协议（唤起 yuedu:// / legado://） ---------------- */

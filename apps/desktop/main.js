@@ -59,12 +59,22 @@ const http = require('node:http');
 let PORT = Number(process.env.PORT) || 3100;
 let URL_BASE = `http://127.0.0.1:${PORT}`;
 /**
- * `--server-only`：只做「服务 + 托盘」的壳。
- * 不建主窗口、不做文件关联、不注册全局快捷键；单实例锁仍与普通模式共用
- * （同一个 exe 双开不会起两套服务，第二次启动只把界面叫出来）。
+ * 服务壳模式判定（两种入口，同一套代码）：
+ * · 开发/调试：`electron . --server-only`；
+ * · 独立服务端 exe：electron-builder 用 `extraMetadata.yueduShellMode='server'` 把标记写进
+ *   **打包后的 package.json**（普通 YueDu.exe 不带该字段）⇒ 双击即是「服务 + 托盘」。
+ * 这里读的是本目录的 package.json：开发态 = 源码那份（无字段），打包态 = asar 里那份。
  */
+let packagedMode = '';
+try {
+  // 用 fs 读而不是 require：package.json 由 electron-builder 注入 extraMetadata，且不列进 build.files
+  packagedMode = String(JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).yueduShellMode || '');
+} catch { /* 读不到就按普通桌面端 */ }
 const SERVER_ONLY = lib.isServerOnlyArgv(process.argv)
+  || packagedMode === 'server'
   || (typeof app.commandLine?.hasSwitch === 'function' && app.commandLine.hasSwitch('server-only'));
+/** 形态默认端口：PC 客户端 3100 / 独立服务端 3000（偏好里的 0 表示「跟随形态默认」） */
+const DEFAULT_PORT = lib.defaultPortForMode(SERVER_ONLY);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 /**
  * 桌面歌词的开关优先级（便携端可用，见 `desktop-lib.resolveLyricsEnabled`）：
@@ -1681,13 +1691,13 @@ function getJson(pathname, timeoutMs = 1200) {
   });
 }
 
-/** 端口解析：环境变量 `PORT` 优先，其次桌面偏好 `serverPort`，最后 3100。 */
+/** 端口解析：环境变量 `PORT` 优先，其次偏好 `serverPort`（0 = 跟随形态默认），最后形态默认。 */
 function applyServerAddress() {
   const fromEnv = Number(process.env.PORT);
   const fromPrefs = Number(prefs && prefs.serverPort);
   PORT = Number.isFinite(fromEnv) && fromEnv > 0
     ? fromEnv
-    : (Number.isFinite(fromPrefs) && fromPrefs > 0 ? fromPrefs : 3100);
+    : (Number.isFinite(fromPrefs) && fromPrefs >= 1024 ? fromPrefs : DEFAULT_PORT);
   URL_BASE = `http://127.0.0.1:${PORT}`;
 }
 
@@ -1706,6 +1716,72 @@ const expectedDataDir = resolveDataDir;
 function sameDir(a, b) {
   const norm = (p) => path.resolve(String(p || '')).replace(/[\\/]+$/, '').toLowerCase();
   return norm(a) === norm(b);
+}
+
+/* ------------------------------------------------------------------ *
+ * 「同一数据目录只允许一个壳」的互斥锁
+ *
+ * Electron 的 `requestSingleInstanceLock` 只管**同一个 userData / 同一个 exe**；
+ * PC 客户端与服务端 exe 的 userData 天生不同，拦不住它们指向同一数据目录。
+ * 所以另加一把文件锁：锁里记 pid + 形态，pid 已死视为残留并接管。
+ * ------------------------------------------------------------------ */
+
+let shellLockFile = '';
+let shellLockHeld = false;
+
+function readShellLock(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === 'EPERM'); }
+}
+
+function acquireShellLock(dataDir) {
+  const file = lib.shellLockPath(dataDir);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      const fd = fs.openSync(file, 'wx');
+      fs.writeSync(fd, JSON.stringify({
+        pid: process.pid,
+        mode: SERVER_ONLY ? 'server' : 'desktop',
+        port: PORT,
+        startedAt: new Date().toISOString(),
+      }));
+      fs.closeSync(fd);
+      shellLockFile = file;
+      shellLockHeld = true;
+      return { ok: true };
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') {
+        // 目录不可写等：不拦启动（服务端会给出更具体的错），但必须留痕
+        log('[shell-lock] 写入失败：', msg(e));
+        return { ok: true, warning: msg(e) };
+      }
+    }
+    const cur = readShellLock(file);
+    const pid = Number(cur && cur.pid);
+    if (pidAlive(pid)) {
+      return {
+        ok: false,
+        holder: cur,
+        message: `数据目录正被另一个悦读壳使用（${cur && cur.mode === 'server' ? '独立服务端' : 'PC 客户端'}，PID ${pid}）`,
+      };
+    }
+    // 持有者已不在 ⇒ 残留锁，接管
+    log('[shell-lock] 接管残留锁：', file, 'pid=', pid);
+    try { fs.unlinkSync(file); } catch { /* 别人刚好也清了 */ }
+  }
+  return { ok: false, message: '无法获取数据目录锁' };
+}
+
+function releaseShellLock() {
+  if (!shellLockHeld || !shellLockFile) return;
+  try { fs.unlinkSync(shellLockFile); } catch { /* 已被清 */ }
+  shellLockHeld = false;
+  shellLockFile = '';
 }
 
 async function waitReady(maxMs = 30000) {
@@ -2441,7 +2517,7 @@ function shellConfig() {
     serverOnly: SERVER_ONLY,
     port: PORT,
     urlBase: URL_BASE,
-    portSource: process.env.PORT ? 'env' : (prefs.serverPort ? 'prefs' : 'default'),
+    portSource: process.env.PORT ? 'env' : (Number(prefs.serverPort) >= 1024 ? 'prefs' : 'default'),
     envPort: Number(process.env.PORT) || null,
     dataDir,
     sourceDb: path.join(dataDir, 'yuedu.db'),
@@ -3123,6 +3199,26 @@ async function bootstrap() {
   // `--server-only` 没有主窗口，splash 也不开（否则屏幕上会多一扇无处可去的窗）
   if (!SERVER_ONLY) createSplash();
   try { loadPrefs(); } catch (e) { log('[desktop-prefs] 读取异常：', msg(e)); }
+  // 同一数据目录只允许一个壳（PC 客户端 / 独立服务端各自目录才能并存）
+  const lock = acquireShellLock(resolveDataDir());
+  if (!lock.ok) {
+    log('[shell-lock] 获取失败：', lock.message);
+    try {
+      dialog.showMessageBoxSync({
+        type: 'warning',
+        title: '数据目录已被占用',
+        message: '同一数据目录只允许一个悦读壳运行',
+        detail:
+          `${lock.message}\n\n`
+          + `数据目录：${resolveDataDir()}\n\n`
+          + 'PC 客户端与独立服务端各自使用独立数据目录时才能同时运行；\n'
+          + '只有指向同一目录时才互斥。请退出另一端，或在设置里换一个数据目录。',
+        buttons: ['退出'],
+      });
+    } catch { /* 无桌面会话时退回日志 */ }
+    app.quit();
+    return;
+  }
   if (!SERVER_ONLY) {
     splashStep('正在启动渲染桥…');
     try { await startRenderBridge(); } catch (e) { log('[render-bridge] 启动异常：', msg(e)); }
@@ -3283,6 +3379,7 @@ app.on('will-quit', () => {
    * 这里不能再直接 `serverProc.kill()`：那只杀直接子进程，batch-child 会变成孤儿继续占数据目录。
    */
   killServerTree();
+  releaseShellLock();
   if (tray) { try { tray.destroy(); } catch { /* 已销毁 */ } tray = null; }
 });
 

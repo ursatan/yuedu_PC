@@ -679,7 +679,7 @@ test('偏好写入**真的落盘**（改一项后再读回来是新的）', asyn
   assert.ok(bad.warnings.some((w) => w.includes('快捷键')), `应有快捷键告警：${JSON.stringify(bad.warnings)}`);
   // 端口/数据目录归一：非法值不落盘，合法值落盘
   const badPort = await handlers.get('yuedu:desktop-prefs-set')(null, { serverPort: 80 });
-  assert.equal(badPort.prefs.serverPort, 3100);
+  assert.equal(badPort.prefs.serverPort, 0);
   assert.ok(badPort.warnings.some((w) => w.includes('serverPort')), `应有端口告警：${JSON.stringify(badPort.warnings)}`);
   const badDir = await handlers.get('yuedu:desktop-prefs-set')(null, { dataDir: 'relative/dir' });
   assert.equal(badDir.prefs.dataDir, '');
