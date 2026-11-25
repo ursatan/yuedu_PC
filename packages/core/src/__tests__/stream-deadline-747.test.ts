@@ -19,6 +19,9 @@ import { readStreamLimited } from '../index';
 
 const chunk = (s: string) => new TextEncoder().encode(s);
 
+/** 让一轮微任务/IO 走完（假时钟推进定时器后，用它让挂起的 `reader.read()` 落地） */
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 /** 立刻吐完所有块并关闭的流 */
 function doneStream(parts: string[]): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
@@ -79,20 +82,36 @@ test('deadlineMs 内读完：正常返回，不误判超时', async () => {
   assert.equal(got.truncated, false);
 });
 
-test('响应体挂住超过预算：抛 BODY_DEADLINE（快速失败，不无限等）', async () => {
-  await assert.rejects(
-    () => readStreamLimited(hangingStream('partial'), 1024, 'http://t/hang', 30),
-    (e: Error & { code?: string }) => {
-      assert.equal(e.code, 'BODY_DEADLINE');
-      assert.match(e.message, /响应体读取超时/);
-      assert.match(e.message, /30ms/);
-      return true;
-    },
-  );
+test('响应体挂住超过预算：抛 BODY_DEADLINE（快速失败，不无限等）', async (t) => {
+  // `#872`：用假时钟推进 deadline，消除时序敏感 —— 真实 30ms 定时器在满载机器上会被
+  // 事件循环饿到几百毫秒（实测单跑本条 233ms），全量并发时还会因 unref 计时器 + 挂起
+  // 的 read 无 ref 句柄而被父进程取消。显式 tick 后结果与机器负载无关。
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = readStreamLimited(hangingStream('partial'), 1024, 'http://t/hang', 30);
+  await flush(); // 首块读走，循环挂到第二次 read()
+  t.mock.timers.tick(30); // deadline 到点：cancel() 结束挂起的 read
+  await assert.rejects(pending, (e: Error & { code?: string }) => {
+    assert.equal(e.code, 'BODY_DEADLINE');
+    assert.match(e.message, /响应体读取超时/);
+    assert.match(e.message, /30ms/);
+    return true;
+  });
 });
 
-test('慢但预算内读完：正常返回', async () => {
-  const got = await readStreamLimited(slowStream(['a', 'b', 'c'], 10), 1024, 'http://t/slow', 1000);
+test('慢但预算内读完：正常返回', async (t) => {
+  // `#872`：同一条流也改假时钟推进 —— 真实 10ms×3 在满载下会漂到接近 1000ms 预算
+  // （实测单跑 973ms），再并发就会误抛 BODY_DEADLINE。每次只推进 10ms（远小于预算）。
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let settled = false;
+  const pending = readStreamLimited(slowStream(['a', 'b', 'c'], 10), 1024, 'http://t/slow', 1000).finally(() => {
+    settled = true;
+  });
+  for (let i = 0; i < 10 && !settled; i++) {
+    t.mock.timers.tick(10);
+    await flush();
+  }
+  assert.ok(settled, '假时钟推进 100ms 内流应已读完（预算 1000ms）');
+  const got = await pending;
   assert.equal(new TextDecoder().decode(got.buf), 'abc');
   assert.equal(got.truncated, false);
 });

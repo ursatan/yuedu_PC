@@ -112,7 +112,10 @@ test('#459 三个浮层都按「打开/关闭」入出 Esc 栈，且不再互相
     assert.doesNotMatch(src, /if \(document\.querySelector\('\.(pl|se|vd)-mask'\)\) return/, `${name} 不得再靠探测 DOM 让位`);
   }
   // 关闭按钮必须还在（「只能通过关闭按钮 / Esc 关闭」的前提）
-  assert.match(READER, /<button class="btn mini" @click="closeTopLayer">关闭<\/button>/);
+  // `#872`：按钮已改走 `closeFromButton()`（小窗态先退小窗），断言对齐真实控件；
+  // 同时锁住它仍落到同一个「退当前最上层」语义，避免以后只改字面量就悄悄断了关闭链。
+  assert.match(READER, /<button class="btn mini rd-small-keep" data-small-close @click="closeFromButton\(\)">关闭<\/button>/);
+  assert.match(READER, /function closeFromButton\(\)[^{]*\{[\s\S]{0,160}closeTopLayer\(\);/);
   assert.match(PLAYER, /<button class="btn mini" @click="p\.close\(\)">关闭<\/button>/);
   assert.match(VDETAIL, /<button class="btn mini" @click="vod\.closeDetail\(\)">关闭<\/button>/);
 });
