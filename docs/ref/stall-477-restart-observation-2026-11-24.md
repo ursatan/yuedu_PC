@@ -229,6 +229,7 @@ $phaseRows | Format-Table -AutoSize
 |---|---:|---|
 | 2026-11-24 15:50:08 | 7584 | 收口任务一：用当前产物重启，开始固定观察窗；bundle `E650EA66…01CF92`，前端 `index-lnecoAGL.js` |
 | 2026-11-24 20:43:32 | 16428 | 备份/恢复功能上线后换产物重启；bundle `87310A2C…3A97F8`（dom-worker/batch-child 同批重建），前端 `index-J0k4c3sB.js`；旧 PID 7584。T0 不变 |
+| 2026-11-25 12:52:15 | 2112 | AUD-1 修复（音频预取补桌面 UA 兜底，commit `4c79ceb`）后重打三件套重启；bundle `C2A93880…CC5761`（19.9MB）、dom-worker `F488D946…80480B`（未变）、batch-child `D7EF23EB…EF9700`，前端 `index-J0k4c3sB.js`（未变）；旧 PID 16428。`/api/diag` 200、`/api/system/identity` startedAt `2026-11-25T04:52:15.298Z`。T0 不变 |
 
 ## 6. 已知限制
 
