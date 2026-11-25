@@ -44,7 +44,7 @@
 
 执行注意：
 
-- `baseline-post8c.log`/`recheck-post8c.log` 是日志，正式留档是 `data/baseline/recheck-post8c.json`，不要一起删。
+- `baseline-post8c.log`/`recheck-post8c.log` 是日志；正式留档原为 `data/baseline/recheck-post8c.json`，该 json 已于 2026-11-25 随基线清理删除（现仅保留 `bn*`/`r2*`/`bz*` 三批）。
 - `tmp/v2-it/` 被 `docs/archive/移植路线图-snapshot-20260928.md:921` 提及为合成语料位置；退役时在该行补一句「语料文件已退役（2026-11-24），需要时按 v2-it 协议重建」，避免读者误以为仍在。
 - 删前再跑一次 `git grep -n 'tmp/baseline-post8c.log\|tmp/recheck-post8c.log\|tmp/section-42\|tmp/section-5\|tmp/section-six\|tmp/v2-it'`，确认无代码依赖。
 
