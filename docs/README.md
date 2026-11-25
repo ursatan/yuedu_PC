@@ -25,7 +25,7 @@
 | [`live/agent-handover.md`](live/agent-handover.md) | **跨账号交接**：换 WorkBuddy 账号后的启动清单、可复制的交接台词、必需资源位置（文档/探针/技能/记忆）、交接协议、往返交接 | **换账号时第一份读它** |
 | [`live/handover-manual.md`](live/handover-manual.md) | **新 Agent 自举手册**：跑起来、诊断工具箱、环境陷阱、SOP | 开工先读 |
 | [`live/memory.md`](live/memory.md) | 铁律 / 用户偏好 / 术语映射 / 环境常量 / 参考链接 | 判断「该不该这么做」时 |
-| [`live/agent-notes.md`](live/agent-notes.md) | **Agent 经验笔记（索引）** = `memory/MEMORY.md` 的详细版**入口**。`#213` 从单文件按主题拆成 7 个分册，`#263` 二次细分（`notes-probe*` / `notes-conventions-{ui,cover,highlight}` / `notes-replace-*`）—— **原文搬运、零信息丢失** | **先看本行**，再去对应分册 |
+| [`live/agent-notes.md`](live/agent-notes.md) | **Agent 经验笔记（索引）** = 旧 `memory/MEMORY.md` 的详细版**入口**（旧记忆 2026-11-25 已归档到 [`archive/memory/`](archive/memory/INDEX.md)）。`#213` 从单文件按主题拆成 7 个分册，`#263` 二次细分（`notes-probe*` / `notes-conventions-{ui,cover,highlight}` / `notes-replace-*`）—— **原文搬运、零信息丢失** | **先看本行**，再去对应分册 |
 | [`live/notes-collab.md`](live/notes-collab.md) | 分册·协作约定：编号唯一源 · 不建分支 · 小步提交 · 收尾同步五处 · 阈值口径 · 429 打断规避 · 「已定性·不做」 | 定「怎么交付/归档」时 |
 | [`live/notes-probe.md`](live/notes-probe.md) | 分册·排查纪律（通用）：探针三个维度 + 通用教训 + 页面片段外置（D8-B） | 写探针 / 验收前 |
 | [`live/notes-probe-ui.md`](live/notes-probe-ui.md) | 分册·排查纪律（UI）：浮层真实鼠标 · 滚动容器 · 断言防空转/对偶 · 端到端四坑 | 验浏览器交互时 |
@@ -70,6 +70,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [`archive/memory/INDEX.md`](archive/memory/INDEX.md) | **旧记忆体系归档索引**（2026-11-25）：`memory/` 44 篇日记 + 10 篇 topics + `.workbuddy/memory/` 15 篇的原文快照与逐组索引；长期结论已并入外部记忆与 `live/notes-*` |
 | [`archive/handover-changelog-20260928.md`](archive/handover-changelog-20260928.md) | 交接文档 §4 的**历次批次记录（第 1~23 批）**：每批改了什么、真因、实测数字 |
 | `archive/02-交接文档-snapshot-20260928.md` | 重构前《交接文档》全量快照（含 §4 历史 + §9 自举段） |
 | `archive/移植路线图-snapshot-20260928.md` | 重构前《移植路线图》全量快照（含 Phase 2~8 全部条目、功能全清单 × 移植状态表） |

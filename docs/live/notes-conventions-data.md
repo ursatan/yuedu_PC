@@ -61,8 +61,9 @@
 
 ## 实体 / 主键 / 类型类高频坑
 
-> 这几条原先只写在 `memory/MEMORY.md` 的「高频坑速查」里（不在上游笔记中）；
-> `#213` 拆分时**并入本分册**，以免随 MEMORY.md 瘦身丢掉。
+> 这几条原先只写在旧长期记忆 `MEMORY.md` 的「高频坑速查」里（现已归档到
+> [`archive/memory/MEMORY-snapshot-20261018.md`](../archive/memory/MEMORY-snapshot-20261018.md)，不在上游笔记中）；
+> `#213` 拆分时**并入本分册**，以免随旧记忆退役丢掉。
 
 - **源唯一键 = `id` = `bookSourceUrl` 规范化**（`https://m.weibo.cn` → `https___m.weibo.cn`）；
   **展示名会重名** ⇒ 日志/报错一律 `源名(id)` 双写。

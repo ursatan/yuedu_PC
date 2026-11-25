@@ -80,7 +80,7 @@ grep 产物（0 ⇒ 产物是旧的）。
 export PATH="/usr/bin:/bin:$PATH"        # 本机 PATH 会周期性丢 /usr/bin，每条 bash 都要前置
 cd /f/yuedu_PC && git log --oneline -3 && node -v          # 需要 Node ≥ 22
 node -e "fetch('http://127.0.0.1:3000/api/sources').then(r=>console.log('HTTP',r.status)).catch(e=>console.log('DOWN',e.message))"
-# ★ 别用 curl localhost（本机代理会拦成 502）。DOWN ⇒ 请用户双击 start-server.bat
+# ★ 别用 curl localhost（本机代理会拦成 502）。DOWN ⇒ 请用户启动 YueDu-Server.exe（或开发兜底 start-server.bat）
 cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 ```
 
@@ -96,7 +96,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 |-|-|-|
 | 代码仓库 | `F:\yuedu_PC`（本地 git，**无远端**） | 从备份/上一账号所在磁盘复制整个目录 |
 | 参考源码（只读） | `F:\legado`（Kotlin 上游，**语义以它为准**） | 克隆 `LegadoTeam/legado`。⚠️ 上游源码**不入库** |
-| 语料 · 文档 · 记忆 | `data/seed/bookSource.json` · `docs/{live,rounds,archive,ref}` · `memory/` | **都在仓库内 ✓**（记忆随 git 走） |
+| 语料 · 文档 · 记忆 | `data/seed/bookSource.json` · `docs/{live,rounds,archive,ref}` · 外部记忆（Trae 项目/用户记忆） | 文档在仓库内 ✓；**记忆不再随 git 走**（旧 `memory/` 已归档 `docs/archive/memory/`） |
 | **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | **「下一步做什么」只看它** |
 | **引擎字段缺口** | [`docs/live/capability-inventory.md`](capability-inventory.md)（`#317` 起；`pnpm check:caps` 对不上 exit 1） | 改引擎字段/能力位前先跑一遍 |
 | 探针 | `tmp/probe-*`（**不是全部不入库**：`.gitignore` 先 `tmp/*` 忽略，再用 `!tmp/*.mjs` / `!tmp/*.mts` / `!tmp/*.py` 白名单放行脚本 ⇒ 可复用脚本照常提交，`011a5f5`/`b184710`/`764569b` 都有 `tmp/probe*`；日志与一次性产物不入库） | 换机器时仍建议打包拷走未入库的（清单 `ref/probe-inventory-20260928.md`） |

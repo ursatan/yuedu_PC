@@ -34,7 +34,7 @@ Fastify 服务**（3000 端口归用户，服务端**无热更新**）。TS / No
 |---|---|---|
 | 报任务编号 / 挂账 / 还剩什么 | **`../backlog.md`** | **编号唯一源**，不要自建清单 |
 | 当前状态 / 主线顺位 | `../project-status.md` | 待办不在这里 |
-| 铁律 / 偏好 / 术语 / 常量 | [`../memory.md`](../memory.md) 或 [`../../memory/MEMORY.md`](../../memory/MEMORY.md) | 长期约束 |
+| 铁律 / 偏好 / 术语 / 常量 | [`../memory.md`](../memory.md) 或 [`../../archive/memory/MEMORY-snapshot-20261018.md`](../../archive/memory/MEMORY-snapshot-20261018.md)（旧记忆，已归档） | 长期约束 |
 | 每天做了什么 | [`../../memory/YYYY-MM-DD.md`](../../memory/) | append-only |
 | 跑起来 / 命令 / 环境陷阱 / SOP | [`../handover-manual.md`](../handover-manual.md) | 自举手册 |
 | 换 WorkBuddy 账号 | [`../agent-handover.md`](../agent-handover.md) | 含「第一句话」台词 |
@@ -77,10 +77,10 @@ ls -t tmp/ 2>/dev/null | head -5   # ④ 最近的调试产物
 
 ## 5. 交接前必须做的事（你要离开时）
 
-- [ ] 工作区干净（或把半成品写进 `memory/YYYY-MM-DD.md` 并说明）；
+- [ ] 工作区干净（或把半成品写进 `docs/rounds/<日期>-*.md` 并说明）；
 - [ ] `docs/live/backlog.md` 已更新（新任务挂账、完成的标记 ✅）；
 - [ ] `docs/live/project-status.md` 的「已完成」表加了一行；
-- [ ] `memory/YYYY-MM-DD.md` 追加了本轮记录；
+- [ ] `docs/rounds/` 追加了本轮记录；
 - [ ] 若改了服务端：bundle 已重打 + **明确告知用户需要重启 3000**；
 - [ ] 小步提交，commit message 带编号与判据。
 

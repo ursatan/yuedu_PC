@@ -19,7 +19,7 @@
      **只追加、写完不改、不限字数**；慢工细活的证据/踩坑全放这里）；
   2. **backlog 只留未完成**：做完的**从表里删行**（不再往 done-index 抄；**§8 也不再追加 ✅ 流水**，历史只进 rounds/）；`node scripts/rounds-index.mjs`
      会同时给「下一个可用号」并交叉校验「backlog 说没做完、其实已有轮次做完」；
-  3. **记忆**：`memory/YYYY-MM-DD.md` 追加当日要点；稳定约束才进 `MEMORY.md`。
+  3. **记忆**：长期结论写**外部记忆**（Trae 项目记忆 / 用户记忆）；过程与踩坑进 `docs/rounds/`。旧 `memory/` 体系已于 2026-11-25 退役（原文归档 `docs/archive/memory/`）。
   ⇒ **不再手工压缩 live 文档**：`live` 只写「现在是什么状态」，历史一律落在 `rounds/`（它是历史事实，不设上限）。
 - ★ 阈值仍在，但只约束「状态类」文档：**live 单文件 7500**（`#185` 的 ±500 口径保留）；
   `rounds/` **不设上限**（`scripts/docs-size.mjs` 里 `limit = null`）；`logs/` 只作**历史封存、不再新增**。

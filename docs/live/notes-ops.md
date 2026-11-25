@@ -57,7 +57,7 @@
 
 ### 「页面全部 failed to fetch / 拒绝连接」
 **判据**：`node -e "fetch('http://127.0.0.1:3000/api/sources')…"` —— DOWN 就是 **3000 上没有服务端**
-（用户关掉了 `start-server.bat` 窗口 / 后台进程被回收），**不是代码问题**。
+（用户退出了 `YueDu-Server.exe` / 关掉了 `start-server.bat` 窗口 / 后台进程被回收），**不是代码问题**。
 
 ### 「大面积网络类失败」的判定顺序（**不要先怀疑站点**）
 ① **耗时指纹**（堆在 10s = undici connectTimeout；堆在 60s = 我们自己的整请求超时）② **主机离散度**

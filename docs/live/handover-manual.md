@@ -59,8 +59,9 @@ cd /f/yuedu_PC && PORT=3000 YUEDU_SERVER_DIR=apps/desktop YUEDU_COOKIES_FILE=dat
 node -e "fetch('http://127.0.0.1:3000/api/sources').then(r=>console.log('HTTP',r.status)).catch(e=>console.log('DOWN',e.message))"
 ```
 
-> **日常起服务双击 `start-server.bat`**（自动探测 node、启动前查端口占用；**必须纯 ASCII**；**关窗即停**是
-> 有意设计）。**复核代码改动必须换端口**（3401/3402/3405）—— 旧进程占端口时新实例会 `EADDRINUSE`
+> **起服务**：正式入口是 `YueDu.exe`（PC 客户端，3100）或 `YueDu-Server.exe`（服务+托盘，3000）。`start-server.bat`
+> 自 2026-11-24 起**只作开发兜底**（3000；无托盘、无壳级数据目录锁；自动探测 node、启动前查端口占用；**必须纯 ASCII**；
+> **关窗即停**是有意设计）。**复核代码改动必须换端口**（3401/3402/3405）—— 旧进程占端口时新实例会 `EADDRINUSE`
 > **静默起不来**，请求全打旧 bundle。**只改前端**：`pnpm --filter web build`（服务端按请求读 dist，**不用重启**）。
 
 ### 2.2 测试与类型检查

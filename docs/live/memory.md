@@ -86,7 +86,7 @@
 | 运行时 | Node ≥ 22（managed：`C:\Users\SATAN\.workbuddy\binaries\node\versions\22.22.2-3\node.exe`） |
 | 包管理 | pnpm workspaces（`packages/*` + `apps/*`） |
 | 服务端口 | **3000**（Fastify + 静态托管 `apps/web/dist`）；复核用的临时实例请换 3401/3402/3405 |
-| 起服务 | 用户日常双击 `F:\yuedu_PC\start-server.bat`（**必须保持纯 ASCII**；关窗即停） |
+| 起服务 | 正式入口＝双击 `YueDu.exe`（客户端，自带服务，PC 口 3100）或 `YueDu-Server.exe`（服务+托盘，3000）；`start-server.bat` 自 2026-11-24 起**只作开发兜底**（3000、无托盘、无壳级数据目录锁、关窗即停；**必须保持纯 ASCII**） |
 | 语料 | `data/seed/bookSource.json`（485 源，单个 Legado 数组；原 `data/sources/book-482/` 已于 `#651` 删除） |
 | 基线快照 | `data/baseline/*.json`（**最近一次全量基线 = `2026-09-25-r3.json`**，622 源；其后只有 33 源的定向复核 `recheck/abold/rulebridge-2026-09-25`。★ 09-23 的 614 源那份已被取代） |
 | 网络层事实 | 本机沙箱代理对「未命中」的外站请求会回一句**占位短文案**（实测 404 + 18 字节 `route snapshot 不存在`）⇒ 见到不像站点风格的短文本，先怀疑网络层，别归因到站点/代码 |
