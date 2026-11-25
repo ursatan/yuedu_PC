@@ -4,8 +4,7 @@
  *
  * 口径（`docs/README.md` §阈值维护）：
  *   - live/   单文件正文**非空白字符** 目标 3000~4500、容忍到 **5000**
- *   - logs/   2026-10-26 起**全目录冻结**（新记录走 rounds/）⇒ 一律豁免、不设上限
- *   - archive/ 是快照区，**不设上限**（只列出来看规模）
+ *   - archive/ 是快照区（含 2026-11-25 并入的 `archive/logs/` 旧流水），**不设上限**（只列出来看规模）
  *   - notes-xxx / agent-notes 属 live，同 5000
  *
  * 为什么要这个脚本：`#263` 的教训是「阈值只能靠人肉记」⇒ 三个月内两次超标都没人发现。
@@ -73,9 +72,6 @@ export function scan() {
     if (rel.startsWith('docs/live/')) {
       limit = REPORT_NAME_RE.test(path.basename(rel)) ? LIMIT_REPORT : LIMIT_LIVE;
       bucket = 'live';
-    } else if (rel.startsWith('docs/logs/')) {
-      // 2026-10-26（#632）起 logs 全目录冻结：只读、不再新增/修改 ⇒ 一律豁免
-      bucket = 'logs封存';
     } else if (rel.startsWith('docs/rounds/')) {
       // #632 轮次文件＝历史事实：只追加、永不修改 ⇒ 不设上限（只统计）
       bucket = 'rounds';

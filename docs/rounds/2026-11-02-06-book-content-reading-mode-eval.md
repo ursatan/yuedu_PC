@@ -59,7 +59,7 @@
 | Legado 源 | **659** | 其中 `bookSourceType`：文本 **521**、图片 **94**、音频 **16**、视频 **9**、文件 **19** |
 | RSS 源 | **51** | 正文本来就走 `UnifiedContent.html`（`packages/engine-rss/src/engine.ts:908-1021`） |
 | Maccms 源 | **53** | 影视聚合，不是书籍正文阅读场景 |
-| 真正使用「源脚本 UI」的书籍源 | **3 / 659** | 七猫官方 + 2 个七猫四合一本地版；官方源实测每章 1 条 `本章说`（`docs/logs/agent-changelog-2026-10-23.md:59-62`） |
+| 真正使用「源脚本 UI」的书籍源 | **3 / 659** | 七猫官方 + 2 个七猫四合一本地版；官方源实测每章 1 条 `本章说`（`docs/archive/logs/agent-changelog-2026-10-23.md:59-62`） |
 | 文本型源里内容规则取原始 HTML（`@html`） | **272 / 521** | 但引擎的既定语义是把 HTML 压成 `paragraphs`（`packages/engine-legado/src/engine.ts:1459-1511`） |
 | 文本型源里内容规则同时出现「`@html` + 图片」 | **9 / 521** | 以太小说网、民间故事、微博、Lofter、第一版主、pixiv 系等 |
 | 文本型源里内容规则出现表格 | **1 / 521** | 起点小说 |
@@ -96,9 +96,9 @@
 
 ### 3.4 既有用户反馈
 
-`#583` 第一版就是「遇到选项图就下发 `html`，前端走 iframe」，用户 2026-10-23 复测后**明确否决**，理由是书籍正文**丢了阅读样式（间距/排版/字号/背景）、划词工具、高亮、分页**；返工后才改成 `uiMarks` 文本模式（`docs/logs/agent-changelog-2026-10-23.md:34-38`、`:42-45`）。这不是推测，是本条评估最重要的先例。
+`#583` 第一版就是「遇到选项图就下发 `html`，前端走 iframe」，用户 2026-10-23 复测后**明确否决**，理由是书籍正文**丢了阅读样式（间距/排版/字号/背景）、划词工具、高亮、分页**；返工后才改成 `uiMarks` 文本模式（`docs/archive/logs/agent-changelog-2026-10-23.md:34-38`、`:42-45`）。这不是推测，是本条评估最重要的先例。
 
-另外要更正一处旧说明：`reader-mode.ts:5-7` 与 `docs/logs/agent-changelog-2026-10-22-3.md:26` 说「扩到书籍正文只需改 core 一处」，但实际前端还硬编码了 `r.webDoc` 与 `readerModeAppliesTo('web')`（`ReaderOverlay.vue:1284-1294`）。**要让书籍 HTML 走阅读模式，至少改两处，不是一行开关。**
+另外要更正一处旧说明：`reader-mode.ts:5-7` 与 `docs/archive/logs/agent-changelog-2026-10-22-3.md:26` 说「扩到书籍正文只需改 core 一处」，但实际前端还硬编码了 `r.webDoc` 与 `readerModeAppliesTo('web')`（`ReaderOverlay.vue:1284-1294`）。**要让书籍 HTML 走阅读模式，至少改两处，不是一行开关。**
 
 ---
 

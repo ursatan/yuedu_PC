@@ -59,4 +59,4 @@
 | 环境硬约束 / 沙箱拦截 | [`../../live/notes-env.md`](../../live/notes-env.md) |
 | 排查纪律 / 探针 | [`../../live/notes-probe.md`](../../live/notes-probe.md)、[`../../live/notes-probe-ui.md`](../../live/notes-probe-ui.md) |
 | 每轮过程与踩坑 | [`../rounds/`](../rounds/)（只追加） |
-| 旧 changelog | [`../logs/`](../logs/)（冻结） |
+| 旧 changelog | [`../../logs/`](../../logs/)（冻结） |

@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ROUNDS = path.join(ROOT, 'docs', 'rounds');
 const BACKLOG = path.join(ROOT, 'docs', 'live', 'backlog.md');
-const LEGACY_LOGS = path.join(ROOT, 'docs', 'logs');
+const LEGACY_LOGS = path.join(ROOT, 'docs', 'archive', 'logs');
 
 const NAME_RE = /^(\d{4}-\d{2}-\d{2})-(\d{2})-(.+)\.md$/;
 
@@ -70,7 +70,7 @@ export function openIds() {
   return [...out].sort((a, b) => a - b);
 }
 
-/** 历史 changelog（`docs/logs/agent-changelog-*.md`）也参与「编号已用过」的判断 */
+/** 历史 changelog（`docs/archive/logs/agent-changelog-*.md`）也参与「编号已用过」的判断 */
 export function legacyMaxId() {
   if (!fs.existsSync(LEGACY_LOGS)) return 0;
   let max = 0;

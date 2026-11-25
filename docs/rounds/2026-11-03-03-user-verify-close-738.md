@@ -48,7 +48,7 @@ Aff 已通正文，三个收割断点**视为实机通过**：
 |-|-|
 | 提交 `18da8fa` | `feat(server,web): #525 context 化改默认（10-21 起观察 2 天，10-23 期满无异常）` |
 | 提交 `928e751` | `docs: #525/#585~#590 归档四步（七项当轮闭环）` |
-| `docs/logs/agent-changelog-2026-10-23.md` §9.1 | `browserContextEnabled()` = `ctxModeOverride ?? env !== '0'`（缺省 true）；`YUEDU_BROWSER_CONTEXT=0` 钉死关；设置页 override 优先；同步 4 处过期注释；新锁「三途径优先级」；`browser-session` 11/11 |
+| `docs/archive/logs/agent-changelog-2026-10-23.md` §9.1 | `browserContextEnabled()` = `ctxModeOverride ?? env !== '0'`（缺省 true）；`YUEDU_BROWSER_CONTEXT=0` 钉死关；设置页 override 优先；同步 4 处过期注释；新锁「三途径优先级」；`browser-session` 11/11 |
 | `docs/archive/backlog-done-index.md` §BV | 2026-10-23（`#525` context 改默认）已归档 |
 
 结论：**已结案、已落库**；backlog §1 的「`#525` 改默认待评估」与 P0 行的「`#525` 观察项待结案」属未清理的陈旧表述。本轮清掉，`project-status` 的「P1（`#525` 待评估）」同步修正。
