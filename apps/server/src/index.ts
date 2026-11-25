@@ -8533,10 +8533,12 @@ async function prefetchAudioChapter(
   const srcSite = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
   const refChain = refererChain({ headerRef: declaredRef, srcSite, assetOrigin: originOf(url) });
   let res: Awaited<ReturnType<typeof proxyHttp.request>> | undefined;
+  let lastRef = '';
   try {
     for (let attemptRef = 0; attemptRef < refChain.length; attemptRef++) {
       const attemptHeaders: Record<string, string> = { ...headers };
       const ref = refChain[attemptRef] ?? '';
+      lastRef = ref;
       if (ref && /^https?:\/\//i.test(ref)) attemptHeaders['Referer'] = ref;
       res = await proxyHttp.request(url, {
         headers: attemptHeaders,
@@ -8558,6 +8560,41 @@ async function prefetchAudioChapter(
       } catch {
         /* 已取消/已结束 */
       }
+    }
+    /**
+     * `#367` **桌面 UA 补发**（与 `/api/proxy` 同一条兜底，判据同 `UA_RETRY_STATUS`）。
+     *
+     * 真实反例（2026-11-25 · AUD-1 荔枝有声）：同一时刻、同一 URL、同一套 Referer 阶梯，
+     * `/api/proxy` 200/206 而预取 403 —— 差别只在代理还有这一步「手机 UA 被 WAF 拒 ⇒ 换桌面 UA
+     * 补一发」，预取没有。直连实测：该 CDN 手机 UA → 403、桌面 UA → 200（与 Referer 无关），
+     * 即「能播不能离线」的根因就是这条 UA 阶梯缺失，不是源站防盗链。
+     *
+     * 只补一次、只在 Referer 阶梯跑完仍被拒、且 UA 仍是本代理默认手机 UA（源自己配了 UA 就不动）时；
+     * 限流排除口径同代理（限额按 IP 记，换 UA 无用，只会多扣一次额度）。
+     */
+    if (
+      res &&
+      UA_RETRY_STATUS.has(res.status) &&
+      !isRateLimited(res.status, res.headers) &&
+      headers['User-Agent'] === PROXY_UA_MOBILE
+    ) {
+      try {
+        await res.stream?.cancel();
+      } catch {
+        /* 已取消/已结束 */
+      }
+      const retryHeaders: Record<string, string> = { ...headers, 'User-Agent': PROXY_UA_DESKTOP };
+      if (lastRef && /^https?:\/\//i.test(lastRef)) retryHeaders['Referer'] = lastRef;
+      console.warn(
+        `[audio-cache] 上游 ${res.status}，换桌面 UA 补发（sid=${sid} · Referer=${lastRef || '(无)'}）`,
+      );
+      res = await proxyHttp.request(url, {
+        headers: retryHeaders,
+        responseType: 'stream',
+        timeout: 60_000,
+        ...(job ? { signal: job.controller.signal } : {}),
+        ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
+      });
     }
   } catch (e) {
     return { ok: false, cached: false, reason: `FETCH_FAILED:${String(e instanceof Error ? e.message : e).slice(0, 120)}` };
