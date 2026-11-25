@@ -4689,6 +4689,24 @@ export type RuleBridgeResult = RuleNodeDescriptor[] | string[] | RuleBridgeObjec
  * 位图活动停止后也释放内存，且不拽住进程退出）。`now` 可注入 ⇒ 测试免时钟造假。
  */
 interface BitmapHandle { b: AndroidBitmap; at: number }
+/** `#537` ② 免回复位图 op（worker 同帧合并成一条 RPC 后按序下发） */
+interface BitmapNoReplyOp {
+  op?: string;
+  id?: number;
+  src?: number;
+  dst?: number;
+  left?: number;
+  top?: number;
+  color?: number;
+  sl?: number;
+  st?: number;
+  sr?: number;
+  sb?: number;
+  dl?: number;
+  dt?: number;
+  dr?: number;
+  db?: number;
+}
 const bitmapHandles = new Map<number, BitmapHandle>();
 let bitmapNextId = 1;
 let bitmapHandleBytes = 0;
@@ -4974,6 +4992,8 @@ export async function hostRpc(
       dt?: number;
       dr?: number;
       db?: number;
+      /** `#537` ② 同帧合并的免回复 op 列表 */
+      ops?: BitmapNoReplyOp[];
     };
     const t0 = Date.now();
     const op = String(a.op ?? '');
@@ -4987,6 +5007,40 @@ export async function hostRpc(
       const Factory = gfx['BitmapFactory'] as {
         decodeByteArray: (b: Uint8Array, o: number, l: number) => AndroidBitmap;
       };
+      /**
+       * `#537` ② 免回复 op 执行器：worker 把同一次求值里的 draw/drawRegion/fill/release
+       * 合并成一条 `op:'batch'` 消息，宿主按数组顺序落地。worker 在「触碰同句柄的同步 RPC」
+       * 之前冲洗相关 op，所以可见性与逐条下发完全相同。
+       */
+      const applyBitmapOp = (one: BitmapNoReplyOp): void => {
+        const oneOp = String(one.op ?? '');
+        if (oneOp === 'draw') {
+          new CanvasCtor(bitmapGet(one.dst)).drawBitmap(bitmapGet(one.src), Number(one.left) || 0, Number(one.top) || 0, null);
+          return;
+        }
+        if (oneOp === 'drawRegion') {
+          new CanvasCtor(bitmapGet(one.dst)).drawBitmap(
+            bitmapGet(one.src),
+            { left: Number(one.sl) || 0, top: Number(one.st) || 0, right: Number(one.sr) || 0, bottom: Number(one.sb) || 0 },
+            { left: Number(one.dl) || 0, top: Number(one.dt) || 0, right: Number(one.dr) || 0, bottom: Number(one.db) || 0 },
+            null,
+          );
+          return;
+        }
+        if (oneOp === 'fill') {
+          new CanvasCtor(bitmapGet(one.id)).drawColor(one.color);
+          return;
+        }
+        if (oneOp === 'release') {
+          const h = bitmapHandles.get(Number(one.id));
+          if (h) {
+            bitmapHandleBytes -= h.b.data.length;
+            bitmapHandles.delete(Number(one.id));
+          }
+          return;
+        }
+        throw new Error(`bitmap batch: 不支持的免回复 op「${oneOp}」`);
+      };
       if (op === 'decode') {
         const bytes = a.bytes instanceof Uint8Array ? a.bytes : new Uint8Array(0);
         return bitmapHold(Factory.decodeByteArray(bytes, 0, bytes.length));
@@ -4997,22 +5051,14 @@ export async function hostRpc(
           BitmapApi.createBitmap(bitmapGet(a.src), Number(a.x) || 0, Number(a.y) || 0, Number(a.w) || 0, Number(a.h) || 0),
         );
       }
-      if (op === 'draw') {
-        new CanvasCtor(bitmapGet(a.dst)).drawBitmap(bitmapGet(a.src), Number(a.left) || 0, Number(a.top) || 0, null);
+      // `#537` ② 同帧合并包：按数组顺序落地（数组顺序 = 脚本调用顺序）
+      if (op === 'batch') {
+        const list = Array.isArray(a.ops) ? a.ops : [];
+        for (const one of list) applyBitmapOp(one);
         return '';
       }
-      // `#587` 六参 drawBitmap 的区域形态（worker 侧 Rect 鸭子类型已认过形，这里按数值取）
-      if (op === 'drawRegion') {
-        new CanvasCtor(bitmapGet(a.dst)).drawBitmap(
-          bitmapGet(a.src),
-          { left: Number(a.sl) || 0, top: Number(a.st) || 0, right: Number(a.sr) || 0, bottom: Number(a.sb) || 0 },
-          { left: Number(a.dl) || 0, top: Number(a.dt) || 0, right: Number(a.dr) || 0, bottom: Number(a.db) || 0 },
-          null,
-        );
-        return '';
-      }
-      if (op === 'fill') {
-        new CanvasCtor(bitmapGet(a.id)).drawColor(a.color);
+      if (op === 'draw' || op === 'drawRegion' || op === 'fill' || op === 'release') {
+        applyBitmapOp(a);
         return '';
       }
       if (op === 'compress') {
@@ -5025,14 +5071,6 @@ export async function hostRpc(
         // `#537` ②：标记**原始字节回包** —— 容量判定与 status=3 协议归 worker-pool（SAB 属它管），
         // 超过单片容量时那边自动退回 base64 JSON（走已有分片通道）⇒ 两条路都通。
         return { [RAW_REPLY_FIELD]: out };
-      }
-      if (op === 'release') {
-        const h = bitmapHandles.get(Number(a.id));
-        if (h) {
-          bitmapHandleBytes -= h.b.data.length;
-          bitmapHandles.delete(Number(a.id));
-        }
-        return '';
       }
       throw new Error(`bitmap: 未知 op「${op}」`);
     } finally {

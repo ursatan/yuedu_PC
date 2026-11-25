@@ -1,9 +1,9 @@
 /**
- * `#537` **bitmap 桥三条优化**回归锁（用户 10-20 指示「完成」）：
+ * `#537` **bitmap 桥优化**回归锁：
  *  ① 句柄空闲 30s 自动回收（`now` 注入 ⇒ 免时钟造假）；
- *  ② compress 走 SAB 原始字节回包（status=3，免 base64/JSON 化）—— 与 L1 逐字节对拍；
- *  ③ draw/fill/release 并入**有序**非阻塞通道 —— 保序由「draw 后立刻 compress 仍看得见」
- *     间接证明（若乱序，白点会丢）。
+ *  ② 同帧免回复 op（draw/fill/release）合并成**一条** RPC —— 依赖感知冲洗，
+ *     保序由「fill 后 draw 再 compress 仍看得见白点」间接证明；`YUEDU_BITMAP_BATCH=0` 可回退旧行为；
+ *  ③ compress 走 SAB 原始字节回包（status=3，免 base64/JSON 化）—— 与 L1 逐字节对拍。
  *
  * 对拍纪律同 `#526`：只测 worker = 把源从「能用」改成「不能用」，所以每条都拉 L1 作基线。
  */
@@ -84,6 +84,61 @@ test('② compress 二进制回包：宿主标记原始字节，且 worker 与 L
   assert.ok(l1.length > 100, `L1 基线不对：${l1.slice(0, 40)}`);
   assert.equal(wk, l1, 'worker（二进制回包）与 L1 编出的 PNG 不一致');
   // 注：pool 无 close API（worker 随进程退出回收）
+});
+
+/** 第二张 8×8：整块绿 —— 用于 batch 顺序的「后者覆盖前者」判据 */
+function greenPng(): Uint8Array {
+  const png = new PNG({ width: 8, height: 8 });
+  for (let i = 0; i < png.data.length; i += 4) {
+    png.data[i] = 0;
+    png.data[i + 1] = 220;
+    png.data[i + 2] = 0;
+    png.data[i + 3] = 255;
+  }
+  return new Uint8Array(PNG.sync.write(png));
+}
+
+/** 统一取回包字节：② 阶段是 RAW_REPLY_FIELD，③ 阈值后小图变成 base64 JSON —— 两种都认 */
+function replyBytes(r: Record<string, unknown>): Buffer {
+  const raw = r[RAW_REPLY_FIELD];
+  if (raw instanceof Uint8Array) return Buffer.from(raw);
+  return Buffer.from(String(r['b64'] ?? ''), 'base64');
+}
+
+test('② 同帧免回复 op 合并包：宿主按数组顺序落地（后者覆盖前者）', async () => {
+  const srcA = (await hostRpc(undefined, 'bitmap', { op: 'decode', bytes: tinyPng() })) as { id: number };
+  const srcB = (await hostRpc(undefined, 'bitmap', { op: 'decode', bytes: greenPng() })) as { id: number };
+  const mk = async (): Promise<number> => ((await hostRpc(undefined, 'bitmap', { op: 'create', w: 8, h: 8 })) as { id: number }).id;
+  const encode = async (id: number): Promise<Buffer> =>
+    replyBytes((await hostRpc(undefined, 'bitmap', { op: 'compress', id, format: 'PNG', quality: 100 })) as Record<string, unknown>);
+
+  // A：逐条下发（旧行为基线）：先 A 后 B ⇒ B 覆盖
+  const a = await mk();
+  await hostRpc(undefined, 'bitmap', { op: 'draw', dst: a, src: srcA.id, left: 0, top: 0 });
+  await hostRpc(undefined, 'bitmap', { op: 'draw', dst: a, src: srcB.id, left: 0, top: 0 });
+  const ref = await encode(a);
+
+  // B：合并成一条 batch（顺序 A → B）⇒ 必须与逐条下发逐字节一致
+  const b = await mk();
+  await hostRpc(undefined, 'bitmap', {
+    op: 'batch',
+    ops: [
+      { op: 'draw', dst: b, src: srcA.id, left: 0, top: 0 },
+      { op: 'draw', dst: b, src: srcB.id, left: 0, top: 0 },
+    ],
+  });
+  assert.deepEqual(await encode(b), ref, 'batch 与逐条下发的产物不一致 ⇒ 合并丢了/乱序了');
+
+  // C：反序 batch（B → A）⇒ A 覆盖，必须与基线不同（证明比较对顺序敏感）
+  const c = await mk();
+  await hostRpc(undefined, 'bitmap', {
+    op: 'batch',
+    ops: [
+      { op: 'draw', dst: c, src: srcB.id, left: 0, top: 0 },
+      { op: 'draw', dst: c, src: srcA.id, left: 0, top: 0 },
+    ],
+  });
+  assert.notDeepEqual(await encode(c), ref, '反序 batch 竟然与正序一致 ⇒ 顺序证明无效');
 });
 
 test('③ 免回复 op 保序：drawBitmap/drawColor 后立刻 compress，worker 与 L1 逐字节一致', async () => {

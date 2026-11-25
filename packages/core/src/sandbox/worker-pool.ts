@@ -988,7 +988,7 @@ const __PACKAGES_NS = (function () {
           getConfig: function () { return 'ARGB_8888'; },
           getByteCount: function () { return w * h * 4; },
           isRecycled: function () { return false; },
-          recycle: function () { rpcNoWait('bitmap', { op: 'release', id: id }); },
+          recycle: function () { bitmapNoWait({ op: 'release', id: id }); },
           getPixels: function () { return undefined; },
           compress: function (format, quality, stream) {
             // #537 ②：原始字节回包（SAB status=3）；大图宿主会自动退回 base64 JSON ⇒ 两条路都通
@@ -1035,16 +1035,15 @@ const __PACKAGES_NS = (function () {
           var r1 = a && typeof a.left === 'number' && typeof a.top === 'number' && typeof a.right === 'number' && typeof a.bottom === 'number' ? a : null;
           var r2 = b && typeof b.left === 'number' && typeof b.top === 'number' && typeof b.right === 'number' && typeof b.bottom === 'number' ? b : null;
           if (r1 && r2) {
-            rpcNoWait('bitmap', { op: 'drawRegion', dst: target.__bitmapId, src: src.__bitmapId,
+            bitmapNoWait({ op: 'drawRegion', dst: target.__bitmapId, src: src.__bitmapId,
               sl: r1.left, st: r1.top, sr: r1.right, sb: r1.bottom,
               dl: r2.left, dt: r2.top, dr: r2.right, db: r2.bottom });
             return;
           }
-          // #537 ③：免回复 op 并入**有序**非阻塞通道 —— postMessage 同端口保序 ⇒
-          // 宿主按序处理，后续同步 op（compress）天然看得到这次绘制；省一次往返等待。
-          rpcNoWait('bitmap', { op: 'draw', dst: target.__bitmapId, src: src.__bitmapId, left: Number(a) || 0, top: Number(b) || 0 });
+          // #537 ③：免回复 op 先入同帧队列，由 flushBitmapOps 合并成一条 RPC（YUEDU_BITMAP_BATCH=0 回退旧行为）。
+          bitmapNoWait({ op: 'draw', dst: target.__bitmapId, src: src.__bitmapId, left: Number(a) || 0, top: Number(b) || 0 });
         };
-        this.drawColor = function (color) { rpcNoWait('bitmap', { op: 'fill', id: target.__bitmapId, color: Number(color) >>> 0 }); };
+        this.drawColor = function (color) { bitmapNoWait({ op: 'fill', id: target.__bitmapId, color: Number(color) >>> 0 }); };
       }
       /**
        * #587 Rect：新版禁漫天堂系 imageDecode 的 drawBitmap(bmp, src, dst, paint) 指定区域用
@@ -1318,6 +1317,8 @@ var CUR_JOB = 0;
 var __yueduDomEpoch = 0;
 var __YUEDU_DOM_MUT_OPS = { setText: 1, setAttr: 1, setAttrAll: 1, remove: 1, append: 1 };
 function rpc(method, args) {
+  // #537 ②：同步位图 op 只冲洗**同句柄**的排队写入（其余继续攒批，见 flushBitmapOps）
+  if (method === 'bitmap') flushBitmapOps(bitmapFlushIds(args));
   const callId = ++rpcSeq;
   try {
     parentPort.postMessage({ kind: 'rpc', callId, method, args, job: CUR_JOB, at: Date.now() });
@@ -1343,6 +1344,8 @@ function rpc(method, args) {
  * ⚠️ status=3 的数据区必须**复制**出来：SAB 会被下一次 RPC 覆盖。
  */
 function rpcBinary(method, args) {
+  // #537 ②：compress 之前只落地目标位图上的排队写入（其余保持排队）
+  flushBitmapOps(bitmapFlushIds(args));
   const callId = ++rpcSeq;
   try {
     parentPort.postMessage({ kind: 'rpc', callId, method, args, job: CUR_JOB, at: Date.now() });
@@ -1409,6 +1412,65 @@ function rpcNoWait(method, args) {
   } catch (e) {
     /* 参数不可克隆 / 通道关闭 —— 忽略 */
   }
+}
+
+/**
+ * #537 ② 免回复位图 op 的**同帧合并队列**：一次求值里 N 次 draw/fill/release 只发 1 条消息。
+ *
+ * 为什么安全：这些 op 无返回值，脚本人眼可见的效果只取决于后续同步 op（compress）能否看见
+ * 它们；flush 在每次同步 rpc/rpcBinary 之前执行，且 postMessage 同端口保序，所以语义不变。
+ * 为什么值得做：跨线程消息固定开销与 op 数成正比（禁漫天堂一页 2~20 条切条绘制）。
+ * 回退：YUEDU_BITMAP_BATCH=0 恢复「每条一个 postMessage」的旧行为（排障/A-B 用）。
+ * 注意：本函数体位于模板串内 —— 注释里不能出现反引号与美元花括号。
+ */
+var BITMAP_BATCH_ON = !(typeof process !== 'undefined' && String(process.env.YUEDU_BITMAP_BATCH) === '0');
+var __bitmapOps = [];
+function bitmapOpTarget(p) {
+  if (!p) return -1;
+  return p.dst != null ? p.dst : (p.id != null ? p.id : -1);
+}
+/**
+ * 落地队列：ids 为空/未传 ⇒ 全量；否则只落地**目标句柄命中**的 op（其余继续排队）。
+ * 依赖判定是「同句柄」：禁漫天堂一页是 decode → (crop 同步 + draw 排队) x N → compress(dst)，
+ * crop 读的是原图、draw 写的是 dst ⇒ 不在 crop 处冲洗，20 条 draw 才能合并成 1 条 compress 前的 RPC。
+ */
+function flushBitmapOps(ids) {
+  if (__bitmapOps.length === 0) return;
+  var pick;
+  if (ids == null) {
+    pick = __bitmapOps;
+    __bitmapOps = [];
+  } else {
+    var rest = [];
+    pick = [];
+    for (var i = 0; i < __bitmapOps.length; i++) {
+      var t = bitmapOpTarget(__bitmapOps[i]);
+      if (ids.indexOf(t) >= 0) pick.push(__bitmapOps[i]);
+      else rest.push(__bitmapOps[i]);
+    }
+    if (pick.length === 0) return;
+    __bitmapOps = rest;
+  }
+  try {
+    parentPort.postMessage({ kind: 'rpc', noReply: true, method: 'bitmap', args: { op: 'batch', ops: pick }, job: CUR_JOB });
+  } catch (e) {
+    /* 通道关闭 —— 忽略（语义同 rpcNoWait） */
+  }
+}
+/** 同步位图 op 引用的句柄（src 读 / dst 写 / id 单目标）——只有命中才需要先冲洗 */
+function bitmapFlushIds(args) {
+  var ids = [];
+  if (args) {
+    if (args.src != null) ids.push(args.src);
+    if (args.dst != null) ids.push(args.dst);
+    if (args.id != null) ids.push(args.id);
+  }
+  return ids;
+}
+function bitmapNoWait(payload) {
+  if (!BITMAP_BATCH_ON) { rpcNoWait('bitmap', payload); return; }
+  __bitmapOps.push(payload);
+  if (__bitmapOps.length >= 64) flushBitmapOps(); // 极端脚本防无界增长
 }
 
 /**
@@ -2809,6 +2871,8 @@ async function handleBatch(msg) {
       values.push(await runEval({ id: msg.id, ...msg.jobs[i] }));
     } catch (e) {
       values.push({ ok: false, error: String(e && e.message ? e.message : e) });
+    } finally {
+      flushBitmapOps(); // #537 ②：作业收尾前把同帧绘制落地（CUR_JOB 仍是本作业）
     }
   }
   CUR_JOB = 0;
@@ -2817,7 +2881,8 @@ async function handleBatch(msg) {
 
 async function handle(msg) {
   CUR_JOB = 0;
-  const r = await runEval(msg);
+  let r;
+  try { r = await runEval(msg); } finally { flushBitmapOps(); } // #537 ②：收尾落地同帧绘制
   parentPort.postMessage({ id: msg.id, ok: r.ok, ...(r.ok ? { value: r.value } : { error: r.error }) });
 }
 
@@ -4158,6 +4223,9 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     let hostMs = 0;
     let rpcLagMs = 0;
     let rpcCalls = 0;
+    /** `#537` ② A/B 计量：位图 RPC 条数与合并前的 op 数（只在 YUEDU_BITMAP_DIAG=1 时输出） */
+    let bitmapRpcMsgs = 0;
+    let bitmapOps = 0;
     const noteEval = (
       outcome: 'ok' | 'timeout' | 'fail',
     ): { evalMs: number; hostMs: number; rpcLagMs: number; rpc: number } => {
@@ -4169,6 +4237,11 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       if (outcome !== 'ok' || computeMs >= 100) recordBlock('sandbox-eval', computeMs, detail);
       if (hostMs >= 100) recordBlock('sandbox-host', hostMs, detail);
       if (rpcLagMs >= 100) recordBlock('sandbox-rpc-lag', rpcLagMs, detail);
+      if (process.env['YUEDU_BITMAP_DIAG'] === '1') {
+        console.log(
+          `[bitmap-diag] evalMs=${computeMs} rpc=${rpcCalls} bitmapRpc=${bitmapRpcMsgs} bitmapOps=${bitmapOps} jobs=${jobs.length} ${outcome}`,
+        );
+      }
       if (outcome === 'timeout') {
         console.warn(
           `[sandbox-js] JS_TIMEOUT compute=${Math.round(computeMs)}ms host=${Math.round(hostMs)}ms` +
@@ -4263,6 +4336,11 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
           return;
         }
         rpcCalls += 1;
+        if (String(m.method) === 'bitmap') {
+          bitmapRpcMsgs += 1;
+          const ba = m.args as { op?: string; ops?: unknown[] } | undefined;
+          bitmapOps += ba && ba.op === 'batch' && Array.isArray(ba.ops) ? ba.ops.length : 1;
+        }
         // `#779` D：worker 的 `at` 是发出 postMessage 的时刻；差值 = 宿主事件循环排队（budget 仍在跑）
         if (!m.noReply) {
           const sentAt = Number(m.at);
