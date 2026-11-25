@@ -72,9 +72,14 @@
       "icon": "assets/icon.png",
       "signAndEditExecutable": false,
       "target": [
-        "portable",
         "zip"
       ]
-    }
+    },
+    "extraResources": [
+      {
+        "from": "assets/icon-server.ico",
+        "to": "icon-server.ico"
+      }
+    ]
   }
 }

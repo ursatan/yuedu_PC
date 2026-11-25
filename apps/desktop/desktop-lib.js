@@ -155,6 +155,11 @@ const DEFAULT_PREFS = Object.freeze({
   /** 只在**第一次**收起窗口时弹一次托盘气泡（弹第二次就是打扰） */
   trayHintShown: false,
   /**
+   * 绿色 zip 首次运行自建的两个快捷方式（用户 2026-11-25：发布形态只留 zip）。
+   * 只建一次并落盘；用户之后自己删掉，也不会每次启动又冒出来。
+   */
+  shortcutsCreated: false,
+  /**
    * 桌面朗读歌词悬浮窗（`#` 本轮新增）。
    *
    * 默认 **false**：它是一扇系统级置顶窗，首次见到就弹出来比「找不到入口」更打扰；
@@ -1002,6 +1007,41 @@ function shellLockPath(dataDir) {
   return path.join(String(dataDir || ''), SHELL_LOCK_FILE);
 }
 
+/* ------------------------------------------------------------------ *
+ * 绿色 zip 的两个入口（用户 2026-11-25：只发布 zip，解压即用）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 「悦读」与「悦读服务」两个快捷方式（后者带 `--server-only`）。
+ * 同一份 exe、零额外下载；写 .lnk 的动作在 main.js（`shell.writeShortcutLink`）。
+ */
+const GREEN_SHORTCUTS = Object.freeze([
+  { key: 'reader', name: '悦读', args: '' },
+  { key: 'server', name: '悦读服务', args: '--server-only' },
+]);
+
+/**
+ * 生成 `shell.writeShortcutLink` 的参数（纯函数，可单测）。
+ * · `icon`：服务入口优先用随包的 `resources/icon-server.ico`，两个图标才分得开；缺省回落到 exe 自身。
+ * · `cwd` 固定为 exe 所在目录 —— 快捷方式后续被手动加相对参数时不会跑偏。
+ */
+function planGreenShortcuts({ exePath, desktopDir, iconPath } = {}) {
+  if (!exePath) throw new Error('planGreenShortcuts: exePath 必填');
+  if (!desktopDir) throw new Error('planGreenShortcuts: desktopDir 必填');
+  const exe = String(exePath);
+  return GREEN_SHORTCUTS.map((s) => ({
+    key: s.key,
+    name: s.name,
+    path: path.join(String(desktopDir), `${s.name}.lnk`),
+    target: exe,
+    args: s.args,
+    cwd: path.dirname(exe),
+    description: s.args ? '悦读服务：本地服务 + 托盘（不开主窗口）' : '悦读：本地阅读',
+    icon: s.args && iconPath ? String(iconPath) : exe,
+    iconIndex: 0,
+  }));
+}
+
 module.exports = {
   BOOK_EXTS,
   MAX_BOOK_BYTES,
@@ -1024,6 +1064,9 @@ module.exports = {
   defaultPortForMode,
   SHELL_LOCK_FILE,
   shellLockPath,
+  // 绿色 zip 的两个入口（悦读 / 悦读服务）
+  GREEN_SHORTCUTS,
+  planGreenShortcuts,
   // 桌面朗读歌词（纯判定；Electron 侧的建窗/显隐在 main.js）
   LYRICS_WINDOW_SIZE,
   LYRICS_FLAG_FILES,

@@ -3203,6 +3203,61 @@ ipcMain.handle('yuedu:webview-cookies', async (_e, payload) => {
  * ========================================================================= */
 
 /**
+ * 绿色 zip 首次运行自建两个快捷方式（用户 2026-11-25：发布形态只留 zip）。
+ *
+ * 为什么不做安装器：`setup.exe` 本身是**全新未签名的 hash**，SAC 大概率照样拦，
+ * 套在 zip 里也一样；而「解压即用 + 首次运行自建两个入口」不新增任何 PE、
+ * 不写安装目录，体验等价。入口 = `YueDu.exe` 与 `YueDu.exe --server-only`。
+ *
+ * 只建一次（`prefs.shortcutsCreated` 落盘）：用户自己删掉后不会每次启动又冒出来。
+ * 开发态 / 非 Windows 直接跳过（不污染开发者桌面，测试桩也不会瞎调 Electron API）。
+ */
+function ensureGreenShortcuts() {
+  if (prefs.shortcutsCreated === true) return;
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  let desktopDir;
+  try { desktopDir = app.getPath('desktop'); } catch (e) { log('[shortcuts] 取桌面目录失败', msg(e)); return; }
+  const iconPath = path.join(process.resourcesPath, 'icon-server.ico');
+  let plan;
+  try {
+    plan = lib.planGreenShortcuts({
+      exePath: process.execPath,
+      desktopDir,
+      iconPath: fs.existsSync(iconPath) ? iconPath : '',
+    });
+  } catch (e) {
+    log('[shortcuts] 生成计划失败', msg(e));
+    return;
+  }
+  let ok = 0;
+  for (const s of plan) {
+    try {
+      // create 在目标已存在时返回 false；已存在就用 update（同样指向本 exe）
+      const op = fs.existsSync(s.path) ? 'update' : 'create';
+      const written = shell.writeShortcutLink(s.path, op, {
+        target: s.target,
+        args: s.args,
+        cwd: s.cwd,
+        description: s.description,
+        icon: s.icon,
+        iconIndex: s.iconIndex,
+      });
+      if (written) { ok += 1; log('[shortcuts] 已写入', s.path); }
+      else log('[shortcuts] 写入失败（writeShortcutLink 返回 false）', s.path);
+    } catch (e) {
+      log('[shortcuts] 写入异常', s.path, msg(e));
+    }
+  }
+  if (ok === plan.length) {
+    prefs.shortcutsCreated = true;
+    const r = savePrefs();
+    if (!r || !r.ok) log('[shortcuts] 标记未落盘（下次启动会再建一次）：', r && r.error);
+  } else {
+    log(`[shortcuts] 仅成功 ${ok}/${plan.length}，未置标记，下次启动重试`);
+  }
+}
+
+/**
  * ★ 每一步**各自** try/catch，且 `createWindow()` 放在最后 ——
  *   任何一项桌面能力（托盘/快捷键/注册表）出问题都**不能**让窗口不见，
  *   否则用户看到的就是「双击了，什么都没发生」（`#209` 修的那个 `registerRenderer`
@@ -3233,6 +3288,8 @@ async function bootstrap() {
     app.quit();
     return;
   }
+  // 绿色 zip：首次运行自建「悦读」「悦读服务」两个桌面快捷方式（PC / 服务壳都跑一次）
+  try { ensureGreenShortcuts(); } catch (e) { log('[shortcuts] 未捕获异常：', msg(e)); }
   if (!SERVER_ONLY) {
     splashStep('正在启动渲染桥…');
     try { await startRenderBridge(); } catch (e) { log('[render-bridge] 启动异常：', msg(e)); }

@@ -16,7 +16,7 @@ import lib from '../desktop-lib.js';
 const {
   BOOK_EXTS, MAX_BOOK_BYTES, DEFAULT_PREFS, isBookFile, normalizeAccelerator, normalizePrefs,
   bookFilesFromArgv, planFileAssoc, regArgsFor, parseRegQueryValue, trayMenuSpec, isServerOnlyArgv,
-  defaultPortForMode, SHELL_LOCK_FILE, shellLockPath,
+  defaultPortForMode, SHELL_LOCK_FILE, shellLockPath, planGreenShortcuts,
   // `#347`
   IMPORT_SCHEMES, isImportSchemeUrl, schemeUrlsFromArgv, planProtocolAssoc,
 } = lib;
@@ -285,6 +285,40 @@ test('形态默认端口与数据目录锁：服务端 3000 / PC 3100；锁文�
   const n0 = normalizePrefs({ serverPort: 0 });
   assert.equal(n0.prefs.serverPort, 0);
   assert.equal(n0.warnings.length, 0, '0 是合法值（跟随形态默认），不该告警');
+});
+
+/* ---------------- 绿色 zip 的两个入口（2026-11-25：只发布 zip） ---------------- */
+
+test('planGreenShortcuts：两个入口，服务端带 --server-only，图标与工作目录都落得对', () => {
+  const exe = 'D:\\悦读\\YueDu.exe';
+  const plan = planGreenShortcuts({
+    exePath: exe,
+    desktopDir: 'C:\\Users\\u\\Desktop',
+    iconPath: 'D:\\悦读\\resources\\icon-server.ico',
+  });
+  assert.equal(plan.length, 2, '恰好两个入口：阅读 + 服务');
+  assert.deepEqual(plan.map((p) => p.name), ['悦读', '悦读服务']);
+  assert.equal(plan[0].args, '', '阅读入口不能带 --server-only（否则双击只出托盘）');
+  assert.equal(plan[1].args, '--server-only', '服务入口靠参数区分，同一份 exe');
+  assert.equal(plan[0].path, path.join('C:\\Users\\u\\Desktop', '悦读.lnk'));
+  assert.equal(plan[1].path, path.join('C:\\Users\\u\\Desktop', '悦读服务.lnk'));
+  for (const p of plan) {
+    assert.equal(p.target, exe, '两个快捷方式都指向同一个 exe');
+    assert.equal(p.cwd, 'D:\\悦读', '工作目录 = exe 所在目录');
+  }
+  assert.equal(plan[0].icon, exe, '阅读入口用 exe 自身图标');
+  assert.equal(plan[1].icon, 'D:\\悦读\\resources\\icon-server.ico', '服务入口用独立图标，两个才分得开');
+  // 图标缺失时回落 exe 自身，不能生成一条指向空文件的 .lnk
+  assert.equal(planGreenShortcuts({ exePath: exe, desktopDir: 'C:\\d' })[1].icon, exe);
+  assert.throws(() => planGreenShortcuts({ desktopDir: 'C:\\d' }), /exePath/);
+  assert.throws(() => planGreenShortcuts({ exePath: exe }), /desktopDir/);
+});
+
+test('shortcutsCreated：默认 false、可读写（只建一次的标记，不能被 normalizePrefs 丢掉）', () => {
+  assert.equal(DEFAULT_PREFS.shortcutsCreated, false);
+  const { prefs, warnings } = normalizePrefs({ shortcutsCreated: true });
+  assert.equal(prefs.shortcutsCreated, true, '已建过标记必须原样保留，否则每次启动都往桌面写 .lnk');
+  assert.deepEqual(warnings, [], '这是合法键，不该告警');
 });
 
 /* ---------------- `#347` 导入链接协议（唤起 yuedu:// / legado://） ---------------- */

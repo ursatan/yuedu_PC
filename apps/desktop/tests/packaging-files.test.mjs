@@ -102,3 +102,33 @@ test('服务端 target（YueDu-Server）：独立标识 + 服务壳标记 + 与�
   assert.deepEqual(ymlFiles, FILES, '两个打包目标的 files 必须保持一致（含 server-settings 两份）');
   assert.ok(String(pkg.scripts['dist:server'] || '').includes('electron-builder.server.yml'), '应提供 dist:server 脚本');
 });
+
+/**
+ * 发布形态（2026-11-25 改版，见 docs/ref/server-shell-form-options-2026-11-24.md）：
+ * **只发布 zip** —— 解压即用，首次运行由 main.js 自建「悦读」「悦读服务」两个快捷方式
+ * （后者带 `--server-only`，同一份 exe，不额外下载第二个 74 MB）。
+ * 安装器（NSIS）**只保留方案描述、不落地**：`setup.exe` 是全新未签名的 hash，
+ * SAC 照样拦，套在 zip 里也一样；要出安装包必须等代码签名。
+ */
+test('发布形态：只发 zip + 两个自建快捷方式；安装器不落地', () => {
+  const win = pkg.build?.win ?? {};
+  assert.deepEqual(win.target, ['zip'], '之后版本只发布 zip（portable 不再作为发布形态）');
+  assert.equal(pkg.build?.nsis, undefined, '安装器只保留方案描述：未签名的新 hash 仍会被 SAC 拦');
+  assert.equal(existsSync(join(ROOT, 'installer.nsh')), false, '安装器脚本不应再随代码存在');
+
+  // 服务快捷方式要「看起来是另一个程序」，图标必须是 loose 文件（asar 里的不能当 .lnk 图标）
+  const res = pkg.build?.extraResources ?? [];
+  assert.ok(
+    res.some((r) => r && r.from === 'assets/icon-server.ico'),
+    '服务快捷方式图标要作为 extraResources 随包',
+  );
+  const ico = readFileSync(join(ROOT, 'assets', 'icon-server.ico'));
+  assert.equal(ico.readUInt16LE(0), 0, 'ICO reserved 字段');
+  assert.equal(ico.readUInt16LE(2), 1, 'ICO type=1');
+
+  // 自建快捷方式的调用点必须在（纯计划在 desktop-lib，写 .lnk 在 main）
+  const mainSrc = readFileSync(join(ROOT, 'main.js'), 'utf8');
+  assert.match(mainSrc, /ensureGreenShortcuts\(\)/, 'main.js 必须在启动期调用自建快捷方式');
+  assert.match(mainSrc, /--server-only/, '服务入口靠 --server-only 区分（同一份 exe）');
+});
+
