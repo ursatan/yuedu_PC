@@ -567,7 +567,7 @@ selectJsoup / selectJsoupFrom / matchesAny 三处入口生效）· `packages/cor
 
 [2026-09-28 16:1x] **文档信息复核（把进度推进到当前状态）**｜
 `live/handover-manual.md`（现状数字标注来源与日期、测试实测 629=620+9、补 4 个探针、补两条环境陷阱 §5.16/§5.17）·
-`live/memory.md`（基线改为 `2026-09-25-r3.json`/622 源；补网络层占位文案事实）·
+`live/memory.md`（基线改为 `2026-09-25-r3.json`/622 源；补网络层占位文案事实）·（注：`2026-09-25-r3.json` 原文件已于 2026-11-25 删除，现行保留 `bn*` / `r21..r28` / `bz*`）
 `live/porting-roadmap.md`（阶段 2~8 **逐项核对代码**后打 ✅/🟡/❌：书签已完成、字典已完成、分组已完成、
 缓存离线部分完成、导出导入前端无入口）· `live/project-status.md`（补近期已完成清单）·
 `live/dev-plan.md`（补应用层主体完成 + 当前测试实测）。
