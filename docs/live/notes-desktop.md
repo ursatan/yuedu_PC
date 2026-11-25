@@ -114,6 +114,24 @@ Explorer 双击 → argv 里带路径（开发态/打包态下标不同 ⇒ 按�
   ⇒ 被 `closeToTray` 拦下 ⇒ **点退出退不掉**。已改为 `before-quit` 置位。
 - 「失败不能让窗口不见」是这一类的通用教训：`bootstrap()` 里**每一步各自 try/catch，`createWindow()` 放最后**。
 
+## 10. 与独立服务 / bat 的数据目录与端口（现行口径）
+
+> 完整论证（11-17 只读核查，逐条带证据）已归档
+> [`archive/desktop-vs-server-data-relations-20261117.md`](../archive/desktop-vs-server-data-relations-20261117.md)；这里只留结论。
+
+- **同一份 `server-bundle.mjs`**：桌面端先 `GET /api/system/identity` 探 3000，**身份 + dataDir 一致才复用**，
+  否则自己拉起；之后 bat 侧见 `mode=desktop` 拒绝 kill（桌面看门狗 3s 会重启，杀了只会拉锯）。
+- **端口**：Web/服务壳默认 **3000**，PC 客户端默认 **3100**，都可在设置小窗改；
+  优先级 `PORT` 环境变量 > `serverPort` 偏好；`start-server.bat` 的 3000 也可被 `PORT` 覆盖。
+- **数据目录三态**：打包态 `userData/yuedu-data`（`yuedu.db` / `audio-cache/` / `logs/` / `server.log` / `kv.json`）；
+  开发态仓库 `data/`；`start-server.bat` 默认 `F:\yuedu_PC\data`（`YUEDU_DATA_DIR` 可覆盖，`server.pid`、`cookies.json` 跟随）。
+  `resolveDataDir()` 是唯一实现，别在各处另算。
+- **同目录判定**：`instanceId = sha1(dataDir).slice(0,8)`；顶栏徽标显示「形态 · 端口 · 目录尾名」，
+  两端指向同一目录时转红 —— **只告警、不阻止**（并存场景按「手动迁移」定位）。
+- **能通过导入/导出同步**：用户快照（书架+进度、书签、划线、净化/高亮/字典规则、分组、阅读记录、阅读偏好；正文永不带）、
+  WebDAV 整库（可选目录 / Cookie / 源变量，后两者需口令）、书源 JSON、单书 txt/epub、主题。
+- **不同步**：章节正文缓存、音频缓存、本地书文件、浏览器 profile/登录态、日志与 `server.pid`、桌面端偏好、未加密的 Cookie/源变量。
+
 ## 9. 手工验收清单（L4）
 
 1. `pnpm --filter @yuedu/desktop install` 后 `start-desktop.bat` 打开 → 任务栏抽屉里能看到书本图标；

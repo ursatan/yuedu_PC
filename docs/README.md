@@ -71,6 +71,8 @@
 | 文档 | 内容 |
 |---|---|
 | [`archive/memory/INDEX.md`](archive/memory/INDEX.md) | **旧记忆体系归档索引**（2026-11-25）：`memory/` 44 篇日记 + 10 篇 topics + `.workbuddy/memory/` 15 篇的原文快照与逐组索引；长期结论已并入外部记忆与 `live/notes-*` |
+| [`archive/desktop-vs-server-data-relations-20261117.md`](archive/desktop-vs-server-data-relations-20261117.md) | 桌面端 / 独立服务的数据目录、端口、复用判定与导入导出覆盖范围的**只读核查原文**；现行口径见 `live/notes-desktop.md` §10 |
+| [`archive/d13-ab-persistent-browser-plan-20261022.md`](archive/d13-ab-persistent-browser-plan-20261022.md) | `D13` A+B 真浏览器常驻会话（`WebContentsView` 池 + 服务端 CDP 常驻）**实施计划原文**；期 1/2 已落地，剩余跳转拦截见 roadmap |
 | [`archive/handover-changelog-20260928.md`](archive/handover-changelog-20260928.md) | 交接文档 §4 的**历次批次记录（第 1~23 批）**：每批改了什么、真因、实测数字 |
 | `archive/02-交接文档-snapshot-20260928.md` | 重构前《交接文档》全量快照（含 §4 历史 + §9 自举段） |
 | `archive/移植路线图-snapshot-20260928.md` | 重构前《移植路线图》全量快照（含 Phase 2~8 全部条目、功能全清单 × 移植状态表） |

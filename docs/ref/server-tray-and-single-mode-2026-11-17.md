@@ -281,7 +281,7 @@
 
 ## 四、附：与既有核查文档的关系
 
-- 数据关系事实与「导入导出覆盖范围」的逐条证据：`../.trae/documents/桌面端与独立服务的数据关系核查.md`。
+- 数据关系事实与「导入导出覆盖范围」的逐条证据：[`../archive/desktop-vs-server-data-relations-20261117.md`](../archive/desktop-vs-server-data-relations-20261117.md)（原文已归档；现行口径见 `live/notes-desktop.md` §10）。
 - 场景③的「今天做不到」原因、以及两端 UI 共用/分叉的边界，另见 `two-end-shared-unification-2026-11-09.md`（本方案不重复其结论）。
 
 ---
@@ -293,7 +293,7 @@
 | 决策点（§三编号） | 结论 | 实际落地 |
 |---|---|---|
 | ①-1 端口 | env 可覆盖 | `PORT` 最高优先；Web 默认 3000 |
-| ①-2 数据目录 | 显式化 | `start-server.bat` 写死 `YUEDU_DATA_DIR=F:\yuedu_PC\data` |
+| ①-2 数据目录 | 显式化 | `start-server.bat` 默认 `F:\yuedu_PC\data`，可被 `YUEDU_DATA_DIR` 覆盖（`server.pid` / `cookies.json` 跟随） |
 | ①-3 同时启动 | 互斥提示 | bat 先读身份；`mode=desktop` 时拒绝 kill 并提示退出桌面端 |
 | ②-1 复用判定 | 身份 + dataDir 比对 | 桌面端先 `GET /api/system/identity` 再决定复用 |
 | ②-2 桌面端口 | 设置页可配 | 默认 **3100**；偏好 `serverPort`，改后立即重启服务 |
