@@ -14,7 +14,7 @@
 | 报任务编号 / 挂账 / 看还剩什么 | **`docs/live/backlog.md`**（编号唯一源，下一可用号在文件头） |
 | 当前状态 / 主线顺位 | `docs/live/project-status.md` |
 | 长结论 / 上游取证 | `docs/live/agent-notes.md` → 14 个 `notes-*.md`；主题长文（已归档）`docs/archive/memory/topics/` |
-| 每日流水 | `docs/rounds/<日期>-<NN>-<短名>.md`（2026-10-26 起）；更早的流水在 `docs/logs/`，已冻结 |
+| 每日流水 | `docs/rounds/<日期>-<NN>-<短名>.md`（2026-10-26 起）；更早的流水在 `docs/archive/logs/` |
 | 已结案编号原文 | `docs/archive/backlog-done-index.md`（按批次）· `backlog-full-20261006.md`（快照） |
 | 工作区记忆 | 已退役（2026-11-25）；原文归档 `docs/archive/memory/`，长期结论进外部记忆 |
 | 上游 Legado 语义 | `F:\legado` 源码（引用必带 文件:行号）；第三方能力查文档 |

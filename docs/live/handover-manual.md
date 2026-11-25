@@ -1,6 +1,6 @@
 # Handover-Manual 自举手册（跑起来 / 工具箱 / 环境陷阱 / SOP）
 
-> ★ **多平台统一入口**：[`handover/README.md`](handover/README.md)（3 分钟上手 · 文档地图 · 硬约束）。
+> ★ **文档总入口**：[`docs/README.md`](../README.md)（分区职责 · 各文档管什么 · 阈值护栏）。
 >
 > 读完就能开工，无需对话上下文。**交接协议**看 [`agent-handover.md`](agent-handover.md)；
 > **铁律 / 偏好 / 常量**看 [`memory.md`](memory.md)；**环境硬约束**看 [`notes-env.md`](notes-env.md)；

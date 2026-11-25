@@ -1,8 +1,8 @@
 # docs 总索引
 
 > 本仓库文档的**唯一入口**。想找什么先看这里。
-> 结构约定：**live = 当前有效**，**rounds = 每轮增量记录（只追加、不压缩）**，**logs = 历史封存（不再新增）**，**archive = 只读历史快照**，**ref = 大块原始数据**。
-> ★ 2026-10-26（`#632`）起：**每轮新开一个 `rounds/` 文件**，不再往 `logs/` 追加、也不再为了凑字数压缩旧表。
+> 结构约定：**live = 当前有效**，**rounds = 每轮增量记录（只追加、不压缩）**，**archive = 只读历史快照**（含 2026-11-25 归档的 `archive/logs/` 旧流水），**ref = 大块原始数据**。
+> ★ 2026-10-26（`#632`）起：**每轮新开一个 `rounds/` 文件**，不再往旧流水追加、也不再为了凑字数压缩旧表。
 
 ---
 
@@ -12,8 +12,7 @@
 |---|---|---|
 | **`live/`** | 【活跃工作区】正在使用、会被持续更新的核心文档 | 只保留**当前有效**信息；单文件正文**目标 4500~6750 字、容忍到 7500**（`#185` 2026-10-01 用户放宽：±500 内都算达标，**满足完整性优先，不为达标而压缩**，确需再拆分）；**禁止堆积历史**；超 7500 字先快照进 archive 再精简 |
 | **`rounds/`** | 【★ 轮次记录区】每轮一份：做了什么、真因、实测数字、踩坑 | **只追加、写完不改、不设字数上限**；命名 **`<日期>-<当天第几轮>-<短名>.md`**（例 `2026-10-26-03-conc-default-web-build-docs.md`）；标题行写 `# <日期>-<NN> · #<编号> …`；编号体检 `node scripts/rounds-index.mjs` |
-| **`logs/`** | 【历史封存区】2026-10-26 之前的 changelog | **冻结**：不再新增、不再修改（`check:docs` 里按"封存"豁免）|
-| **`archive/`** | 【归档快照区】过期版本、历史快照 | **只读**，只做备份回溯，日常不编辑 |
+| **`archive/`** | 【归档快照区】过期版本、历史快照；`archive/logs/` = 2026-10-25 及更早的逐日流水 | **只读**，只做备份回溯，日常不编辑；`logs` 已并入此处，不再单独设目录 |
 | **`ref/`** | 【静态参考区】原始 JSON / 长脚本 / 原始调试输出 / 大块对照表 | 主文档只放**链接 + 摘要**，不内嵌大段原始内容 |
 
 ---
@@ -70,10 +69,12 @@
 
 | 文档 | 内容 |
 |---|---|
+| [`archive/logs/INDEX.md`](archive/logs/INDEX.md) | **逐日流水归档索引**（2026-11-25）：原 `docs/logs/` 92 个 `agent-changelog-*.md`（约 1.12 MB）整体移入；命名沿革、查法、旧路径说明 |
 | [`archive/memory/INDEX.md`](archive/memory/INDEX.md) | **旧记忆体系归档索引**（2026-11-25）：`memory/` 44 篇日记 + 10 篇 topics + `.workbuddy/memory/` 15 篇的原文快照与逐组索引；长期结论已并入外部记忆与 `live/notes-*` |
 | [`archive/desktop-vs-server-data-relations-20261117.md`](archive/desktop-vs-server-data-relations-20261117.md) | 桌面端 / 独立服务的数据目录、端口、复用判定与导入导出覆盖范围的**只读核查原文**；现行口径见 `live/notes-desktop.md` §10 |
 | [`archive/d13-ab-persistent-browser-plan-20261022.md`](archive/d13-ab-persistent-browser-plan-20261022.md) | `D13` A+B 真浏览器常驻会话（`WebContentsView` 池 + 服务端 CDP 常驻）**实施计划原文**；期 1/2 已落地，剩余跳转拦截见 roadmap |
 | [`archive/handover-changelog-20260928.md`](archive/handover-changelog-20260928.md) | 交接文档 §4 的**历次批次记录（第 1~23 批）**：每批改了什么、真因、实测数字 |
+| [`archive/trae-handover-2026-10-10.md`](archive/trae-handover-2026-10-10.md) | Trae 平台 2026-10-10 交接原文（真相源地图 / 三铁律 / 高频坑 / 接还流程）；与 `live/agent-handover.md` 重复，仅作史实 |
 | `archive/02-交接文档-snapshot-20260928.md` | 重构前《交接文档》全量快照（含 §4 历史 + §9 自举段） |
 | `archive/移植路线图-snapshot-20260928.md` | 重构前《移植路线图》全量快照（含 Phase 2~8 全部条目、功能全清单 × 移植状态表） |
 | `archive/01-开发计划-snapshot-20260928.md` | 重构前《一期开发计划》全量快照（含 §5 契约细节、§5.13 编辑界面映射 86 框 vs 117 字段） |
@@ -81,17 +82,20 @@
 | `archive/legado-capability-matrix-snapshot-20260928.md` | 重构前能力矩阵全量快照 |
 | `archive/00-从零开始-snapshot-20260928.md` | 重构前《从 0 开始：搭建指南》全量快照（环境、抓源、测试集分层抽样） |
 
-## logs/ 变更记录（**冻结区 · 只读**）
+## docs/ 根级旧入口指针（6 份 · 只保留指向）
 
-> **2026-10-26（`#632`）起冻结**：新记录一律写 `rounds/`；本目录**不再新增、不再修改**
-> （`check:docs` 对 logs 全目录按「封存」豁免阈值，不参与超标判定）。
+> 2026-09-28 文档重构后，根下这 6 份只剩「已迁移 → 新路径」指针：
+> `00-从零开始.md` · `01-开发计划.md` · `02-交接文档.md` · `legado-capability-matrix.md` · `移植路线图.md` · `引擎接入规范.md`。
+> **保留原因**：源码注释 / 脚本仍按旧文件名引用（`docs/01-开发计划.md`、`docs/02-交接文档.md`、
+> `docs/移植路线图.md`、`docs/legado-capability-matrix.md`），archive 快照的历史叙述也按旧名指路。
+> **规则**：勿删、勿追加内容；改现行内容请去 `live/` 对应文档（`dev-plan` / `handover-manual` /
+> `porting-roadmap` / `legado-capability-matrix` / `engine-integration-spec`）。
 
-- **规模**：92 个 `agent-changelog-*.md`，约 1.12 MB；卷名覆盖 `202609`~`202612` 与 `2026-10-04`~`2026-10-25`。
-- **命名**：早期 `agent-changelog-YYYYMM.md`（轮换顺序，不严格对应月份）；2026-10-04 用户拍板后改为
-  `agent-changelog-<日期>.md`，同日多批加 `-2`/`-3` 后缀。
-- **怎么查**：按日期直接找文件名；已结案编号的原文位置见
-  [`archive/backlog-done-index.md`](archive/backlog-done-index.md)，2026-10-26 之后的逐轮过程见 [`rounds/`](rounds/)。
-- 本目录**不建** `INDEX.md` —— 目录内的文件即流水，冻结区不再新增文件。
+## archive/logs/ 变更流水（已归档 · 只读）
+
+> **2026-11-25 归档**：原 `docs/logs/` 整个目录移入 [`archive/logs/`](archive/logs/INDEX.md)（92 个文件、约 1.12 MB）。
+> 2026-10-26（`#632`）起逐轮过程已由 `rounds/` 接管，logs 早已停写；留在 `docs/` 顶层只会误导「新记录写哪」。
+> 索引入口：[`archive/logs/INDEX.md`](archive/logs/INDEX.md)（规模 / 命名沿革 / 查法 / 旧路径说明）。
 
 ---
 
@@ -108,11 +112,11 @@
    `rounds/` **不设上限**（历史事实不压缩）。做完的任务从 `backlog.md` **删行**，
    `node scripts/rounds-index.mjs` 负责列全量、给下一个可用编号、并交叉校验编号状态。
    ⚠️ 早期文件用的是**序号**（`202609`~`202612`，同日可有多个）⇒ 那是历史遗留，**一律保留不动**。
-   ★ **已封存 logs 文件豁免阈值**：logs 铁律「只追加、绝不修改删除已有内容」⇒ 封存日志**无法精简**；
-   2026-10-26 起全目录冻结 ⇒ `docs-size.mjs` 对 logs **一律豁免**（不再设 12000 门槛）。
+   ★ **archive/ 一律豁免阈值**：归档快照含 2026-11-25 并入的 `archive/logs/` 旧流水，铁律是「不改已有内容」
+   ⇒ 无法精简也不该精简，`docs-size.mjs` 对 archive **不设上限**。
 4. **Markdown 规范**：标准 `#`/`##`/`###` 层级，禁止大段无层级文本；大段调试输出用
    `<details><summary>…</summary>` **默认折叠**；超长 JSON/脚本/原始返回**禁止内嵌**主文档 ⇒ 存 `ref/` 并写链接。
-5. **信息分离**：live 放【结论 / 当前状态 / 生效约束 / 正在执行的计划】；过程、调试、历史变更放 `logs`/`archive`/`ref`。
+5. **信息分离**：live 放【结论 / 当前状态 / 生效约束 / 正在执行的计划】；过程、调试、历史变更放 `rounds`/`archive`/`ref`。
 6. **每次改完文档**：在本轮 `rounds/` 文件里补一段（不新开文件）；只有"状态"变了才动 `live/`。
 
-> 迁移/归档的历史操作记录见 `logs/agent-changelog-202609.md` 的 2026-09-28 条目（该目录自 2026-10-26 起已冻结）。
+> 迁移/归档的历史操作记录见 [`archive/logs/agent-changelog-202609.md`](archive/logs/agent-changelog-202609.md) 的 2026-09-28 条目。

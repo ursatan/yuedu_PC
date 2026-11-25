@@ -1,6 +1,6 @@
 # Agent-Handover 跨账号交接（换 WorkBuddy 账号继续开发）
 
-> ★ **多平台统一入口**：[`handover/README.md`](handover/README.md)（3 分钟上手 · 文档地图 · 硬约束）。
+> ★ **文档总入口**：[`docs/README.md`](../README.md)（分区职责 · 各文档管什么 · 阈值护栏）。
 >
 > 让**任何账号/任何平台**在不依赖对话上下文的前提下接手 `yuedu_PC`；换账号/换平台后按 §1 的**场景二选一**粘给新账号。
 > ⚠️ 2026-10-06（`#263`）瘦身：全文快照 → `../archive/agent-handover-full-20261006.md`（**内容一条未丢**）。
