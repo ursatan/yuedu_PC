@@ -23,11 +23,24 @@ rem  NOTE: keep this file pure ASCII. cmd.exe reads .bat as ANSI(GBK);
 rem  non-ASCII bytes here break line parsing and the script fails.
 cd /d F:\yuedu_PC
 
+rem ---- fallback guard: the server bundle is a BUILD OUTPUT --------------
+rem server-bundle.mjs is gitignored, so a fresh clone (or a wiped
+rem apps\desktop) has none. Without this check node dies with
+rem MODULE_NOT_FOUND further down and the reason is not obvious.
+if not exist "apps\desktop\server-bundle.mjs" (
+  echo [YueDu] apps\desktop\server-bundle.mjs is missing - it is a BUILD OUTPUT.
+  echo [YueDu] build it first:  pnpm --filter @yuedu/desktop build:server
+  echo.
+  pause
+  exit /b 1
+)
+
 rem ---- configurable port / explicit data dir --------------------------
-rem PORT can be overridden from the environment; default stays 3000.
-rem YUEDU_DATA_DIR is now explicit (no longer relies on the server's cwd default).
+rem Both are overridable from the environment; the defaults below are this
+rem machine's usual layout. server.pid / cookies.json are derived from the
+rem SAME directory (server side), so overriding this one keeps them in sync.
 if not defined PORT set "PORT=3000"
-set "YUEDU_DATA_DIR=F:\yuedu_PC\data"
+if not defined YUEDU_DATA_DIR set "YUEDU_DATA_DIR=F:\yuedu_PC\data"
 
 rem ---- pick a node interpreter (no hardcoded version) ----------------
 rem  1) WorkBuddy managed pointer file: versions\current (holds version dir name)
@@ -71,8 +84,8 @@ del "%MODEFILE%" >nul 2>&1
 if /i "%MODE%"=="desktop" goto :desktopport
 
 set "OWN_PID="
-if exist "F:\yuedu_PC\data\server.pid" (
-  for /f "usebackq delims=" %%J in ("F:\yuedu_PC\data\server.pid") do (
+if exist "%YUEDU_DATA_DIR%\server.pid" (
+  for /f "usebackq delims=" %%J in ("%YUEDU_DATA_DIR%\server.pid") do (
     echo %%J | findstr /r /c:"\"pid\": *%BUSY_PID%[,} ]" >nul && set "OWN_PID=%BUSY_PID%"
   )
 )
@@ -101,7 +114,7 @@ rem So ask, and state plainly what we could and could not verify.
 echo.
 echo [YueDu] Port %PORT% is managed by the DESKTOP app (identity mode=desktop).
 echo [YueDu] Refusing to kill it: the desktop watchdog would restart it anyway.
-echo [YueDu] Please quit YueDu.exe first, then run this script again.
+echo [YueDu] Please quit YueDu.exe / YueDu-Server.exe first, then run this again.
 echo.
 pause
 exit /b 1
@@ -162,7 +175,8 @@ rem Sources live in ONE place now: data\yuedu.db (table sources).
 rem There is NO source directory any more: YUEDU_BOOK_DIR / YUEDU_CMS_DIR
 rem are retired (data\sources + tests\fixtures\sources were both deleted).
 rem Lookup from a shell:  npx tsx scripts\src.mts find <source-name>
-set YUEDU_COOKIES_FILE=F:\yuedu_PC\data\cookies.json
+rem cookies.json lives next to the DB; only set when not already provided.
+if not defined YUEDU_COOKIES_FILE set "YUEDU_COOKIES_FILE=%YUEDU_DATA_DIR%\cookies.json"
 rem TOC concurrency: code default is 4 (#761). `auto` stays an explicit
 rem experiment switch only: set YUEDU_TOC_CONC=auto here to try it.
 rem NOTE: the web dist dir (apps/web/dist) is auto-detected by the server
@@ -173,6 +187,7 @@ echo.
 echo [YueDu] node    = %NODE%
 if not "%YUEDU_CPU_LAUNCH%"=="1" echo [YueDu] cpu     = untouched (no priority override)
 if "%YUEDU_CPU_LAUNCH%"=="1" echo [YueDu] cpu     = priority=%YUEDU_CPU_PRIORITY% (job object; child processes inherit)
+echo [YueDu] data    = %YUEDU_DATA_DIR%
 echo [YueDu] serving = http://127.0.0.1:%PORT%
 echo [YueDu] (closing this window stops the server)
 echo.

@@ -1,7 +1,14 @@
 // 针对 RULE_PARSE 失败源采集完整错误（error + detail.input/rule）
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
-const f = readFileSync(process.cwd() + '/probe-failures.json', 'utf8');
+const SRC = process.cwd() + '/probe-failures.json';
+if (!existsSync(SRC)) {
+  console.error('[capture-rp] 缺少探针数据: ' + SRC);
+  console.error('[capture-rp] 该文件是 scripts/probe-legado.mjs 的产出，不属于仓库内容。');
+  console.error('[capture-rp] 请先在仓库根目录运行: node scripts/probe-legado.mjs');
+  process.exit(1);
+}
+const f = readFileSync(SRC, 'utf8');
 const rp = JSON.parse(f).filter((x) => x.error.startsWith('RULE_PARSE'));
 const CONC = 6;
 const queue = rp.slice();

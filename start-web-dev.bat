@@ -4,9 +4,12 @@ rem  YueDu PC - WEB DEV SERVER ONLY (hot reload)
 rem
 rem  What this does:
 rem    starts vite on http://127.0.0.1:5173 with HMR.
-rem    /api requests are proxied to the backend on 127.0.0.1:3000,
-rem    so you must ALREADY have the backend running
-rem    (double-click start-server.bat in another window).
+rem    /api requests are proxied to the backend on 127.0.0.1:3000
+rem    (that target is hardcoded in apps\web\vite.config.ts), so you must
+rem    ALREADY have a port-3000 backend running: YueDu-Server.exe (official)
+rem    or start-server.bat (developer fallback) in another window.
+rem    The PC client (YueDu.exe / start-desktop.bat) listens on 3100 and is
+rem    NOT reachable through this proxy.
 rem
 rem  Why you need this:
 rem    the backend serves the web UI from apps/web/dist, which is a
@@ -45,7 +48,9 @@ set "SRV="
 for /f "delims=" %%L in ('netstat -ano ^| findstr /r /c:":3000 .*LISTENING" 2^>nul') do set "SRV=1"
 if not defined SRV (
   echo [YueDu] WARNING: nothing is listening on port 3000.
-  echo [YueDu] Start the backend FIRST in another window: start-server.bat
+  echo [YueDu] Start the port-3000 backend first in another window:
+  echo [YueDu]   YueDu-Server.exe - official
+  echo [YueDu]   start-server.bat - developer fallback
   echo.
 )
 

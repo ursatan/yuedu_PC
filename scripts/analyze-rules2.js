@@ -1,5 +1,15 @@
 // RULE_PARSE 完整错误模式聚类（基于 rp-detail.json）
-const d = require(process.cwd() + '/rp-detail.json');
+const { existsSync } = require('node:fs');
+const SRC = process.cwd() + '/rp-detail.json';
+if (!existsSync(SRC)) {
+  console.error('[analyze-rules2] 缺少探针数据: ' + SRC);
+  console.error('[analyze-rules2] 该文件是 scripts/capture-rp.mjs 的产出，不属于仓库内容。');
+  console.error('[analyze-rules2] 请先在仓库根目录依次运行:');
+  console.error('[analyze-rules2]   node scripts/probe-legado.mjs   (生成 probe-failures.json)');
+  console.error('[analyze-rules2]   node scripts/capture-rp.mjs     (生成 rp-detail.json，需 3000 在跑)');
+  process.exit(1);
+}
+const d = require(SRC);
 const patterns = new Map();
 for (const x of d) {
   const msg = (x.full + ' | ' + x.input).replace(/^RULE_PARSE@parse:\s*/, '');
