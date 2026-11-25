@@ -136,5 +136,5 @@ node scripts/baseline.mjs --diff data/baseline/A.json data/baseline/B.json      
 7. **提交**：`git add <显式路径>` + 三段式信息 —— ① 症状与判据（含实测数字）② 真因与上游出处 ③ 修法与回归测试。
 
 **收尾**：typecheck + 测试 + 全量基线零回归 → 更新 `legado-capability-matrix.md` / `project-status.md` /
-`backlog.md` + `../logs/agent-changelog-<日期>.md` 追加一条（**收尾同步五处**见 `notes-collab.md`）。
+`backlog.md` + 写 `docs/rounds/` 本轮文件（**收尾三步**见 `notes-collab.md`；`docs/logs/` 自 2026-10-26 已冻结）。
 **向用户汇报**：症状 → 真因 → 实测数字 → 提交号。

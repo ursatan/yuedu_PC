@@ -4,7 +4,7 @@
  *
  * 口径（`docs/README.md` §阈值维护）：
  *   - live/   单文件正文**非空白字符** 目标 3000~4500、容忍到 **5000**
- *   - logs/   单文件到 **8000** 即新建下一个 `agent-changelog-<日期>.md`
+ *   - logs/   2026-10-26 起**全目录冻结**（新记录走 rounds/）⇒ 一律豁免、不设上限
  *   - archive/ 是快照区，**不设上限**（只列出来看规模）
  *   - notes-xxx / agent-notes 属 live，同 5000
  *
@@ -58,10 +58,9 @@ function walk(dir) {
 /**
  * @returns {Array<{rel:string, chars:number, limit:number|null, over:boolean, bucket:string, mtime:number}>}
  *
- * ★ **logs 豁免规则**（`#263`）：logs 铁律是「**只追加、绝不修改删除已有内容**」⇒ **已封存**的日志文件
- *   根本没法「精简」—— 它们超标是**历史事实**，不是待办。⇒ 只有 **mtime 最新的那一个**（= 当前正在写的）
- *   适用 8000 限制并参与轮换判断；其余一律标 `logs封存` 豁免。
- *   这条同时覆盖命名订正前的 `agent-changelog-202609.md`~`202612.md`（用户 2026-10-04 拍板：保留不动）。
+ * ★ **logs 豁免规则**（`#263` → `#632` 冻结）：logs 铁律是「**只追加、绝不修改删除已有内容**」⇒ 已封存日志
+ *   根本没法「精简」，超标是**历史事实**、不是待办。2026-10-26 起 logs 全目录冻结（新记录改走 `rounds/`），
+ *   因此**整个 logs/ 一律豁免**（不再有「mtime 最新的那个 = 正在写的」这种判断）。
  */
 export function scan() {
   const rows = [];
@@ -75,8 +74,8 @@ export function scan() {
       limit = REPORT_NAME_RE.test(path.basename(rel)) ? LIMIT_REPORT : LIMIT_LIVE;
       bucket = 'live';
     } else if (rel.startsWith('docs/logs/')) {
-      limit = LIMIT_LOGS;
-      bucket = 'logs';
+      // 2026-10-26（#632）起 logs 全目录冻结：只读、不再新增/修改 ⇒ 一律豁免
+      bucket = 'logs封存';
     } else if (rel.startsWith('docs/rounds/')) {
       // #632 轮次文件＝历史事实：只追加、永不修改 ⇒ 不设上限（只统计）
       bucket = 'rounds';
@@ -84,20 +83,6 @@ export function scan() {
       bucket = 'archive';
     }
     rows.push({ rel, chars, limit, over: limit !== null && chars > limit, bucket, mtime });
-  }
-
-  // logs：只有 mtime 最新的那个是「正在写的」，其余封存豁免
-  const logs = rows.filter((r) => r.bucket === 'logs');
-  if (logs.length > 1) {
-    let newest = logs[0];
-    for (const r of logs) if (r.mtime > newest.mtime) newest = r;
-    for (const r of logs) {
-      if (r !== newest) {
-        r.limit = null;
-        r.over = false;
-        r.bucket = 'logs封存';
-      }
-    }
   }
 
   rows.sort((a, b) => b.chars - a.chars);

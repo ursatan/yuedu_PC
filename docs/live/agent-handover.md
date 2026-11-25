@@ -36,7 +36,7 @@ project-status.md，按 backlog §1 当前主线 + §8 下一批顺序继续开�
 1. ★ 先查残留（§2.1）：git status / git stash list / git diff --stat —— 先判「上个账号
    是收尾干净，还是被打断在提交前」；有半成品先补齐验证再提交，别覆盖。
 2. git log --oneline -20 看新账号做了什么；读 `docs/rounds/` 最新的 2~3 个文件
-   （`node scripts/rounds-index.mjs` 列全量；2026-10-26 前的旧记录在 `docs/logs/`）。
+   （`node scripts/rounds-index.mjs` 列全量；2026-10-26 前的旧记录在 `docs/logs/`，该目录已冻结）。
 3. 读 docs/live/backlog.md（编号唯一源：哪些支线已归档、下一个可用号）+ project-status.md
    —— 判主线是否推进、有没有新立项。
 4. 环境复查：§2.2 三条命令 + pnpm --filter web build（确认 3000 上跑的是最新产物）；
