@@ -1,9 +1,10 @@
 /**
- * `#537` **bitmap 桥优化**回归锁：
+ * `#537` **bitmap 桥三条优化**回归锁：
  *  ① 句柄空闲 30s 自动回收（`now` 注入 ⇒ 免时钟造假）；
  *  ② 同帧免回复 op（draw/fill/release）合并成**一条** RPC —— 依赖感知冲洗，
- *     保序由「fill 后 draw 再 compress 仍看得见白点」间接证明；`YUEDU_BITMAP_BATCH=0` 可回退旧行为；
- *  ③ compress 走 SAB 原始字节回包（status=3，免 base64/JSON 化）—— 与 L1 逐字节对拍。
+ *     保序由「与逐条下发逐字节一致 + 反序必须不同」证明；`YUEDU_BITMAP_BATCH=0` 可回退；
+ *  ③ 大图走 SAB 二进制回包（status=3，免 base64/JSON 化），小图保留 base64 JSON 原路；
+ *     两条路径逐字节对拍，阈值可用 `YUEDU_BITMAP_BINARY_MIN_KB` 回退。
  *
  * 对拍纪律同 `#526`：只测 worker = 把源从「能用」改成「不能用」，所以每条都拉 L1 作基线。
  */
@@ -53,19 +54,36 @@ test('① 句柄空闲 30s 自动回收：到期释放、活跃保留、失效�
   const id2 = await holdPng();
   assert.equal(sweepBitmapHandles(Date.now() + 10_000), 0, '活跃句柄被误回收');
   const ok = (await hostRpc(undefined, 'bitmap', { op: 'compress', id: id2, format: 'PNG', quality: 100 })) as Record<string, unknown>;
-  assert.ok(ok[RAW_REPLY_FIELD], '活跃句柄应仍可 compress');
+  // 小图默认走 base64 原路（③ 阈值），大图才是 RAW_REPLY_FIELD —— 两者都算「仍可 compress」
+  assert.ok(ok[RAW_REPLY_FIELD] || typeof ok['b64'] === 'string', '活跃句柄应仍可 compress');
 });
 
-test('② compress 二进制回包：宿主标记原始字节，且 worker 与 L1 逐字节一致', async () => {
-  const id = await holdPng();
-  const r = (await hostRpc(undefined, 'bitmap', { op: 'compress', id, format: 'PNG', quality: 100 })) as Record<string, unknown>;
-  const raw = r[RAW_REPLY_FIELD];
-  assert.ok(raw instanceof Uint8Array, 'compress 未走原始字节回包');
-  assert.ok(raw.length > 0, '编码出 0 字节');
-  // `#128` 体积策略：compress(PNG) 默认改输 JPEG ⇒ magic 是 FF D8 FF（不是 PNG 头）
+test('③ 大图二进制 / 小图 base64 原路：阈值两档可回退', async () => {
+  // 默认阈值 64KB：8×8 小图必须走 base64 JSON 原路（不是二进制）
+  const smallId = (await hostRpc(undefined, 'bitmap', { op: 'decode', bytes: tinyPng() })) as { id: number };
+  const small = (await hostRpc(undefined, 'bitmap', { op: 'compress', id: smallId.id, format: 'PNG', quality: 100 })) as Record<string, unknown>;
+  assert.equal(small[RAW_REPLY_FIELD], undefined, '小图不应走二进制通道');
+  assert.deepEqual([...replyBytes(small).subarray(0, 3)], [0xff, 0xd8, 0xff], '小图 base64 原路回包字节不对（#128 策略应为 JPEG）');
+
+  // 大图（512×512 噪声，JPEG 输出远大于 64KB）默认走二进制
+  const bigId = (await hostRpc(undefined, 'bitmap', { op: 'decode', bytes: noisePng(512, 512) })) as { id: number };
+  const big = (await hostRpc(undefined, 'bitmap', { op: 'compress', id: bigId.id, format: 'PNG', quality: 100 })) as Record<string, unknown>;
+  const raw = big[RAW_REPLY_FIELD];
+  assert.ok(raw instanceof Uint8Array, '大图未走 SAB 二进制通道');
+  assert.ok(raw.length >= 64 * 1024, `大图输出 ${raw.length}B 未跨阈值`);
   assert.deepEqual([...raw.subarray(0, 3)], [0xff, 0xd8, 0xff], '回包字节不是 JPEG（#128 策略）');
 
-  // worker 路径对拍：L1 与 worker 编出的 PNG 应逐字节相同（同一份 android-graphics 实现）
+  // 回退验证：同一张大图把阈值设成极大 ⇒ 必须回到 base64 JSON，且字节与二进制路径一致
+  process.env['YUEDU_BITMAP_BINARY_MIN_KB'] = '1000000';
+  try {
+    const fallback = (await hostRpc(undefined, 'bitmap', { op: 'compress', id: bigId.id, format: 'PNG', quality: 100 })) as Record<string, unknown>;
+    assert.equal(fallback[RAW_REPLY_FIELD], undefined, '阈值关闭后仍走了二进制');
+    assert.deepEqual([...replyBytes(fallback)], [...raw], 'base64 回退路径字节与二进制路径不一致');
+  } finally {
+    delete process.env['YUEDU_BITMAP_BINARY_MIN_KB'];
+  }
+
+  // worker 路径对拍：L1 与 worker 编出的字节应逐字节相同（同一份 android-graphics 实现）
   const code = [
     'var Magua = new JavaImporter();',
     'Magua.importPackage(Packages.java.io, Packages.android.graphics);',
@@ -82,9 +100,23 @@ test('② compress 二进制回包：宿主标记原始字节，且 worker 与 L
   const pool = createWorkerSandboxPool({ size: 1 });
   const wk = String(await Promise.resolve(createHybridJsEvaluator({ variables: createVariableStore(), pool })(code, { imgB64: Buffer.from(tinyPng()).toString('base64') })));
   assert.ok(l1.length > 100, `L1 基线不对：${l1.slice(0, 40)}`);
-  assert.equal(wk, l1, 'worker（二进制回包）与 L1 编出的 PNG 不一致');
+  assert.equal(wk, l1, 'worker（小图 base64 回包）与 L1 编出的字节不一致');
   // 注：pool 无 close API（worker 随进程退出回收）
 });
+
+/** 确定性噪声图：JPEG 压缩率极低 ⇒ 用于稳定跨过 64KB 二进制阈值（不能用纯色图） */
+function noisePng(w: number, h: number, seed = 1): Uint8Array {
+  const png = new PNG({ width: w, height: h });
+  let s = seed >>> 0;
+  for (let i = 0; i < png.data.length; i += 4) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    png.data[i] = s & 0xff;
+    png.data[i + 1] = (s >>> 8) & 0xff;
+    png.data[i + 2] = (s >>> 16) & 0xff;
+    png.data[i + 3] = 255;
+  }
+  return new Uint8Array(PNG.sync.write(png));
+}
 
 /** 第二张 8×8：整块绿 —— 用于 batch 顺序的「后者覆盖前者」判据 */
 function greenPng(): Uint8Array {

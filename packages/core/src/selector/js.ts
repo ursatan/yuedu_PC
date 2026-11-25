@@ -4715,6 +4715,20 @@ const BITMAP_MAX_BYTES = 128 * 1024 * 1024;
 /** `#537` 空闲回收阈值（毫秒） */
 export const BITMAP_IDLE_MS = 30_000;
 const BITMAP_SWEEP_MS = 10_000;
+/**
+ * `#537` ③ **大图二进制回包的体积阈值**（字节）。
+ *
+ * 为什么区分大小：SAB status=3 的收益是免 base64 膨胀与 JSON 字符串化，但每张图都要把
+ * 字节**同步拷进 4MB SAB**；小图（图标/小封面）走原路反而少一次协议切换。
+ *  · 默认 64KB：漫画页（实测 100KB~2.4MB）全走二进制，小图保持原 base64 JSON；
+ *  · `YUEDU_BITMAP_BINARY_MIN_KB=0` ⇒ 全量二进制；
+ *  · 设极大值 ⇒ 关闭二进制（等价 #537 之前的原路，用于回退/对照）。
+ * 超 4MB 时由 worker-pool 的 `sabReplyRaw` 自动退回 base64 JSON（分片通道）。
+ */
+function bitmapBinaryMinBytes(): number {
+  const kb = Number(process.env['YUEDU_BITMAP_BINARY_MIN_KB'] ?? 64);
+  return (Number.isFinite(kb) && kb >= 0 ? kb : 64) * 1024;
+}
 let bitmapSweeper: ReturnType<typeof setInterval> | null = null;
 /** 清扫空闲句柄，返回释放张数 */
 export function sweepBitmapHandles(now: number = Date.now()): number {
@@ -5068,9 +5082,11 @@ export async function hostRpc(
             out = b instanceof Uint8Array ? b : new Uint8Array(0);
           },
         });
-        // `#537` ②：标记**原始字节回包** —— 容量判定与 status=3 协议归 worker-pool（SAB 属它管），
-        // 超过单片容量时那边自动退回 base64 JSON（走已有分片通道）⇒ 两条路都通。
-        return { [RAW_REPLY_FIELD]: out };
+        // `#537` ③：大图走二进制（SAB status=3，免 base64/JSON 化），小图保留 base64 JSON 原路。
+        // 容量判定归 worker-pool：超过单片容量时 sabReplyRaw 自动退回 base64 JSON（分片通道）。
+        return out.length >= bitmapBinaryMinBytes()
+          ? { [RAW_REPLY_FIELD]: out }
+          : { b64: Buffer.from(out).toString('base64') };
       }
       throw new Error(`bitmap: 未知 op「${op}」`);
     } finally {

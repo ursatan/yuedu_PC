@@ -991,7 +991,8 @@ const __PACKAGES_NS = (function () {
           recycle: function () { bitmapNoWait({ op: 'release', id: id }); },
           getPixels: function () { return undefined; },
           compress: function (format, quality, stream) {
-            // #537 ②：原始字节回包（SAB status=3）；大图宿主会自动退回 base64 JSON ⇒ 两条路都通
+            // #537 ③：大图原始字节回包（SAB status=3）；小图宿主回 base64 JSON（原路），
+            // 超单片容量也会退回 base64 JSON 分片 ⇒ 两条路都通。
             var r = rpcBinary('bitmap', { op: 'compress', id: id, format: String(format == null ? 'PNG' : format), quality: Number(quality) || 100 });
             var bytes = (r instanceof Uint8Array) ? r : new Uint8Array(Buffer.from(String((r && r.b64) || ''), 'base64'));
             if (!stream || typeof stream.write !== 'function') {
