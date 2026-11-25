@@ -30,6 +30,12 @@ import { createSourceSubsStore } from './source-subscriptions';
 import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
 // **音频缓存**（对齐上游 `AudioCacheManager`）：独立根目录 + 文件存在即权威 + 后台整章落盘
 import { createAudioCache, audioBookKey, audioChapterKey, audioExtOf, isStreamOnlyAudio, makeShelfMatcher } from './audio-cache';
+// **音频任务历史**（只落失败/取消）：重启后仍能查到失败原因；7 天 / 最近 200 条
+import {
+  createAudioJobHistory,
+  AUDIO_JOB_HISTORY_MAX,
+  AUDIO_JOB_HISTORY_TTL_MS,
+} from './audio-job-history';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -416,6 +422,11 @@ void cacheStore.init().catch(() => {});
  */
 const audioCache = createAudioCache({ dir: path.join(DATA_DIR, 'audio-cache') });
 void audioCache.init().catch(() => {});
+/**
+ * **音频任务历史**（B2 方案 2）：只落 `error` / `cancelled`，独立文件，不写源库。
+ * 构造时同步读盘并做一次清理（7 天 / 200 条），所以重启后立刻可查。
+ */
+const audioJobHistory = createAudioJobHistory({ file: path.join(DATA_DIR, 'audio-job-history.json') });
 
 /**
  * `#515` **服务端设置**（目前只有一项）：渲染是否共享宿主浏览器。
@@ -8653,6 +8664,8 @@ async function runAudioJob(
     job.error = aborted ? '已取消' : String(e instanceof Error ? e.message : e).slice(0, 200);
   } finally {
     job.updatedAt = Date.now();
+    // 只落失败/取消（成功由磁盘文件与云朵证明，不重复记账）；重启后仍能查到原因
+    if (job.status === 'error' || job.status === 'cancelled') audioJobHistory.record(job);
     if (acquired) releaseAudioSlot();
   }
 }
@@ -8724,6 +8737,24 @@ app.get<{ Querystring: { bookUrl?: string } }>('/api/audio/jobs', async (req) =>
     jobs: [...audioJobs.values()]
       .filter((j) => !bookUrl || j.bookUrl === bookUrl)
       .map(audioJobPublic),
+  };
+});
+
+/**
+ * **任务历史**（B2 方案 2）：只记失败 / 取消，按时间倒序。
+ * 与 `/api/audio/jobs` 分开是刻意的：内存任务表反映「正在下/本次会话」，
+ * 历史反映「上次为什么没下下来」，混在一起会让重启后的列表被旧失败占满。
+ */
+app.get<{ Querystring: { bookUrl?: string; limit?: string } }>('/api/audio/jobs/history', async (req) => {
+  const bookUrl = String(req.query.bookUrl ?? '').trim();
+  const limit = Number(req.query.limit);
+  return {
+    jobs: audioJobHistory.list({
+      ...(bookUrl ? { bookUrl } : {}),
+      ...(Number.isFinite(limit) && limit > 0 ? { limit: Math.floor(limit) } : {}),
+    }),
+    max: AUDIO_JOB_HISTORY_MAX,
+    ttlMs: AUDIO_JOB_HISTORY_TTL_MS,
   };
 });
 
