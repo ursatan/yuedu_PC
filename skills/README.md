@@ -16,7 +16,10 @@
 | `pnpm-symlink-doctor` | pnpm 报 "Cannot find module" 时的修复 | 依赖链接坏了的症状 |
 | `site-recon` | 站点结构勘察（分页/字段/CDN） | 接手一个新站点时 |
 | `image-decode-rule-gen` | 图片解码规则生成 | 图片类书源 |
-| `frontend-design` / `impeccable` / `grill-me` / `agent-browser` / `agent-team-orchestration` / `dev-expert` / `self-improving-agent` | 通用能力（上游/公共） | 按各自说明 |
+| `impeccable` / `grill-me` / `agent-browser` / `agent-team-orchestration` / `self-improving-agent` | 通用能力（上游/公共） | 按各自说明 |
+
+> 2026-11-25 移除：`frontend-design`（与 Trae 官方插件重复）、`dev-expert`（已由用户级新版取代）、
+> `html-prototype-screenshots`（空目录）。`frontend-design` 的来源说明仍保留在 `impeccable` 的 NOTICE 内。
 
 ★ = 本项目最常用、踩坑最多的四个。
 
