@@ -79,6 +79,52 @@ function sourceKvPut(ctx: SourceStubCtx, k: unknown, v: unknown): string {
 }
 
 /**
+ * 规则对象在**上游是 Kotlin data class**（`SearchRule` / `ExploreRule` / `TocRule` / `ContentRule`），
+ * 所以 `String(source.ruleSearch)` 得到的是 `SearchRule(bookList=<js>…</js>, name=…)`。
+ *
+ * 为什么必须复刻（qyyuapi 系 `user_Check`，实测）：它把
+ * `String(source.ruleSearch) + String(source.ruleExplore) + String(source.ruleToc) +
+ *  String(source.ruleContent) + String(source.variableComment)` 送进 `java.md5Encode` 比对激活表。
+ * 我们这边这些字段是普通 JS 对象 ⇒ 字符串化是 `[object Object]` ⇒ MD5 永远不在表里 ⇒
+ * `User` 恒为假、激活后仍只出兜底 1 条。
+ *
+ * ⚠️ 只要求「属性名紧贴值」（`bookList=<js>` / `chapterList=<js>` / `content=<js>`）：
+ * 上游取签名的正则会把 `List=` / `content=` 前后全剥掉，所以**字段顺序与类名不影响 hash**
+ * （实测 MYCOMIC 用 4 段 `<js>` 原串 + `variableComment` 算出的 md5 命中官方 `_v31_1` 签名）。
+ *
+ * ⚠️ 方法不能跨 `postMessage`：worker 侧 `__yueduPrepareBindings` 会在 structuredClone 之后
+ * 按同一形态**重建** toString（见 sandbox/worker-pool.ts）。
+ */
+const RULE_BEAN_CLASSES: Record<string, string> = {
+  ruleSearch: 'SearchRule',
+  ruleExplore: 'ExploreRule',
+  ruleToc: 'TocRule',
+  ruleContent: 'ContentRule',
+};
+
+/** 给规则对象挂上 Kotlin data class 风格的 `toString`（非枚举：不污染 `Object.keys`/JSON） */
+export function attachRuleBeanToString<T extends Record<string, unknown>>(obj: T, cls: string): T {
+  try {
+    Object.defineProperty(obj, 'toString', {
+      value: function (this: Record<string, unknown>): string {
+        const parts: string[] = [];
+        for (const k of Object.keys(this)) {
+          const v = this[k];
+          parts.push(`${k}=${v == null ? 'null' : String(v)}`);
+        }
+        return `${cls}(${parts.join(', ')})`;
+      },
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  } catch {
+    /* 冻结对象等：保持原样（字符串化退回 [object Object]，与修前一致） */
+  }
+  return obj;
+}
+
+/**
  * Legado `bindings["source"] = BaseSource` 的桩：规则字段 + BaseSource 的 JS 方法。
  * 方法不再是「可下钻空桩」（那样 `source.getLoginInfoMap().get("账号")` 会 TypeError），
  * 而是真实现：getKey / get / put / getVariable / setVariable / getLoginInfoMap /
@@ -90,7 +136,7 @@ export function makeSourceStub(
   opts?: SourceStubOpts,
 ): Record<string, unknown> | undefined {
   if (!rule) return undefined;
-  return {
+  const stub: Record<string, unknown> = {
     ...rule,
     bookSourceUrl: String(rule.bookSourceUrl ?? ''),
     bookSourceName: String(rule.bookSourceName ?? ''),
@@ -235,4 +281,15 @@ export function makeSourceStub(
     },
     hasLogin: () => !!String(rule.loginUrl ?? '').trim() || !!String(rule.loginUi ?? '').trim(),
   };
+  /**
+   * 规则对象按上游 Kotlin data class 的 `toString` 形态包装（见 `attachRuleBeanToString`）。
+   * 复制一份再挂方法：不污染引擎自己持有的 raw rule（那边仍按 JS 对象读字段）。
+   */
+  for (const [key, cls] of Object.entries(RULE_BEAN_CLASSES)) {
+    const v = stub[key];
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      stub[key] = attachRuleBeanToString({ ...(v as Record<string, unknown>) }, cls);
+    }
+  }
+  return stub;
 }

@@ -1609,6 +1609,11 @@ export interface SessionRenderOptions {
    *  · 中途会话死亡 ⇒ **抛「验证会话已结束：<原因>」**。
    */
   ensureSession?: boolean;
+  /**
+   * 过闸重放专用：目标不是 HTML 页面（`.js` / `.json` 等）时返回**响应原文**，
+   * 而不是浏览器给文本资源包的那层「阅读器 DOM」。原因见 `readRawTextDocument`。
+   */
+  rawText?: boolean;
 }
 
 /** 同一键上的渲染串行化（同一只浏览器上并发渲染会互相踩；详见 `renderInSession` 的 tab 策略） */
@@ -1684,6 +1689,45 @@ async function runtimeEval(cdp: CdpClient, sid: string, expression: string): Pro
     return JSON.stringify(v);
   } catch {
     return String(v);
+  }
+}
+
+/**
+ * 浏览器打开 `.js` / `.json` 这类**非 HTML 资源**时，会自动包一层「文本阅读器」文档：
+ *   `<html><head><meta name="color-scheme" content="light dark"></head><body><pre style="word-wrap: break-word; white-space: pre-wrap;">…源码…</pre></body></html>`
+ *
+ * 过闸重放（`antibotPassPage`）若把这层 DOM 当响应正文交回引擎，脚本拿到的是 HTML ⇒
+ * 预编译报 `Unexpected token '<'`（MYCOMIC / Komiic / 热辣漫画 三个源实测），
+ * 且 HTML 会被写进 jsLib 镜像与持久层，污染后续所有请求。
+ *
+ * 这里按 `document.contentType` 判断「非 HTML 文本资源」，再用页面内 `fetch().text()` 取
+ * **响应原文**（按响应头 charset 解码、缺省 UTF-8，与 Legado 的 strResponse 口径一致；
+ * 直接读 `<pre>` 文本会踩 Chrome 对无 charset 脚本的本地编码猜测，中文变乱码）。
+ *
+ * @returns 非 HTML 文本资源的原文；HTML 页面 / 取不到时返回 `''`（调用方走原逻辑）
+ */
+export function isNonHtmlTextContentType(contentType: string): boolean {
+  const ct = String(contentType ?? '').toLowerCase();
+  if (!ct || ct.includes('html')) return false;
+  return /^(text\/|application\/(json|javascript|ecmascript|x-javascript|graphql|xml))/.test(ct);
+}
+
+async function readRawTextDocument(cdp: CdpClient, sid: string): Promise<string> {
+  let contentType = '';
+  try {
+    contentType = await runtimeEval(cdp, sid, "String(document.contentType||'')");
+  } catch {
+    return '';
+  }
+  if (!isNonHtmlTextContentType(contentType)) return '';
+  try {
+    return await runtimeEval(
+      cdp,
+      sid,
+      "fetch(location.href,{cache:'force-cache'}).then(function(r){return r.text()}).catch(function(){return String((document.documentElement&&document.documentElement.textContent)||'')})",
+    );
+  } catch {
+    return '';
   }
 }
 
@@ -1770,6 +1814,7 @@ async function readVisiblePage(
   wantJs: boolean,
   preferVisible = false,
   settleMs = 12_000,
+  rawText = false,
 ): Promise<string> {
   if (wantJs || !s.pageTargetId) return '';
   let sid = '';
@@ -1798,6 +1843,10 @@ async function readVisiblePage(
       html = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
       if (html.length >= 500 && !isChallengeHtml(html)) {
         console.log(`[render] 复用可见标签页（已加载 ${html.length} 字节，免导航）：${url.slice(0, 100)}`);
+        if (rawText) {
+          const raw = await readRawTextDocument(cdp, sid);
+          if (raw) return raw;
+        }
         return html;
       }
       if (isChallengeHtml(html)) {
@@ -1841,6 +1890,10 @@ async function readVisiblePage(
       await sleep(700);
     }
     console.log(`[render] 用可见标签页导航取页（${out.length} 字节，免开新 tab）：${url.slice(0, 100)}`);
+    if (rawText) {
+      const raw = await readRawTextDocument(cdp, sid);
+      if (raw) return raw;
+    }
     return out;
   } catch {
     return '';
@@ -1931,7 +1984,15 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
      * `#659` **能复用就不开新 tab**：用户过闸后可见页里就是目标页时，直接读它。
      * 见 `readVisiblePage` 的注释（新 tab 一导航就又被 CF 挑战，是「明明加载了却取不到」的真因）。
      */
-    const reused = await readVisiblePage(s, cdp, url, !!opts.js, opts.preferVisible === true, opts.settleMs ?? 12_000);
+    const reused = await readVisiblePage(
+      s,
+      cdp,
+      url,
+      !!opts.js,
+      opts.preferVisible === true,
+      opts.settleMs ?? 12_000,
+      opts.rawText === true,
+    );
     if (reused) return reused;
     // `#459`：**渲染专用 tab**（不再复用 `s.pageTargetId`）—— 旧实现会把用户正在看的
     // 登录页标签导航走（表现：用户开着登录窗点别的源，登录页被顶掉）
@@ -1970,6 +2031,18 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
       }
       // `delayMs` 同样受本层预算约束（旧实现给到 10s ⇒ 单独就能撑爆调用方）
       if (opts.delayMs && opts.delayMs > 0) await sleep(Math.min(opts.delayMs, Math.max(0, deadline - Date.now())));
+      /**
+       * 非 HTML 资源（`.js` / `.json`）尽早取原文：它的 outerHTML 是阅读器包装，
+       * 继续走下面的「挑战页 / 空壳」判据只会误判（脚本文本里出现 `challenge-platform`
+       * 之类的字符串就会被当成盾），而且调用方要的本来就不是 DOM。
+       */
+      if (opts.rawText) {
+        const raw = await readRawTextDocument(cdp, sid);
+        if (raw) {
+          console.log(`[render] 非 HTML 文档，返回响应原文（${raw.length} 字符）：${url.slice(0, 100)}`);
+          return raw;
+        }
+      }
       if (re) {
         const first = hits[0] ?? (await loadedResourceUrls(cdp, sid)).find((u) => re && re.test(u));
         return first ?? '';
@@ -2006,6 +2079,13 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
         if (out.length < 500) {
           console.warn(`[render] 渲染结果过短（${out.length} 字节，疑似空壳）⇒ 视为失败，交调用方重试：${url.slice(0, 90)}`);
           return '';
+        }
+      }
+      if (opts.rawText) {
+        const raw = await readRawTextDocument(cdp, sid);
+        if (raw) {
+          console.log(`[render] 非 HTML 文档，返回响应原文（${raw.length} 字符）：${url.slice(0, 100)}`);
+          return raw;
         }
       }
       return out;

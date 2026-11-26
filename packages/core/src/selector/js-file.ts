@@ -30,6 +30,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { isRenderedTextDocument } from '../net/jslib-mirror';
 
 /** 文件层的最小面（= `CacheOps` 的 getFile/putFile/remove，L1 与 worker 共用同一份存储） */
 export interface ScriptFileLayer {
@@ -52,9 +53,25 @@ export function fileKeyOf(path: string): string {
   return /^https?:\/\//i.test(String(path)) ? fileCacheKey(String(path)) : String(path);
 }
 
+const markupWarned = new Set<string>();
+function warnMarkupOnce(key: string, msg: string): void {
+  if (markupWarned.has(key)) return;
+  markupWarned.add(key);
+  console.warn(`[js-file] ${msg}`);
+}
+
 /** 读文件层（未命中 → null，与 `CacheOps.getFile` 同语义） */
 export function readScriptFile(cache: ScriptFileLayer | undefined, key: string): string | null {
-  return cache?.getFile(key) ?? null;
+  const text = cache?.getFile(key) ?? null;
+  /**
+   * 旧版本会把「浏览器文本阅读器 DOM」当脚本缓存下来（jsLib 撞 WAF → 重放 `.js` 拿到 HTML），
+   * 于是每次启动都 `Unexpected token '<'`。这类内容按未命中处理，让调用方重新取。
+   */
+  if (text && isRenderedTextDocument(text)) {
+    warnMarkupOnce(`read:${key}`, `脚本缓存是浏览器文本阅读器 DOM（非脚本原文），按未命中处理：${key}`);
+    return null;
+  }
+  return text;
 }
 
 /**
@@ -69,7 +86,8 @@ export function writeScriptFile(
   text: string,
   saveTime: number,
 ): string {
-  if (text) cache?.putFile(key, text, saveTime);
+  if (text && !isRenderedTextDocument(text)) cache?.putFile(key, text, saveTime);
+  else if (text) warnMarkupOnce(`write:${key}`, `拒绝把浏览器文本阅读器 DOM 当脚本缓存：${key}`);
   return text;
 }
 

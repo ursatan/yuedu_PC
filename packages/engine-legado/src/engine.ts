@@ -30,6 +30,9 @@ import {
   readJsMirror,
   writeJsMirror,
   noteJsMirrorFailure,
+  /** 拒收「浏览器文本阅读器 DOM」当脚本（`.js` 撞 WAF 被重放时的污染，见 `#732` 后续） */
+  isMarkupDocumentBody,
+  isRenderedTextDocument,
   resolveUrl,
   // `AnalyzeUrl.isLoginHeaderSite`（新版本）：登录头只发给源同站请求
   isLoginHeaderSite,
@@ -324,9 +327,14 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
       // ① 磁盘（上游 ACache 等价物，跨进程）—— 原行为，属网络结果的缓存
       try {
         const stored = await ctx.storage.get(JSLIB_STORE_PREFIX + md5Hex(u));
-        if (typeof stored === 'string' && stored) {
+        // 旧版本可能把「浏览器文本阅读器 DOM」当脚本落盘（`.js` 撞 WAF 被重放时），按未命中回源
+        if (typeof stored === 'string' && stored && !isRenderedTextDocument(stored)) {
           jsLibCache.set(u, stored);
           return;
+        }
+        if (typeof stored === 'string' && stored) {
+          // eslint-disable-next-line no-console
+          console.warn(`[legado] jsLib 持久层内容是 HTML 文档（非脚本原文），忽略并回源：${u.slice(0, 90)}`);
         }
       } catch {
         /* 存储读失败按「没有」处理，继续走网络 */
@@ -395,6 +403,10 @@ export async function primeJsLibCached(ctx: EngineContext, lib: string | undefin
             ),
           ]);
           const body = typeof resp.body === 'string' ? resp.body : Buffer.from(resp.body ?? []).toString('utf-8');
+          if (isMarkupDocumentBody(body)) {
+            // 浏览器重放把 `.js` 渲染成 HTML 文档（文本阅读器）时绝不能当脚本缓存（`Unexpected token '<'`）
+            throw new Error(`HTTP ${resp.status} / 响应是 HTML 文档（非脚本原文） ${body.length}B`);
+          }
           if (resp.status >= 200 && resp.status < 300 && body) {
             jsLibCache.set(u, body);
             jsLibFailedAt.delete(u);
@@ -504,7 +516,11 @@ function resolveLib(lib?: string): string | undefined {
   if (!lib) return lib;
   const fetchJs = (url: string): string | null => {
     const hit0 = jsLibCache.get(url);
-    if (hit0 !== undefined) return hit0;
+    if (hit0 !== undefined) {
+      // 进程内也可能先被污染（重放返回阅读器 DOM）⇒ 丢掉后按未命中重新取
+      if (isMarkupDocumentBody(hit0)) jsLibCache.delete(url);
+      else return hit0;
+    }
     const failedAt = jsLibFailedAt.get(url);
     if (failedAt !== undefined && Date.now() - failedAt < JSLIB_FAIL_TTL_MS) {
       // `#732` 网络已判死 ⇒ 镜像兜底（没有镜像才当无该库）
@@ -548,6 +564,7 @@ function resolveLib(lib?: string): string | undefined {
         { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024, windowsHide: true },
       );
       if (!String(body).trim()) throw new Error('HTTP 200 空响应');
+      if (isMarkupDocumentBody(body)) throw new Error('HTTP 响应是 HTML 文档（非脚本原文）');
       jsLibCache.set(url, body);
       jsLibFailedAt.delete(url);
       writeJsMirror(url, body);
@@ -2215,16 +2232,18 @@ function sourceKvKey(sourceId: string): string {
 }
 
 /**
- * 源级 `cache` 的落盘键（Legado `CacheManager` 的持久层）。
- *
- * 与 `source-var:` 同一手法（按源隔离 + 走宿主 storage），值是该源的缓存 bag：
+ * `cache` 持久层的落盘键 —— **Legado `CacheManager` 是全局的**（`appDb.cacheDao`，不按源隔离：
+ * 任何源 `cache.put(k, v)`，别的源 `cache.get(k)` 都能读到）。值是一个全局缓存 bag：
  * JSON `{键: {v, dl}}`（格式与读写实现都在 core 的 `makeCacheOps`，**只有那一份**）。
  *
- * 为什么需要持久层：语料里 cache 的典型用法是**跨请求**的 ——
- * 🎨快看漫画 `ruleBookInfo.init` 里 `cache.put("kkmh", JSON.stringify(__NUXT__))`，
- * `ruleToc.chapterList` 里 `cache.get('kkmh')`（详情与目录是两次 HTTP 请求）。
- * Legado 落 DB（`appDb.cacheDao`），我们落 storage（进程内 + 文件版落盘）。
+ * 为什么必须全局：qyyuapi 系的激活链路正是跨源共享 ——「XH发布页」登录写入
+ * `XHaccount` / `XHtime` / `xhJson`，同系所有源在 `user_Check` 里读同一份缓存。
+ * 按源隔离时这条路直接断掉（各源永远读不到激活码 ⇒ 只出兜底 1 条）。
+ *
+ * 注：`source-var:` / `source-kv:` 仍按源隔离（上游 `sourceVariable_<key>` / `v_<key>_<k>`
+ * 也是按源的），只有 `cache` 是全局。
  */
+const GLOBAL_CACHE_KEY = 'cache:global';
 /**
  * 详情阶段的**字段级**调试留痕（`YUEDU_DEBUG_DETAIL=1` 时开启）。
  *
@@ -2249,22 +2268,20 @@ function makeDetailDebug(sourceId: string): (label: string, rule: string, raw: u
   };
 }
 
-function sourceCacheKey(sourceId: string): string {
-  return `source-cache:${sourceId}`;
-}
-
 /**
  * **源级持久数据的全部 storage 键**（删源清理用 —— 见交接文档 §4.8d 缺口 A）。
  *
- * 为什么必须由本模块导出、而不是让调用方自己拼字符串：这三个前缀属于**引擎的存储布局**。
+ * 为什么必须由本模块导出、而不是让调用方自己拼字符串：这些前缀属于**引擎的存储布局**。
  * 调用方（`hub` / 服务端）硬编码就会漂移，而漂移的表现是「清理看起来执行了，但数据还在」
- * —— 静默残留是最难发现的一类问题。这里与上面三个 `*Key()` 函数**同一来源**。
+ * —— 静默残留是最难发现的一类问题。这里与上面的 `*Key()` 函数**同一来源**。
  *
+ * ⚠️ **不含 `cache`**：`CacheManager` 是**全局**的（见 `GLOBAL_CACHE_KEY`），删一个源
+ * 不该把别的源还在用的缓存一起清掉；清缓存走 App 的「清除缓存」那条独立路径。
  * ⚠️ 不含登录信息/登录头（`LOGIN_INFO_PREFIX` / `LOGIN_HEADER_PREFIX`，定义在 core、由 hub 自己清）。
  * 调用方（服务端）把本函数的返回值作为**额外键**传给 `hub.purgeSourceData()`。
  */
 export function sourceStorageKeys(sourceId: string): string[] {
-  return [sourceVarKey(sourceId), sourceKvKey(sourceId), sourceCacheKey(sourceId)];
+  return [sourceVarKey(sourceId), sourceKvKey(sourceId)];
 }
 
 /**
@@ -2364,9 +2381,10 @@ async function persistSourceVariable(ctx: EngineContext): Promise<void> {
  */
 async function primeSourceState(ctx: EngineContext): Promise<void> {
   await primeSourceVariable(ctx);
-  // 源级 cache 持久层：注入 `__srcCache` 供脚本**同步**读写（cache.get/put 是同步 API，不能 await）
+  // cache 持久层（**全局**，见 GLOBAL_CACHE_KEY）：注入 `__srcCache` 供脚本**同步**读写
+  // （cache.get/put 是同步 API，不能 await）
   try {
-    const c = await ctx.storage.get(sourceCacheKey(ctx.sourceId));
+    const c = await ctx.storage.get(GLOBAL_CACHE_KEY);
     ctx.variables.set('__srcCache', c && c !== '{}' ? c : '{}');
   } catch {
     ctx.variables.set('__srcCache', '{}');
@@ -2401,7 +2419,7 @@ async function primeSourceState(ctx: EngineContext): Promise<void> {
 async function persistSourceState(ctx: EngineContext): Promise<void> {
   await persistSourceVariable(ctx);
   /**
-   * 源级 cache 落盘。
+   * cache 持久层落盘（**全局**，见 GLOBAL_CACHE_KEY）。
    *
    * ⚠️ **空 bag 也要写**（`'{}'`）：否则 `cache.delete(k)` 只清了内存那份，storage 里还留着旧值，
    * 下次请求 prime 又"复活"—— 🔞Linpx 的 `cache.delete` 语义就废了。
@@ -2409,7 +2427,7 @@ async function persistSourceState(ctx: EngineContext): Promise<void> {
    */
   try {
     const c = ctx.variables.get('__srcCache');
-    if (typeof c === 'string' && c) await ctx.storage.set(sourceCacheKey(ctx.sourceId), c);
+    if (typeof c === 'string' && c) await ctx.storage.set(GLOBAL_CACHE_KEY, c);
   } catch {
     /* 存储失败不影响本次结果 */
   }
@@ -2946,7 +2964,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       /**
        * ★ **失败路径也要落盘「按源状态」**（`#606` 第 4 层，2026-10-24）。
        *
-       * 这里包含 `source-cache:{源}`（`__srcCache`）—— 也就是 `java.importScript` /
+       * 这里包含**全局** cache（`cache:global` / `__srcCache`）—— 也就是 `java.importScript` /
        * `cacheFile` 下载到的**远端 js 文本**（qyyuapi 系的 `common.js` 180KB / `jsLib.js` 42KB /
        * `searchUrl.js`）。上游把这些放在 **ACache 磁盘缓存**里，下载即写，**与业务成败无关**；
        * 本仓旧实现在成功 return 前才 `persistSourceState` ⇒ 一次 RULE_PARSE 就让刚下好的几万字全丢，
@@ -5293,7 +5311,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       /**
        * ★ **失败路径也要落盘「按源状态」**（`#606` 第 4 层，2026-10-24）。
        *
-       * 这里包含 `source-cache:{源}`（`__srcCache`）—— 也就是 `java.importScript` /
+       * 这里包含**全局** cache（`cache:global` / `__srcCache`）—— 也就是 `java.importScript` /
        * `cacheFile` 下载到的**远端 js 文本**（qyyuapi 系的 `common.js` 180KB / `jsLib.js` 42KB /
        * `searchUrl.js`）。上游把这些放在 **ACache 磁盘缓存**里，下载即写，**与业务成败无关**；
        * 本仓旧实现在成功 return 前才 `persistSourceState` ⇒ 一次 RULE_PARSE 就让刚下好的几万字全丢，
@@ -5795,7 +5813,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       /**
        * ★ **失败路径也要落盘「按源状态」**（`#606` 第 4 层，2026-10-24）。
        *
-       * 这里包含 `source-cache:{源}`（`__srcCache`）—— 也就是 `java.importScript` /
+       * 这里包含**全局** cache（`cache:global` / `__srcCache`）—— 也就是 `java.importScript` /
        * `cacheFile` 下载到的**远端 js 文本**（qyyuapi 系的 `common.js` 180KB / `jsLib.js` 42KB /
        * `searchUrl.js`）。上游把这些放在 **ACache 磁盘缓存**里，下载即写，**与业务成败无关**；
        * 本仓旧实现在成功 return 前才 `persistSourceState` ⇒ 一次 RULE_PARSE 就让刚下好的几万字全丢，

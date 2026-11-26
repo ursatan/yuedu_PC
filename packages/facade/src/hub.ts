@@ -54,6 +54,8 @@ import {
   contentComputeEvalTimeoutMs,
   // `D2`：`decode{}` 对象/JSON 形式的图片解密规范（封面/正文图的闸门判据与之统一）
   parseImageDecodeSpec,
+  // `#786` 脚本资源在 WAF 后**先读本地镜像**，不再拉起 Chromium 打开 `.js`
+  readJsMirror,
 } from '@yuedu/core';
 import {
   deriveId,
@@ -498,16 +500,19 @@ export class EngineHub {
   /** 源变量（Legado「设置源变量」）：source.getVariable() 读取，按 sourceId 持久（进程内 + storage 落盘） */
   private sourceVariables = new Map<string, string>();
   /**
-   * 源级 cache 的**内存层**（Legado `CacheManager.putMemory`/`getFromMemory` 的等价物：进程级 LruCache）。
+   * cache 的**内存层**（Legado `CacheManager.putMemory`/`getFromMemory` 的等价物：进程级 LruCache）。
    *
    * 为什么不放 storage：`putMemory` 的语义就是**不落盘**（进程重启即失）。但它必须**跨请求**存活 ——
    * 语料实测 📂小说阅读 在 `ruleBookInfo.init` 里 `cache.putMemory('articleid', id)`，
    * 到 `ruleToc.chapterUrl` 的 `{{cache.getFromMemory('articleid')}}` 里读（详情 → 目录是两次请求）。
    * 所以由 hub 在 `makeContext` 注入、请求结束回写（与 `sourceVariables` 同一节奏）。
    *
-   * 持久层（`cache.put/get`）不在这里：它走 ctx.storage（`source-cache:{源}`），由引擎 prime/persist。
+   * ⚠️ **全局一份，不按源隔离**（对齐上游：`CacheManager` 的 LRU 是进程级单例）。
+   * qyyuapi 系的激活信息（`XHaccount` / `XHtime` / `xhJson`）就是靠这层跨源共享。
+   *
+   * 持久层（`cache.put/get`）不在这里：它走 ctx.storage（`cache:global`），由引擎 prime/persist。
    */
-  private sourceMemCaches = new Map<string, string>();
+  private globalMemCache: string | undefined;
   /** 共享存储（宿主可注入文件版实现以获得跨重启持久；缺省内存版） */
   private storage: KeyValueStore;
   /** 源级 Cookie（登录态）：sourceId → {name: value}；server 侧持久化 */
@@ -869,10 +874,13 @@ export class EngineHub {
    * **彻底清理某个源的运行时数据**（删源时调用 —— 交接文档 §4.8d 缺口 A）。
    *
    * ## 清哪些（键名已逐个核实）
-   * · 内存态：`sourceVariables` / `sourceMemCaches` / `sourceLoginInfo` / `sourceCookies`；
+   * · 内存态：`sourceVariables` / `sourceLoginInfo` / `sourceCookies`；
    * · 持久态：`LOGIN_INFO_PREFIX<id>`（登录信息）、`LOGIN_HEADER_PREFIX<id>`（登录头），
-   *   外加 `extraKeys`（引擎的源级键 `source-var:` / `source-kv:` / `source-cache:`，
+   *   外加 `extraKeys`（引擎的源级键 `source-var:` / `source-kv:`，
    *   由 `sourceStorageKeys()` 提供 —— 见其注释：不让调用方拼字符串，否则前缀会漂移）。
+   *
+   * ⚠️ **cache 不清**：`CacheManager` 是全局的（`cache:global` 持久层 + `globalMemCache` 内存层），
+   * 删一个源不该影响别的源还在用的缓存（上游删源也不清 CacheManager）。
    *
    * ## 为什么必须有
    * 旧实现删源只做 `sources.remove(id)`（一句 `map.delete`）⇒ 上面这些**全部残留**，
@@ -888,7 +896,6 @@ export class EngineHub {
   async purgeSourceData(sourceId: string, extraKeys: string[] = []): Promise<string[]> {
     // ① 内存态：不清这层，本进程内后续请求仍能读到「已删除源」的旧值
     this.sourceVariables.delete(sourceId);
-    this.sourceMemCaches.delete(sourceId);
     this.sourceLoginInfo.delete(sourceId);
     this.sourceCookies.delete(sourceId);
     // ② 持久态
@@ -965,8 +972,8 @@ export class EngineHub {
      */
     const sessionUa = this.sessionUaOf?.(sourceId);
     if (sessionUa) variables.set('__sessionUa', sessionUa);
-    // 注入 cache 内存层（`cache.putMemory` 的落点；持久层由引擎从 storage prime）
-    const mc = this.sourceMemCaches.get(sourceId);
+    // 注入 cache 内存层（`cache.putMemory` 的落点；全局一份，持久层由引擎从 storage prime）
+    const mc = this.globalMemCache;
     if (mc !== undefined) variables.set('__memCache', mc);
     // ★ `#321` 源级限频：源 `concurrentRate` 非空 ⇒ 给本次 run 的 `ctx.http` 包一层
     //   「拿名额再发请求」。上游对每次 AnalyzeUrl 请求都过 `ConcurrentRateLimiter.withLimit`
@@ -1009,6 +1016,35 @@ export class EngineHub {
     /** `#519` 见 HubOptions.antibotPreflight */
     const preflight = this.antibotPreflight;
     /**
+     * **脚本资源**（jsLib / exploreUrl）：URL 以 `.js` / `.mjs` / `.cjs` 结尾。
+     *
+     * 引擎下载脚本时同样会撞 WAF，于是走到 `tryReplay` —— 但浏览器打开脚本 URL 只会渲染出
+     * 一层「文本阅读器」文档（`<html>…<pre>源码</pre>…`）。若把这层 DOM 当脚本正文返回，
+     * 预编译就是 `Unexpected token '<'`，而且这份 HTML 还会被写进 jsLib 镜像/持久层，
+     * 让后续每次启动都复用污染内容（MYCOMIC / Komiic / 热辣漫画 三源实测）。
+     * 所以脚本请求只接受**原文**，渲染结果是 HTML 文档时必须丢弃。
+     */
+    const isScriptRequest = (u: string): boolean => {
+      try {
+        return /\.(?:m?js|cjs)$/i.test(new URL(u).pathname);
+      } catch {
+        return /\.(?:m?js|cjs)(?:[?#]|$)/i.test(u);
+      }
+    };
+    /** 渲染结果是不是 HTML/XML 文档（而不是脚本原文）；`<!--` 这类合法 JS 注释开头不算 */
+    const isMarkupBody = (s: unknown): boolean => {
+      const t = String(s ?? '').trimStart().slice(0, 200).toLowerCase();
+      return t.startsWith('<!doctype html') || t.startsWith('<html') || t.startsWith('<?xml');
+    };
+    /** 脚本请求 + 渲染成 HTML ⇒ 记一条日志并丢弃（不写成功缓存、不触发人工验证窗） */
+    const rejectScriptHtml = (u: string, html: unknown, from: string): boolean => {
+      if (!isScriptRequest(u) || !isMarkupBody(html)) return false;
+      console.warn(
+        `[hub] ${from}把脚本渲染成了 HTML 文档（非脚本原文），已丢弃：${sourceId} · ${String(u).slice(0, 100)}`,
+      );
+      return true;
+    };
+    /**
      * `#642` 记一条「撞了挑战页且没过去」。去重 + 上限 5 条：一次 run 只会拿第一条去开验证窗，
      * 其余只是日志证据（有的源一次发现页要请求好几个 URL）。
      */
@@ -1038,9 +1074,37 @@ export class EngineHub {
               const giveUp = (why: string): HttpResponse => {
                 // `#731` 一条链路一条日志的最后一格：识别为 WAF → 尝试过闸 → **仍失败**
                 console.warn(`[hub] WAF 仍失败（${why}）：${sourceId} · ${String(url).slice(0, 90)}`);
-                noteChallenge(url, chalVia || `挑战/拦截页（${why}）`, Number(fallback.status ?? 0));
+                /**
+                 * 脚本（jsLib / exploreUrl）不是「需要人工验证的页面」：
+                 * 把它记进 challenges 只会让前端/服务端打开验证窗并导航到 `.js` URL
+                 * （用户实测：chromium 停在 `qyyuapi.com/sy/js/…` 上）。脚本失败按原响应返回，
+                 * 交给引擎的镜像兜底 / 「请手动下载」提示。
+                 */
+                if (!isScriptRequest(String(url))) {
+                  noteChallenge(url, chalVia || `挑战/拦截页（${why}）`, Number(fallback.status ?? 0));
+                }
                 return fallback;
               };
+              /**
+               * **脚本资源（jsLib / exploreUrl / rule*.js）：本地镜像优先于浏览器重放**。
+               *
+               * 浏览器打开 `.js` 只会渲染出「文本阅读器」DOM，下面 `rejectScriptHtml` 必然丢弃
+               * ⇒ 重放除了拉起一次 Chromium（3~6s、窗口在用户屏幕上闪一下）没有任何产出。
+               * 用户 2026-11-26 实测：qyyuapi 系每个 `rule*.js` 都在 chromium 里打开过。
+               *
+               * 所以脚本请求先在 `data/jslib-mirror` 找（网络已经失败过一次了，与「网络优先 →
+               * 镜像兜底」的既有顺序一致）；命中就直接当 200 返回，拉都不拉浏览器。
+               * 未命中仍走原来的重放（有的环境 renderer 能返回脚本原文），失败再交引擎提示手动下载。
+               */
+              if (isScriptRequest(String(url))) {
+                const mirror = readJsMirror(String(url), { reason: 'WAF/403（脚本）' });
+                if (mirror) {
+                  console.log(
+                    `[hub] 脚本走本地镜像（跳过浏览器重放）：${sourceId} · ${String(url).slice(0, 110)}`,
+                  );
+                  return { ...fallback, status: 200, headers: {}, body: mirror.text, stream: undefined } as HttpResponse;
+                }
+              }
               /**
                * `#518` **先查成功缓存**：同一章节页在 TTL 内再次被请求（回看 / 刷新正文）时，
                * 直接返回上次渲染好的 HTML —— 不再被「只重放一次」挡成 403，也不用再等
@@ -1055,7 +1119,7 @@ export class EngineHub {
                  */
                 const fresh = Date.now() - cached.at < ANTIBOT_HTML_TTL_MS;
                 const bad = !cached.html || cached.html.length < 500 || isChallengePage(cached.html).challenge;
-                if (fresh && !bad) {
+                if (fresh && !bad && !rejectScriptHtml(String(url), cached.html, 'antibot-replay 缓存')) {
                   return { ...fallback, status: 200, headers: {}, body: cached.html, stream: undefined } as HttpResponse;
                 }
                 this.antibotHtml.delete(key);
@@ -1078,6 +1142,11 @@ export class EngineHub {
                 if (!hit?.html) {
                   console.warn(`[hub] antibot-replay 无结果（渲染返回空）：${sourceId} · ${String(url).slice(0, 100)}`);
                   return giveUp('渲染返回空');
+                }
+                if (rejectScriptHtml(String(url), hit.html, 'antibot-replay ')) {
+                  // 不是「需要人工验证」的页面，别把 .js URL 丢进验证窗；让引擎按原响应走镜像兜底
+                  this.antibotTried.delete(key);
+                  return fallback;
                 }
                 // 低频事件 ⇒ 直接留痕到日志（铁律 3：兜底必须留痕）
                 console.log(`[hub] antibot-replay：${sourceId} · ${String(url).slice(0, 120)} · 渲染 ${hit.html.length} 字节`);
@@ -1150,7 +1219,15 @@ export class EngineHub {
               body: String(resp.body ?? ''),
               finalUrl: String(resp.url ?? url),
             });
-            if (!det.hit) return resp;
+            /**
+             * **脚本的「403 空体」也要过闸**：qyyuapi 系 jsLib 对 Node/curl 常直接回
+             * `403 + 0 字节`（TLS 指纹，无任何挑战页特征），`detectWafHit` 认不出来；
+             * 但浏览器能正常加载（热辣漫画 / 漫画柜 / Komiic / 拷贝漫画 / MYCOMIC 五源实测）。
+             * 脚本只可能是 JS：这类 403 直接交给过闸重放，拿回响应原文后再写镜像。
+             * 非脚本 URL 维持原判据（空体 403 不重放，避免误把普通鉴权失败打进浏览器）。
+             */
+            const scriptBlocked = !det.hit && isScriptRequest(String(url)) && !headText && Number(resp.status) === 403;
+            if (!det.hit && !scriptBlocked) return resp;
             // 一条链路一条日志：识别为 WAF ⇒（下面 tryReplay 的 antibot-replay / 验证窗）⇒ 仍失败
             console.warn(
               `[hub] 识别为 WAF（status=${resp.status}${det.via ? ` · ${det.via}` : ''}${det.redirectPath ? ` · ${det.redirectPath}` : ''}）⇒ 尝试静默过闸：${sourceId} · ${String(url).slice(0, 90)}`,
@@ -1209,7 +1286,13 @@ export class EngineHub {
              */
             const key = `${sourceId}|${url}`;
             const cached = this.antibotHtml.get(key);
-            if (cached && Date.now() - cached.at < ANTIBOT_HTML_TTL_MS) return cached.html;
+            if (cached && Date.now() - cached.at < ANTIBOT_HTML_TTL_MS) {
+              if (rejectScriptHtml(String(url), cached.html, 'render-challenge 缓存')) {
+                this.antibotHtml.delete(key);
+              } else {
+                return cached.html;
+              }
+            }
             const last = this.antibotTried.get(key);
             const clearedAt = this.antibotClearedHosts.get(hostKeyOf(key));
             const hostCleared = !!clearedAt && Date.now() - clearedAt < ANTIBOT_CLEARED_HOST_TTL_MS;
@@ -1226,6 +1309,10 @@ export class EngineHub {
                */
               const hit = await antibot(url, sourceId, { background });
               if (!hit?.html) return undefined;
+              if (rejectScriptHtml(String(url), hit.html, 'render-challenge ')) {
+                this.antibotTried.delete(key);
+                return undefined;
+              }
               this.antibotHtml.set(key, { html: hit.html, at: Date.now() });
               this.markCleared(url);
               return hit.html;
@@ -1267,9 +1354,10 @@ export class EngineHub {
         this.sourceVariables.set(sourceId, cur);
       }
       // cache 内存层回写（`cache.putMemory` 的写入要在下一次请求可见；与上面同一节奏）
+      // ⚠️ 全局一份（不按源）：对齐 Legado `CacheManager` 的进程级 LRU 语义
       const mc = ctx.variables.get('__memCache');
-      if (typeof mc === 'string' && mc !== this.sourceMemCaches.get(sourceId)) {
-        this.sourceMemCaches.set(sourceId, mc);
+      if (typeof mc === 'string' && mc !== this.globalMemCache) {
+        this.globalMemCache = mc;
       }
     } catch {
       /* 同步内存映射失败不影响本次响应（下次请求顶多少一次注入） */

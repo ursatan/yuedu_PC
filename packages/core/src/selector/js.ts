@@ -88,7 +88,7 @@ import {
 } from './js-file';
 import type { JsEvaluator } from './types';
 // `#732` 外链脚本（jsLib / loginUrl / sortUrl）本地镜像 —— **网络优先、镜像兜底**（L1 与 worker 共用）
-import { jsMirrorEtag, readJsMirror, writeJsMirror, noteJsMirrorFailure } from '../net/jslib-mirror';
+import { jsMirrorEtag, readJsMirror, writeJsMirror, noteJsMirrorFailure, isMarkupDocumentBody } from '../net/jslib-mirror';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, INFOMAP_ENTRIES_KEY, INFOMAP_RAW_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY, JSON_CTX_KEY } from './types';
 
 /**
@@ -1862,6 +1862,11 @@ function makeScriptFileApi(variables: VariableStore, hooks: NonNullable<Paramete
       } catch (e) {
         failure = `连接错误：${(e as Error)?.message ?? e}`;
       }
+      if (text.trim() && isMarkupDocumentBody(text)) {
+        // 浏览器重放把 `.js` 渲染成「文本阅读器」DOM：不是脚本，按网络失败走镜像兜底
+        failure = '响应是 HTML 文档（非脚本原文）';
+        text = '';
+      }
       if (text) {
         writeJsMirror(url, text);
         return writeScriptFile(layer, key, text, toSaveTime(saveTime));
@@ -1942,6 +1947,10 @@ function makeScriptFileApi(variables: VariableStore, hooks: NonNullable<Paramete
           fetched = String(fetchText(p) ?? '');
         } catch (e) {
           failure = `连接错误：${(e as Error)?.message ?? e}`;
+        }
+        if (fetched.trim() && isMarkupDocumentBody(fetched)) {
+          failure = '响应是 HTML 文档（非脚本原文）';
+          fetched = '';
         }
         if (fetched) {
           writeJsMirror(p, fetched);
@@ -2862,9 +2871,11 @@ function makeCookieStub(external?: import('../contract/engine').CookieStore): Re
  *   （⚡酷我小说 `sort = cache.getFile('KuwoNovels'); if (sort==null){…}`），
  *   并把 `JSON.parse(cache.get(k))` 从「正常走未命中分支」打成抛错。
  *
- * ⚠️ 与 Legado 的**有意偏离**：Legado 的 key 是全局的，我们**按源隔离**（持久层落 `source-cache:{源}`，
- *   内存层由 hub 按 sourceId 维护）。理由：同名 key 跨源相撞本就是源作者的 bug，按源隔离既不会破坏
- *   任何合法用法（同源内行为完全一致），又能按源清理、避免一个源把全局缓存撑爆。
+ * ⚠️ **key 是全局的（对齐 Legado）**：持久层落 `cache:global`、内存层由 hub 维护**一份**进程级缓存，
+ *   不按 sourceId 隔离。这不是实现细节 —— qyyuapi 系的激活链路就是「XH发布页」登录写入
+ *   `XHaccount` / `XHtime` / `xhJson`，同系所有源在 `user_Check` 里读同一份缓存；
+ *   按源隔离会让这条路彻底断掉（实测各源读不到激活码 ⇒ 只出兜底 1 条）。
+ *   代价：一个源 `cache.delete(k)` 会影响别的源（上游 `CacheManager` 同样如此）。
  */
 const CACHE_BINDING_DISK = '__srcCache';
 const CACHE_BINDING_MEM = '__memCache';
@@ -3055,7 +3066,25 @@ function makeThisScope(
   return {
     M: (k: string) => variables.get(k) ?? '',
     get: (k: string) => javaVarGet(variables, k),
-    put: (k: string, v: string) => {
+    /**
+     * `this.put` 两形态（对齐 Legado：jsLib 顶层的 `function put(...)` 就是 `this` 上的同名方法）。
+     *
+     * ① **单参 = 保存整份源变量** —— qyyuapi 系 jsLib 的约定（common.js:
+     *    `function put(data){ … source.setVariable(JSON.stringify(data)) }`），
+     *    五个 qyyuapi 漫画源全部写 `this.put(original)` / `this.put($$$)`。
+     *    旧实现一律按二元 put 处理 ⇒ `String(obj)="[object Object]"`、`String(undefined)="undefined"`
+     *    ⇒ 源变量被持久化成 `{"[object Object]":"undefined"}` ⇒ `Get('url')` 取不到站点
+     *    ⇒ 分类 URL 变成 `undefined/comics`（「用过一次就坏」的取证栈在 `putSharedVariable`）。
+     *    ⚠️ 单参**不走** `opts.persist`：那条链是「把 kv 并进源变量 JSON」，
+     *    会把整份 JSON 当成 value 再套一层。
+     * ② 双参保持 `put(k, v)`（本请求可见 + 按源持久，与 `java.put` 同一落点）。
+     */
+    put: (k: unknown, v?: unknown) => {
+      if (v === undefined) {
+        const text = typeof k === 'string' ? k : JSON.stringify(k) ?? '';
+        variables.set('sourceVariable', text);
+        return k;
+      }
       const key = String(k);
       const val = String(v);
       variables.set(key, val);
@@ -3908,6 +3937,19 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
         const scope: Record<string, unknown> = chainScope
           ? Object.assign(Object.create(libScope) as Record<string, unknown>, full)
           : libScope;
+        /**
+         * 源库自己定义 `$` 时，**库函数必须赢过注入的 `$`（= 当前内容别名）**。
+         *
+         * 实证（2026-11-26，拷贝漫画 / 热辣漫画 登录页「切换站源」①②③④ 按钮）：
+         *   jsLib 里 `function $(e){ const {java,source,cookie,cache}=this; … }` 是按钮依赖的函数，
+         *   而 `AnalyzeRule.bindings()` 把 `$` 注入成当前 result（登录场景是 `{账号,密码}` 对象）
+         *   ⇒ 按钮脚本 `$(0)` 抛 `$ is not a function`。
+         * 上游 Rhino 的登录求值**不注入 `$`**（`$` 只是 AnalyzeRule 规则求值的别名）。
+         * 只删本层自有属性 ⇒ 查找回落到 libScope（该层函数已被下面统一 bind 到 scope）。
+         */
+        if (chainScope && typeof (libScope as Record<string, unknown>)['$'] === 'function') {
+          delete (scope as Record<string, unknown>)['$'];
+        }
         /**
          * ★★ **jsLib 函数里的 `this` 必须指向「本次求值的作用域对象」**（`#611` step 1 的关键一步）。
          *
@@ -5615,7 +5657,19 @@ export async function hostRpc(
      */
     const hit = readScriptFile(layer, key);
     if (hit != null) return method === 'importScript' ? importScriptEnsure(hit, path) : hit;
-    // `#732` **网络优先**（`Reload(loginUrl/sortUrl)` 走这条）：先按「重试 + 预算」取数，不先读镜像
+    /**
+     * 镜像已存在时，**网络尝试必须短**（仍保持网络优先，只是不再无限重试）。
+     *
+     * 现场（`#photo-batch`）：qyyuapi 系一个发现页要 `Reload(loginUrl)` + `Reload(exploreUrl)`
+     * 两个外链脚本；旧策略每个 3×20s / 总 45s ⇒ 两个就能吃掉整个 60s 行动预算，
+     * 随后源脚本自己的 `java.ajax`（漫画 API）只剩 1s（日志 `请求超时（>1000ms）`）⇒
+     * `JSON.parse('')` ⇒ 发现页 0 分类，看起来像「规则写错 / 站点挂了」。
+     * 有镜像兜底时把预算收到 2×6s：慢脚本（>6s）直接用镜像，把时间留给真正的业务请求。
+     */
+    const mirrored = readJsMirror(path, { quiet: true });
+    const fetchPolicy = mirrored
+      ? { maxAttempts: 2, perAttemptMs: 6_000, totalBudgetMs: 12_000 }
+      : SCRIPT_FETCH_POLICY;
     const outcome = await fetchScriptTextRetry(async (timeoutMs): Promise<ScriptFetchAttempt> => {
       const resp = (await hostRpc(
         evalRule,
@@ -5631,8 +5685,8 @@ export async function hostRpc(
         dom,
       )) as { body?: unknown; code?: unknown } | undefined;
       return { text: String(resp?.body ?? ''), code: Number(resp?.code) || 0 };
-    });
-    if (outcome.text) {
+    }, fetchPolicy);
+    if (outcome.text && !isMarkupDocumentBody(outcome.text)) {
       if (outcome.attempts > 1) {
         // eslint-disable-next-line no-console
         console.log(
@@ -5644,7 +5698,9 @@ export async function hostRpc(
       return method === 'importScript' ? importScriptEnsure(text, path) : text;
     }
     // 网络失败 ⇒ 镜像兜底（日志写「兜底 + 原因」，与「走网络成功」一眼可分）
-    const failure = outcome.failure || '内容为空';
+    const failure =
+      outcome.failure ||
+      (outcome.text && isMarkupDocumentBody(outcome.text) ? '响应是 HTML 文档（非脚本原文）' : '内容为空');
     const mirror = readJsMirror(path, { reason: failure });
     if (mirror) {
       writeScriptFile(layer, key, mirror.text, toSaveTime(a.saveTime));

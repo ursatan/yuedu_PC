@@ -40,6 +40,9 @@ import {
   readJsMirror,
   writeJsMirror,
   noteJsMirrorFailure,
+  /** 拒收「浏览器文本阅读器 DOM」当脚本（`.js` 撞 WAF 被重放时的污染） */
+  isMarkupDocumentBody,
+  isRenderedTextDocument,
   type ScriptFetchAttempt,
   curlSyncFetch,
   type AnalyzeEnv,
@@ -101,7 +104,10 @@ function resolveJsLib(lib?: string | null): string | undefined {
   if (!s) return undefined;
   const fetchJs = (url: string): string | null => {
     const hit = jsLibCache.get(url);
-    if (hit !== undefined) return hit;
+    if (hit !== undefined) {
+      if (isMarkupDocumentBody(hit)) jsLibCache.delete(url);
+      else return hit;
+    }
     /**
      * `#732` **网络优先、镜像兜底**（用户 2026-11-02 反转顺序）：
      * 同步 curl 先按原行为发请求；失败（异常 / 非 2xx / 空体）才查镜像。
@@ -110,11 +116,17 @@ function resolveJsLib(lib?: string | null): string | undefined {
     try {
       const r = curlSyncFetch({ url, method: 'GET', headers: { 'user-agent': 'Mozilla/5.0 (compatible; yuedu/0.1)' }, timeoutMs: 20000 });
       if (r && r.status >= 200 && r.status < 300 && r.body) {
-        jsLibCache.set(url, r.body);
-        writeJsMirror(url, r.body);
-        return r.body;
+        if (isMarkupDocumentBody(r.body)) {
+          // 浏览器重放把 `.js` 渲染成 HTML 文档时不能当脚本缓存（`Unexpected token '<'`）
+          failure = '响应是 HTML 文档（非脚本原文）';
+        } else {
+          jsLibCache.set(url, r.body);
+          writeJsMirror(url, r.body);
+          return r.body;
+        }
+      } else {
+        failure = r && r.status ? `HTTP ${r.status} 空响应` : '请求超时或空响应';
       }
-      failure = r && r.status ? `HTTP ${r.status} 空响应` : '请求超时或空响应';
     } catch (e) {
       failure = `连接错误：${(e as Error)?.message ?? e}`;
     }
@@ -149,7 +161,11 @@ export async function primeJsLib(ctx: EngineContext, rule: RssSourceRule): Promi
   if (!urls.length) return;
   await Promise.all(
     urls.map(async (u) => {
-      if (jsLibCache.has(u)) return;
+      const mem = jsLibCache.get(u);
+      if (mem !== undefined) {
+        if (isMarkupDocumentBody(mem)) jsLibCache.delete(u);
+        else return;
+      }
       /**
        * `#708` **并发去重**：同一个 URL 的多个 prime（home/category/search 并发）共享一次网络请求。
        * 否则慢主机上 6 次并发超时就会越过熔断阈值，把**别的**请求也一起熔断。
@@ -164,9 +180,12 @@ export async function primeJsLib(ctx: EngineContext, rule: RssSourceRule): Promi
         // ① 持久层（跨进程；与 engine-legado 共用 `jslib:<md5>`）—— 原行为，属网络结果的缓存
         try {
           const stored = await ctx.storage.get(jsLibStoreKey(u));
-          if (typeof stored === 'string' && stored) {
+          if (typeof stored === 'string' && stored && !isRenderedTextDocument(stored)) {
             jsLibCache.set(u, stored);
             return;
+          }
+          if (typeof stored === 'string' && stored) {
+            console.warn(`[rss] jsLib 持久层内容是 HTML 文档（非脚本原文），忽略并回源：${u.slice(0, 90)}`);
           }
         } catch {
           /* 存储读失败按「没有」处理，继续走网络 */
@@ -201,6 +220,11 @@ export async function primeJsLib(ctx: EngineContext, rule: RssSourceRule): Promi
           text = outcome.text;
           attempts = outcome.attempts;
           failure = outcome.failure || (text.trim() ? '' : '内容为空');
+          if (text.trim() && isMarkupDocumentBody(text)) {
+            // 浏览器重放把 `.js` 渲染成 HTML 文档：不能当脚本缓存，按网络失败走镜像兜底
+            failure = '响应是 HTML 文档（非脚本原文）';
+            text = '';
+          }
         }
         if (text.trim()) {
           // 网络成功 ⇒ 用网络内容 + 回写镜像（失败计数清零；不因镜像存在而改用旧镜像）

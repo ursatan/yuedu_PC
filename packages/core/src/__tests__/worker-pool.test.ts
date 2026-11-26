@@ -198,3 +198,66 @@ test('worker: java.webView 走宿主 render 通道（WebViewProvider 桥）', as
   });
   assert.ok(r.includes('渲染后的内容'));
 });
+
+/**
+ * `#636` Script 分支回归：libGlobalNames 源的一次求值**不得**在 realm 全局留下
+ * 删不掉的绑定（旧实现是 Script 顶层 `var __yueduRet`）。
+ *
+ * 那种 var 在 vm 全局上 `delete` 恒为 false ⇒ reset() 清不掉 ⇒ 之后 runner 里
+ * `with(scope){ x = eval(code) }` 的赋值沿原型链写到该全局属性、局部变量恒空
+ * ⇒ **同一 worker 之后所有求值都返回 undefined**（实测：`{{page}}` 变空串，
+ * 表现为「URL 非法」、Cin 的 `//` 变 404 被误判 WAF、SF 400 等一整族症状）。
+ */
+/**
+ * `#785` Script 分支回归：顶层 `var` 的赋值必须落**全局**。
+ *
+ * 旧实现是 `with(__yueduP.scope){ eval(code) }`，而 scopeObj 的原型链连到 realm 全局：
+ * 顶层 `var bucket` hoist 到全局后，`bucket = []` 会在 scopeObj 上新建自有属性
+ * （实测 global=undefined / scope=[]）⇒ 只看得见全局的闭包（间接 eval / de.js 载荷里的
+ * Data()/push()）读到 undefined，抛 reading 'push'（qyyuapi 分类实测的那一条）。
+ */
+test('worker: libGlobalNames 顶层 var 赋值落全局（全局闭包可见）', async () => {
+  const solo = createWorkerSandboxPool({ size: 1, defaultTimeoutMs: 8000 }) as unknown as {
+    eval: (o: Record<string, unknown>) => Promise<unknown>;
+    dispose?: () => Promise<void>;
+  };
+  try {
+    const r = await solo.eval({
+      code: 'var bucket; bucket = []; globalThis.reader = function () { return bucket; }; String(reader().push("x"))',
+      bindings: {},
+      lib: 'var libFlag = 1; function Get() { return "g"; }',
+      chain: true,
+      libGlobalNames: true,
+      vm: true,
+    });
+    assert.equal(r, '1');
+    // 与上面 #636 用例同判据：本次注入的绑定不得污染同 worker 的后续求值
+    assert.equal(await solo.eval({ code: '2*3', vm: true }), 6);
+    assert.equal(await solo.eval({ code: 'page', bindings: { page: 4 }, vm: true }), 4);
+  } finally {
+    await solo.dispose?.();
+  }
+});
+
+test('worker: libGlobalNames 求值后同一 worker 仍能正确求值（realm 不被污染）', async () => {
+  const solo = createWorkerSandboxPool({ size: 1, defaultTimeoutMs: 8000 }) as unknown as {
+    eval: (o: Record<string, unknown>) => Promise<unknown>;
+    dispose?: () => Promise<void>;
+  };
+  try {
+    assert.equal(await solo.eval({ code: '2*3', vm: true }), 6);
+    const r = await solo.eval({
+      code: 'String(result)',
+      bindings: { result: 'ok' },
+      lib: 'var foo = 1;',
+      chain: true,
+      libGlobalNames: true,
+      vm: true,
+    });
+    assert.equal(r, 'ok');
+    assert.equal(await solo.eval({ code: '2*3', vm: true }), 6);
+    assert.equal(await solo.eval({ code: 'page', bindings: { page: 4 }, vm: true }), 4);
+  } finally {
+    await solo.dispose?.();
+  }
+});

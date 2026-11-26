@@ -310,7 +310,24 @@ function cacheNum(v, truncate) {
 const thisScope = {
   M: (k) => rpc('javaVarGet', { k: String(k) }) || '',
   get: (k) => rpc('javaVarGet', { k: String(k) }) || '',
-  put: (k, v) => { rpc('javaVarPut', { k: String(k), v: String(v) }); return v; },
+  /**
+   * 与 L1 的 makeThisScope.put 同两形态（两面必须逐项一致）：
+   *  · 单参 = 保存整份源变量（qyyuapi 系 jsLib 的 this.put(obj) 约定）
+   *    —— 走 sourceCall 回宿主的 source 桩 setVariable，与 L1 同一落点；
+   *    不能用 javaVarPut：那是「把 kv 并进源变量 JSON」，会把整份 JSON 再套一层
+   *    （历史坏值形如 中括号object Object 中括号:undefined）。
+   *  · 双参 = put(k, v)，保持原行为。
+   * 注意：本段在 String.raw 模板内，注释禁反引号与美元花括号。
+   */
+  put: (k, v) => {
+    if (v === undefined) {
+      var __t = typeof k === 'string' ? k : JSON.stringify(k);
+      rpc('sourceCall', { m: 'setVariable', args: [__t == null ? '' : __t] });
+      return k;
+    }
+    rpc('javaVarPut', { k: String(k), v: String(v) });
+    return v;
+  },
   setHeaders: () => undefined,
   encode: (s) => encodeURIComponent(String(s)),
   // Legado BaseSource.getHeaderMap()：jsLib 里常写 this.getHeaderMap() 取签名字段
@@ -1943,6 +1960,26 @@ function __yueduDocument(rootNid, rootDesc) {
  *
  * 注意：本函数体整段位于模板字符串内 —— 注释里**不能出现反引号**（会截断模板）。
  */
+/**
+ * 规则对象在宿主侧是 Kotlin data class 的 toString 复刻（见 core/source-stub.ts）；
+ * 方法属性过不了 structuredClone，这里按同一“属性名紧贴值”形态重建。
+ * qyyuapi 系 user_Check 用 String(source.ruleSearch) 算 MD5，缺了它恒为 [object Object]。
+ * 注意：本函数体整段位于模板字符串内 —— 注释里不能出现反引号。
+ */
+function __yueduRuleBean(o, cls) {
+  try {
+    Object.defineProperty(o, 'toString', {
+      value: function () {
+        var ks = Object.keys(o), ps = [], i;
+        for (i = 0; i < ks.length; i++) ps.push(ks[i] + '=' + (o[ks[i]] == null ? 'null' : String(o[ks[i]])));
+        return cls + '(' + ps.join(', ') + ')';
+      },
+      enumerable: false, configurable: true, writable: true,
+    });
+  } catch (e) {}
+  return o;
+}
+
 function __yueduPrepareBindings(b) {
   const out = Object.assign({}, b || {});
   // #759 图片解密：宿主下发的是裸字节（见 core/selector/image-bytes.ts 的 IMAGE_BYTES_KEY）。
@@ -2030,6 +2067,11 @@ function __yueduPrepareBindings(b) {
       // 经 sourceCall RPC 回宿主，落到引擎 source 桩的 putConcurrent（BaseSource.kt:401 语义）。
       putConcurrent: (v) => call('putConcurrent', [v]),
     });
+    // 规则对象：宿主挂的 toString 过不了 structuredClone ⇒ 在这里重建（字段名紧贴值，MD5 才匹配）
+    var __ruleCls = { ruleSearch: 'SearchRule', ruleExplore: 'ExploreRule', ruleToc: 'TocRule', ruleContent: 'ContentRule' };
+    for (var __rk in __ruleCls) {
+      if (out.source[__rk] && typeof out.source[__rk] === 'object') __yueduRuleBean(out.source[__rk], __ruleCls[__rk]);
+    }
   }
   if (out.__yueduInfoMapEntries) {
     const initial = out.__yueduInfoMapEntries || {};
@@ -2681,12 +2723,20 @@ function __yueduLibScopeFor(libText, libFns, natives, realm, libGlobal) {
  * this = 求值层（上游 Rhino：顶层 this 就是作用域对象）。
  */
 function __yueduRunnerSrc() {
+  /**
+   * ⚠️ 局部名**不要**叫 __yueduRet：#636 第二层的 Script 分支曾用同名的
+   * 「Script 顶层 var」承接结果 —— 那种 var 在 realm 全局上**删不掉**
+   * （delete globalThis.__yueduRet 恒为 false），而这里 with(__yueduScope) 的赋值
+   * 会沿原型链写到那个全局属性 ⇒ 本地变量恒空 ⇒ 后续求值全返回 undefined。
+   * 那边现在已改成不声明 Script 顶层 var（结果走 __yueduP.out）；这里换名是第二道防线。
+   * 本段在 WORKER_SRC 模板串内：禁反引号与美元花括号。
+   */
   return '(function(__yueduScope,__yueduCode,__yueduPre,__yueduPost){' +
-    'var __yueduRet;' +
+    'var __yueduRunOut;' +
     'if(__yueduPre) eval(__yueduPre);' +
-    'with(__yueduScope){__yueduRet=eval(__yueduCode);}' +
+    'with(__yueduScope){__yueduRunOut=eval(__yueduCode);}' +
     'if(__yueduPost) eval(__yueduPost);' +
-    'return __yueduRet;})';
+    'return __yueduRunOut;})';
 }
 
 /** runner 按 realm 缓存（vm context 一个 / worker 全局一个）；realm 变了才重编译 */
@@ -3740,6 +3790,14 @@ async function runEval(msg, retried) {
       }
       Object.assign(scopeObj, full);
       /**
+       * 与 L1 同判据（详见 selector/js.ts 的同名注释）：源库自己定义 $ 时，库函数必须
+       * 赢过 AnalyzeRule.bindings() 注入的「$ = 当前内容别名」，否则 qyyuapi 系
+       * （拷贝漫画 / 热辣漫画）登录页「切换站源」按钮的 $(0) 抛 $ is not a function。
+       * 只删本层自有属性 => 查找回落到 libScope（函数已在上面 bind 到 scopeObj）。
+       * 本段在模板串内：禁反引号与美元花括号。
+       */
+      try { if (typeof libScope['$'] === 'function') delete scopeObj['$']; } catch (e6) { /* 只读：忽略 */ }
+      /**
        * #636 第二层留痕（YUEDU_DEBUG_JSLIB=1）：**lib 到底有没有进到本次求值的作用域**。
        *
        * 为什么需要：宿主日志只能证明「拼出来的 lib 文本里有 Get」，证明不了 worker 侧
@@ -3821,21 +3879,51 @@ async function runEval(msg, retried) {
      * 函数式 runner 无论怎么包都做不到（var 永远落函数作用域）。
      *
      * 代价与边界：
-     *  · __yueduP / __yueduRetOut 这两个临时键**不进 adopt 名单** ⇒ 每次 realm.reset()
-     *    都会被删掉（#624 隔离语义不变：脚本顶层 var 落到全局后同样被 reset 清掉）；
+     *  · __yueduP 这个临时键**不进 adopt 名单** ⇒ 每次 realm.reset() 都会删掉；
+     *    本段**不得声明 Script 顶层 var/function**（那会在全局上留下删不掉的绑定，
+     *    实测 var __yueduRet 之后整个 worker 的求值全变 undefined），结果只走对象属性；
      *  · 只对「jsLib 是远程 URL 表」的源开（msg.libGlobalNames，同 lib 镜像的判据），
      *    内联 jsLib 的普通源继续走函数式 runner（#611 隔离锁不变）。
      */
     if (useChain && msg.libGlobalNames === true && realm && realm.global && !__yueduEnvFlag('YUEDU_JS_LIBSCRIPT_OFF', '1')) {
-      realm.global.__yueduP = { scope: scopeObj, code: prepared, pre: __pre, post: __post };
-      realm.compile(
-        'var __yueduRet;' +
+      /**
+       * #785 不能再用 with(scopeObj)：scopeObj 的原型链连到 realm 全局，脚本顶层
+       * var（ruleExplore 的 var data）先 hoist 到全局，随后 with 里的 data=[] 会按
+       * OrdinarySet 在 scopeObj 上建自有属性（实测 global=undefined / scope=[]），
+       * 而 de.js 间接 eval 出来的 Data()/push() 闭包只读全局 => undefined.push。
+       * Rhino 的语义是「共享 scope 就是全局」：把求值层自有键临时注入 realm 全局，
+       * 以 Script 顶层 eval 执行，结束后按快照还原（__yueduP 不进 adopt，reset 兜底删）。
+       * 注意：本段在模板串内，禁反引号与美元花括号；也不得在 Script 顶层声明 var/function。
+       */
+      var __saved = [];
+      var __inject = function (src) {
+        var ks = Object.keys(src || {});
+        for (var i = 0; i < ks.length; i++) {
+          var k = ks[i];
+          __saved.push([k, Object.prototype.hasOwnProperty.call(realm.global, k), realm.global[k]]);
+          try { realm.global[k] = src[k]; } catch (e3) { /* 只读内置：跳过 */ }
+        }
+      };
+      __inject(libScope);
+      __inject(scopeObj);
+      try {
+        realm.global.__yueduP = { code: prepared, pre: __pre, post: __post };
+        realm.compile(
           'if (__yueduP.pre) eval(__yueduP.pre);' +
-          'with (__yueduP.scope) { __yueduRet = eval(__yueduP.code); }' +
-          'if (__yueduP.post) eval(__yueduP.post);' +
-          'globalThis.__yueduRetOut = __yueduRet;',
-      );
-      value = realm.global.__yueduRetOut;
+            '__yueduP.out = eval(__yueduP.code);' +
+            'if (__yueduP.post) eval(__yueduP.post);',
+        );
+        value = realm.global.__yueduP.out;
+      } finally {
+        try { delete realm.global.__yueduP; } catch (e4) {}
+        for (var __ri = __saved.length - 1; __ri >= 0; __ri--) {
+          var __it = __saved[__ri];
+          try {
+            if (__it[1]) realm.global[__it[0]] = __it[2];
+            else delete realm.global[__it[0]];
+          } catch (e5) {}
+        }
+      }
     } else {
       value = await runner.call(useChain ? scopeObj : g, useChain ? scopeObj : g, prepared, __pre, __post);
     }

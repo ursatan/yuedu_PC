@@ -1429,6 +1429,9 @@ export {
   jsMirrorAbsPath,
   readJsMirror,
   writeJsMirror,
+  /** 拒收「浏览器文本阅读器 DOM」当脚本（`.js` 撞 WAF 被重放后的污染；引擎/镜像/文件层共用） */
+  isMarkupDocumentBody,
+  isRenderedTextDocument,
   jsMirrorEtag,
   // `#732` 网络优先：连续失败到阈值 ⇒ 一次「请手动下载」提示（设置页 / `/api/diag` 共用）
   jsMirrorHintThreshold,

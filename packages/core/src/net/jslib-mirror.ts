@@ -105,6 +105,30 @@ function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf-8').digest('hex');
 }
 
+/**
+ * 内容是不是 **HTML/XML 文档**（而不是脚本原文）。
+ *
+ * 存在的理由：外链脚本（jsLib / exploreUrl）撞 WAF 时会走浏览器重放，而浏览器打开 `.js`
+ * 只会渲染出「文本阅读器」文档；若把这层 DOM 当脚本正文，既会 `Unexpected token '<'`，
+ * 还会被回写进镜像/持久层，让后续每次启动都复用污染内容（MYCOMIC / Komiic / 热辣漫画
+ * 三源实测）。读写两侧都要拒收，旧版本已落盘的污染因此按「未命中」回源。
+ * 注意：`<!--` 是合法的 JS 单行注释，不能仅凭 `<` 开头就判 HTML。
+ */
+export function isMarkupDocumentBody(text: unknown): boolean {
+  const t = String(text ?? '').trimStart().slice(0, 200).toLowerCase();
+  return t.startsWith('<!doctype html') || t.startsWith('<html') || t.startsWith('<?xml');
+}
+
+/**
+ * 是否浏览器「文本阅读器」包装页（Chromium 打开 `.js` / `.json` 时自动生成）：
+ * `<html><head><meta name="color-scheme" …></head><body><pre style="word-wrap: break-word; …">原文</pre></body></html>`
+ */
+export function isRenderedTextDocument(text: unknown): boolean {
+  const head = String(text ?? '').slice(0, 1200).toLowerCase();
+  if (!head.includes('<html')) return false;
+  return head.includes('name="color-scheme"') || head.includes('word-wrap: break-word');
+}
+
 /** 镜像是否开启（默认开；`YUEDU_JSLIB_MIRROR=0/false/off/no` 关闭） */
 export function jsMirrorEnabled(): boolean {
   const v = String(process.env['YUEDU_JSLIB_MIRROR'] ?? '').trim().toLowerCase();
@@ -183,6 +207,13 @@ export function readJsMirror(url: string, opts: { quiet?: boolean; reason?: stri
   }
   const text = buf.toString('utf-8');
   if (!text.trim()) return null;
+  if (isMarkupDocumentBody(text)) {
+    warnOnce(
+      `markup:${rel}`,
+      `镜像内容是 HTML 文档而不是脚本原文（疑似浏览器文本阅读器污染），按未命中回源：${rel}`,
+    );
+    return null;
+  }
   const metaPath = `${abs}.meta.json`;
   let meta: JsMirrorMeta | null = null;
   try {
@@ -225,6 +256,10 @@ export function writeJsMirror(
    */
   const body = String(text ?? '');
   if (!body.trim()) return null;
+  if (isMarkupDocumentBody(body)) {
+    warnOnce(`markup-write:${String(url)}`, `网络结果是 HTML 文档而不是脚本原文，拒绝回写镜像：${String(url)}`);
+    return null;
+  }
   const rel = jsMirrorRelPath(url);
   if (!rel) return null;
   const abs = absPathOf(rel);

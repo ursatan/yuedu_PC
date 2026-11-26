@@ -1049,14 +1049,13 @@ test('§4.8d 缺口 A：purgeSourceData 清掉源级持久数据（登录信息/
   for (const k of [...engineKeys, ...loginKeys]) await store.set(k, 'x');
 
   // 同时塞内存态：不清这层，本进程后续请求仍会读到「已删除源」的旧值
+  // （cache 内存层是**全局**一份，不按源 → 不在此列，见 purgeSourceData 头注）
   const mem = hub as unknown as {
     sourceVariables: Map<string, string>;
-    sourceMemCaches: Map<string, string>;
     sourceLoginInfo: Map<string, unknown>;
     sourceCookies: Map<string, unknown>;
   };
   mem.sourceVariables.set(sid, '{}');
-  mem.sourceMemCaches.set(sid, '{}');
   mem.sourceLoginInfo.set(sid, {});
   mem.sourceCookies.set(sid, {});
 
@@ -1067,7 +1066,6 @@ test('§4.8d 缺口 A：purgeSourceData 清掉源级持久数据（登录信息/
     assert.ok(v == null || v === '', `${k} 必须被清掉（残留就是「旧登录态复活」的根因）`);
   }
   assert.equal(mem.sourceVariables.has(sid), false, '内存态源变量也要清');
-  assert.equal(mem.sourceMemCaches.has(sid), false, '内存态 cache 也要清');
   assert.equal(mem.sourceLoginInfo.has(sid), false, '内存态登录信息也要清');
   assert.equal(mem.sourceCookies.has(sid), false, '内存态 Cookie 也要清');
 });
