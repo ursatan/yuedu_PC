@@ -266,6 +266,26 @@ export function splitParagraphs(paragraphs: readonly string[], maxW: number, px:
 }
 
 /* ------------------------------------------------------------------ *
+ * 阅读位置 → 条形档行号（**两端唯一口径**）
+ * ------------------------------------------------------------------ *
+ * 桌面桥（`desktop.ts` 推 `ratio`、`lyrics.js` 按比例定位）与 Web PiP
+ * （`ReaderMiniBar.vue` 打开条形档）都调下面两个函数，不再各写一份取整。
+ */
+/** 滚动容器的当前滚动比 0..1；容器不可滚（如分页模式 `.se-body` 为 hidden）时返回 0 */
+export function scrollRatio(el: HTMLElement | null | undefined): number {
+  if (!el) return 0;
+  const max = el.scrollHeight - el.clientHeight;
+  return max > 0 ? Math.max(0, Math.min(1, el.scrollTop / max)) : 0;
+}
+
+/** 滚动比 → 条形档当前行号；行数 ≤ 0 时返回 0 */
+export function currentBarIndex(lineCount: number, ratio: number): number {
+  if (lineCount <= 0) return 0;
+  const r = Math.max(0, Math.min(1, ratio));
+  return Math.round(r * (lineCount - 1));
+}
+
+/* ------------------------------------------------------------------ *
  * 外壳样式（只有这一份；PiP 里以 `<style>` 注入）
  * ------------------------------------------------------------------ */
 export const FLOAT_CSS = `

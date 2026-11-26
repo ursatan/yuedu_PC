@@ -213,9 +213,9 @@ import { paintTextPage, paintBackOf, type CurlPageStyle } from '../utils/page-cu
 // Web 端常规 / 条形与歌词**只走 Document PiP**（页内浮条、页内浮窗已退役；PiP 不可用时明确提示、不降级）
 import {
   isDesktop, getSmallState, toggleSmallMode, setSmallWindowTier, onSmallStateChange,
-  publishBarReading, getDesktopPrefs, setDesktopPrefs,
+  getDesktopPrefs, setDesktopPrefs,
 } from '../desktop';
-import type { DesktopSmallTier, DesktopBarReading } from '../desktop';
+import type { DesktopSmallTier } from '../desktop';
 import ReaderMiniBar from './ReaderMiniBar.vue';
 const router = useRouter();
 
@@ -5755,7 +5755,6 @@ function applySmallState(s: { small: boolean; tier?: DesktopSmallTier }): void {
       sidePanel.value = false;
       readStyleOpen.value = false;
     }
-    if (smallTier.value === 'bar') void nextTick(() => publishBarState(true));
   } else {
     smallHeadHover.value = false;
     // 恢复正常窗：标题栏先露出来，再按既有逻辑 3 秒后自动收起
@@ -5777,48 +5776,10 @@ function onSmallMouseLeave(): void {
   smallHeadHover.value = false;
 }
 
-/* ---- 条形档正文流：章节段落 → 宽约 46 字/行的正文行，推给同一扇浮窗 ---- */
-const BAR_LINE_CHARS = 46;
-let lastBarPublishKey = '';
-function buildBarLines(): string[] {
-  const paras = (r.displayParagraphs ?? r.chapter?.paragraphs ?? []) as string[];
-  const out: string[] = [];
-  for (const raw of paras) {
-    const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
-    if (!text) continue;
-    for (let i = 0; i < text.length; i += BAR_LINE_CHARS) out.push(text.slice(i, i + BAR_LINE_CHARS));
-    if (out.length >= 400) break;
-  }
-  return out.slice(0, 400);
-}
-function currentBarIndex(lines: string[]): number {
-  if (!lines.length) return 0;
-  const body = pageBodyEl.value;
-  if (!body || body.scrollHeight <= body.clientHeight) return 0;
-  const ratio = Math.max(0, Math.min(1, body.scrollTop / (body.scrollHeight - body.clientHeight)));
-  return Math.round(ratio * (lines.length - 1));
-}
-/** 把正文流推给主进程（仅在桌面条形档生效；旧外壳自动忽略） */
-function publishBarState(force = false): void {
-  if (!isDesktop() || !smallMode.value || smallTier.value !== 'bar') return;
-  const lines = buildBarLines();
-  const key = `${r.chapterIdx}|${r.chapter?.title ?? ''}|${lines.length}|${lines[0]?.slice(0, 12) ?? ''}`;
-  if (!force && key === lastBarPublishKey) return;
-  lastBarPublishKey = key;
-  const payload: DesktopBarReading = {
-    title: r.detail?.title || '阅读',
-    chapterLabel: `第 ${r.chapterIdx + 1} 章 · ${r.chapter?.title ?? ''}`.slice(0, 80),
-    lines,
-    total: lines.length,
-    index: currentBarIndex(lines),
-    updatedAt: Date.now(),
-  };
-  publishBarReading(payload);
-}
-watch(
-  () => [smallMode.value, smallTier.value, r.chapterIdx, r.chapter?.title, (r.displayParagraphs ?? []).length] as const,
-  () => { if (smallMode.value && smallTier.value === 'bar') void nextTick(() => publishBarState(false)); },
-);
+/* ---- 条形档正文流由桌面桥 `desktop.ts` 的 float-reading publisher 统一推送 ----
+ * （段落 + 章标题 + 目录 + 阅读比例；浮窗渲染层按真实窗宽折行）
+ * 这里曾有一份 46 字/行的旧 publisher，主进程早已丢弃该载荷 —— 已删除，避免重复切行与空转 IPC。
+ */
 
 onMounted(() => {
   if (!isDesktop()) return;

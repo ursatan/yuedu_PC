@@ -53,6 +53,8 @@ import {
   saveSpeed,
   shouldRevealDock,
   splitParagraphs,
+  currentBarIndex,
+  scrollRatio,
   type FloatLine,
   type FloatMode,
   type FloatTier,
@@ -103,6 +105,16 @@ let barLines: FloatLine[] = [];
 function currentRatio(): number {
   if (mode.value === 'bar') return barLines.length ? barIndex / (barLines.length - 1) : 0;
   return readRatio;
+}
+
+/**
+ * 进入条形 / 常规窗时的起始比例 = **主阅读页当前的滚动位置**。
+ * 与桌面桥 `desktop.ts` 的 `floatScrollRatio()` 同一口径（都走共享 `scrollRatio()`），
+ * 保证「从哪读到哪」两端一致；分页模式下 `.se-body` 不可滚 ⇒ 退化为 0（章首）。
+ */
+function readingStartRatio(): number {
+  if (typeof document === 'undefined') return 0;
+  return scrollRatio(document.querySelector<HTMLElement>('.se-body'));
 }
 
 /* ------------------------------------------------------------------ *
@@ -589,7 +601,7 @@ function rebuildBar(restoreRatio?: number): void {
   const title = chapterTitle.value;
   barLines = title ? [{ text: title, start: -1, title: true }, ...body] : body;
   if (restoreRatio !== undefined) {
-    barIndex = barLines.length ? Math.min(barLines.length - 1, Math.round(restoreRatio * (barLines.length - 1))) : 0;
+    barIndex = currentBarIndex(barLines.length, restoreRatio);
     if (barLines.length) barAnchor = barLines[barIndex]!.start;
   } else {
     locateByAnchor();
@@ -936,7 +948,7 @@ function toggleToc(): void {
 /* ------------------------------------------------------------------ *
  * 生命周期 / 联动
  * ------------------------------------------------------------------ */
-onMounted(() => { void openPip(0); });
+onMounted(() => { void openPip(readingStartRatio()); });
 onBeforeUnmount(() => { closePip(); });
 
 // 两态切换：同一扇 PiP 重新请求尺寸（UA 原子替换），位置按比例保留

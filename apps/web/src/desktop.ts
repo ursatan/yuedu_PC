@@ -27,6 +27,7 @@ import { encodeItemKey } from './utils/user-map';
 import { dispatchSchemeImport } from './utils/scheme-import';
 // `D7` 桌面歌词状态上报（独立纯逻辑模块：换章后句数相同也要重绘，见文件头注）
 import { startLyricsPublisher, type DesktopLyricsPayload } from './utils/desktop-lyrics';
+import { scrollRatio } from './components/reader-float-shared';
 import { toast } from './toast';
 
 /* ------------------------------------------------------------------ *
@@ -589,10 +590,7 @@ const FLOAT_TOC_MAX = 2000;
 /** 主窗正文滚动位置（0~1）；浮窗进入时据此恢复，不另存一份进度 */
 function floatScrollRatio(): number {
   if (typeof document === 'undefined') return 0;
-  const box = document.querySelector('.se-body') as HTMLElement | null;
-  if (!box) return 0;
-  const max = box.scrollHeight - box.clientHeight;
-  return max > 0 ? Math.min(1, Math.max(0, box.scrollTop / max)) : 0;
+  return scrollRatio(document.querySelector<HTMLElement>('.se-body'));
 }
 
 /**
@@ -601,8 +599,8 @@ function floatScrollRatio(): number {
  * ★ 为什么在这里而不是 `ReaderOverlay.vue`：后者本轮被冻结；而浮窗需要的
  *   「段落 + 章标题 + 目录 + 阅读位置」本来就在 reader store 里，桌面桥是唯一的
  *   Electron 专属出口，放这里不碰阅读器渲染逻辑。
- * ★ 与 `ReaderOverlay` 既有的条形 publisher 并存：旧 publisher 只发 46 字切分行，
- *   主进程会忽略这种「没有 paragraphs/chapters 的旧载荷」，避免两边来回覆盖。
+ * ★ 浮窗正文流的**唯一** publisher：`ReaderOverlay` 里那份 46 字/行的旧实现已删除，
+ *   浮窗渲染层始终按真实窗宽折行（与 Web PiP 同一套算法）。
  */
 function initFloatReadingPublisher(b: YueduBridge): void {
   const r = useReaderStore();
@@ -611,6 +609,8 @@ function initFloatReadingPublisher(b: YueduBridge): void {
   let mode: 'lyrics' | 'regular' | 'bar' = 'lyrics';
   let lastIdx = -1;
   let lastKey = '';
+  /** 开窗 / 切形态瞬间的主窗阅读位置：下一次 publish 用它起算，而不是当成换章归零 */
+  let enterRatio: number | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const publish = (force = false): void => {
@@ -623,13 +623,14 @@ function initFloatReadingPublisher(b: YueduBridge): void {
       chapters.push(String(r.tocTitleAt(i) || ''));
     }
     const idx = Number.isFinite(r.chapterIdx) ? Math.max(0, r.chapterIdx) : 0;
-    // 换章时从章首开始；同一章（进入浮窗/切形态）沿用主窗当前滚动位置
+    // 换章时从章首开始；开窗/切形态沿用快照的主窗位置；同一章后续推送沿用当前滚动位置
     const freshChapter = idx !== lastIdx;
-    const ratio = freshChapter ? 0 : floatScrollRatio();
+    const ratio = enterRatio !== null ? enterRatio : freshChapter ? 0 : floatScrollRatio();
     const first = paragraphs[0] || '';
     const last = paragraphs[paragraphs.length - 1] || '';
     const key = [open, mode, al.active, idx, r.displayTitle, paragraphs.length, first, last, chapters.length].join('\u0001');
     if (!force && key === lastKey) return;
+    enterRatio = null;
     lastKey = key;
     lastIdx = idx;
     publishBarReading({
@@ -674,8 +675,11 @@ function initFloatReadingPublisher(b: YueduBridge): void {
     open = nextOpen;
     mode = nextMode;
     if (!changed) return;
-    // 形态切换 ⇒ 强制重推一次：新形态需要重新按宽折行/恢复阅读位置
-    lastIdx = -1;
+    /**
+     * 开窗 / 切形态 ⇒ 快照主窗当前阅读位置并强制重推一次：新形态要重新按宽折行，
+     * 条形档从「现在读到的地方」起算（换章才归零，见 `publish()`）。
+     */
+    enterRatio = nextOpen ? floatScrollRatio() : null;
     lastKey = '';
     schedulePublish(true);
   };
