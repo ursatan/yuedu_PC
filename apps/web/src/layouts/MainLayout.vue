@@ -10,6 +10,7 @@ import { useSourcesStore } from '../stores/sources';
 import { useSyncStore } from '../stores/sync';
 import ReaderOverlay from '../components/ReaderOverlay.vue';
 import AudioPlayer from '../components/AudioPlayer.vue';
+import NavIcon from '../components/NavIcon.vue';
 // 影视链浮窗（原 VDetailView / PlayerView 整页跳转的浮窗化 —— 见 stores/vod.ts 注释）
 import VDetailOverlay from '../components/VDetailOverlay.vue';
 import SchemeImportHost from '../components/SchemeImportHost.vue';
@@ -53,42 +54,41 @@ function shortLabelOf(full: string): string {
   return step2.length <= 4 ? step2 : step2.slice(0, 2);
 }
 
-type NavItem = { path: string; label: string; shortLabel?: string; icon: string; badge?: string };
+/** `icon` 是 `components/NavIcon.vue` 里的图标名（统一线性 SVG），不再是字符 */
+type NavItem = { path: string; label: string; shortLabel?: string; icon: string };
 const groups: Array<{ title: string; items: NavItem[] }> = [
   {
     title: '',
     items: [
-      { path: '/', label: '首页', shortLabel: '首页', icon: '⌂' },
-      { path: '/search', label: '跨源搜索', shortLabel: '搜索', icon: '⌕' },
+      { path: '/', label: '首页', shortLabel: '首页', icon: 'home' },
+      { path: '/search', label: '跨源搜索', shortLabel: '搜索', icon: 'search' },
     ],
   },
   {
     title: '我的库',
     items: [
-      { path: '/shelf', label: '书架', shortLabel: '书架', icon: '❑' },
+      { path: '/shelf', label: '书架', shortLabel: '书架', icon: 'shelf' },
       // `#207` 整本下载任务中心（入口在书架/阅读器，这一页看进度与控制任务）
-      { path: '/downloads', label: '下载管理', shortLabel: '下载', icon: '⬇' },
-      { path: '/video', label: '影视', shortLabel: '影视', icon: '▷' },
+      { path: '/downloads', label: '下载管理', shortLabel: '下载', icon: 'download' },
+      { path: '/video', label: '影视', shortLabel: '影视', icon: 'video' },
     ],
   },
   {
     title: '全源发现',
     items: [
-      { path: '/discovery/books', label: '书院 · 书源', shortLabel: '书院', icon: '❖' },
-      { path: '/discovery/video', label: '影院 · 影视源', shortLabel: '影院', icon: '▣' },
-      // `#304`（2026-10-07）：RSS 引擎三批已交付（列表规则 / 正文规则 / URL 语义）⇒ 徽标从
-      // 「未实现」改为「新」（仍是新能力，让用户知道它能用但刚上线），标签不再写「引擎未实现」。
-      { path: '/discovery/rss', label: 'RSS 订阅', shortLabel: 'RSS', icon: '≋', badge: '新' },
+      { path: '/discovery/books', label: '书院 · 书源', shortLabel: '书院', icon: 'book-open' },
+      { path: '/discovery/video', label: '影院 · 影视源', shortLabel: '影院', icon: 'clapper' },
+      { path: '/discovery/rss', label: 'RSS 订阅', shortLabel: 'RSS', icon: 'rss' },
     ],
   },
   {
     title: '工具',
     items: [
-      { path: '/workshop', label: '规则工坊', shortLabel: '规则', icon: '✎' },
-      { path: '/source-mgr', label: '源管理', shortLabel: '源管', icon: '☰' },
-      { path: '/dict', label: '字典', shortLabel: '字典', icon: '字' },
-      { path: '/stats', label: '阅读统计', shortLabel: '统计', icon: '▤' },
-      { path: '/settings', label: '设置', shortLabel: '设置', icon: '⚙' },
+      { path: '/workshop', label: '规则工坊', shortLabel: '规则', icon: 'wrench' },
+      { path: '/source-mgr', label: '源管理', shortLabel: '源管', icon: 'server' },
+      { path: '/dict', label: '字典', shortLabel: '字典', icon: 'dict' },
+      { path: '/stats', label: '阅读统计', shortLabel: '统计', icon: 'chart' },
+      { path: '/settings', label: '设置', shortLabel: '设置', icon: 'gear' },
     ],
   },
 ];
@@ -293,12 +293,11 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
             :disabled="navMode !== 'icon'"
           >
             <el-menu-item :index="item.path" :class="['menu-item', 'menu-' + navMode]">
-              <span class="mi-icon">{{ item.icon }}</span>
+              <span class="mi-icon"><NavIcon :name="item.icon" /></span>
               <template #title>
                 <span v-if="navMode !== 'icon'" :class="['nav-label', navMode === 'narrow' ? 'narrow' : '']">
                   {{ navMode === 'narrow' ? (item.shortLabel ?? shortLabelOf(item.label)) : item.label }}
                 </span>
-                <el-tag v-if="item.badge && navMode === 'wide'" size="small" type="warning" effect="dark" class="badge">{{ item.badge }}</el-tag>
               </template>
             </el-menu-item>
           </el-tooltip>
@@ -534,7 +533,11 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   padding: 0 10px !important;
 }
 .nav-menu :deep(.el-menu-item.is-active) { background: var(--brand-soft) !important; color: var(--brand); } /* 柔色底 ⇒ 品牌色文字（白字在亮底主题下看不见，实测） */
-.mi-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; font-size: 15px; flex-shrink: 0; }
+.mi-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; flex-shrink: 0; }
+/* 图标是统一线性 SVG（NavIcon.vue）：18px 常规，仅图标态放到 20px；颜色走 currentColor 跟随激活色 */
+.mi-icon :deep(.nav-icon) { width: 18px; height: 18px; display: block; }
+.nav-menu.nav-icon :deep(.mi-icon .nav-icon) { width: 20px; height: 20px; }
+.nav-menu.nav-narrow :deep(.mi-icon .nav-icon) { width: 17px; height: 17px; }
 .nav-label { color: var(--text-1); }
 .nav-menu :deep(.el-menu-item.is-active) .nav-label { color: var(--brand); }
 .nav-menu.nav-icon :deep(.el-menu-item) { justify-content: center; padding: 0 !important; height: 44px !important; }
@@ -546,7 +549,6 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   gap: 2px;
 }
 .nav-label.narrow { font-size: 10px; text-align: center; line-height: 1.15; max-width: 60px; overflow: hidden; white-space: normal; }
-.badge { margin-left: auto; }
 
 .nav-footer {
   display: flex; align-items: center; gap: 6px;
