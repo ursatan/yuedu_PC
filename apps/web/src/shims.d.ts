@@ -1,5 +1,4 @@
-/** js-beautify 无自带类型 —— 最小声明（仅用 js 格式化） */
-declare module 'js-beautify' {
+/** js-beautify 无自带类型 —— 最小声明（仅用 js 格式化） */declare module 'js-beautify' {
   interface BeautifyOptions {
     indent_size?: number;
     indent_char?: string;
@@ -16,3 +15,6 @@ declare module '*?url' {
   const src: string;
   export default src;
 }
+
+/** 构建时注入的产品版本号（`vite.config.ts` 读 `apps/desktop/package.json` 的 version） */
+declare const __APP_VERSION__: string;

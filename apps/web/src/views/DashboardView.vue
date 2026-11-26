@@ -54,7 +54,7 @@ function whenLabel(ts?: number): string {
     <div class="hero">
       <div class="in">
         <h2>阅读 YueDu</h2>
-        <p>插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / RSS（规划中）</p>
+        <p>插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / RSS 订阅</p>
         <div class="hstats">
           <div class="hstat"><b>{{ st.sources.length }}</b><i>已导入源</i></div>
           <div class="hstat"><b>{{ enabledCount }}</b><i>已启用</i></div>
@@ -82,7 +82,8 @@ function whenLabel(ts?: number): string {
       </div>
       <div class="card mstat" @click="router.push('/discovery/rss')">
         <b style="color: var(--orange)">{{ rssCount }}</b><span>RSS 订阅源</span>
-        <span class="trend" style="color: var(--muted)">引擎规划中</span>
+        <!-- `#304` 起 RSS 引擎三批已交付（列表 / 正文 / URL 语义）⇒ 这里不再写「引擎规划中」 -->
+        <span class="trend" style="color: var(--muted)">订阅解析可用</span>
       </div>
     </div>
 

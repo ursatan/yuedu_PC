@@ -358,6 +358,45 @@ function go(s: string) {
 }
 
 /* ------------------------------------------------------------------ *
+ * 关于：版本 / 开发人员 / 更新日志 / 开源许可 / 免责声明
+ * ------------------------------------------------------------------ */
+
+/**
+ * 版本号来自**构建注入**（`apps/web/vite.config.ts` 读 `apps/desktop/package.json`
+ * 的 version 写成 `__APP_VERSION__`）—— 界面里不再另写常量，避免发版后两处对不上。
+ */
+const APP_VERSION = __APP_VERSION__;
+
+/**
+ * 更新日志：只列**用户可感知**的里程碑（按日期倒序）。
+ * 逐轮过程记录（含实测结论与踩坑）在仓库 `docs/rounds/`，这里不搬。
+ */
+const CHANGELOG: Array<{ date: string; text: string }> = [
+  { date: '2026-11-26', text: '侧栏导航图标统一为线性风格；备份恢复后无需重启即生效；RSS 订阅去除「新」标记' },
+  { date: '2026-11-25', text: '发布形态收敛为绿色 zip，首次运行自建「悦读」「悦读服务」快捷方式；音频离线预取稳定性修复' },
+  { date: '2026-11-24', text: 'Legado 备份互通与整库备份 / 恢复；新增 YueDu-Server 独立服务形态' },
+  { date: '2026-11-19', text: '音频离线 P1.5：手动缓存任务队列、进度与取消；服务壳支持 --server-only' },
+  { date: '2026-11-14', text: '站点图标；小窗三态的上/下一章按钮与歌词键位统一' },
+  { date: '2026-11-10', text: '接入 Edge TTS 全部音色；浮窗三态工具条、色盘与章节标题统一' },
+  { date: '2026-11-09', text: '小窗阅读两态收敛；漫画双击大图；目录云朵与本书缓存治理' },
+  { date: '2026-11-06', text: '卷曲翻页、常亮 / 自动翻页、右键菜单、F11 全屏等阅读体验批' },
+];
+
+/** 运行时主要第三方依赖（许可证取自各自 package.json，非推测） */
+const LICENSES: Array<{ name: string; license: string }> = [
+  { name: 'Vue 3 / Vue Router / Pinia', license: 'MIT' },
+  { name: 'Element Plus', license: 'MIT' },
+  { name: 'CodeMirror 6', license: 'MIT' },
+  { name: 'ArtPlayer', license: 'MIT' },
+  { name: 'js-beautify', license: 'MIT' },
+  { name: 'Fastify', license: 'MIT' },
+  { name: 'Electron', license: 'MIT' },
+  { name: 'hls.js', license: 'Apache-2.0' },
+  { name: 'PDF.js（pdfjs-dist）', license: 'Apache-2.0' },
+  { name: 'OpenCC（opencc-js）', license: 'MIT AND Apache-2.0' },
+];
+
+/* ------------------------------------------------------------------ *
  * `#209` 桌面端（托盘 / 全局快捷键 / 文件关联 / 开机自启）
  * ------------------------------------------------------------------ */
 
@@ -2857,12 +2896,91 @@ watch(section, (s) => {
 
       <!-- 关于 -->
       <template v-else>
-        <div class="about-box">
+        <!-- 产品身份证：名称 / 版本 / 一句话定位 / 规模 -->
+        <div class="about-head">
           <div class="about-logo">阅</div>
-          <h3 style="margin: 0 0 4px">阅读 YueDu</h3>
-          <div style="color: var(--muted); font-size: 12px">插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / RSS（规划中）</div>
-          <div style="color: var(--faint); font-size: 11px; margin-top: 10px">UI 风格基于 OmniFlow 原型 · {{ st.engines.length }} 引擎 · {{ st.sources.length }} 源</div>
+          <div class="about-id">
+            <div class="about-name">
+              阅读 YueDu
+              <span class="about-ver" data-about-version>v{{ APP_VERSION }}</span>
+            </div>
+            <div class="about-slogan">插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / RSS 订阅</div>
+            <div class="about-meta">
+              <span>{{ st.engines.length }} 个解析引擎</span>
+              <i>·</i>
+              <span>{{ st.sources.length }} 个已导入源</span>
+              <i>·</i>
+              <span>GPL-3.0-only</span>
+            </div>
+          </div>
         </div>
+
+        <!-- 开发人员 -->
+        <h4 class="about-h">开发人员</h4>
+        <div class="about-rows">
+          <div class="about-row">
+            <span class="k">开发与维护</span>
+            <span class="v">yuedu · 个人非商业项目</span>
+          </div>
+          <div class="about-row">
+            <span class="k">AI 协作平台</span>
+            <span class="v">
+              <b>WorkBuddy</b>、<b>Trae</b> —— 需求拆解、代码实现、实测验收与文档维护由两个 Agent
+              平台接力完成；界面上的每个功能都经过真实服务 / 真实源的实跑验证。
+            </span>
+          </div>
+          <div class="about-row">
+            <span class="k">技术栈</span>
+            <span class="v">Vue 3 + Element Plus · Fastify + Node.js · Electron（桌面壳与浮窗）</span>
+          </div>
+        </div>
+
+        <!-- 更新日志 -->
+        <h4 class="about-h">更新日志</h4>
+        <ul class="about-log" data-about-changelog>
+          <li v-for="e in CHANGELOG" :key="e.date">
+            <span class="date">{{ e.date }}</span>
+            <span class="text">{{ e.text }}</span>
+          </li>
+        </ul>
+        <div class="about-note">
+          更早的记录见源码仓库 <code class="mono">docs/rounds/</code>（每轮一份，含实测结论与踩坑）。
+        </div>
+
+        <!-- 开源许可 -->
+        <h4 class="about-h">开源许可</h4>
+        <div class="lic-grid" data-about-licenses>
+          <div v-for="l in LICENSES" :key="l.name" class="lic">
+            <b>{{ l.name }}</b>
+            <span>{{ l.license }}</span>
+          </div>
+        </div>
+        <div class="about-note">
+          本项目以 GPL-3.0-only 发布，许可证全文见仓库根
+          <code class="mono">LICENSE</code>；以上依赖的许可证随各项目分发。
+        </div>
+
+        <!-- 免责声明 -->
+        <h4 class="about-h">免责声明</h4>
+        <ul class="about-disc">
+          <li>
+            本软件是纯本地的阅读 / 浏览辅助工具，<b>不内置、不提供、不分发任何书源、影视源、RSS 源规则</b>，
+            发布包里的源列表为空。
+          </li>
+          <li>
+            所有书刊、影视、订阅内容均来自用户自行导入的第三方源，版权归原作者与源站所有；
+            本软件不存储、不上传、不代理这些内容。
+          </li>
+          <li>
+            使用前请自行确认所在地区的法律法规与目标站点的服务条款；
+            不得将本软件用于商业用途、侵权传播或任何违法用途。
+          </li>
+          <li>
+            软件按「现状」提供，不对可用性、准确性作任何明示或暗示担保；
+            因使用本软件产生的风险与后果由使用者自行承担。
+          </li>
+          <li>若权利人认为某些内容侵权，请直接联系相应源站处理。</li>
+        </ul>
       </template>
     </div>
   </div>
@@ -2925,12 +3043,73 @@ watch(section, (s) => {
 /* 上游联动：关掉「显示书名」时「显示作者」禁用（CoverConfigFragment.kt:52-55） */
 .duo .switch.off { opacity: 0.35; cursor: not-allowed; }
 .mono { font-family: var(--mono); font-size: 12px; color: var(--cy); }
-.about-box { text-align: center; padding: 30px 20px; }
+/* ── 关于：产品身份证 / 开发人员 / 更新日志 / 开源许可 / 免责声明 ──
+ * 全部走主题令牌（--bg-2 / --border / --brand-soft / --muted），换界面主题时自动跟随。 */
+.about-head {
+  display: flex; align-items: center; gap: 16px;
+  padding: 18px 20px; margin-bottom: 22px;
+  background: linear-gradient(120deg, var(--brand-soft), transparent 70%), var(--bg-2);
+  border: 1px solid var(--border); border-radius: 12px;
+}
 .about-logo {
-  width: 60px; height: 60px; border-radius: 17px; margin: 0 auto 14px;
+  width: 54px; height: 54px; border-radius: 15px; flex-shrink: 0;
   background: linear-gradient(135deg, var(--brand), var(--accent));
   display: flex; align-items: center; justify-content: center;
-  font-size: 27px; font-weight: 800; color: #fff;
+  font-size: 25px; font-weight: 800; color: #fff;
+  box-shadow: 0 6px 16px rgba(79, 140, 255, 0.28);
+}
+.about-id { min-width: 0; }
+.about-name { font-size: 18px; font-weight: 800; color: var(--text-0); display: flex; align-items: center; gap: 8px; }
+.about-ver {
+  font-family: var(--mono); font-size: 11px; font-weight: 600;
+  padding: 1px 8px; border-radius: 999px;
+  color: var(--brand); background: var(--brand-soft); border: 1px solid var(--acc-dim);
+}
+.about-slogan { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.about-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 11px; color: var(--faint); }
+.about-meta i { font-style: normal; opacity: 0.6; }
+
+.about-h {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; font-weight: 700; color: var(--text-0);
+  margin: 22px 0 10px;
+}
+.about-h::before { content: ''; width: 3px; height: 13px; border-radius: 2px; background: var(--brand); }
+
+.about-rows { display: flex; flex-direction: column; gap: 1px; background: var(--border); border-radius: 10px; overflow: hidden; }
+.about-row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 14px; padding: 11px 14px; background: var(--bg-2); font-size: 12.5px; }
+.about-row .k { color: var(--muted); }
+.about-row .v { color: var(--text-1); line-height: 1.65; }
+.about-row .v b { color: var(--text-0); }
+
+.about-log { list-style: none; margin: 0; padding: 0; }
+.about-log li {
+  display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 14px;
+  padding: 8px 0; border-bottom: 1px dashed var(--border);
+  font-size: 12.5px; color: var(--text-1); line-height: 1.6;
+}
+.about-log li:last-child { border-bottom: none; }
+.about-log .date { font-family: var(--mono); font-size: 11px; color: var(--faint); padding-top: 1px; }
+
+.about-note { font-size: 11px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
+
+.lic-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.lic {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-2); font-size: 12px;
+}
+.lic b { font-weight: 600; color: var(--text-0); }
+.lic span { font-family: var(--mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+
+.about-disc { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text-1); line-height: 1.75; }
+.about-disc li { margin-bottom: 6px; }
+.about-disc li:last-child { margin-bottom: 0; }
+.about-disc b { color: var(--text-0); }
+
+@media (max-width: 900px) {
+  .about-row { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .about-log li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
 /* 窄窗口：左栏改成横排的分区条（仍然固定），右栏继续独立滚。
    `grid-template-rows: auto minmax(0, 1fr)` 保证右栏拿到剩余高度且能滚。 */

@@ -1,8 +1,18 @@
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
+import { readFileSync } from 'node:fs';
+
+/**
+ * 产品版本号取**桌面端 package.json**（发布包就是用它打的），构建时注入成
+ * `__APP_VERSION__` —— 「设置 · 关于」显示它，避免界面里再写一份会漂移的常量。
+ */
+const APP_VERSION = (JSON.parse(
+  readFileSync(new URL('../desktop/package.json', import.meta.url), 'utf8'),
+) as { version: string }).version;
 
 export default defineConfig({
   plugins: [vue()],
+  define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
   build: { outDir: 'dist', emptyOutDir: true },
   // 开发时把 /api 代理到 Fastify，避免跨端口 CORS 问题
   server: {
