@@ -624,7 +624,7 @@ async function antibotPassPage(
   }
   const warm = hub.isClearedFor(url);
   const waitMs = warm ? 1200 : 6500;
-  let html = await renderWithSession(url, { sourceId, delayMs: waitMs, timeoutMs: warm ? 12_000 : 20_000, activate: false, preferVisible: true, settleMs: warm ? 6_000 : 12_000 });
+  let html = await renderWithSession(url, { sourceId, delayMs: waitMs, timeoutMs: warm ? 12_000 : 20_000, activate: false, preferVisible: true, settleMs: warm ? 6_000 : 12_000, rawText: true });
   const tooSmall = (h: string): boolean => !h || h.length < 500;
   /**
    * `#565` **「太短」也是没渲出来**（判据与引擎 antibot 同一条：`!h || h.length < 500`）：
@@ -635,7 +635,7 @@ async function antibotPassPage(
    */
   if (html && (looksLikeChallengePage(html) || tooSmall(html))) {
     await new Promise((r2) => setTimeout(r2, warm ? 3000 : 6000));
-    html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false, preferVisible: true, settleMs: warm ? 6_000 : 12_000 });
+    html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false, preferVisible: true, settleMs: warm ? 6_000 : 12_000, rawText: true });
   }
   /**
    * `#664` **第三次机会**：实测「瞬时限流」的挑战常在 3~8s 内自己过去，
@@ -644,7 +644,7 @@ async function antibotPassPage(
    */
   if (html && (looksLikeChallengePage(html) || tooSmall(html))) {
     await new Promise((r3) => setTimeout(r3, 1500));
-    html = await renderWithSession(url, { sourceId, delayMs: 4000, timeoutMs: 15_000, activate: false, preferVisible: true, settleMs: 6_000 });
+    html = await renderWithSession(url, { sourceId, delayMs: 4000, timeoutMs: 15_000, activate: false, preferVisible: true, settleMs: 6_000, rawText: true });
   }
   try {
     const sBlank = await getSession(sessionKeyOf(sourceId));
@@ -4733,6 +4733,21 @@ interface VerifyJob {
   startedAt: number;
   endedAt?: number;
 }
+/**
+ * `startBrowser*`（Legado 浏览器 API）必须由**主进程**执行：批处理子进程不注入
+ * `webRenderer` / `verificationCode` / Cookie 收割（见 batch-child.ts 头注），
+ * 规则里写 `startBrowserAwait(...)` 的源在子进程里只会被误判成 NETWORK。
+ *
+ * 判据用源 raw 的全文扫描（与 Legado 规则「任意位置出现即生效」同语义），
+ * 只匹配 `startBrowser` 家族，不扩大到 webView —— 后者有静态回退，不强制上浏览器。
+ */
+function isBrowserOnlySource(raw: unknown): boolean {
+  try {
+    return /startBrowser\w*\s*\(/.test(JSON.stringify(raw ?? ''));
+  } catch {
+    return false;
+  }
+}
 const verifyJobs = new Map<string, VerifyJob>();
 /** 串行队列尾（保证同一时刻只有一个批量任务在跑） */
 let verifyQueueTail: Promise<void> = Promise.resolve();
@@ -4768,12 +4783,36 @@ function enqueueVerifyJob(
        * · 子进程崩溃/超时 ⇒ 本任务置 `error`（**不**自动回落主进程 —— 回落等于把同样的重活再打一遍，
        *   用户会看到双倍等待且仍无结果；下一次任务会自动重启子进程）。
        */
+      /**
+       * `startBrowser*` 源分流到主进程（Chromium 只在主进程有）：
+       * 子进程负责其余源；浏览器源串行（concurrency=1），避免一次弹多个浏览器窗口。
+       * 结果仍按「子进程 + 主进程」合并回同一个 job，前端不需要区分。
+       */
+      const srcById = new Map(hub.listSources().map((s) => [s.id, s] as const));
+      const browserIds = ids.filter((id) => isBrowserOnlySource(srcById.get(id)?.raw));
+      const browserSet = new Set(browserIds);
+      const childIds = ids.filter((id) => !browserSet.has(id));
+      if (browserIds.length) {
+        console.log(`[verify-job] ${job.id} 浏览器源 ${browserIds.length} 个转主进程（子进程 ${childIds.length} 个）`);
+      }
+      /**
+       * **任务级超时**与「单源 60s」是两层预算，不能都用固定值：
+       * 子进程串行跑 N 个源（并发 = min(payload, 子进程自适应：B2 关时上限 2）），
+       * 固定 300s 在 ≥8 源时必然 SIGKILL 整批 —— 实测 18 源 303s 被杀，
+       * 连已转主进程的浏览器源结果也一起丢弃（job 只保留合并后的最终结果）。
+       * 按实际派发并发折算：每源 120s（60s 行动预算 + 外链脚本 HEAD/GET 与重试余量，
+       * 实测慢源单源 71~177s）+ 120s 装载余量。
+       */
+      const childConc = Math.max(1, Math.min(opts.concurrency ?? 3, b2ProcessEnabled() ? 4 : 2));
+      const childTimeoutMs = Math.max(300_000, Math.ceil(childIds.length / childConc) * 120_000 + 120_000);
       let results: Array<{ id: string; outcome: unknown }>;
       if (batchProcessEnabled()) {
-        const out = (await batchRunner.verify({
-          ids,
-          opts: { keyword: opts.keyword, concurrency: opts.concurrency, markOnError: opts.markOnError },
-        })) as { results: Array<{ id: string; outcome: unknown }>; changed: Array<{ id: string; comment?: string; group?: string }> };
+        const out = childIds.length
+          ? ((await batchRunner.verify({
+              ids: childIds,
+              opts: { keyword: opts.keyword, concurrency: opts.concurrency, markOnError: opts.markOnError },
+            }, childTimeoutMs)) as { results: Array<{ id: string; outcome: unknown }>; changed: Array<{ id: string; comment?: string; group?: string }> })
+          : { results: [] as Array<{ id: string; outcome: unknown }>, changed: [] as Array<{ id: string; comment?: string; group?: string }> };
         for (const m of out.changed ?? []) {
           const s = hub.sources.list().find((x) => x.id === m.id);
           if (!s) continue;
@@ -4794,6 +4833,14 @@ function enqueueVerifyJob(
           markOnError: opts.markOnError,
         });
       }
+      if (batchProcessEnabled() && browserIds.length) {
+        const mainOut = await hub.verifySources(browserIds, {
+          keyword: opts.keyword,
+          concurrency: 1,
+          markOnError: opts.markOnError,
+        });
+        results = [...results, ...mainOut];
+      }
       job.results = results;
       job.done = results.length;
       job.state = 'done';
@@ -4809,19 +4856,24 @@ function enqueueVerifyJob(
   return job;
 }
 
-// 批量在线校验（单批≤50；limit 控制抽样数量；markOnError=true 失败源自动写 //error 注释+分组标记并落盘）
+// 批量在线校验（单批≤200；`ids` 可显式指定要校验的源；limit 控制抽样数量；markOnError=true 失败源自动写 //error 注释+分组标记并落盘）
 // `wait=0` ⇒ 异步：立即返回 jobId，用 /api/sources/verify-jobs/:id 轮询（不占 HTTP 线程）
 app.post<{
   Querystring: { wait?: string };
-  Body: { limit?: number; concurrency?: number; keyword?: string; kind?: string; markOnError?: boolean; checkDiscoveryDeep?: boolean };
+  Body: { ids?: string[]; limit?: number; concurrency?: number; keyword?: string; kind?: string; markOnError?: boolean; checkDiscoveryDeep?: boolean };
 }>('/api/sources/verify-batch', async (req) => {
-  const { limit = 20, concurrency = 3, keyword, kind, markOnError, checkDiscoveryDeep } = req.body ?? {};
+  const { ids: explicitIds, limit = 20, concurrency = 3, keyword, kind, markOnError, checkDiscoveryDeep } = req.body ?? {};
+  // `#800` 显式 ids：按调用方给的顺序校验（用于「只测这批图片源 / 这批浏览器源」），
+  // 不做 dead 跳过（显式点名就是要结果），仍限 200 个防止误传全库。
+  const enabledIds = new Set(hub.listSources({ kind, enabled: true }).map((s) => s.id));
   // `B6`：`dead` 且未过跳过期 ⇒ 不再参与体检（3 天后自动回来；`includeDead` 不开放下不给口子）
   const now = Date.now();
-  const ids = hub.listSources({ kind, enabled: true })
-    .filter((s) => !isSourceHealthDeadActive(sourceHealthStore.get(s.id), now))
-    .slice(0, Math.min(50, Math.max(1, limit)))
-    .map((s) => s.id);
+  const ids = Array.isArray(explicitIds) && explicitIds.length
+    ? explicitIds.filter((id): id is string => typeof id === 'string' && enabledIds.has(id)).slice(0, 200)
+    : hub.listSources({ kind, enabled: true })
+        .filter((s) => !isSourceHealthDeadActive(sourceHealthStore.get(s.id), now))
+        .slice(0, Math.min(200, Math.max(1, limit)))
+        .map((s) => s.id);
   if (req.query?.wait === '0') {
     const job = enqueueVerifyJob(ids, { keyword, concurrency, markOnError, checkDiscoveryDeep });
     return { total: ids.length, jobId: job.id, async: true };

@@ -47,6 +47,26 @@ const DATA_DIR = process.env['YUEDU_DATA_DIR'] ?? path.join(process.cwd(), 'data
 const SOURCE_DB_FILE = process.env['YUEDU_SOURCE_DB'] ?? path.join(DATA_DIR, 'yuedu.db');
 const KV_FILE = process.env['YUEDU_KV_FILE'] ?? path.join(DATA_DIR, 'kv.json');
 const COOKIES_FILE = process.env['YUEDU_COOKIES_FILE'] ?? path.join(DATA_DIR, 'cookies.json');
+const SESSION_UA_FILE = process.env['YUEDU_SESSION_UA_FILE'] ?? path.join(DATA_DIR, 'session-ua.json');
+
+/**
+ * `#B1` 过闸 UA 与主进程同源：主进程启动时把各源的登录态 UA 写进 `session-ua.json`，
+ * 批量校验若不注入，同一源会出现「主进程校验通过、批处理校验 NETWORK」的假失败
+ * （实测 89 个图片源里有 10 个登录态 UA，含漫画柜 / MYCOMIC / 拷贝漫画 / 漫蛙等）。
+ */
+function loadSessionUa(): Record<string, string> {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(SESSION_UA_FILE, 'utf-8')) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [id, ua] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof ua === 'string' && ua.trim()) out[id] = ua;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 /** B2 总开关（与主进程同一个 env；默认关） */
 const B2 = process.env['YUEDU_B2_PROCESS'] === '1';
@@ -117,6 +137,8 @@ function readOnlyStore(file: string): KeyValueStore {
 
 function buildHub(): EngineHub {
   const db = SourceDb.openReadOnly(SOURCE_DB_FILE).db;
+  const sessionUa = loadSessionUa();
+  const uaCount = Object.keys(sessionUa).length;
   const hub = new EngineHub({
     storage: createVaultStore(readOnlyStore(KV_FILE)),
     // 与主进程同一档：DOM/JS 在 worker 线程里跑（不会反过来抢本进程的主线程）
@@ -126,6 +148,7 @@ function buildHub(): EngineHub {
       ...(WORKER_MEM_MB ? { memoryLimitMb: WORKER_MEM_MB } : {}),
     }),
     timeoutMs: 60_000,
+    sessionUaOf: (id) => sessionUa[id],
     ...(Number(process.env.YUEDU_RUN_TIMEOUT_MS) > 0
       ? { runTimeoutMs: Number(process.env.YUEDU_RUN_TIMEOUT_MS) }
       : {}),
@@ -151,7 +174,7 @@ function buildHub(): EngineHub {
       /* 编译失败的源不拖垮整批（与主进程启动装载同一口径：逐条 try） */
     }
   }
-  log(`源库装载完成：${hub.sources.size()} 源（只读 ${path.basename(SOURCE_DB_FILE)}）`);
+  log(`源库装载完成：${hub.sources.size()} 源（只读 ${path.basename(SOURCE_DB_FILE)}）· 过闸 UA ${uaCount} 源`);
   /**
    * 登录脚本要能看见**已有登录态**（Cookie）—— 主进程启动时从 `cookies.json` 恢复，
    * 本进程也必须做同一件事，否则「已登录的源再点登录」会拿不到旧 Cookie
