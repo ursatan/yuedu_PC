@@ -21,7 +21,8 @@
 
 | 文档 | 管什么 | 什么时候看 |
 |---|---|---|
-| [`live/agent-handover.md`](live/agent-handover.md) | **跨账号交接**：换 WorkBuddy 账号后的启动清单、可复制的交接台词、必需资源位置（文档/探针/技能/记忆）、交接协议、往返交接 | **换账号时第一份读它** |
+| [`live/agent-handover.md`](live/agent-handover.md) | **跨账号交接**：换账号/换平台后的启动清单、可复制的交接台词、必需资源位置（文档/探针/技能/记忆）、交接协议、往返交接 | **换账号时第一份读它** |
+| [`live/takeover-prompts.md`](live/takeover-prompts.md) | **可直接粘贴的两段交接提示词**（从未参与 / 再次接手）+ 异常中断（429/积分/排队/断电）四态判定表 | **交接时把整段粘给新 Agent** |
 | [`live/handover-manual.md`](live/handover-manual.md) | **新 Agent 自举手册**：跑起来、诊断工具箱、环境陷阱、SOP | 开工先读 |
 | [`live/memory.md`](live/memory.md) | 铁律 / 用户偏好 / 术语映射 / 环境常量 / 参考链接 | 判断「该不该这么做」时 |
 | [`live/agent-notes.md`](live/agent-notes.md) | **Agent 经验笔记（索引）** = 旧 `memory/MEMORY.md` 的详细版**入口**（旧记忆 2026-11-25 已归档到 [`archive/memory/`](archive/memory/INDEX.md)）。`#213` 从单文件按主题拆成 7 个分册，`#263` 二次细分（`notes-probe*` / `notes-conventions-{ui,cover,highlight}` / `notes-replace-*`）—— **原文搬运、零信息丢失** | **先看本行**，再去对应分册 |
