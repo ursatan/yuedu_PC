@@ -38,7 +38,7 @@
   git stash list
   git diff --stat
   Get-ChildItem docs/rounds | Sort-Object Name | Select-Object -Last 5
-再查三件「产物新鲜度」：
+再查三件「产物新鲜度」（不存在即视为「未构建」）：
 - apps/desktop/server-bundle.mjs、apps/web/dist/index.html 的 mtime 是否新于对应源码
 - 3000 健康检查：
   node -e "fetch('http://127.0.0.1:3000/api/sources').then(r=>console.log('HTTP',r.status)).catch(e=>console.log('DOWN',e.message))"
@@ -49,11 +49,14 @@
 - 干净收尾：无改动、无 stash、产物新、服务 OK => 直接按 backlog §8 开工
 - 做完没提交：有改动且该任务的测试/探针能过 => 先补齐验证 -> 提交 -> 更新文档，再开新任务
 - 改到一半：有改动但验证不过 / 只改了半个文件 => 先存档
-  git diff > tmp/resume-<日期>.patch，再决定继续还是 git checkout -- <路径> 回退；绝不覆盖
+  git diff --output=tmp/resume-<日期>.patch（未跟踪文件不在 diff 里，另按 git status 记录），
+  再决定继续还是 git checkout -- <路径> 回退；绝不覆盖
 - 被 stash：git stash show -p 看清内容再 git stash pop；别 drop
-- 服务 DOWN：请用户启动 YueDu-Server.exe（或开发兜底 start-server.bat），不要擅自 kill 3000
+- 服务 DOWN：请用户启动 YueDu-Server.exe（若已打包；未打包则用仓库根 start-server.bat 作开发兜底），
+  不要擅自 kill 3000
 - 产物旧：只改前端 pnpm --filter @yuedu/web build；改 core/engine/server 则
-  sh apps/desktop/build-server.sh 重打并提醒用户重启 3000
+  node apps/desktop/build-server.mjs 重打（等价 pnpm --filter @yuedu/desktop build:server；
+  sh apps/desktop/build-server.sh 需 Git Bash，本机 PowerShell 无 sh），并提醒用户重启 3000
 
 【3. 铁律（违反 = 返工）】
 - 不新建分支、不 push、不 --amend、不 git add -A（只 add 显式路径）；不动已有 stash 条目
@@ -106,7 +109,7 @@
 判定与处置（四态表见 docs/live/takeover-prompts.md §3）：
 - 无改动 + 无 stash => 干净，按 backlog §8 开工
 - 有改动且验证能过 => 上一 Agent「做完没提交」：补验证 -> 提交 -> 更新文档
-- 有改动但验证不过 => 「改到一半」：git diff > tmp/resume-<日期>.patch 存档后决定继续/回退，不覆盖
+- 有改动但验证不过 => 「改到一半」：git diff --output=tmp/resume-<日期>.patch 存档后决定继续/回退，不覆盖
 - git stash list 非空 => git stash show -p 看清再 pop，别 drop
 - 服务 DOWN / 产物旧 => 见 handover-manual §2（启动 3000 / 重打 bundle，并提醒用户重启）
 

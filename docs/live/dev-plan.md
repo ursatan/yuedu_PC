@@ -134,7 +134,7 @@
 | 1 | 产物目录用**发布模式**生成 | `YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`（不拷源 + 清掉上次开发构建残留） |
 | 2 | **产物里没有任何源**（硬证据） | `pnpm check:release`（或 `node scripts/check-release-clean.mjs [目录…]`）⇒ 必须 **exit 0** |
 | 3 | 类型与测试 | `pnpm -r typecheck` 全绿；`pnpm -r test` 除**已知 9 条环境失败**（禁 spawn curl）外全通过 |
-| 4 | 后端产物是最新 | 改过 `packages/*` ⇒ 先 `sh apps/desktop/build-server.sh` |
+| 4 | 后端产物是最新 | 改过 `packages/*` ⇒ 先 `node apps/desktop/build-server.mjs` |
 | 5 | 只绑本机、CORS 白名单 | `apps/server/src/index.ts` 的 `app.listen({ host: '127.0.0.1' })` 与 `cors.ts` 的白名单未被放宽 |
 
 > ⚠️ 第 2 条**不是形式主义**：该脚本第一次运行就抓到

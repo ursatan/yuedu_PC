@@ -78,7 +78,7 @@
 
 | 场景 | 触发条件 | 回滚步骤 |
 |---|---|---|
-| **引擎改动引入回归** | `baseline --diff` 出现「由通过变失败」且单并发复跑仍失败 | ① `git revert <可疑提交>` ② `sh apps/desktop/build-server.sh` ③ 重启 3000 ④ `--only "<受影响源>" --concurrency 1` 复核 |
+| **引擎改动引入回归** | `baseline --diff` 出现「由通过变失败」且单并发复跑仍失败 | ① `git revert <可疑提交>` ② `node apps/desktop/build-server.mjs` ③ 重启 3000 ④ `--only "<受影响源>" --concurrency 1` 复核 |
 | **服务端起不来 / 行为异常** | 起服务失败或接口大面积 500 | 保留上一版 `server-bundle.mjs` 副本 → 覆盖该文件 + 重启（单文件秒回），无需 checkout 源码 |
 | **前端改动异常** | 界面报错 / 交互失效 | `git checkout <上个提交> -- apps/web/src/...`（或 revert）→ `pnpm --filter web build` → 刷新页面 |
 | **阶段 1.4 迁移出问题** | 服务端不可达 / 数据不一致 | 停止 `/api/user/*` 上报，前端回到以 localStorage 为权威（本地键**迁移时未删除**）；服务端数据保留待复查 |

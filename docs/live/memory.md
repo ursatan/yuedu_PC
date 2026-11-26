@@ -22,7 +22,7 @@
 ### 交付纪律（缺一步用户会看到「改了没生效」）
 
 **改了 `packages/core` / `engine-*` / `apps/server` 的代码 ⇒ 四步缺一不可**：
-① 改代码 → ② `sh apps/desktop/build-server.sh` 重打 bundle → ③ 冒烟（换端口起实例打接口，
+① 改代码 → ② `node apps/desktop/build-server.mjs` 重打 bundle → ③ 冒烟（换端口起实例打接口，
 **别复用 3000**：旧进程占端口时新实例会 EADDRINUSE 静默起不来）→ ④ **明确告知用户重启 `start-server.bat`**。
 
 **只改前端**（`apps/web`）⇒ `pnpm --filter web build` 重建 `apps/web/dist` 即可，服务端按请求读 dist，**不用重启**。

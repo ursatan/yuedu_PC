@@ -25,7 +25,7 @@ packages/core/                通用能力：contract(契约) / selector(规则�
 packages/engine-legado/       Legado 书源引擎（engine.ts 主战场）· engine-maccms/ = AppleCMS 影视
 packages/facade/src/hub.ts    源注册/状态/用户数据/行动调度
 apps/server/src/index.ts      Fastify REST（/api/sources · /api/run · /api/user/* · /api/diag …）
-apps/desktop/                 Electron 外壳 + build-server.sh（打包 server-bundle.mjs）
+apps/desktop/                 Electron 外壳 + build-server.mjs（打包 server-bundle.mjs）
 apps/web/                     Vue3 + Vite 前端（ReaderOverlay.vue = 阅读浮层）
 scripts/baseline.mjs          全量/定向基线（回归护栏）· data/seed/bookSource.json = 语料（485 源）· 源库 = data/yuedu.db
 tmp/                          探针与临时产物（**被 .gitignore 忽略**）
@@ -43,7 +43,7 @@ tmp/                          探针与临时产物（**被 .gitignore 忽略**�
 
 ```bash
 export PATH="/usr/bin:/bin:$PATH"                    # ★ 每条 bash 命令都要前置
-cd /f/yuedu_PC && sh apps/desktop/build-server.sh    # ① 重打 bundle（约 1.5s）
+cd /f/yuedu_PC && node apps/desktop/build-server.mjs    # ① 重打 bundle（Windows 原生；.sh 版需 Git Bash）
 # ② 重启 3000 —— 必须用 PowerShell（bash 的 taskkill 在本机静默失败）
 #    netstat -ano | grep ":3000 .*LISTENING"  拿 PID
 ```
