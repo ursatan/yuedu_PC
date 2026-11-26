@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useSourcesStore } from '../stores/sources';
 import { useReaderStore } from '../stores/reader';
+import { useDiscoverStore } from '../stores/discover';
 // `#145`：主题 4 档（取值与文案照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 // `#163`：界面主题（内置壁纸预设 + 给 <input type=color> 的 6 位归一）
@@ -82,6 +83,7 @@ import {
 
 const st = useSourcesStore();
 const reader = useReaderStore();
+const disc = useDiscoverStore();
 const replaceRules = useReplaceRulesStore();
 const dict = useDictStore();
 const origin = window.location.origin;
@@ -961,6 +963,10 @@ async function doImport() {
 /**
  * 导入后重新对齐 —— 与 `main.ts` 启动时那份清单**同一组** hydrate。
  * 不刷新页面：hydrate 本身就是「把服务端数据拉回本地缓存」，够用且不打断操作。
+ *
+ * ⚠️ 源列表必须**带 force**：`loadMeta()` 在 `loaded` 已置位时是空操作
+ * （`stores/sources.ts` 的门闩），而源管理/发现页的 `onMounted` 调的正是不带 force 的那版
+ * ⇒ 不在这里强刷，就只能靠整页刷新才看得见刚导入/恢复的源（2026-11-26 用户实测）。
  */
 async function refreshAfterImport() {
   const rs = await Promise.allSettled([
@@ -973,7 +979,12 @@ async function refreshAfterImport() {
     dict.hydrate(),
   ]);
   for (const r of rs) if (r.status === 'rejected') console.warn('[settings] 导入后对齐失败：', r.reason);
-  void st.loadMeta();
+  // 强刷失败不能反过来报「导入失败」（数据已经导入成功）⇒ 只留痕
+  try {
+    await st.loadMeta(true);
+  } catch (e) {
+    console.warn('[settings] 导入后刷新源列表失败（数据已导入，刷新页面即可）：', e);
+  }
 }
 
 function exportCookies() {
@@ -1405,8 +1416,18 @@ async function doApplyFileBackup(): Promise<void> {
   try {
     const r = await applyBackup(p.token, fbPicked.value[fbMode.value], fbPassword.value || undefined);
     fbPreview.value = null;
+    /**
+     * 恢复写的是服务端库，界面上的源列表/发现页结果都还是**内存快照**：
+     *  · `useSourcesStore` 的 `loaded` 门闩让源管理/发现页的 `loadMeta()` 直接返回；
+     *  · `useDiscoverStore` 的桶与模块级快照缓存要整页刷新才清。
+     * ⇒ 不在这里失效，就只能重启服务/重开页面才看得见恢复出来的内容（2026-11-26 用户实测）。
+     * 先重新对齐用户数据 + 强刷源，再作废发现页快照（`resetAll` 校验源 id 需要新列表）。
+     * ⚠️ 顺序：把「恢复完成」提示放到失效之后 —— 提示一出现就代表列表已对齐，
+     *    用户立刻切到源管理/发现页也不会先看到恢复前的旧内容。
+     */
+    await refreshAfterImport();
+    disc.resetAll();
     fbSay('ok', `恢复完成：${JSON.stringify(r).slice(0, 400)}`);
-    window.dispatchEvent(new CustomEvent('yuedu:user-data-changed'));
   } catch (e) {
     fbSay('err', e instanceof Error ? e.message : String(e));
   } finally {

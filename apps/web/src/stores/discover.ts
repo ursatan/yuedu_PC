@@ -635,6 +635,45 @@ export const useDiscoverStore = defineStore('discover', () => {
     await load(kind, undefined, { force: true, refreshCats: true });
   }
 
+  /**
+   * **备份恢复 / 快照导入后作废全部发现页内存快照**。
+   *
+   * 用户实测（2026-11-26）：从 zip 备份恢复后，发现页仍是恢复前的内容，必须重启服务
+   * （等价于重开页面）才看得见。根因是内存里有两层缓存不会因为「换了个页面」而失效：
+   *  · 本 store 的桶（`items` / `filters` / `loadedAt`）与模块级 `DISCOVER_CACHE`；
+   *  · `useSourcesStore` 的 `loaded` 门闩让 `onMounted` 的 `loadMeta()` 直接返回。
+   * ⇒ 调用方必须先 `loadMeta(true)` 再调本方法（见 `SettingsView` 的恢复成功分支）。
+   *
+   * `sourceId` **保留但校验**：恢复通常只是覆盖同一批源，留在原源上更符合预期；
+   * 源已不在（备份换了一批源）则清空 ⇒ `ensureLoaded` 会重新挑第一个可用源。
+   */
+  function resetAll() {
+    const ids = new Set(useSourcesStore().sources.map((s) => s.id));
+    for (const b of Object.values(buckets.value)) {
+      b.ctrl?.abort();
+      b.ctrl = null;
+      b.seq++; // 作废在途响应（它们回来时 seq 不匹配 ⇒ 整批丢弃）
+      b.items = [];
+      b.startPage = null;
+      b.filters = [];
+      b.hint = '';
+      b.active = null;
+      b.loadedAt = 0;
+      b.page = 1;
+      b.hasMore = false;
+      b.nextUrl = '';
+      b.loading = false;
+      b.loadingMore = false;
+      b.refreshing = false;
+      b.err = '';
+      if (b.sourceId && !ids.has(b.sourceId)) {
+        b.sourceId = '';
+        b.inputs = {}; // 旧源的交互输入态（$input）对新源没有意义
+      }
+    }
+    DISCOVER_CACHE.clear();
+  }
+
   /** 首次进入某发现页：按 kind 选默认源（仅「具备发现能力 + 未禁用发现」的源）并加载 */
   function ensureLoaded(kind: string) {
     const b = bucket(kind);
@@ -666,5 +705,5 @@ export const useDiscoverStore = defineStore('discover', () => {
     return discoverableSources(kind);
   }
 
-  return { buckets, bucket, load, loadMore, refreshContent, selectExplore, onSourceChange, resetToWebOnlyCard, loadStartPage, openSortCategories, reloadCategories, ensureLoaded, sourcesOf, discoverableSources, setInput, setViewMode };
+  return { buckets, bucket, load, loadMore, refreshContent, selectExplore, onSourceChange, resetToWebOnlyCard, loadStartPage, openSortCategories, reloadCategories, ensureLoaded, resetAll, sourcesOf, discoverableSources, setInput, setViewMode };
 });
