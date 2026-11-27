@@ -232,6 +232,7 @@ $phaseRows | Format-Table -AutoSize
 | 2026-11-25 12:52:15 | 2112 | AUD-1 修复（音频预取补桌面 UA 兜底，commit `4c79ceb`）后重打三件套重启；bundle `C2A93880…CC5761`（19.9MB）、dom-worker `F488D946…80480B`（未变）、batch-child `D7EF23EB…EF9700`，前端 `index-J0k4c3sB.js`（未变）；旧 PID 16428。`/api/diag` 200、`/api/system/identity` startedAt `2026-11-25T04:52:15.298Z`。T0 不变 |
 | 2026-11-26 14:16:03 | 25828 | `/api/system/identity` `startedAt=2026-11-26T06:16:03.374Z`；**台账缺原因记录**（`server.log` 无时间戳），只记事实。T0 不变 |
 | 2026-11-27 11:20 | 25828 | 重打三件套（`server-bundle.mjs` 21,022,315 B）但**未重启**：当日无 server 代码改动（提交均为 docs/release/scripts）；只换前端 dist 不算重启。T0 不变 |
+| 2026-11-27 23:26:01 | 15624 | `#887` 修复后重打 bundle 并重启（`server-bundle.mjs` 21,022,315 B，23:21）；`startedAt=2026-11-27T15:26:01.080Z`、`/api/sources` 848 条 200。T0 不变（`#477` 已结案） |
 
 ## 6. 已知限制
 

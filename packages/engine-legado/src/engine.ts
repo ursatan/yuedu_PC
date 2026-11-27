@@ -4844,11 +4844,21 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     // toast 收集器：脚本里 java.toast / java.longToast 的文本按序收集，随结果回传前端弹出。
     // （禁漫天堂的登录按钮只靠 toast 反馈——切换分流/线路不改 Cookie，没有 toast 用户就等于「点了没反应」）
     const toasts: string[] = [];
+    /**
+     * `#887` **先 prime jsLib，再 makeEnv**（顺序不能反）。
+     *
+     * 复现证据（`rounds/2026-11-27-04`）：`POST /api/sources/:id/login` 期间主线程 stall
+     * 5103/5034ms，`blocks` 里是 `jsLib-curl n=2 m=5141`、`freeze={open=expr:fast}`。
+     * 真因：`makeEnv` 会 `resolveLib` 解析 `jsLib`，而它的**同步兜底**是 `execFileSync curl`
+     * （最长 8s/个库）；login 这里旧顺序是「makeEnv → primeSourceState → primeJsLibCached」，
+     * 于是 prime 还没跑、缓存是冷的，同步 curl 就上了主线程。
+     * 其余动作（search/home/category/detail/content）都是 prime 在前 ⇒ 只有登录这条路径会卡。
+     */
+    await primeSourceState(ctx);
+    await primeJsLibCached(ctx, rule.jsLib); // #607：jsLib 落盘（内存→磁盘→网络），避免同步 curl
     const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, r, toasts);
     env.bookData = { bookUrl: rule.bookSourceUrl ?? '', name: '' };
     env.fromBookInfo = true;
-    await primeSourceState(ctx);
-    await primeJsLibCached(ctx, rule.jsLib); // #607：jsLib 落盘（内存→磁盘→网络），避免每次都同步 curl 60s
     // 有效登录信息 = storage ⊕ 宿主注入的 ctx.loginInfo（primeSourceState 已合并到变量里）。
     // ⚠️ 不能直接 loadLoginInfo（只读 storage）——测试/宿主只给 ctx.loginInfo 时会被判成「没填过」。
     const existing: Record<string, string> = (() => {
