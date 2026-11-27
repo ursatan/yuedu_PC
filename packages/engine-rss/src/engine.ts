@@ -1273,6 +1273,9 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     // 上游 RSS 源只有封面一条解密通路（正文图解密是 BookSource 的 `contentRule.imageDecode`）
     const js = (rule.coverDecodeJs ?? '').trim();
     if (!js || js === 'null') return null;
+    // `#889` 同 `engine-legado.decodeImage`：封面解密是**独立入口**（`hub.decodeImage` 每次新建 ctx），
+    // 冷进程首图必须先异步 prime jsLib，否则 `makeRssEnv` 里的同步下载会卡住主线程。
+    await primeJsLib(ctx, rule);
     /**
      * `#759` 判据与 engine-legado 逐条对齐（两条引擎不得各写一套）：
      * worker 可用 ⇒ 下发裸字节描述符；否则旧 L1 行为。重跑一律新建 env。

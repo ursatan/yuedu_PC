@@ -233,6 +233,7 @@ $phaseRows | Format-Table -AutoSize
 | 2026-11-26 14:16:03 | 25828 | `/api/system/identity` `startedAt=2026-11-26T06:16:03.374Z`；**台账缺原因记录**（`server.log` 无时间戳），只记事实。T0 不变 |
 | 2026-11-27 11:20 | 25828 | 重打三件套（`server-bundle.mjs` 21,022,315 B）但**未重启**：当日无 server 代码改动（提交均为 docs/release/scripts）；只换前端 dist 不算重启。T0 不变 |
 | 2026-11-27 23:26:01 | 15624 | `#887` 修复后重打 bundle 并重启（`server-bundle.mjs` 21,022,315 B，23:21）；`startedAt=2026-11-27T15:26:01.080Z`、`/api/sources` 848 条 200。T0 不变（`#477` 已结案） |
+| 2026-11-27 23:50:08 | 14968 | `#888`（蜜橘视频 PoW 闸页）+`#889`（图片解密入口 prime）后重打并重启；`server-bundle.mjs` 21,026,380 B（23:49）；`startedAt=2026-11-27T15:50:08.343Z`。T0 不变 |
 
 ## 6. 已知限制
 

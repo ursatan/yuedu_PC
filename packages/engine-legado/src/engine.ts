@@ -5205,6 +5205,15 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
      */
     const spec = parseImageDecodeSpec(code);
     if (!spec) return null;
+    /**
+     * `#889` **先 prime jsLib，再建 env**（与 `#887` 同一个病根，只是换了个入口）。
+     *
+     * `decodeImage` 由 `hub.decodeImage` 调用，而那里每次都是 **`makeContext(sourceId)` 新建 ctx**
+     * （不经过任何 action）⇒ 若进程刚起、第一件事是刷封面（书架首屏 / 封面洪峰），
+     * `jsLibCache` 是冷的，`makeEnv → resolveLib` 的**同步 curl 兜底**会直接压在主线程上（≤8s/库）。
+     * 实测同类形态在登录路径上是 5.1s 的 `[stall]`（`rounds/2026-11-27-04`），这里入口不同、机制一致。
+     */
+    await primeJsLibCached(ctx, rule.jsLib);
     const js = spec.js;
     /** 注入 JS 环境的参数（`iv` 直接给前缀字节，省得脚本自己 slice） */
     const specBindings: Record<string, unknown> = {
