@@ -56,7 +56,7 @@ grep 产物（0 ⇒ 产物是旧的）。
 export PATH="/usr/bin:/bin:$PATH"        # 本机 PATH 会周期性丢 /usr/bin，每条 bash 都要前置
 cd /f/yuedu_PC && git log --oneline -3 && node -v          # 需要 Node ≥ 22
 node -e "fetch('http://127.0.0.1:3000/api/sources').then(r=>console.log('HTTP',r.status)).catch(e=>console.log('DOWN',e.message))"
-# ★ 别用 curl localhost（本机代理会拦成 502）。DOWN ⇒ 请用户启动 YueDu-Server.exe（或开发兜底 start-server.bat）
+# ★ 别用 curl localhost（本机代理会拦成 502）。DOWN ⇒ 请用户启动 YueDu.exe --server-only（或开发兜底 start-server.bat）
 cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 ```
 

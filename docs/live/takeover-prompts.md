@@ -52,7 +52,7 @@
   git diff --output=tmp/resume-<日期>.patch（未跟踪文件不在 diff 里，另按 git status 记录），
   再决定继续还是 git checkout -- <路径> 回退；绝不覆盖
 - 被 stash：git stash show -p 看清内容再 git stash pop；别 drop
-- 服务 DOWN：请用户启动 YueDu-Server.exe（若已打包；未打包则用仓库根 start-server.bat 作开发兜底），
+- 服务 DOWN：请用户启动 `YueDu.exe --server-only`（若已打包；未打包则用仓库根 start-server.bat 作开发兜底），
   不要擅自 kill 3000
 - 产物旧：只改前端 pnpm --filter @yuedu/web build；改 core/engine/server 则
   node apps/desktop/build-server.mjs 重打（等价 pnpm --filter @yuedu/desktop build:server；

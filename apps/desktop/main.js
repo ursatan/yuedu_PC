@@ -59,11 +59,12 @@ const http = require('node:http');
 let PORT = Number(process.env.PORT) || 3100;
 let URL_BASE = `http://127.0.0.1:${PORT}`;
 /**
- * 服务壳模式判定（两种入口，同一套代码）：
- * · 开发/调试：`electron . --server-only`；
- * · 独立服务端 exe：electron-builder 用 `extraMetadata.yueduShellMode='server'` 把标记写进
- *   **打包后的 package.json**（普通 YueDu.exe 不带该字段）⇒ 双击即是「服务 + 托盘」。
- * 这里读的是本目录的 package.json：开发态 = 源码那份（无字段），打包态 = asar 里那份。
+ * 服务壳模式判定（唯一发布形态：一份 `YueDu.exe`）：
+ * · 正式入口：`YueDu.exe --server-only`（由首次运行自建的「悦读服务」快捷方式传入）；
+ * · 开发/调试：`electron . --server-only`。
+ * `packagedMode` 是**历史兼容**：2026-11-24 的独立服务端打包目标曾用
+ * `extraMetadata.yueduShellMode='server'` 写进打包后的 package.json；该目标已于
+ * 2026-11-27 退场，这里保留读取只为兼容旧安装包，新包不再产生该字段。
  */
 let packagedMode = '';
 try {
@@ -920,7 +921,7 @@ function createTray() {
     tray = null;
     return null;
   }
-  tray.setToolTip(SERVER_ONLY ? '悦读服务 · YueDu-Server' : '阅读 YueDu');
+  tray.setToolTip(SERVER_ONLY ? '悦读服务 · YueDu' : '阅读 YueDu');
   /**
    * ★ 刻意**不绑单击 `click`**：Windows 上带 `setContextMenu` 的托盘图标，左键常常
    *   直接弹菜单（并可能同时派发 `click`）⇒ 绑了就会出现「点一下既弹菜单又切显隐」。

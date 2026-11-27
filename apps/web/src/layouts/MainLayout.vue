@@ -199,7 +199,7 @@ async function doStop(): Promise<void> {
   const ok = window.confirm(
     '停止服务？\r\n\r\n'
     + '· 后端会真的退出，网页将无法继续使用（本地缓存的已下载内容仍可读）；\r\n'
-    + '· 想再起来：托盘菜单「重启服务」，或重新打开 YueDu.exe / YueDu-Server.exe。\r\n\r\n'
+    + '· 想再起来：托盘菜单「重启服务」，或重新打开 YueDu.exe。\r\n\r\n'
     + '确定要停止吗？',
   );
   if (!ok) return;
@@ -217,7 +217,7 @@ async function doStop(): Promise<void> {
       return;
     }
     // 服务已收到退出指令：给个明确落点，别让用户对着「仍在线」的界面怀疑人生
-    window.alert('服务已停止。\n\n要再启动：托盘菜单「重启服务」，或重新打开 YueDu.exe / YueDu-Server.exe。');
+    window.alert('服务已停止。\n\n要再启动：托盘菜单「重启服务」，或重新打开 YueDu.exe。');
     sync.online = false;
   } finally {
     stopping.value = false;

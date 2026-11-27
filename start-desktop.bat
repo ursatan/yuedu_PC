@@ -13,7 +13,7 @@ rem              set YUEDU_DATA_DIR to override)
 rem    server  = apps\desktop\server-bundle.mjs (build output, reused as-is)
 rem
 rem  Not the entry for end users: they run YueDu.exe (client) or
-rem  YueDu-Server.exe (service + tray only).
+rem  YueDu.exe --server-only (service + tray only, same exe).
 rem  Service shell for debugging: electron . --server-only  (port 3000)
 rem
 rem  NOTE: keep this file pure ASCII. cmd.exe reads .bat as ANSI(GBK).

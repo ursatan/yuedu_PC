@@ -9,7 +9,6 @@
     "test": "node --test \"tests/**/*.test.mjs\"",
     "gen-icon": "node ../../scripts/gen-app-icon.mjs",
     "dist": "node prepare-dist.mjs && electron-builder --win",
-    "dist:server": "node prepare-dist.mjs && electron-builder --win --config electron-builder.server.yml",
     "prep-dist": "node prepare-dist.mjs"
   },
   "devDependencies": {

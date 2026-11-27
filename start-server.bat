@@ -10,8 +10,8 @@ rem  Open http://127.0.0.1:3000 (default PORT) in a browser when it is up.
 rem
 rem  NOT THE OFFICIAL ENTRY (2026-11-24):
 rem    normal users should run YueDu.exe (PC client, starts its own server)
-rem    or YueDu-Server.exe (server + tray only). This .bat is kept ONLY as a
-rem    developer / last-resort fallback (e.g. no packaged build available).
+rem    or YueDu.exe --server-only (server + tray only, same exe). This .bat
+rem    is kept ONLY as a developer / last-resort fallback (e.g. no packaged build).
 rem  It does NOT create the tray, cannot be closed to tray, and is not
 rem    protected by the shell-level data-dir lock.
 rem
@@ -114,7 +114,7 @@ rem So ask, and state plainly what we could and could not verify.
 echo.
 echo [YueDu] Port %PORT% is managed by the DESKTOP app (identity mode=desktop).
 echo [YueDu] Refusing to kill it: the desktop watchdog would restart it anyway.
-echo [YueDu] Please quit YueDu.exe / YueDu-Server.exe first, then run this again.
+echo [YueDu] Please quit YueDu.exe (client or --server-only) first, then run this again.
 echo.
 pause
 exit /b 1

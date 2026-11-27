@@ -35,8 +35,7 @@ pnpm --filter @yuedu/server start
 ### 桌面端打包（可选）
 
 ```bash
-pnpm --filter @yuedu/desktop dist        # 绿色版
-pnpm --filter @yuedu/desktop dist:server # 服务端形态
+pnpm --filter @yuedu/desktop dist   # 绿色 zip（唯一发布产物；YueDu.exe 加 --server-only 即服务端形态）
 ```
 
 ## 校验

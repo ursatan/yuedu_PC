@@ -34,7 +34,7 @@
 | 阅读 | 分页重建、无限滚动、漫画三章拼接+双击缩放、书签、仿真卷曲 Canvas2D、动画设置、小窗 PiP 三态/歌词/朗读控制、阅读统计 |
 | 音频 | 音频缓存 P1/P2 落地（独立 audio-cache、首播后台整章落盘、配额淘汰）；AUD-1 荔枝离线修复 |
 | 数据 | 现网数据在 `data/`（不入库）；备份兼容 Legado 备份格式（不含 CMS 项），全量备份包含本仓全部可备份项 |
-| 桌面 | Electron 0.1.0；绿色 zip 为唯一发布形态；`YueDu.exe`（客户端）/ `YueDu-Server.exe`（服务+托盘）；portable 与安装器均不再作为发布形态 |
+| 桌面 | Electron 0.1.0；绿色 zip 为唯一发布形态；**一份 `YueDu.exe`**（默认客户端，`--server-only` 即服务端形态）；portable 与安装器均不再作为发布形态 |
 
 ### 2.3 产物
 
@@ -50,7 +50,7 @@ yuedu_PC/
 ├── apps/
 │   ├── web/        # Vue 3 + Vite 前端（dev 5173，代理 /api -> 127.0.0.1:3000）
 │   ├── server/     # Fastify 5 服务端（默认 3000，含 REST + SSE + 静态 dist）
-│   └── desktop/    # Electron 35 桌面壳（YueDu.exe / YueDu-Server.exe）
+│   └── desktop/    # Electron 35 桌面壳（单份 YueDu.exe，--server-only 即服务端）
 ├── packages/
 │   ├── core/       # 契约、DOM、选择器、网络、沙箱、TTS、导出等共享内核
 │   ├── engine-legado/   # Legado 书源引擎
@@ -84,8 +84,7 @@ pnpm --filter @yuedu/server dev       # 开发热重载
 pnpm --filter @yuedu/web build        # 只重建前端 dist（无需重启 3000）
 start-web-dev.bat                     # 5173 热更新，不碰 3000
 pnpm --filter @yuedu/desktop start    # Electron 开发启动
-pnpm --filter @yuedu/desktop dist     # 绿色包（release/）
-pnpm --filter @yuedu/desktop dist:server  # 服务端形态
+pnpm --filter @yuedu/desktop dist     # 绿色包（release/，唯一发布产物）
 ```
 
 **热更新约定**：3000 无热更新。只改前端 → 重建 dist，不重启；改 `packages/core`、`packages/engine-*`、`apps/server` → 需重打 bundle 并重启 3000。release 只在日终打一次。

@@ -4,6 +4,11 @@
 >
 > 体积单位：标题数字按字节换算的十进制 MB（与安装包页面一致）；括号里的 MiB 是 Windows 资源管理器口径。两者差约 4.8%，不要混着比。
 
+> **2026-11-27 状态更新（读本文前先看）**：已选**路线 C** —— 只发一份 PC 端 zip，同一个 `YueDu.exe`
+> 带 `--server-only` 就是服务端形态，首次运行自建「悦读」「悦读服务」两个快捷方式。
+> 路线 A 的独立服务端目标（`dist:server` / `electron-builder.server.yml` / `release-server/` / `YueDu-Server.exe`）
+> **已整体删除**；本文仅作选型存档，文内提到该目标的命令、路径与链接均已失效。
+
 ## 结论表（先看这一页）
 
 | 维度 | 路线 A：Electron 单文件壳（现状 `YueDu-Server.exe`） | 路线 B：纯 node 服务 + 独立托盘 | 路线 C：随桌面端安装 / 同一 exe 带 `--server-only` |
@@ -352,5 +357,5 @@ dotnet --list-runtimes
 - 字节一致 + 体积：[docs/rounds/2026-11-24-02-daily-close-878.md](../../docs/rounds/2026-11-24-02-daily-close-878.md) 第 3–4 节
 - portable 拦截与签名成本：[docs/ref/shelved-items-schedule-2026-11-24.md](shelved-items-schedule-2026-11-24.md) B1
 - 壳的现有实现与取舍：[docs/ref/server-tray-and-single-mode-2026-11-17.md](server-tray-and-single-mode-2026-11-17.md) 第二节
-- 打包目标与 files 一致性：[apps/desktop/electron-builder.server.yml](../../apps/desktop/electron-builder.server.yml)、[tests/packaging-files.test.mjs](../../apps/desktop/tests/packaging-files.test.mjs)
+- 打包目标与 files 一致性（历史）：[tests/packaging-files.test.mjs](../../apps/desktop/tests/packaging-files.test.mjs)（服务端 target 的用例已于 2026-11-27 删除）
 - 生命周期实现：[apps/desktop/main.js](../../apps/desktop/main.js)（1805、1849–1870、1907–1913、1944–1974）、[apps/desktop/desktop-lib.js](../../apps/desktop/desktop-lib.js)（`defaultPortForMode`、`shellLockPath`）

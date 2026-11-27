@@ -6,7 +6,7 @@ rem  What this does:
 rem    starts vite on http://127.0.0.1:5173 with HMR.
 rem    /api requests are proxied to the backend on 127.0.0.1:3000
 rem    (that target is hardcoded in apps\web\vite.config.ts), so you must
-rem    ALREADY have a port-3000 backend running: YueDu-Server.exe (official)
+rem    ALREADY have a port-3000 backend running: YueDu.exe --server-only (official)
 rem    or start-server.bat (developer fallback) in another window.
 rem    The PC client (YueDu.exe / start-desktop.bat) listens on 3100 and is
 rem    NOT reachable through this proxy.
@@ -49,7 +49,7 @@ for /f "delims=" %%L in ('netstat -ano ^| findstr /r /c:":3000 .*LISTENING" 2^>n
 if not defined SRV (
   echo [YueDu] WARNING: nothing is listening on port 3000.
   echo [YueDu] Start the port-3000 backend first in another window:
-  echo [YueDu]   YueDu-Server.exe - official
+  echo [YueDu]   YueDu.exe --server-only - official
   echo [YueDu]   start-server.bat - developer fallback
   echo.
 )
