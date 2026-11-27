@@ -926,7 +926,25 @@ function startEdit(s: SourceInfo) {
           </tr>
         </tbody>
       </table>
-      <div v-if="!shownList.length" class="empty">没有匹配的源。</div>
+      <!-- 空库引导：clone 本仓库首次启动的必经点。不弹窗，就长在列表位置。
+           服务端此刻只在控制台喊「⚠️ 源库为空」，Web 侧必须同样可见 —— 否则用户会以为源全丢了。 -->
+      <div v-if="st.loaded && !st.realSources.length" class="empty empty-guide" data-sm-empty-guide>
+        <div class="eg-ic">🗃️</div>
+        <div class="eg-t">源库是空的 —— 这是全新安装</div>
+        <p class="eg-p">
+          库文件 <code>{{ srcPaths?.sourceDb || 'data/yuedu.db' }}</code> 已自动创建，但里面还没有任何源。
+          本软件<strong>不内置、也不提供任何源</strong>，需要你自行导入或新建。
+        </p>
+        <p class="eg-p" v-if="st.sources.length">
+          列表里的「演示源」是内置演示，只用来看搜索 / 发现的界面链路，不是真实可用的源。
+        </p>
+        <p class="eg-warn">请只导入你所在地区法律与目标站点条款允许使用的源 —— 本站不提供任何源。</p>
+        <div class="eg-btns">
+          <button class="btn primary sm" @click="importOpen = true">＋ 导入源</button>
+          <button class="btn sm" @click="router.push('/workshop?new=legado')">新建源 →</button>
+        </div>
+      </div>
+      <div v-else-if="!shownList.length" class="empty">没有匹配的源。</div>
     </div>
   </div>
 </template>
@@ -961,6 +979,24 @@ function startEdit(s: SourceInfo) {
   box-shadow: inset 0 -1px 0 var(--border);
 }
 .src-count { margin-left: auto; font-size: 12px; color: var(--muted); }
+/*
+ * 空库引导（列表里的常驻说明，不是弹窗）：
+ * `#885` 用户口径 —— clone 仓库的人第一次跑起来时 `yuedu.db` 自动建好但没有源，
+ * 必须在这里讲清「库是新的 / 源要自己导入 / 本站不提供任何源」。
+ * 用 `.sm-list` 前缀压过 theme.css 的全局 `.empty{padding:40px;text-align:center}`。
+ */
+.sm-list .empty-guide {
+  max-width: 660px; margin: 12px auto; padding: 30px 24px;
+  text-align: center; color: var(--text-1);
+  border: 1px dashed var(--border-strong); border-radius: 10px; background: var(--bg-1);
+}
+.empty-guide .eg-ic { font-size: 30px; line-height: 1; margin-bottom: 8px; }
+.empty-guide .eg-t { font-size: 14px; font-weight: 700; color: var(--text-0); margin-bottom: 8px; }
+.empty-guide .eg-p { font-size: 12.5px; line-height: 1.75; margin: 0 0 6px; }
+.empty-guide .eg-p code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); word-break: break-all; }
+.empty-guide .eg-p strong { color: var(--text-0); }
+.empty-guide .eg-warn { font-size: 12px; color: var(--orange); line-height: 1.7; margin: 0 0 14px; }
+.empty-guide .eg-btns { display: flex; gap: 10px; justify-content: center; }
 /* `#552` 巡检筛选提示条：橙色左边框 + 浅底，与「筛选生效中」的语义对齐 */
 .sm-doctor-bar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;

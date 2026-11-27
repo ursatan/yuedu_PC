@@ -513,13 +513,19 @@ export const useSourcesStore = defineStore('sources', () => {
     a.remove();
   }
 
+  /**
+   * 真源：排除内置演示源 `demo`（服务端每次启动无条件注入 `{id:'demo'}`，只用于本地 UI 验证）。
+   * 空库引导用它判断「用户一个源都还没导入」—— 用 `sources.length` 会被演示源顶成 1 而永不触发。
+   */
+  const realSources = computed(() => sources.value.filter((x) => x.kind !== 'demo'));
+
   function kindIcon(kind: string): string {
     const map: Record<string, string> = { book: '📚', video: '🎬', article: '📰', audio: '🎧', demo: '🧪' };
     return map[kind] ?? '•';
   }
 
   return {
-    sources, engines, loaded,
+    sources, realSources, engines, loaded,
     srcQuery, srcGroup, srcKind, srcSort, srcOnlyEnabled, srcOnlyError,
     srcSourceType, // `#279` 源管理页源类型筛选
     srcGroupOptions, srcGroupPool, kindCounts, shownSources, eligible, allActions,

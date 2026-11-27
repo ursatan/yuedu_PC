@@ -486,6 +486,8 @@ const filteredSources = computed(() => {
   return list.slice().sort((a, b) => (a.customOrder ?? 0) - (b.customOrder ?? 0));
 });
 const isRss = computed(() => kind.value === 'rss');
+/** 空库引导里的页名（书院 / 影院 / RSS 订阅），与侧栏口径一致 */
+const pageName = computed(() => (isRss.value ? 'RSS 订阅' : kind.value === 'maccms' ? '影院' : '书院'));
 /**
  * `#359` **报错的可操作提示**（只加文案，**不改判据、不改引擎行为**）。
  *
@@ -1103,7 +1105,18 @@ watch(
           <SourcePinButton :id="s.id" @toggle="(id) => st.togglePin(id)" />
           <span class="cnt">{{ s.kind === 'maccms' ? 'CMS' : '源' }}</span>
         </div>
-        <div v-if="!filteredSources.length" class="empty">
+        <!-- 空库引导（`#885`）：左栏窄，竖排小字号；只有「整个源库为空」才出，
+             有源只是筛选不匹配时仍走下面那句「没有匹配的源」。 -->
+        <div v-if="st.loaded && !st.realSources.length" class="empty empty-guide" data-disc-empty-guide>
+          <div class="eg-t">还没有任何源</div>
+          <p class="eg-p">
+            这是空库（<code>yuedu.db</code> 已自动创建）。{{ pageName }}要有源才能发现内容，
+            请先到「源管理」导入或新建。
+          </p>
+          <p class="eg-warn">只导入你所在地区法律与目标站点条款允许使用的源；本站不提供任何源。</p>
+          <button class="btn mini" @click="router.push('/source-mgr')">去源管理 →</button>
+        </div>
+        <div v-else-if="!filteredSources.length" class="empty">
           {{ isRss ? '暂无 RSS 源 —— 去源管理导入订阅源 JSON' : '没有匹配的源，去源管理导入' }}
         </div>
       </div>
@@ -1401,6 +1414,26 @@ watch(
 .cat-sync:hover:not(:disabled) { border-color: var(--acc-dim); color: var(--text-0); }
 .cat-sync:disabled { opacity: 0.5; cursor: default; }
 .src-list { flex: 1; overflow: auto; padding: 2px; }
+/*
+ * 空库引导（`#885`）：左栏只有 ~260px，所以竖排 + 小字号；虚线框表示「这里本该有条目」。
+ * 前缀 `.src-list` 是为了压过 theme.css 的全局 `.empty{padding:40px;text-align:center}`。
+ */
+.src-list .empty-guide {
+  margin: 6px 2px; padding: 14px 12px; text-align: left;
+  color: var(--text-1); border: 1px dashed var(--border-strong); border-radius: 9px; background: var(--bg-1);
+}
+.src-list .empty-guide .eg-t { font-size: 12.5px; font-weight: 700; color: var(--text-0); margin-bottom: 6px; }
+.src-list .empty-guide .eg-p { font-size: 11.5px; line-height: 1.7; margin: 0 0 6px; }
+.src-list .empty-guide .eg-p code { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.src-list .empty-guide .eg-warn { font-size: 11.5px; line-height: 1.65; color: var(--orange); margin: 0 0 10px; }
+.src-list .empty-guide .btn { width: 100%; }
+/*
+ * 兜底（`#885`）：`.src-list` 原本 `flex:1` 吃剩余高度，窄窗把工具条排高后剩余高度会掉到个位数 px
+ * （实测 4px）⇒ 整块引导被裁掉，DOM 里有、屏幕上没有。空库时给列表一个最小高度、左栏允许滚，
+ * 任何窗口尺寸下这段文案都读得到。
+ */
+.src-list:has(.empty-guide) { min-height: 210px; }
+.left-panel:has(.empty-guide) { overflow: auto; }
 .src-row {
   display: flex; align-items: center; gap: 9px;
   padding: 8px 9px; border-radius: 9px; cursor: pointer;
