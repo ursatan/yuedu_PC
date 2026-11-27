@@ -70,13 +70,30 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 
 | 必须存在 | 路径 | 缺失怎么办 |
 |-|-|-|
-| 代码仓库 | `F:\yuedu_PC`（本地 git，**无远端**） | 从备份/上一账号所在磁盘复制整个目录 |
+| 代码仓库 | `F:\yuedu_PC`（本地 git；公开远端 `origin` = <https://github.com/ursatan/yuedu_PC>，只推 `public` 快照） | 从备份/上一账号所在磁盘复制整个目录 |
 | 参考源码（只读） | `F:\legado`（Kotlin 上游，**语义以它为准**） | 克隆 `LegadoTeam/legado`。⚠️ 上游源码**不入库** |
 | 语料 · 文档 · 记忆 | `docs/{live,rounds,archive,ref}` · 外部记忆（Trae 项目/用户记忆） | 文档在仓库内 ✓；**记忆不再随 git 走**（旧 `memory/` 已归档 `docs/archive/memory/`）；⚠️ 源语料（`data/seed/bookSource.json` 等）**不入库**，本地自备 |
 | **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | **「下一步做什么」只看它** |
 | **引擎字段缺口** | [`docs/live/capability-inventory.md`](capability-inventory.md)（`#317` 起；`pnpm check:caps` 对不上 exit 1） | 改引擎字段/能力位前先跑一遍 |
 | 探针 | `tmp/probe-*`（**不是全部不入库**：`.gitignore` 先 `tmp/*` 忽略，再用 `!tmp/*.mjs` / `!tmp/*.mts` / `!tmp/*.py` 白名单放行脚本 ⇒ 可复用脚本照常提交，`011a5f5`/`b184710`/`764569b` 都有 `tmp/probe*`；日志与一次性产物不入库） | 换机器时仍建议打包拷走未入库的（清单 `ref/probe-inventory-20260928.md`） |
 | 技能（Skill） | `F:\yuedu_PC\skills` | 换 Windows 用户就把整个 `skills` 目录拷过去（见 §2.4） |
+
+#### 发布到公开仓库（`public` 快照分支）
+
+- **日常开发只在本地 `main` 提交**：1166 条历史（含早期源语料 blob）不对外、不改写。
+- 需要发布时，用 `main` 的当前树重建**无父提交**的 `public`，再 force push 到公开仓库的 `main`：
+
+```bash
+# 1) 用 main 的树造无父提交，并让 public 指向它
+git branch -f public $(git commit-tree "main^{tree}" -m "chore: 公开快照（不含源语料/构建产物）")
+# 2) 推公开仓库的 main
+git push --force origin public:main
+```
+
+- 公开树必须干净：`data/seed/`、`data/jslib-mirror/`、`*.db`、`release-*` 等由 `.gitignore` 拦住；
+  推前用 `git ls-tree -r public --name-only` 复核一遍，作者应是 `ursatan <yoursatan@live.com>`。
+- 本机曾出现过「account suspended」假 403：根因是 Windows 凭据管理器里的旧 token；
+  `cmdkey /delete:LegacyGeneric:target=git:https://github.com` 后重新登录即恢复（网络与仓库本身正常）。
 
 ### 2.4 技能清单
 
@@ -89,7 +106,8 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 ## 3. 交接协议（**必须遵守**；全文已分册，这里只留摘要与指针）
 
 - ★ **四条铁律 + 交付四步 + 批量任务纪律** → [`memory.md`](memory.md)。
-- ★ **Git / 文档纪律** → [`notes-collab.md`](notes-collab.md)：**不新建分支**（全部工作在 `main`）·
+- ★ **Git / 文档纪律** → [`notes-collab.md`](notes-collab.md)：**不新建开发分支**（全部工作在 `main`；
+  `public` 仅作公开快照）·
   **每轮小步提交** · **收尾同步五处** · 长度阈值与 `pnpm check:docs` 护栏。
 - ★ **环境限制（本机特有，别误判成代码问题）** → [`notes-env.md`](notes-env.md) 全文：沙箱禁 spawn curl
   （`java.ajax` 恒空）· 代理把 `curl localhost` 拦成 502 · 后台进程在工具调用结束时被回收 ·
