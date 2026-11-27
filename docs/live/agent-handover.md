@@ -81,9 +81,9 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 #### 发布到公开仓库（`public` 快照分支）
 
 - **日常开发只在本地 `main` 提交**：1166 条历史（含早期源语料 blob）不对外、不改写。
-- 公开侧不是整棵树的副本，而是**白名单**：用 `scripts/build-public-tree.mjs` 在临时索引里剔除
-  `docs/`（只补回对外版 `docs/README.md`）、`.agent-memory.md`、`PROJECT_STATUS.md`、
-  `memory/`、`skills/`、`tmp/`，再重建无父 `public` 并 force push：
+- 公开侧是**白名单**，不是整棵树：`scripts/build-public-tree.mjs` 在临时索引里剔除 `docs/`（只补回
+  `docs/README.md`）、`.agent-memory.md`、`PROJECT_STATUS.md`、`memory/`、`skills/`、`tmp/`、`tools/`、
+  `scripts/`（只留 `docs-size.mjs`、`check-release-clean.mjs`），并删掉 `package.json` 里因此悬空的命令：
 
 ```bash
 # 1) 生成过滤后的 tree（默认取 HEAD；也可传 ref）
@@ -94,8 +94,7 @@ git branch -f public $(git commit-tree "$TREE" -m "chore: 公开快照（不含�
 git push --force origin public:main
 ```
 
-- 对外文档只有三份：根 `README.md`、`NOTICE.md`、`docs/README.md`（由 `docs/README.public.md` 顶替）；
-  改对外说明就改 `docs/README.public.md`，不要新建 `docs/ref` 之类目录。
+- 对外文档只有三份：根 `README.md`、`NOTICE.md`、`docs/README.md`（源 `docs/README.public.md`）。
 - 公开树必须干净：`data/seed/`、`data/jslib-mirror/`、`*.db`、`release-*` 等由 `.gitignore` 拦住；
   推前用 `git ls-tree -r public --name-only -- docs` 确认只剩 `docs/README.md`，作者应是 `ursatan <yoursatan@live.com>`。
 - 曾出现「account suspended」假 403：根因是旧 token；
