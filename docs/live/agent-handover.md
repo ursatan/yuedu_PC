@@ -81,17 +81,23 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 #### 发布到公开仓库（`public` 快照分支）
 
 - **日常开发只在本地 `main` 提交**：1166 条历史（含早期源语料 blob）不对外、不改写。
-- 需要发布时，用 `main` 的当前树重建**无父提交**的 `public`，再 force push 到公开仓库的 `main`：
+- 公开侧不是整棵树的副本，而是**白名单**：用 `scripts/build-public-tree.mjs` 在临时索引里剔除
+  `docs/`（只补回对外版 `docs/README.md`）、`.agent-memory.md`、`PROJECT_STATUS.md`、
+  `memory/`、`skills/`、`tmp/`，再重建无父 `public` 并 force push：
 
 ```bash
-# 1) 用 main 的树造无父提交，并让 public 指向它
-git branch -f public $(git commit-tree "main^{tree}" -m "chore: 公开快照（不含源语料/构建产物）")
-# 2) 推公开仓库的 main
+# 1) 生成过滤后的 tree（默认取 HEAD；也可传 ref）
+TREE=$(node scripts/build-public-tree.mjs main)
+# 2) 用该 tree 造无父提交，让 public 指向它
+git branch -f public $(git commit-tree "$TREE" -m "chore: 公开快照（不含源语料/构建产物/内部文档）")
+# 3) 推公开仓库的 main
 git push --force origin public:main
 ```
 
+- 对外文档只有三份：根 `README.md`、`NOTICE.md`、`docs/README.md`（由 `docs/README.public.md` 顶替）；
+  改对外说明就改 `docs/README.public.md`，不要新建 `docs/ref` 之类目录。
 - 公开树必须干净：`data/seed/`、`data/jslib-mirror/`、`*.db`、`release-*` 等由 `.gitignore` 拦住；
-  推前用 `git ls-tree -r public --name-only` 复核一遍，作者应是 `ursatan <yoursatan@live.com>`。
+  推前用 `git ls-tree -r public --name-only -- docs` 确认只剩 `docs/README.md`，作者应是 `ursatan <yoursatan@live.com>`。
 - 本机曾出现过「account suspended」假 403：根因是 Windows 凭据管理器里的旧 token；
   `cmdkey /delete:LegacyGeneric:target=git:https://github.com` 后重新登录即恢复（网络与仓库本身正常）。
 

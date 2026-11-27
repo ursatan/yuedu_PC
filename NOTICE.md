@@ -73,4 +73,4 @@ pnpm check:release          # = node scripts/check-release-clean.mjs
 ```
 
 必须 **exit 0**。该检查第一次运行就抓到过 `apps/desktop/release/win-unpacked/resources/book-482`
-里有 **477 个源** —— 一个**已经打出来的包带着源**。完整发版清单见 `docs/live/dev-plan.md` §7。
+里有 **477 个源** —— 一个**已经打出来的包带着源**。完整发版清单属内部开发文档，不随公开仓库分发。
