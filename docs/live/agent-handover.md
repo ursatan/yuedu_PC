@@ -98,8 +98,8 @@ git push --force origin public:main
   改对外说明就改 `docs/README.public.md`，不要新建 `docs/ref` 之类目录。
 - 公开树必须干净：`data/seed/`、`data/jslib-mirror/`、`*.db`、`release-*` 等由 `.gitignore` 拦住；
   推前用 `git ls-tree -r public --name-only -- docs` 确认只剩 `docs/README.md`，作者应是 `ursatan <yoursatan@live.com>`。
-- 本机曾出现过「account suspended」假 403：根因是 Windows 凭据管理器里的旧 token；
-  `cmdkey /delete:LegacyGeneric:target=git:https://github.com` 后重新登录即恢复（网络与仓库本身正常）。
+- 曾出现「account suspended」假 403：根因是本机凭据管理器里的旧 token；
+  `cmdkey /delete:LegacyGeneric:target=git:https://github.com` 后重登即恢复。
 
 ### 2.4 技能清单
 
