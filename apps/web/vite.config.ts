@@ -5,6 +5,9 @@ import { readFileSync } from 'node:fs';
 /**
  * 产品版本号取**桌面端 package.json**（发布包就是用它打的），构建时注入成
  * `__APP_VERSION__` —— 「设置 · 关于」显示它，避免界面里再写一份会漂移的常量。
+ *
+ * 发版规则（2026-11-27 起）：`1` + `0` + YYMMDD + 两位序号，如 `1.0.26112701`
+ * （本身即三段式 semver，package.json / 界面 / release 名完全一致，不做任何改写）。
  */
 const APP_VERSION = (JSON.parse(
   readFileSync(new URL('../desktop/package.json', import.meta.url), 'utf8'),

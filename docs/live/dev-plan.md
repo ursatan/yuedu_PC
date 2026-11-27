@@ -140,3 +140,18 @@
 > ⚠️ 第 2 条**不是形式主义**：该脚本第一次运行就抓到
 > `apps/desktop/release/win-unpacked/resources/book-482` 里有 **477 个源**
 > ——一个**已经打出来的包带着源**。判据细节（为什么不能全文 grep `bookSourceName`）见脚本头部注释。
+
+### ★ 版本号规则（2026-11-27 起；用户定）
+
+- 格式：`1` + `0` + **日期 YYMMDD** + **两位序号** ⇒ `1.0.26112701`
+  （本身就是三段式 semver，`package.json` 原样写这个值，npm / electron-builder 都直接接受，**不补位、不改写**）。
+- 序号：每天从 `01` 起；同日第二版 `1.0.26112702`；跨天自动 `1.0.26112801`。
+- **三处一致**：`apps/desktop/package.json` 的 `version` = 「设置 · 关于」显示值 = release 目录与 zip 名
+  （`release-1.0.26112701` / `YueDu-1.0.26112701-win.zip`）。
+- About 页版本是**构建期注入**的（`apps/web/vite.config.ts` 读 `apps/desktop/package.json` 写成 `__APP_VERSION__`）：
+  改完版本号必须**重建前端**再出包（`prepare-dist.mjs` 每次都会重建，正是为了防止旧 dist 被原样拷走）。
+- 收尾出包（旧 release **只留最近三个**）：
+  1. `node apps/desktop/build-server.mjs`
+  2. `YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`
+  3. `pnpm --filter @yuedu/desktop exec electron-builder --win --config.directories.output=release-<版本>`
+  4. 确认 zip / 目录名用**展示版本**（不带任何补齐位），并删掉超出「最近三个」的旧 `release-*` 目录。
