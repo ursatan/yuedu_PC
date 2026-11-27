@@ -27,7 +27,7 @@ packages/facade/src/hub.ts    源注册/状态/用户数据/行动调度
 apps/server/src/index.ts      Fastify REST（/api/sources · /api/run · /api/user/* · /api/diag …）
 apps/desktop/                 Electron 外壳 + build-server.mjs（打包 server-bundle.mjs）
 apps/web/                     Vue3 + Vite 前端（ReaderOverlay.vue = 阅读浮层）
-scripts/baseline.mjs          全量/定向基线（回归护栏）· data/seed/bookSource.json = 语料（485 源）· 源库 = data/yuedu.db
+scripts/baseline.mjs          全量/定向基线（回归护栏）· data/seed/bookSource.json = 语料（485 源，**不入库**）· 源库 = data/yuedu.db
 tmp/                          探针与临时产物（**被 .gitignore 忽略**）
 ```
 

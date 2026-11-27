@@ -19,7 +19,6 @@
  */
 
 import { test } from 'node:test';
-import assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +39,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 /**
  * `#651` 语料只剩一处：`data/seed/bookSource.json`（单个 Legado 数组）。
  * 原 `tests/fixtures/sources/book/`（502 文件）已随 `tests/` 整体删除。
+ * 该语料是第三方站点规则的转载集，**不进公开仓库**（`git rm --cached`，本地自备）
+ * ⇒ 缺失时本文件的两个 Phase 全部跳过，而不是断言失败。
  */
 const CORPUS_FILE = path.resolve(here, '../../../../data/seed/bookSource.json');
 /** 回归报告落 `tmp/`（原来写回语料目录，会把 `_regression_*.json` 混进源文件里） */
@@ -85,9 +86,10 @@ function makeCtx(sourceId: string, signal: AbortSignal, http = createHttpClient(
 }
 
 // ───────────────────────── Phase A ─────────────────────────
-test(`Phase A: ${sources.length} 个真实书源 detect + compile 矩阵`, () => {
-  assert.ok(sources.length > 0, '应至少抓到一个真实书源（先跑 tools/fetch_sources.py --type book）');
-
+test(
+  `Phase A: ${sources.length} 个真实书源 detect + compile 矩阵`,
+  { skip: sources.length === 0 ? '语料 data/seed/bookSource.json 不在仓库内（本地自备），跳过' : false },
+  () => {
   let detectOk = 0;
   let compileOk = 0;
   const detectFail: string[] = [];
@@ -135,8 +137,8 @@ test(`Phase A: ${sources.length} 个真实书源 detect + compile 矩阵`, () =>
 
 // ───────────────────────── Phase B ─────────────────────────
 test('Phase B: 实时 search 端到端（需 LIVE=1）', async () => {
-  if (!LIVE) {
-    console.log('[回归集 Phase B] 跳过（未设置 LIVE=1，避免联网/被墙/拖慢 CI）');
+  if (!LIVE || sources.length === 0) {
+    console.log('[回归集 Phase B] 跳过（未设置 LIVE=1，或语料 data/seed/bookSource.json 不在仓库内）');
     return;
   }
 

@@ -86,7 +86,7 @@ Rhino 允许**数组解构形参不加括号**（`[['男频','1']].map([title,id
   （同源会两处各存一份、id 不同 ⇒ 「按名字找不到源」的根因）。
 - **删除 = 整行进回收站**（raw 一起搬）⇒ 任何源都可 `POST /api/sources/restore-removed` 恢复；
   不再区分「文件源/用户源」。**统一落盘入口** `persistSource(id)` → `sourceLayer.remember+persist`。
-- 语料：`data/seed/bookSource.json`（单个 Legado 数组）；空库时自动铺底。查找/导出用
+- 语料：`data/seed/bookSource.json`（单个 Legado 数组；**不入库，本地自备**）；空库时自动铺底，缺失则空库启动并告警。查找/导出用
   `npx tsx scripts/src.mts find|show|export`（人和 agent 都走这一条）。
 - 导入解析放**服务端**（`facade/src/importer.ts`，纯函数 + 单测）：预览与入库用**同一份**识别/去重规则（否则
   「预览说 29 条新增、点导入却 0 条」）。支持 Legado 书源 / MacCMS 源 / `name,apiUrl` 清单；**没有 TVBox 引擎**

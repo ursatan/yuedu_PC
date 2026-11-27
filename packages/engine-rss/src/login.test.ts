@@ -18,7 +18,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createTraceSink, createVariableStore, parseLoginUiText, LOGIN_UI_RENDER_ACTION, type EngineContext, type UnifiedRequest } from '@yuedu/core';
@@ -138,7 +138,12 @@ test('#314：引擎能力位含 login；登录表单行直接来自 loginUi（�
 
 test('#314：真语料实证 —— select 行的选项**只**在 chars 里（options 恒为空）', () => {
   // `#651`：语料只剩 `data/seed/rssSource.json`（单数组；原 `tests/fixtures/sources/rss/` 已删）
+  // 该语料是第三方订阅源的转载集，不进公开仓库（本地自备）⇒ 缺失时跳过，而不是 ENOENT。
   const corpusFile = join(import.meta.dirname, '../../../data/seed/rssSource.json');
+  if (!existsSync(corpusFile)) {
+    console.log(`[#314 真语料实证] 跳过：${corpusFile} 不在仓库内（本地自备）`);
+    return;
+  }
   const corpus = JSON.parse(readFileSync(corpusFile, 'utf8')) as Array<Record<string, unknown>>;
   const rows: Array<{ name: string; chars: number; options: number }> = [];
   {

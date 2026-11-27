@@ -1040,7 +1040,7 @@ const SEED_FILE = process.env.YUEDU_SOURCE_SEED ?? path.join(REPO_ROOT, 'data', 
 /**
  * 首次启动（表空）时从哪儿来，按优先级：
  *  ① **旧数据**（目录 + 覆盖层）→ 一次性搬迁（幂等；搬完这两个位置就可删，`#651` 已删）；
- *  ② `data/seed/bookSource.json`（Legado JSON 数组）→ 新机器/新克隆铺底。
+ *  ② `data/seed/bookSource.json`（Legado JSON 数组；**不入库，本机自备**）→ 新机器铺底。
  * 两者都没有 ⇒ 空库启动，但**必须喊出来**（静默空库会让用户以为「源全丢了」）。
  */
 function seedFromJsonFile(file: string): number {

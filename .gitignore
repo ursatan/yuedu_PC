@@ -41,7 +41,9 @@ legado/
 others/
 
 # ── 运行时数据（含 Cookie 等凭据与用户数据，绝不入库）──────────────────
-# `#651`：源语料已合并成 `data/seed/bookSource.json`（单个 Legado JSON 数组，**要入库**）；
+# `#651`：源语料合并成 `data/seed/bookSource.json` / `rssSource.json`（单个 Legado JSON 数组）。
+# 该语料是**第三方站点规则/订阅的转载集**（485 源 / 330 订阅），公开仓库不得携带
+# ⇒ 两个文件已 `git rm --cached`，本地自备，`.gitignore` 忽略整个 `data/seed/`。
 # 旧的 `data/sources/book-NNN/*.json`（1 源 1 文件）与 `data/imported-sources.json` 已退役。
 # 源运行时唯一存储在 `data/yuedu.db`（下面的 *.db 规则已忽略），**不入库**。
 data/*.json
@@ -54,7 +56,8 @@ data/yuedu.db-shm
 data/yuedu.db.*
 # 迁移前的旧数据留档（`#651` 备份，可能含用户私有源，绝不入库）
 data/backup-651/
-!data/seed/
+# 源语料（第三方转载集，公开仓库不携带；本地自备后由空库铺底使用）
+data/seed/
 data/blobs/
 data/blobs-index.json
 # 登录窗口的浏览器 profile（每个源一份，含 Cookie/登录态凭据，~15MB/源）——绝不入库
@@ -126,3 +129,23 @@ data/vault.key
 # 解密失败时留档的 Cookie 密文（`readSourceCookies` 改名产出，含登录态，绝不入库）
 data/cookies.json.bad-*
 data/*.vault.key
+
+# ── 推送前的补齐项：缓存/备份/密钥目录（体积大或含凭据，绝不入库）──────────────
+# 封面图片/正文等接口缓存（实测 ~60MB，可重新抓取）
+data/cache/
+# 听书流式音频缓存（可重新生成）
+data/audio-cache/
+# 手动导出的全量备份包（含书架、加密 Cookie，仅本地迁移用）
+data/backup.zip
+data/*.zip
+# 远端 jsLib 镜像：第三方站点脚本的本地缓存（按需抓取），连同 `.hints.json` 一律不入库
+data/jslib-mirror/
+# 桌面端运行时数据：patch.json（构建产物）+ vault.key（加密主密钥）
+apps/desktop/data/
+# 包内一次性探针脚本 / 测试用数据目录
+packages/*/tmp/
+packages/engine-legado/data/
+
+# ── 第三方抓取的测试快照（本地保留、不入库；#563 锁已改用合成夹具）──────────────
+packages/engine-legado/src/__tests__/fixtures/hj-source.json
+packages/engine-legado/src/__tests__/fixtures/hj-rank-allvisit-1.html

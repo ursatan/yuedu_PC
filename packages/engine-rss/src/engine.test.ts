@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { detectRssSource, compileRssSource, parseRssDefaultXml, htmlToParagraphs, extractImageUrls, fillUrlTemplate } from './index';
@@ -61,8 +61,14 @@ test('语料实测：330 个 RSS 源 detect 全命中、compile 不抛', () => {
   /**
    * `#651` 语料只剩一处：`data/seed/rssSource.json`（单个数组）。
    * 原来是 `tests/fixtures/sources/rss/*.json`（330 个文件），该目录已随 `tests/` 整体删除。
+   * 该语料是第三方订阅源的转载集，**不进公开仓库**（`git rm --cached`，本地自备）
+   * ⇒ 缺失时跳过本用例，而不是 ENOENT 失败。
    */
   const corpusFile = join(import.meta.dirname, '../../../data/seed/rssSource.json');
+  if (!existsSync(corpusFile)) {
+    console.log(`[语料实测] 跳过：${corpusFile} 不在仓库内（本地自备）`);
+    return;
+  }
   const corpus = JSON.parse(readFileSync(corpusFile, 'utf8'));
   const list = Array.isArray(corpus) ? corpus : [corpus];
   let total = 0;

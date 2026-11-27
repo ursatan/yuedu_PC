@@ -53,8 +53,10 @@
   （`//error:发现失效` / `校验失败`）⇒ 都只说明「某次校验没过」，**仍必须引擎内复现**。
 - **协议**：上游 Legado = **GPL-3.0**；本仓是其**语义移植/逐条对齐**（上游源码不随本仓分发）⇒ 同样 GPL-3.0
   （`LICENSE` + `NOTICE.md` + `"license": "GPL-3.0-only"`）。
-- **源不入库 = 发布时才清**：**开发期源照常入库**；**发布正式版时清除所有源**，发布的 server/web/PC 三端都不能有源；
-  源**只能由用户自己导入/新建**。落地 = `YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`；
+- **源语料不入库（2026-11-26 收紧，覆盖旧「开发期照常入库」口径）**：书/漫画/影视/RSS 的**任何源规则文件**
+  （`data/seed/bookSource.json`、`data/jslib-mirror/` 镜像脚本、测试里抓取的源快照）**一律不进公开仓库**，
+  本地自备；源**只能由用户自己导入/新建**。
+  发布正式版仍要清源：`YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`；
   发版自检 `grep -rl "bookSourceName" .` 应为空；缺源目录是受支持状态（`hub.ts:310` 返回 `[]`）。
 - **服务端安全边界（`#154`）**：只绑 `127.0.0.1`；CORS 为**白名单**（`null` + localhost:5173），**不是 `*`**；
   `/api` **无鉴权** ⇒ 别把服务端暴露到 LAN/公网。`GET /api/sources/<id>/login-info` 返回**未掩码**的源登录凭据。

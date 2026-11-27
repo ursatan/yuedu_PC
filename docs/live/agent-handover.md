@@ -72,7 +72,7 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 |-|-|-|
 | 代码仓库 | `F:\yuedu_PC`（本地 git，**无远端**） | 从备份/上一账号所在磁盘复制整个目录 |
 | 参考源码（只读） | `F:\legado`（Kotlin 上游，**语义以它为准**） | 克隆 `LegadoTeam/legado`。⚠️ 上游源码**不入库** |
-| 语料 · 文档 · 记忆 | `data/seed/bookSource.json` · `docs/{live,rounds,archive,ref}` · 外部记忆（Trae 项目/用户记忆） | 文档在仓库内 ✓；**记忆不再随 git 走**（旧 `memory/` 已归档 `docs/archive/memory/`） |
+| 语料 · 文档 · 记忆 | `docs/{live,rounds,archive,ref}` · 外部记忆（Trae 项目/用户记忆） | 文档在仓库内 ✓；**记忆不再随 git 走**（旧 `memory/` 已归档 `docs/archive/memory/`）；⚠️ 源语料（`data/seed/bookSource.json` 等）**不入库**，本地自备 |
 | **待办与编号** | ★ [`docs/live/backlog.md`](backlog.md)（**编号唯一源**：任务 `#141` 起 / 待拍板 `D1` 起） | **「下一步做什么」只看它** |
 | **引擎字段缺口** | [`docs/live/capability-inventory.md`](capability-inventory.md)（`#317` 起；`pnpm check:caps` 对不上 exit 1） | 改引擎字段/能力位前先跑一遍 |
 | 探针 | `tmp/probe-*`（**不是全部不入库**：`.gitignore` 先 `tmp/*` 忽略，再用 `!tmp/*.mjs` / `!tmp/*.mts` / `!tmp/*.py` 白名单放行脚本 ⇒ 可复用脚本照常提交，`011a5f5`/`b184710`/`764569b` 都有 `tmp/probe*`；日志与一次性产物不入库） | 换机器时仍建议打包拷走未入库的（清单 `ref/probe-inventory-20260928.md`） |
@@ -111,8 +111,9 @@ cd /f/yuedu_PC && pnpm -r typecheck      # 期望：无输出
 
 - **类BS + 类BT**：`#111` 咪咕阅读目录 0 → 2069 章 —— **同一症状的两个独立缺陷，只修一条都没用**。
 - **`apps/web` 有类型检查**（`vue-tsc`，`pnpm -r typecheck` 覆盖 7 包）—— 首跑就抓出 5 个真 bug，别省。
-- **协议与源**：上游 Legado = **GPL-3.0**，本仓**语义移植**（不随包摘录上游源码）⇒ 以 GPL-3.0 发布；**源开发期
-  继续入库**（便于回归），**发布正式版才清**（`YUEDU_RELEASE=1` + `pnpm check:release`，判据见 `dev-plan.md` §7）。
+- **协议与源**：上游 Legado = **GPL-3.0**，本仓**语义移植**（不随包摘录上游源码）⇒ 以 GPL-3.0 发布；
+  **源语料一律不入库**（书/漫画/影视/RSS 的规则文件与 jsLib 镜像都不进公开仓库，本地自备）；
+  发布正式版前再跑 `YUEDU_RELEASE=1` + `pnpm check:release` 自检（判据见 `dev-plan.md` §7）。
 - **已关闭的历史工单别再当待办**（`#66`/`#131`/`#129`/`#95`/`#69`/`#140`）→ `backlog.md` §9。
 - **Document PiP 平台限制**：不能窗口透明 / 去浏览器标题栏 / 点击穿透；桌面 WCO 无运行时移除按钮 API
   （只能 0 高）—— 别再当 bug 排（`rounds/2026-11-08-10`）。
