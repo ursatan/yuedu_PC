@@ -72,7 +72,7 @@ import { CHAIN_INCOMPLETE_TLS_CODES, aiaAgentFor, cachedAiaAgent } from './tls-a
 import { dnsIpDispatcherFor, parseDnsIpList, urlHostnameOf } from './dns-ip';
 import { parseGatekeeperCfg, parseGatekeeperGuide, solveGatekeeperPowAsync } from './gatekeeper';
 // `D11`：闸页（年满18岁声明）静默过闸 —— 判据唯一实现在 ./gate-pass（引擎出口 / java.* 出口共用）
-import { planAgeGatePass, planCookieGatePass } from './gate-pass';
+import { planAgeGatePass, planCookieGatePass, planJumpPowGate } from './gate-pass';
 import { installHardenedDispatcher, insecureTlsDispatcher } from './net-agent';
 // `#476`：同步阻塞埋点（`/api/diag` 的 `blocks` 直接点名）——PoW 求解此前**没有**埋点，
 // 是「stall 有、blocks 无」的盲区之一（2026-10-15 用户实测排查踩到）
@@ -591,6 +591,67 @@ function cookiePairOf(setCookie: string): { name: string; value: string; expired
     }
   }
   return { name, value, expired };
+}
+
+/**
+ * **「安全跳转」PoW-Cookie 闸页静默过闸（`#888`）** —— 判据见 `./gate-pass#planJumpPowGate`。
+ *
+ * 与类CD 那条的区别：Cookie 是**页面脚本算出来的**（FNV-1a PoW），而且拿到 Cookie 后要去
+ * **另一个 URL**（`?mod=jump&jpp=…`）才出内容，不是在原地址 reload。
+ *
+ * 幂等：算出来的 Cookie 并进 `set-cookie` 交给上层 `harvestCookies`，后续请求直接带；
+ * 重放仍是闸页 ⇒ **原响应原样返回** + 留痕（绝不伪装成功）。
+ * 求解本身是纯计算（毫秒级），不发额外网络请求。
+ */
+async function maybePassJumpPowGate(
+  url: string,
+  resp: HttpResponse,
+  opts: HttpRequestOptions,
+  signal: AbortSignal,
+): Promise<HttpResponse> {
+  if ((opts.method ?? 'GET').toUpperCase() !== 'GET' || opts.responseType === 'arraybuffer') return resp;
+  const text = typeof resp.body === 'string' ? resp.body : '';
+  const gate = planJumpPowGate(text, resp.url || url);
+  if (!gate) return resp;
+  const finalUrl = resp.url || url;
+  const host = (() => {
+    try {
+      return new URL(finalUrl).host;
+    } catch {
+      return finalUrl.slice(0, 40);
+    }
+  })();
+  const [gk, gv] = gate.cookie.split('=');
+  const existing = String(opts.headers?.['Cookie'] ?? opts.headers?.['cookie'] ?? '').trim();
+  const kept = existing
+    .split(';')
+    .map((x) => x.trim())
+    .filter((x) => x && !x.startsWith(`${gk}=`));
+  const cookieHeader = [...kept, `${gk}=${gv}`].join('; ');
+  try {
+    const retry = await fetchOnce(
+      gate.target,
+      { ...opts, headers: { ...opts.headers, Cookie: cookieHeader } },
+      AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+    );
+    const body = typeof retry.body === 'string' ? retry.body : '';
+    if (!body.trim() || planJumpPowGate(body, gate.target)) {
+      warnOnce(
+        `jgate:${host}`,
+        `安全跳转闸页重放仍未拿到内容（${gk}=非 ${gate.nonce}）⇒ 该站可能换了算法，请用「登录窗口」人工过一次`,
+      );
+      return resp;
+    }
+    // 算出来的 Cookie + 站点自己下发的，一并交给上层回收
+    const sc = `${gk}=${gv}; Path=/`;
+    retry.headers['set-cookie'] = retry.headers['set-cookie'] ? `${retry.headers['set-cookie']}\n${sc}` : sc;
+    warnOnce(`jgate:${host}`, `已静默过「安全跳转」PoW 闸页（${gk}，nonce=${gate.nonce}）：${gate.target.slice(0, 120)}`);
+    warnOnce(`jgate-ok:${host}`, `闸页已过：${host}`);
+    return retry;
+  } catch (e) {
+    warnOnce(`jgate:${host}`, `安全跳转闸页重放异常，原响应原样返回：${String((e as Error)?.message ?? e).slice(0, 120)}`);
+    return resp;
+  }
 }
 
 /**
@@ -1310,7 +1371,9 @@ export function createHttpClient(  _defaultHeaders: Record<string, string> = {},
             //   非 403 / 非该形态的响应原样透传（见 maybeSolveGatekeeper 头注释）
             const gk = await maybeSolveGatekeeper(url, out, opts, controller.signal);
             // ★ `D11`：闸页（年满18岁声明）静默过闸（判据见 ./gate-pass；非闸页原样透传）
-            return await maybePassCookieGate(url, await maybePassAgeGate(url, gk, opts, controller.signal), opts, controller.signal);
+            const cg = await maybePassCookieGate(url, await maybePassAgeGate(url, gk, opts, controller.signal), opts, controller.signal);
+            // ★ `#888`：「安全跳转」PoW-Cookie 闸页（算 Cookie → 带 jpp 跳转）
+            return await maybePassJumpPowGate(url, cg, opts, controller.signal);
           } catch (e) {
             // 网络失败必须**带上可读原因**（别让上层只看到 `fetch failed`）——见 describeNetworkError 注释
             const reason = describeNetworkError(e, timeoutMs);
@@ -1443,7 +1506,7 @@ export {
 } from './jslib-mirror';
 export type { JsMirrorHit, JsMirrorMeta, JsMirrorHint } from './jslib-mirror';
 /** `D11`：闸页（年满18岁声明）静默过闸的判据 + 会话 Cookie 前置条件（引擎出口与 java.* 出口共用） */
-export { planAgeGatePass, planCookieGatePass, isAgeGatePage, sessionCookieOverride, applySessionCookie } from './gate-pass';
+export { planAgeGatePass, planCookieGatePass, planJumpPowGate, isAgeGatePage, sessionCookieOverride, applySessionCookie } from './gate-pass';
 export type { AgeGatePlan } from './gate-pass';
 /** `#332`：默认 dispatcher 加固（关 autoSelectFamily ⇒ 双栈环境快速回落 IPv4） */
 export { installHardenedDispatcher, hardenedDispatcher, __resetHardenedDispatcherForTest } from './net-agent';

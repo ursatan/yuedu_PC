@@ -126,6 +126,105 @@ export function planCookieGatePass(html: string): CookieGatePlan | null {
 }
 
 /**
+ * **「安全跳转」PoW-Cookie 闸页（`#888`，蜜橘视频 `*.mmo170.shop` 实测）**。
+ *
+ * ## 形态（2026-11-27 取证）
+ * 业务请求被 301 到网关域名，回一页「🔒 安全跳转 / 验证浏览器...」：
+ * ```html
+ * <script>
+ *   var c = "1795793184.50791d8d6b9a.401e0d8a82634b26";
+ *   function h(s) { var x = 0x811c9dc5; for (…) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0; }
+ *                   return ("0000000"+x.toString(16)).slice(-8); }
+ *   for (var n = 0; n < 5000000; n++) {
+ *     if (h(c + ":" + n).slice(0, 3) === "000") {
+ *       var a = c + "." + n;
+ *       document.cookie = "jpp=" + a + ";path=/;max-age=600;SameSite=Lax";
+ *       window.__jgq = "&jpp=" + encodeURIComponent(a);
+ *       break; } }
+ * </script>
+ * …
+ * setTimeout(function(){ window.location.href = "<url>?mod=jump" + (window.__jgq || ""); }, 5500);
+ * ```
+ *
+ * ## 与既有两条闸的区别（都不覆盖它）
+ * - `planCookieGatePass`（类CD）：要求**静态字面量** `document.cookie = "k=v"` + `location.reload()`，
+ *   且页面 ≤4KB；这页是 **算出来的** Cookie、`location.href` 跳转、8KB 带大段 CSS ⇒ 不匹配。
+ * - `parseGatekeeperGuide`（`#151`）：要求 403 + JSON `challenge_required` ⇒ 不匹配。
+ *
+ * ## 为什么引擎内可解
+ * PoW 是 **FNV-1a 32 位**（不是密码学哈希），命中「前 3 个 hex = 000」期望 4096 次尝试，
+ * 5e6 上限只是保险。Node 里算几十万次字符循环是毫秒级，**不需要浏览器**。
+ *
+ * ## 触发面（从严，防误伤）
+ * 必须同时满足：① 出现 `mod=jump`；② 出现 FNV 常量 `0x811c9dc5` + `0x01000193`；
+ * ③ 能解析出 salt / 迭代上限 / 前缀 / Cookie 名 / 跳转基址。任一缺失 ⇒ `null`（不碰）。
+ */
+export interface JumpPowGatePlan {
+  /** 要写进 Cookie 头的 `name=value`（不含 path/max-age 属性） */
+  cookie: string;
+  /** 带 jpp 参数的跳转目标（绝对地址） */
+  target: string;
+  /** 求解元数据（留痕/排错用） */
+  salt: string;
+  prefix: string;
+  /** 实际命中的 n（调试用） */
+  nonce: number;
+}
+
+/** FNV-1a 32 位（与页面脚本逐位一致：`Math.imul` + `>>> 0`，输出 8 位小写 hex） */
+export function fnv1a32Hex(s: string): string {
+  let x = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    x ^= s.charCodeAt(i);
+    x = Math.imul(x, 0x01000193) >>> 0;
+  }
+  return ('0000000' + x.toString(16)).slice(-8);
+}
+
+const MAX_JUMP_POW_HTML = 200 * 1024;
+
+export function planJumpPowGate(html: string, pageUrl: string): JumpPowGatePlan | null {
+  const s = typeof html === 'string' ? html : '';
+  if (!s || s.length > MAX_JUMP_POW_HTML) return null;
+  if (!/mod=jump/i.test(s)) return null;
+  if (!/0x811c9dc5/i.test(s) || !/0x01000193/i.test(s)) return null;
+
+  const salt = /var\s+c\s*=\s*["']([^"']+)["']/.exec(s)?.[1]?.trim() ?? '';
+  const maxIter = Number(/n\s*<\s*(\d+)/.exec(s)?.[1] ?? 0);
+  const prefixM = /\.slice\(\s*0\s*,\s*(\d+)\s*\)\s*===\s*["']([0-9a-fA-F]+)["']/.exec(s);
+  const prefixLen = Number(prefixM?.[1] ?? 0);
+  const prefix = (prefixM?.[2] ?? '').toLowerCase();
+  /** Cookie 名：`document.cookie = "jpp=" + a + …` 里的字面量前半段 */
+  const name = /document\s*\.\s*cookie\s*=\s*["']([A-Za-z0-9_]+)=["']\s*\+/.exec(s)?.[1] ?? '';
+  /** 值 = salt + "." + n（`var a = c + "." + n`） */
+  const valueShape = /var\s+a\s*=\s*c\s*\+\s*["']\.["']\s*\+\s*n/.test(s);
+  /** 跳转基址 */
+  const base = /location\s*\.\s*href\s*=\s*["']([^"']+)["']/.exec(s)?.[1] ?? '';
+  if (!salt || !maxIter || !prefixLen || !prefix || !name || !valueShape || !base) return null;
+
+  const limit = Math.min(maxIter, 5_000_000);
+  let nonce = -1;
+  for (let n = 0; n < limit; n++) {
+    if (fnv1a32Hex(`${salt}:${n}`).slice(0, prefixLen) === prefix) {
+      nonce = n;
+      break;
+    }
+  }
+  if (nonce < 0) return null;
+
+  const value = `${salt}.${nonce}`;
+  let target: string;
+  try {
+    const u = new URL(base, pageUrl);
+    u.searchParams.set(name, value);
+    target = u.toString();
+  } catch {
+    return null;
+  }
+  return { cookie: `${name}=${value}`, target, salt, prefix, nonce };
+}
+
+/**
  * 「空值的 Cookie 头不遮蔽会话 Cookie」——返回需要写入/改写的 `{key, value}`；`null` = 保持原样。
  *
  * 三种情形：
