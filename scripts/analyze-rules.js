@@ -1,5 +1,13 @@
 // RULE_PARSE 错误模式聚类
-const f = require(process.cwd() + '/probe-failures.json');
+const { existsSync } = require('node:fs');
+const SRC = process.cwd() + '/probe-failures.json';
+if (!existsSync(SRC)) {
+  console.error('[analyze-rules] 缺少探针数据: ' + SRC);
+  console.error('[analyze-rules] 该文件是 scripts/probe-legado.mjs 的产出，不属于仓库内容。');
+  console.error('[analyze-rules] 请先在仓库根目录运行: node scripts/probe-legado.mjs');
+  process.exit(1);
+}
+const f = require(SRC);
 const rp = f.filter((x) => x.error.startsWith('RULE_PARSE'));
 const patterns = new Map();
 for (const x of rp) {

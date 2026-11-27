@@ -1,5 +1,13 @@
 /** RULE_PARSE 失败聚类（probe-failures.json → 模式分布） */
-const f = require('F:/yuedu_PC/probe-failures.json');
+const { existsSync } = require('node:fs');
+const SRC = 'F:/yuedu_PC/probe-failures.json';
+if (!existsSync(SRC)) {
+  console.error('[cluster-rp] 缺少探针数据: ' + SRC);
+  console.error('[cluster-rp] 该文件是 scripts/probe-legado.mjs 的产出，不属于仓库内容。');
+  console.error('[cluster-rp] 请先在仓库根目录运行: node scripts/probe-legado.mjs');
+  process.exit(1);
+}
+const f = require(SRC);
 const rp = f.filter((x) => x.error.startsWith('RULE_PARSE'));
 console.log('RULE_PARSE 总数:', rp.length);
 const patterns = new Map();
