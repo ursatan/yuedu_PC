@@ -69,6 +69,18 @@ test('type 0/1 但 api 不是 http → blocked 且带上类型，别让人以为
   assert.match(t.reason, /type=1/);
 });
 
+test('本仓本地资产协议：localpy/localjar/localjs 各归各的运行时（都不算 blocked）', () => {
+  const py = triageSite({ type: 3, api: 'localpy://a1b2c3/光速影视.py' });
+  assert.equal(py.runtime, 'py');
+  assert.equal(py.status, 'planned', '用户导入的本地文件是合法源，只是运行时未接');
+  assert.match(py.reason, /本地/);
+
+  assert.equal(triageSite({ type: 3, api: 'localjar://a1b2c3/spider.jar' }).runtime, 'jar');
+  assert.equal(triageSite({ type: 3, api: 'localjs://a1b2c3/rule.js' }).runtime, 'js');
+  // 本地资产不能被当成「别人的本地包」blocked 掉
+  assert.notEqual(triageSite({ type: 3, api: 'localpy://h/x.py' }).status, 'blocked');
+});
+
 test('未知 type → blocked', () => {
   const t = triageSite({ type: 9, api: 'https://a.com/x' });
   assert.equal(t.runtime, 'unknown');

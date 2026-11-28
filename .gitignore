@@ -66,6 +66,9 @@ data/blobs-index.json
 data/TVBox/
 # 用户自备的 IPTV 直播源清单（同样是第三方源，不入库）
 data/IPTV/
+# `#891` B2：用户导入的本地蜘蛛资产（.py/.js）与本地包解包目录 —— 第三方代码，不入库
+data/tvbox-assets/
+data/tvbox-packages/
 # 登录窗口的浏览器 profile（每个源一份，含 Cookie/登录态凭据，~15MB/源）——绝不入库
 data/browser-profiles/
 # `#621` 收尾发现：某些测试以 `apps/server` 为 cwd 跑起来时，`DATA_DIR` 默认值会落到

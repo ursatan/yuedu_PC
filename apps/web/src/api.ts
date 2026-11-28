@@ -1183,6 +1183,31 @@ export interface ImportTriageCount {
   ready: number;
 }
 
+/** `#891` B2：本地蜘蛛资产（.py/.js）导入结果 */
+export interface TvboxAssetUploadResult {
+  saved: Array<{ id: string; name: string; kind: 'py' | 'js'; bytes: number }>;
+  imported: Array<{ id: string; name?: string; api: string }>;
+  failed: Array<{ name: string; error: string }>;
+  root: string;
+}
+
+/**
+ * `#891` B2：把选中的 `.py` / `.js` 蜘蛛文件交给服务端落盘并建源。
+ * 不走「导入预览」——这类文件没有可预览的条目，落盘后源管理页自然会显示它们。
+ */
+export async function uploadTvboxAssets(
+  files: Array<{ name: string; text: string }>,
+): Promise<TvboxAssetUploadResult> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/assets`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ files }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as TvboxAssetUploadResult;
+}
+
 export interface ImportInput {
   /** 粘贴文本 / 上传文件内容；与 url 二选一（text 优先） */
   text?: string;

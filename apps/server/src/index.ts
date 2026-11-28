@@ -26,6 +26,7 @@ import type { BatchLoginResult } from './batch-protocol';
 import { runImportInChunks, type ImportRowsBatch } from './import-job';
 // `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
 import { createSourceSubsStore } from './source-subscriptions';
+import { createTvboxAssetsStore } from './tvbox-assets';
 // `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
 import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
 // **音频缓存**（对齐上游 `AudioCacheManager`）：独立根目录 + 文件存在即权威 + 后台整章落盘
@@ -43,7 +44,14 @@ import { classifyLoginUrl } from '@yuedu/engine-legado';
 import { sourceStorageKeys } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
 import { RssEngine } from '@yuedu/engine-rss';
-import { TvBoxEngine } from '@yuedu/engine-tvbox';
+import {
+  TvBoxEngine,
+  detectRepoScope,
+  listRepoEntries,
+  mergeRepoConfigs,
+  unwrapConfigShell,
+  type RepoChildResult,
+} from '@yuedu/engine-tvbox';
 // 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
 import {
@@ -403,6 +411,8 @@ function legacySourceDirs(): string[] {
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 /** `B21` 源订阅地址簿（独立 JSON；内容不缓存） */
 const sourceSubsStore = createSourceSubsStore(DATA_DIR);
+// `#891` B2：TVBox 本地资产（用户导入的 .py/.js 蜘蛛文件）
+const tvboxAssets = createTvboxAssetsStore(DATA_DIR);
 // 登录窗口的浏览器 profile 根目录（每个源一个持久子目录：关窗/重启服务都不丢登录态）
 setBrowserProfileRoot(path.join(DATA_DIR, 'browser-profiles'));
 /**
@@ -3393,15 +3403,123 @@ async function fetchImportText(url: string): Promise<{ ok: true; text: string } 
   }
 }
 
+/**
+ * `#891` **多仓自动展开**：把 `{"urls":[…]}` 清单抓成一份合并配置。
+ *
+ * 为什么要自动做（而不是让用户先点「展开」）：用户拿到的「订阅地址」十有八九就是多仓清单，
+ * 要求他理解「单仓/多仓」的区别没有意义。这里展开完再交给既有导入链路，
+ * 预览、去重、分诊计数**全部复用**，多仓不需要第二条链路。
+ *
+ * 三条纪律：
+ *  1. **子仓库失败不致命**：12 个仓库挂 1 个是常态，失败的记进 note 让人知道，其余照常合并；
+ *  2. **相对地址要按清单地址补全**（`new URL(rel, baseUrl)`）—— 很多清单里写的是 `./api.json`；
+ *  3. **`clan://` / `file://` 子项服务端读不到**（那是用户本地包），如实标注并引导用「本地包导入」。
+ */
+const TVBOX_REPO_MAX = 30;
+/** 一次并发抓几个子仓库：全量并发会在慢站点上把事件循环挤住 */
+const TVBOX_REPO_CONCURRENCY = 6;
+
+function resolveRepoUrl(raw: string, baseUrl: string): string | undefined {
+  const u = raw.trim();
+  if (!u) return undefined;
+  if (/^(clan|file):\/\//i.test(u)) return undefined; // 本地包，服务端不可读
+  if (/^https?:\/\//i.test(u)) return u;
+  // 相对地址：按清单所在地址补全；粘贴（无 baseUrl）时无法补全
+  if (!baseUrl) return undefined;
+  try {
+    return new URL(u, baseUrl).toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 展开结果的短期缓存：**预览与提交必须看到同一份展开结果**。
+ *
+ * 为什么必须有：提交时按 `onlyIndexes`（用户勾的行号）入库。若两次展开之间某个子仓库
+ * 从可用变失败，合并后的站点顺序就变了 ⇒ 用户勾的是第 3 行，实际入库的却是第 5 条。
+ * 这种错位比「导入失败」危险得多（静默导错）。⇒ 同一份清单 10 分钟内复用第一次的展开结果。
+ */
+const repoExpansionCache = new Map<string, { text: string; note?: string; at: number }>();
+const REPO_EXPANSION_TTL_MS = 10 * 60 * 1000;
+const REPO_EXPANSION_MAX = 20;
+
+function repoCacheKey(text: string, baseUrl: string): string {
+  // 用「清单原文 + baseUrl」做键：粘贴与 URL 两条路都不会互相污染
+  return `${baseUrl}\u0000${text}`;
+}
+
+async function expandTvBoxRepo(
+  text: string,
+  baseUrl: string,
+): Promise<{ text: string; note?: string } | undefined> {
+  const shell = unwrapConfigShell(text);
+  if (!shell.ok || shell.json === undefined) return undefined;
+  if (detectRepoScope(shell.json) !== 'multi') return undefined;
+
+  const key = repoCacheKey(text, baseUrl);
+  const hit = repoExpansionCache.get(key);
+  if (hit && Date.now() - hit.at < REPO_EXPANSION_TTL_MS) {
+    return hit.note !== undefined ? { text: hit.text, note: hit.note } : { text: hit.text };
+  }
+
+  const all = listRepoEntries(shell.json);
+  if (!all.length) return undefined;
+  const picked = all.slice(0, TVBOX_REPO_MAX);
+
+  const children: RepoChildResult[] = [];
+  for (let i = 0; i < picked.length; i += TVBOX_REPO_CONCURRENCY) {
+    const batch = picked.slice(i, i + TVBOX_REPO_CONCURRENCY);
+    const done = await Promise.all(
+      batch.map(async (e): Promise<RepoChildResult> => {
+        const abs = resolveRepoUrl(e.url, baseUrl);
+        if (!abs) {
+          return { name: e.name, error: '本地包地址，服务端读不到（请用「本地包」导入）' };
+        }
+        const got = await fetchImportText(abs);
+        if (!got.ok) return { name: e.name, error: got.error };
+        const sub = unwrapConfigShell(got.text);
+        if (!sub.ok || sub.json === undefined) return { name: e.name, error: sub.reason ?? '不是配置 JSON' };
+        return { name: e.name, config: sub.json };
+      }),
+    );
+    children.push(...done);
+  }
+
+  const merged = mergeRepoConfigs(children);
+  const notes = [`多仓已展开：${merged.stats.ok}/${merged.stats.repos} 个子仓库可用`];
+  if (merged.stats.dup) notes.push(`跨仓重复 ${merged.stats.dup} 条已合并`);
+  if (all.length > picked.length) notes.push(`清单共 ${all.length} 个仓库，本次只展开前 ${picked.length} 个`);
+  if (merged.failed.length) {
+    const names = merged.failed.slice(0, 3).map((f) => f.name).join('、');
+    notes.push(`失败 ${merged.failed.length} 个：${names}${merged.failed.length > 3 ? ' 等' : ''}`);
+  }
+  const expandedText = JSON.stringify(merged.config);
+  const note = notes.join('；');
+  if (repoExpansionCache.size >= REPO_EXPANSION_MAX) {
+    const oldest = [...repoExpansionCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) repoExpansionCache.delete(oldest[0]);
+  }
+  repoExpansionCache.set(key, { text: expandedText, note, at: Date.now() });
+  return { text: expandedText, note };
+}
+
 /** 导入入参：text 优先；否则 url 抓取。format 为空/'auto' = 自动识别 */
 async function resolveImportInput(
   body: { text?: string; url?: string } | undefined,
-): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; text: string; note?: string } | { ok: false; error: string }> {
   const text = typeof body?.text === 'string' ? body.text : '';
-  if (text.trim()) return { ok: true, text };
+  if (text.trim()) {
+    // 粘贴进来的多仓清单：子地址只能是绝对 http(s)，相对的无法补全
+    const exp = await expandTvBoxRepo(text, '');
+    return exp ? { ok: true, text: exp.text, note: exp.note } : { ok: true, text };
+  }
   const url = String(body?.url ?? '').trim();
   if (!url) return { ok: false, error: 'EMPTY_INPUT' };
-  return await fetchImportText(url);
+  const got = await fetchImportText(url);
+  if (!got.ok) return got;
+  const exp = await expandTvBoxRepo(got.text, url);
+  return exp ? { ok: true, text: exp.text, note: exp.note } : got;
 }
 
 /**
@@ -3455,7 +3573,12 @@ app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: 
       format: (req.body?.format ?? 'auto') as ImportFormatHint,
       defaultGroup: req.body?.defaultGroup,
     });
-    return { ...preview, bytes: Buffer.byteLength(got.text, 'utf-8') };
+    const noteParts = [preview.note, got.note].filter((x): x is string => !!x);
+    return {
+      ...preview,
+      bytes: Buffer.byteLength(got.text, 'utf-8'),
+      ...(noteParts.length ? { note: noteParts.join('；') } : {}),
+    };
   },
 );
 
@@ -3604,6 +3727,34 @@ app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, 
   } catch (e) {
     return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
   }
+});
+
+/**
+ * `#891` B2：导入本地蜘蛛文件（`.py` / `.js`，可多选）。
+ *
+ * 行为：**落盘 → 立刻建源**（没有预览环节）。为什么不做预览：这类文件里没有「可预览的条目」，
+ * 能告诉用户的只有「文件名 / 大小 / 归哪个运行时」——落盘后源管理页本来就会显示这些。
+ * 返回 `saved`（落盘结果）/ `imported`（建成的源）/ `failed`（逐条原因），前端据此一次说清结果。
+ */
+app.get('/api/tvbox/assets', async () => ({ items: tvboxAssets.list(), root: tvboxAssets.root }));
+
+app.post<{ Body: { files?: unknown } }>('/api/tvbox/assets', async (req) => {
+  const r = tvboxAssets.save(req.body?.files);
+  const imported: Array<{ id: string; name?: string; api: string }> = [];
+  const failed = [...r.errors];
+  for (const a of r.saved) {
+    const api = tvboxAssets.apiOf(a);
+    try {
+      const res = hub.importSource(
+        { key: `local-${a.id}-${a.name}`, name: a.name.replace(/\.[^.]+$/, ''), type: 3, api },
+        { preferred: 'tvbox' },
+      );
+      imported.push({ id: res.id, name: res.name, api });
+    } catch (e) {
+      failed.push({ name: a.name, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return { saved: r.saved, imported, failed, root: tvboxAssets.root };
 });
 
 /** `#647` **按 id 保存源**（抽成函数，供两条路由共用）—— 同 `removeSourceById` 的理由：

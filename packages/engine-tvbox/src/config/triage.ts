@@ -37,6 +37,27 @@ export interface Triage {
 /** `proxy:` / `assets:` / `clan:` / `file:` / `to:` / `img+` 这类**不是网络地址**的 api */
 const LOCAL_SCHEME = /^(proxy|assets|file|clan|to|img\+)\s*:/i;
 
+/**
+ * 本仓自己的「本地资产」协议（`#891` B2）：用户把 `.py` / `.jar` / `.js` 文件**导入**到应用数据目录后，
+ * 派生源的 api 就写成这个形态。
+ *
+ * `localpy://<内容哈希>/<文件名>` —— 用内容哈希而不是绝对路径：
+ *   · 同一文件重复导入不产生副本；
+ *   · 用户换目录/换机器，源不用改；
+ *   · 不会把 `C:\Users\xxx` 这种路径写进可导出的源文件里（隐私 + 可移植）。
+ */
+const LOCAL_ASSET = /^(localpy|localjar|localjs):\/\//i;
+
+/** 本地资产 api → 运行时归属（`undefined` = 不是本地资产） */
+function localAssetRuntime(api: string): { runtime: TvBoxRuntime; label: string } | undefined {
+  const m = LOCAL_ASSET.exec(api.trim());
+  if (!m) return undefined;
+  const kind = (m[1] ?? '').toLowerCase();
+  if (kind === 'localpy') return { runtime: 'py', label: '本地 Python 蜘蛛' };
+  if (kind === 'localjar') return { runtime: 'jar', label: '本地 jar 蜘蛛' };
+  return { runtime: 'js', label: '本地 JS 蜘蛛' };
+}
+
 /** JS spider 的判据：`api` 以 `.js` 结尾或带 `.js?` 查询串（上游 `getCSP` 原文） */
 function isJsApi(api: string): boolean {
   return /\.js(\?|$)/i.test(api);
@@ -76,7 +97,17 @@ export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'>): Triage {
     return { runtime: 'unknown', status: 'blocked', reason: '未配置接口地址（api 为空）' };
   }
 
-  // ① 本地包 / 内置资源：上游由 App 自带资源兜住，桌面端没有
+  // ① 本仓的本地资产协议（用户导入的 .py/.jar/.js）：归了运行时，但执行端在 C/D/E 阶段
+  const asset = localAssetRuntime(api);
+  if (asset) {
+    return {
+      runtime: asset.runtime,
+      status: 'planned',
+      reason: `${asset.label}（本地资产已落盘，运行时未接）`,
+    };
+  }
+
+  // ② 别人的本地包 / 内置资源：上游由 App 自带资源兜住，桌面端没有
   if (LOCAL_SCHEME.test(api)) {
     return {
       runtime: 'local',

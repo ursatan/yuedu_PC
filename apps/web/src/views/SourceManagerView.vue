@@ -17,6 +17,8 @@ import {
   startHealthCheck as apiStartHealthCheck, getHealthJob, cancelHealthJob, type HealthJob,
   // `B21` 源订阅：地址簿 + 用订阅 URL 打开「导入源」强制预览
   getSourceSubscriptions, putSourceSubscriptions, type SourceSubscription,
+  // `#891` B2：本地蜘蛛文件（.py/.js）导入
+  uploadTvboxAssets,
 } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
 import SourceSubscriptionsDialog from '../components/SourceSubscriptionsDialog.vue';
@@ -423,6 +425,55 @@ const importMsg = ref('');
 const subsOpen = ref(false);
 const importInitial = ref<{ url: string; format: SourceSubscription['format']; subId: string } | null>(null);
 
+/**
+ * `#891` B2 本地蜘蛛文件导入（`.py` / `.js`，可多选）。
+ *
+ * 与「导入源」的区别：这里**没有预览**——文件里没有可逐条勾选的源条目，
+ * 能展示的只有「文件名/大小/归哪个运行时」，而那些落盘后源管理页本来就有。
+ * 所以流程是「选文件 → 落盘 + 建源 → 一句汇总」。
+ */
+const spiderInput = ref<HTMLInputElement | null>(null);
+const spiderBusy = ref(false);
+
+function pickSpiderFiles(): void {
+  spiderInput.value?.click();
+}
+
+async function onSpiderFiles(e: Event): Promise<void> {
+  const el = e.target as HTMLInputElement;
+  const picked = Array.from(el.files ?? []);
+  el.value = ''; // 允许连续选同一个文件
+  if (!picked.length) return;
+  if (picked.length > 50) {
+    alert(`一次最多 50 个文件（本次选了 ${picked.length} 个）`);
+    return;
+  }
+  spiderBusy.value = true;
+  try {
+    const files: Array<{ name: string; text: string }> = [];
+    const tooBig: string[] = [];
+    for (const f of picked) {
+      if (f.size > 4 * 1024 * 1024) {
+        tooBig.push(f.name);
+        continue;
+      }
+      files.push({ name: f.name, text: await f.text() });
+    }
+    const r = files.length ? await uploadTvboxAssets(files) : { saved: [], imported: [], failed: [], root: '' };
+    await st.loadMeta(true);
+
+    const parts = [`已导入 ${r.imported.length} 个蜘蛛源`];
+    if (r.failed.length) parts.push(`失败 ${r.failed.length} 个：${r.failed.slice(0, 3).map((x) => `${x.name}（${x.error}）`).join('、')}${r.failed.length > 3 ? ' 等' : ''}`);
+    if (tooBig.length) parts.push(`超过 4MB 未处理：${tooBig.join('、')}`);
+    parts.push('运行时未接（阶段 C/D/E），这些源暂时取不到数据，但会出现在列表里');
+    alert(parts.join('\n'));
+  } catch (err) {
+    alert(`导入失败：${String(err instanceof Error ? err.message : err)}`);
+  } finally {
+    spiderBusy.value = false;
+  }
+}
+
 function openSubRefresh(sub: SourceSubscription): void {
   subsOpen.value = false;
   importInitial.value = { url: sub.url, format: sub.format, subId: sub.id };
@@ -559,6 +610,15 @@ function startEdit(s: SourceInfo) {
     <div class="card" style="padding: 14px 16px; margin-bottom: 14px">
       <div class="toolbar">
         <button class="btn primary sm" @click="importOpen = true">＋ 导入源</button>
+        <!-- `#891` B2：直接导入本地蜘蛛文件（可多选）。与「导入源」分开：
+             它没有可预览的条目，落盘即建源，结果用一句汇总说明 -->
+        <button class="btn sm" data-spider-import :disabled="spiderBusy" @click="pickSpiderFiles">
+          🧩 {{ spiderBusy ? '导入中…' : '本地蜘蛛' }}
+        </button>
+        <input
+          ref="spiderInput" type="file" multiple accept=".py,.js"
+          style="display: none" @change="onSpiderFiles"
+        />
         <!-- `#208` ⑤ 口令导入：与「导入源」并列的**第二个入口**（只吃口令，不吃文件/URL）。
              放在「导入源」旁边是因为它也是「把外面的源拿进来」，只是载体不同。 -->
         <button class="btn sm" data-pp-open @click="ppOpen = true">🔗 口令导入</button>

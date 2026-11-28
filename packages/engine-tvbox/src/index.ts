@@ -50,3 +50,10 @@ export {
 } from './config/repo';
 
 export { toCmsSource, type CmsSourceLike } from './config/cms';
+
+export {
+  mergeRepoConfigs,
+  type RepoChildResult,
+  type MergeResult,
+  type MergeStats,
+} from './config/repo-merge';
