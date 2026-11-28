@@ -220,7 +220,11 @@ importers:
         specifier: workspace:*
         version: link:../engine-tvbox
 
-  packages/sidecar-jvm: {}
+  packages/sidecar-jvm:
+    dependencies:
+      '@yuedu/core':
+        specifier: workspace:*
+        version: link:../core
 
 packages:
 

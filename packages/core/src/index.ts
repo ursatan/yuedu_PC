@@ -76,6 +76,7 @@ export * from './tts';
 // 运行时实现层（M0 骨架补齐）
 export * from './dom';
 export * from './selector';
+export { readZip, safeEntryPath, type ZipEntry, type ZipReadResult } from './zip';
 export * from './net';
 /**
  * `#346` 媒体直链提取与 `media` 组装（**唯一实现**）—— 此前只存在于 engine-legado，
