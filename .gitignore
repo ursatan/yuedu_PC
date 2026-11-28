@@ -60,6 +60,12 @@ data/backup-651/
 data/seed/
 data/blobs/
 data/blobs-index.json
+# TVBox 参考语料（`#891`）：用户本地收集的多仓配置 / jar / js / py，含**真实影视源与线路**。
+# 与 NOTICE「不内置、不提供任何源」一致 ⇒ 整个目录不入库，仅作本地开发语料与验收样本。
+# 需要重建时由用户自备（`data/TVBox` 下的 `本地仓库.json` / `dc.txt` 等清单可直接导入）。
+data/TVBox/
+# 用户自备的 IPTV 直播源清单（同样是第三方源，不入库）
+data/IPTV/
 # 登录窗口的浏览器 profile（每个源一份，含 Cookie/登录态凭据，~15MB/源）——绝不入库
 data/browser-profiles/
 # `#621` 收尾发现：某些测试以 `apps/server` 为 cwd 跑起来时，`DATA_DIR` 默认值会落到

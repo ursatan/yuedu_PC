@@ -1,0 +1,52 @@
+/**
+ * @yuedu/engine-tvbox 公共出口
+ *
+ * 阶段 A 只出「配置层」：外壳解开 · 模型归一 · 分诊 · 仓库形态 · CMS 投影。
+ * 取数相关（home/category/search/detail/play）随阶段 C/D/E 增补。
+ */
+export { TvBoxEngine, type CompiledTvBoxSite } from './engine';
+
+export {
+  unwrapConfigShell,
+  unwrapPkShell,
+  type ShellKind,
+  type ShellUnwrap,
+  type PkUnwrap,
+} from './config/shell';
+
+export {
+  isTvBoxConfig,
+  isTvBoxSite,
+  normalizeConfig,
+  normalizeSite,
+  type TvBoxSite,
+  type TvBoxLive,
+  type TvBoxParse,
+  type TvBoxHeaderRule,
+  type TvBoxConfig,
+} from './config/model';
+
+export {
+  triageSite,
+  countTriage,
+  type Triage,
+  type TriageCount,
+  type TriageStatus,
+  type TvBoxRuntime,
+} from './config/triage';
+
+export {
+  detectRepoScope,
+  listRepoEntries,
+  isLocalUrl,
+  parseLocalUrl,
+  resolveLocalPath,
+  resolveLocalUrl,
+  describeUrl,
+  isDirectory,
+  isAbsolutePath,
+  type RepoScope,
+  type RepoEntry,
+} from './config/repo';
+
+export { toCmsSource, type CmsSourceLike } from './config/cms';

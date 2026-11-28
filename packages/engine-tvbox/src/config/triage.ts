@@ -1,0 +1,163 @@
+/**
+ * 站点分诊：一条 site 该交给哪个运行时
+ *
+ * 这是整个 TVBox 接入里**最关键的单个函数**——它决定：
+ *   · 导入预览里「能跑 / 需要运行时 / 不支持」的计数（用户看到的结论）；
+ *   · 源管理页的状态列与筛选；
+ *   · 后续派生成什么 kind 的源（cms → maccms 引擎，其余 → tvbox 引擎）。
+ *
+ * 判据来自上游 `ApiConfig.getCSP:739-747`：**真正决定运行时的是 `api` 的形态，不是 `type`**。
+ * 同一个 `type=3`，`api` 写 `xxx.js` 就是 JS spider（本仓能跑），写 `csp_Xxx` 就是 jar（要 JVM 侧车）。
+ * 只看 `type` 会把这两类混为一谈（v1 报告就是这么误判的）。
+ */
+
+import type { TvBoxSite } from './model';
+
+export type TvBoxRuntime = 'cms' | 'js' | 'py' | 'jar' | 'local' | 'unknown';
+
+/**
+ * 当前分支的接通状态：
+ *   - `ready`   —— 现在就能跑（cms 走 maccms 引擎，已实现）
+ *   - `planned` —— 归了运行时，但本仓还没接（js/jar/py 分别是阶段 C/D/E）
+ *   - `blocked` —— 结构上就不做（依赖本地包/内置资源、Android 专有）
+ */
+export type TriageStatus = 'ready' | 'planned' | 'blocked';
+
+export interface Triage {
+  runtime: TvBoxRuntime;
+  /** 仅 `cms` 有：XML（type 0）还是 JSON（type 1） */
+  cmsFormat?: 'xml' | 'json';
+  /** jar 类名提示（`csp_Xxx` 去前缀后的 `Xxx`），给诊断面板用 */
+  classHint?: string;
+  status: TriageStatus;
+  /** 给人看的一句话（导入预览/源管理页直接显示） */
+  reason: string;
+}
+
+/** `proxy:` / `assets:` / `clan:` / `file:` / `to:` / `img+` 这类**不是网络地址**的 api */
+const LOCAL_SCHEME = /^(proxy|assets|file|clan|to|img\+)\s*:/i;
+
+/** JS spider 的判据：`api` 以 `.js` 结尾或带 `.js?` 查询串（上游 `getCSP` 原文） */
+function isJsApi(api: string): boolean {
+  return /\.js(\?|$)/i.test(api);
+}
+
+/** Python spider：`api` 里含 `.py` */
+function isPyApi(api: string): boolean {
+  return /\.py(\?|$)/i.test(api) || /\.py[?&]/i.test(api);
+}
+
+/** jar：显式 `.jar`，或者是裸类名（`csp_Xxx` / 无 `/` 无 `:`） */
+function looksLikeJar(api: string): boolean {
+  if (/\.jar(\?|$)/i.test(api)) return true;
+  return !api.includes('/') && !api.includes(':') && !api.includes(' ');
+}
+
+function classHintOf(api: string): string | undefined {
+  const m = /^csp_([A-Za-z0-9_]+)$/.exec(api.trim());
+  if (m?.[1]) return m[1];
+  // 也允许 `xxx.csp_Xxx.jar` 这类带前缀的写法
+  const m2 = /csp_([A-Za-z0-9_]+)/.exec(api);
+  return m2?.[1];
+}
+
+/**
+ * 分诊。纯函数，无网络。
+ *
+ * ⚠️ 这里**不做 jar 内省**（native 方法/加固只有把 jar 下下来才知道），
+ * 那一步在 JVM 侧车的 `nativeClass` 检测里做——所以 `jar` 的 status 是 `planned` 而不是 `ready`，
+ * 且不承诺「能跑」。
+ */
+export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'>): Triage {
+  const api = (site.api ?? '').trim();
+  const type = site.type;
+
+  if (!api) {
+    return { runtime: 'unknown', status: 'blocked', reason: '未配置接口地址（api 为空）' };
+  }
+
+  // ① 本地包 / 内置资源：上游由 App 自带资源兜住，桌面端没有
+  if (LOCAL_SCHEME.test(api)) {
+    return {
+      runtime: 'local',
+      status: 'blocked',
+      reason: '依赖本地包或内置资源，桌面端无法直接请求',
+    };
+  }
+
+  // ② api 形态优先于 type（上游 getCSP 的真实判据）
+  if (isJsApi(api)) {
+    return { runtime: 'js', status: 'planned', reason: 'JS spider（需 JS 运行时，阶段 C）' };
+  }
+  if (isPyApi(api)) {
+    return { runtime: 'py', status: 'planned', reason: 'Python spider（需嵌入式 CPython，阶段 E）' };
+  }
+
+  // ③ CMS：type 0 = XML（ac=videolist）· type 1 = JSON（ac=detail）
+  if (type === 0 || type === 1) {
+    if (!/^https?:\/\//i.test(api)) {
+      return {
+        runtime: 'unknown',
+        status: 'blocked',
+        reason: `type=${type} 应为 CMS 接口地址，实际不是 http(s)：${api.slice(0, 40)}`,
+      };
+    }
+    return {
+      runtime: 'cms',
+      cmsFormat: type === 0 ? 'xml' : 'json',
+      status: 'ready',
+      reason: type === 0 ? 'XML CMS 接口（复用 maccms 引擎）' : 'JSON CMS 接口（复用 maccms 引擎）',
+    };
+  }
+
+  // ④ jar / 内置类名：type 3（spider）与 type 4（api）都进 JarLoader
+  if (type === 3 || type === 4) {
+    if (!looksLikeJar(api) && /^https?:\/\//i.test(api)) {
+      // type=3 却给了个普通网页地址：上游会把它当类名加载失败，这里如实标注
+      return {
+        runtime: 'jar',
+        status: 'planned',
+        reason: 'type 3/4 但不是 .js/.py/类名，按 jar spider 处理（需 JVM 侧车，阶段 D）',
+      };
+    }
+    const hint = classHintOf(api);
+    const t: Triage = {
+      runtime: 'jar',
+      status: 'planned',
+      reason: 'jar spider（需 JVM 侧车 + dex2jar，阶段 D）',
+    };
+    if (hint) t.classHint = hint;
+    return t;
+  }
+
+  return {
+    runtime: 'unknown',
+    status: 'blocked',
+    reason: `未知站点类型 type=${type}`,
+  };
+}
+
+/** 批量分诊的计数（导入预览直接上屏：「本配置 42 站：可跑 31 / 需 jar 11」） */
+export interface TriageCount {
+  total: number;
+  cms: number;
+  js: number;
+  py: number;
+  jar: number;
+  local: number;
+  unknown: number;
+  /** status=ready 的数量 */
+  ready: number;
+}
+
+export function countTriage(sites: Array<Pick<TvBoxSite, 'type' | 'api'>>): TriageCount {
+  const c: TriageCount = {
+    total: sites.length, cms: 0, js: 0, py: 0, jar: 0, local: 0, unknown: 0, ready: 0,
+  };
+  for (const s of sites) {
+    const t = triageSite(s);
+    c[t.runtime] += 1;
+    if (t.status === 'ready') c.ready += 1;
+  }
+  return c;
+}

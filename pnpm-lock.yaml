@@ -51,6 +51,9 @@ importers:
       '@yuedu/engine-rss':
         specifier: workspace:*
         version: link:../../packages/engine-rss
+      '@yuedu/engine-tvbox':
+        specifier: workspace:*
+        version: link:../../packages/engine-tvbox
       '@yuedu/facade':
         specifier: workspace:*
         version: link:../../packages/facade
@@ -197,6 +200,12 @@ importers:
         version: link:../core
 
   packages/engine-rss:
+    dependencies:
+      '@yuedu/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/engine-tvbox:
     dependencies:
       '@yuedu/core':
         specifier: workspace:*

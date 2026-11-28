@@ -40,6 +40,7 @@ import { EngineHub, createVaultStore, openJsonFile } from '@yuedu/facade';
 import { LegadoEngine } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
 import { RssEngine } from '@yuedu/engine-rss';
+import { TvBoxEngine } from '@yuedu/engine-tvbox';
 import { DemoEngine } from './demo-engine';
 import type { BatchJobMessage, BatchLoginPayload, BatchPatrolRow } from './batch-protocol';
 
@@ -156,6 +157,7 @@ function buildHub(): EngineHub {
   hub.registerEngine(new LegadoEngine());
   hub.registerEngine(new MacCmsEngine());
   hub.registerEngine(new RssEngine());
+  hub.registerEngine(new TvBoxEngine());
   // 与主进程同构：演示源是**内存内置**的一条（不在源库里），少注册它会让巡检少 1 源
   hub.registerEngine(new DemoEngine());
   hub.importSource(

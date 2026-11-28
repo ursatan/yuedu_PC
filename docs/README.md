@@ -59,6 +59,9 @@
 | [`ref/direction-eval-2026-10-18.md`](ref/direction-eval-2026-10-18.md) | 上文的论证与取证：stall 实证归因（272 次/4 天）· 重写与否 · AI/定制化路线 |
 | [`ref/doctor-editor-assist-2026-10-20.md`](ref/doctor-editor-assist-2026-10-20.md) | 源医生 v2 设计（无 LLM）+ 现状能力盘点；**用法看 [`live/notes-doctor.md`](live/notes-doctor.md)** |
 | [`ref/legado-capability-matrix-full-20260928.md`](ref/legado-capability-matrix-full-20260928.md) | 能力矩阵**全表**：27+11+12+13+2+1 字段逐条、74 个 Java API、34 个 `AnalyzeRule` 方法 |
+| [`ref/tvbox-ecosystem-research-2026-11-28.md`](ref/tvbox-ecosystem-research-2026-11-28.md) | ★ **TVBox 引擎纳入开发报告（v2）**：9 个参考项目的许可三态（MIT 可移植 / AGPL 只取规格 / 保留所有权利禁用）· 协议规范提取（配置五外壳 · site type · spider 契约 · parse 链 · 仓库三形态）· 自有语料实测（697 站点 jar 占 77%）· A~G 路线图 |
+| [`ref/tvbox-sidecar-design-2026-11-28.md`](ref/tvbox-sidecar-design-2026-11-28.md) | ★ **三运行时侧车方案**（JVM / CPython / JS）：语料普查（25 jar 全 DEX、803 js 两方言、30 py）· `SpiderRunner --serve` 行协议 · 运行时资产与体积预算 · **已知五坑**（super 自递归 / Proxy 缺方法 / okhttp4 参数序 / SharedPreferences / native 拒绝）· 降级矩阵 · S1~S5 分期 |
+| [`ref/tvbox-source-management-eval-2026-11-28.md`](ref/tvbox-source-management-eval-2026-11-28.md) | **源管理评估**（并入 or 独立）：现有能力盘点 · 书源 vs 影视源差异矩阵 · 三方案对比 → **三层模型 + 同一列表 + kind 过滤** · 订阅实体扩展（单线路/多仓/本地 `clan://`）· **JSONC 硬需求（41% 语料）** |
 
 | [`ref/phase0-baseline-20260928.md`](ref/phase0-baseline-20260928.md) | Phase 0 实测基线 + 滚动修复记录（过程数据，查证据用） |
 | [`ref/probe-inventory-20260928.md`](ref/probe-inventory-20260928.md) | 探针**完整清单**（20+ 个前端 CDP 探针与取证脚本，常用项说明见 [`live/handover-manual.md`](live/handover-manual.md) §3） |

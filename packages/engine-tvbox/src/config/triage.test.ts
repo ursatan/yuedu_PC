@@ -1,0 +1,98 @@
+/**
+ * 分诊用例。
+ *
+ * 这是「一个源能不能跑」的唯一结论来源，判据错一条，用户就会在源管理页看到
+ * 一个点了必报错的入口（或者反过来，一个明明能跑的源被标成不支持）。
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { countTriage, triageSite } from './triage';
+
+test('type 0 → CMS/XML，可直接跑（复用 maccms 引擎）', () => {
+  const t = triageSite({ type: 0, api: 'https://a.com/api.php/provide/vod/' });
+  assert.equal(t.runtime, 'cms');
+  assert.equal(t.cmsFormat, 'xml');
+  assert.equal(t.status, 'ready');
+});
+
+test('type 1 → CMS/JSON，可直接跑', () => {
+  const t = triageSite({ type: 1, api: 'https://a.com/api.php/provide/vod/' });
+  assert.equal(t.runtime, 'cms');
+  assert.equal(t.cmsFormat, 'json');
+  assert.equal(t.status, 'ready');
+});
+
+test('api 以 .js 结尾 → js（哪怕 type 写的是 3）', () => {
+  const t = triageSite({ type: 3, api: 'https://a.com/spider/x.js' });
+  assert.equal(t.runtime, 'js');
+  assert.equal(t.status, 'planned');
+});
+
+test('api 带 .js? 查询串 → 仍然是 js', () => {
+  assert.equal(triageSite({ type: 3, api: 'https://a.com/x.js?v=2' }).runtime, 'js');
+});
+
+test('api 含 .py → py', () => {
+  assert.equal(triageSite({ type: 3, api: 'https://a.com/py/光速影视.py' }).runtime, 'py');
+});
+
+test('api 是裸类名 csp_Xxx → jar，并给出类名提示', () => {
+  const t = triageSite({ type: 3, api: 'csp_XYQHiker' });
+  assert.equal(t.runtime, 'jar');
+  assert.equal(t.classHint, 'XYQHiker');
+  assert.equal(t.status, 'planned');
+});
+
+test('api 是 jar 地址 → jar', () => {
+  assert.equal(triageSite({ type: 3, api: 'https://a.com/spider.jar' }).runtime, 'jar');
+});
+
+test('clan:// / assets: 这类本地资源 → blocked（桌面端没有内置资源）', () => {
+  const t = triageSite({ type: 3, api: 'clan://localhost/spider.jar' });
+  assert.equal(t.runtime, 'local');
+  assert.equal(t.status, 'blocked');
+  assert.match(t.reason, /本地包/);
+  assert.equal(triageSite({ type: 3, api: 'assets://js/x.js' }).runtime, 'local');
+});
+
+test('api 为空 → blocked，且原因点名「api 为空」', () => {
+  const t = triageSite({ type: 3, api: '  ' });
+  assert.equal(t.status, 'blocked');
+  assert.match(t.reason, /api 为空/);
+});
+
+test('type 0/1 但 api 不是 http → blocked 且带上类型，别让人以为是 jar 问题', () => {
+  const t = triageSite({ type: 1, api: 'csp_Weird' });
+  assert.equal(t.status, 'blocked');
+  assert.match(t.reason, /type=1/);
+});
+
+test('未知 type → blocked', () => {
+  const t = triageSite({ type: 9, api: 'https://a.com/x' });
+  assert.equal(t.runtime, 'unknown');
+  assert.equal(t.status, 'blocked');
+});
+
+test('countTriage：计数相加等于总数，ready 只算 ready', () => {
+  const c = countTriage([
+    { type: 1, api: 'https://a/api.php/provide/vod/' },
+    { type: 0, api: 'https://b/api.php/provide/vod/' },
+    { type: 3, api: 'csp_A' },
+    { type: 3, api: 'https://c/x.js' },
+    { type: 3, api: 'https://d/x.py' },
+    { type: 3, api: 'clan://localhost/x.jar' },
+    { type: 7, api: 'https://e/x' },
+  ]);
+  assert.equal(c.total, 7);
+  assert.equal(c.cms, 2);
+  assert.equal(c.jar, 1);
+  assert.equal(c.js, 1);
+  assert.equal(c.py, 1);
+  assert.equal(c.local, 1);
+  assert.equal(c.unknown, 1);
+  assert.equal(c.ready, 2, '只有两条 CMS 是 ready');
+  const sum = c.cms + c.js + c.py + c.jar + c.local + c.unknown;
+  assert.equal(sum, c.total, '各类相加必须等于总数（导入预览的计数口径）');
+});
