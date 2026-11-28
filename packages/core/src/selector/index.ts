@@ -5,6 +5,8 @@ export * from './types';
 export * from './rule-analyzer';
 export * from './analyze';
 export { cssGetString, cssGetStringList, cssGetElements } from './css';
+// `#891` drpy 运行时要复用的纯函数选择器（无节点身份、只取文本/属性）
+export { jsoupSelect } from './dom-rpc';
 export { unescapeHtml4, formatText, formatIntro, formatHtml, normalizeIntro, isRichIntro } from './html-format';
 export { HTML4_ENTITIES, HTML4_ENTITY_MAP } from './html-entities.generated';
 export { xpathGetString, xpathGetStringList, xpathGetElements } from './xpath';

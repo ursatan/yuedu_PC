@@ -24,14 +24,25 @@ import type {
   CompileResult,
   ValidationIssue,
   EngineAction,
+  EngineContext,
+  UnifiedRequest,
+  UnifiedListResult,
+  UnifiedItem,
 } from '@yuedu/core';
 import { isTvBoxSite, normalizeSite, type TvBoxSite } from './config/model';
 import { triageSite, type Triage } from './config/triage';
+import { categoryList, expandTemplate, parseClass, parseDrpyRule } from './drpy/rule';
 
 /** 编译产物：站点本体 + 分诊结论（分诊随规则一起缓存，避免每次请求重算） */
 export interface CompiledTvBoxSite {
   site: TvBoxSite;
   triage: Triage;
+  /**
+   * 本地 `.js` 蜘蛛在导入时随源保存的规则原文（`raw._ruleText`）。
+   * 为什么随源存：drpy 的 `ext` 常是 `./js/xxx.js` 这种**相对路径**，
+   * 脱离原配置地址后无法还原；把原文带上才能让本地源真正跑起来。
+   */
+  ruleText?: string;
 }
 
 export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
@@ -42,7 +53,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
    * 阶段 A：还没有可用的取数能力。
    * 阶段 C 起依次加 `home`/`category`/`search`/`detail`/`play`，加之前必须先在真实源上跑通。
    */
-  readonly capabilities: EngineAction[] = [];
+  readonly capabilities: EngineAction[] = ['home', 'category'];
 
   detect(raw: unknown): boolean {
     return isTvBoxSite(raw);
@@ -83,7 +94,11 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       });
     }
 
-    return { ok: true, rule: { site, triage }, issues };
+    const holder = raw as Record<string, unknown> | null;
+    const ruleText = typeof holder?.['_ruleText'] === 'string' && holder['_ruleText']
+      ? (holder['_ruleText'] as string)
+      : undefined;
+    return { ok: true, rule: { site, triage, ...(ruleText ? { ruleText } : {}) }, issues };
   }
 
   validate(rule: CompiledTvBoxSite): ValidationIssue[] {
@@ -110,4 +125,117 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     }
     return issues;
   }
+
+  /**
+   * drpy 首页：取分类 + 第一页列表。
+   *
+   * ★ 只服务 `flavor==='drpy'` 且**带 `_ruleText`** 的源。其余（jar/py/catvod）
+   * 返回空列表 + hint 说清原因，绝不静默给空 —— 用户分不清「源坏了」和「功能没做」是最糟的。
+   */
+  async home(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    return this.drpyList(rule, req, ctx, '');
+  }
+
+  /** drpy 分类页：`tid` 来自 `req.extra.tid` 或 `req.filters.class` */
+  async category(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    const tid = String(
+      req.extra?.['tid'] ?? req.filters?.['class'] ?? req.filters?.['tid'] ?? '',
+    );
+    return this.drpyList(rule, req, ctx, tid);
+  }
+
+  private async drpyList(
+    rule: CompiledTvBoxSite,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+    tid: string,
+  ): Promise<UnifiedListResult> {
+    const empty = (hint: string): UnifiedListResult => ({
+      items: [],
+      page: { page: 1, pageCount: 0, total: 0, hasMore: false },
+      hint,
+    });
+
+    if (rule.triage.flavor !== 'drpy' && rule.triage.flavor !== 'js-local') {
+      return empty(`该源归 ${rule.triage.runtime} 运行时，首页/分类取数尚未接通（${rule.triage.reason}）`);
+    }
+    if (!rule.ruleText) {
+      return empty('缺少规则原文（_ruleText）：请通过「本地蜘蛛」导入 .js 规则文件，或等待在线规则解析接通');
+    }
+    const parsed = parseDrpyRule(rule.ruleText);
+    if (!parsed.ok) return empty(`规则解析失败：${parsed.reason}`);
+
+    const page = Math.max(1, Number(req.page) || 1);
+    const href = expandTemplate(String(parsed.parsed.rule.url ?? ''), {
+      fyclass: tid,
+      fypage: page,
+      ...(req.filters ?? {}),
+    });
+    if (!href) return empty('规则里没有 url 模板');
+    const url = absoluteUrl(href, String(parsed.parsed.rule.host ?? ''));
+
+    let html: string;
+    try {
+      const res = await ctx.http.request(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: ctx.signal });
+      html = typeof res.body === 'string' ? res.body : String(res.body ?? '');
+    } catch (e) {
+      return empty(`取页失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (!html.trim()) return empty('站点返回空内容');
+
+    // 首页没指定 tid 时，用 class_parse 的第一类作为默认列表（与 drpy 首页行为一致）
+    const classes = parseClass(parsed.parsed.rule, html);
+    const effectiveTid = tid || classes[0]?.tid || '';
+    let listUrl = url;
+    if (!tid && effectiveTid) {
+      const again = expandTemplate(String(parsed.parsed.rule.url ?? ''), {
+        fyclass: effectiveTid, fypage: page, ...(req.filters ?? {}),
+      });
+      listUrl = absoluteUrl(again, String(parsed.parsed.rule.host ?? ''));
+      if (listUrl !== url) {
+        try {
+          const res2 = await ctx.http.request(listUrl, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: ctx.signal });
+          html = typeof res2.body === 'string' ? res2.body : String(res2.body ?? '');
+        } catch { /* 保留首页 HTML，下面照常尝试解析 */ }
+      }
+    }
+
+    const items = categoryList(parsed.parsed, html);
+    const out: UnifiedItem[] = items.map((it) => ({
+      id: it.id,
+      kind: 'video',
+      title: it.title,
+      ...(it.pic ? { cover: it.pic } : {}),
+      layout: 'grid-card',
+      payload: { id: it.id, url: it.id },
+      raw: { fields: it.fields },
+    }));
+    if (!out.length && classes.length) {
+      // 列表模板没命中时，至少把分类返回给用户（而不是白屏）
+      return {
+        items: classes.map((c) => ({
+          id: c.tid, kind: 'video' as const, title: c.name, layout: 'grid-card',
+          payload: { tid: c.tid, kind: 'category' }, raw: c,
+        })),
+        page: { page: 1, pageCount: 0, total: 0, hasMore: false },
+        hint: '列表模板未命中，以下为分类（可用 extra.tid 分类取数）',
+      };
+    }
+    return {
+      items: out,
+      page: { page, pageCount: 0, total: 0, hasMore: out.length > 0 },
+      ...(out.length ? {} : { hint: '规则解析成功，但列表选择器没有取到条目' }),
+    };
+  }
+}
+
+/** 相对 url 按规则 host 补全（`host` 本身可能是带路径的根） */
+function absoluteUrl(href: string, host: string): string {
+  if (/^https?:\/\//i.test(href)) return href;
+  if (!host) return href;
+  if (href.startsWith('/')) {
+    const m = /^(https?:\/\/[^/]+)/.exec(host);
+    return m ? `${m[1]}${href}` : `${host.replace(/\/$/, '')}${href}`;
+  }
+  return `${host.replace(/\/$/, '')}/${href.replace(/^\.\//, '')}`;
 }

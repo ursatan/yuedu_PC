@@ -52,6 +52,20 @@ export {
 export { toCmsSource, type CmsSourceLike } from './config/cms';
 
 export {
+  parseDrpyRule,
+  pdfh,
+  pdfa,
+  extractFields,
+  expandTemplate,
+  parseClass,
+  categoryList,
+  type DrpyRule,
+  type DrpyParsed,
+  type DrpyClass,
+  type DrpyItem,
+} from './drpy/rule';
+
+export {
   mergeRepoConfigs,
   type RepoChildResult,
   type MergeResult,

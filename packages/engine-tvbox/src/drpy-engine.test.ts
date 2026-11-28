@@ -1,0 +1,130 @@
+/**
+ * TVBox 引擎 drpy 取数用例（`#891` C1）。
+ *
+ * 这里验证的是「端到端闭环」：一条带 `_ruleText` 的本地 JS 源，
+ * 经 compile → home/category → 用注入的 http 取页 → 返回 UnifiedItem 列表。
+ * 关注两个诚实边界：没有规则原文时给明确 hint；取页失败时不静默空列表。
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { EngineContext, UnifiedRequest } from '@yuedu/core';
+import { TvBoxEngine } from './engine';
+
+const RULE_TEXT = `
+muban.测试.二级.tabs = '.list li';
+muban.测试.二级.desc = '.t&&Text;;;.p&&Text;.i&&Text';
+var rule = {
+  title:'测试规则',
+  模板:'测试',
+  host:'https://x.test',
+  url:'/list/{fyclass}/{fypage}.html',
+  class_parse:'ul.nav li;a&&Text;a&&href'
+};
+`;
+
+const LIST_HTML = `<html><body>
+<ul class="list">
+  <li><span class="t">电影甲</span><span class="p">https://img/a.jpg</span><span class="i">/v/1.html</span></li>
+  <li><span class="t">电影乙</span><span class="p">https://img/b.jpg</span><span class="i">/v/2.html</span></li>
+</ul></body></html>`;
+
+function makeCtx(html: string, calls: string[] = []): EngineContext {
+  return {
+    reqId: 'test',
+    sourceId: 'localjs:test',
+    signal: new AbortController().signal,
+    http: {
+      request: async (url: string) => {
+        calls.push(url);
+        return { ok: true, status: 200, body: html, headers: {} };
+      },
+    },
+    trace: { push: () => undefined } as unknown as EngineContext['trace'],
+    variables: { get: () => undefined, set: () => undefined } as unknown as EngineContext['variables'],
+    storage: { get: () => undefined, set: () => undefined } as unknown as EngineContext['storage'],
+  } as unknown as EngineContext;
+}
+
+const HOME_REQ: UnifiedRequest = { action: 'home', page: 1 };
+
+test('capabilities：阶段 C1 只声明 home/category，没跑通的 search/detail 不声明', () => {
+  const e = new TvBoxEngine();
+  assert.deepEqual(e.capabilities.sort(), ['category', 'home']);
+  const view = e as unknown as Record<string, unknown>;
+  for (const m of ['search', 'detail', 'content', 'play'] as const) {
+    assert.equal(view[m], undefined, `不应实现 ${m}`);
+  }
+});
+
+test('本地 drpy 源：home 端到端取到 2 条列表', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({
+    key: 'k', name: '本地规则', type: 3, api: 'localjs://abc/rule.js', ext: 'localjs://abc/rule.js',
+    _ruleText: RULE_TEXT,
+  });
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.issues));
+  assert.ok(compiled.rule);
+
+  const calls: string[] = [];
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(LIST_HTML, calls));
+  assert.equal(res.items.length, 2);
+  assert.equal(res.items[0]?.title, '电影甲');
+  assert.equal(res.items[0]?.cover, 'https://img/a.jpg');
+  assert.equal(res.items[0]?.kind, 'video');
+  assert.equal(res.items[0]?.layout, 'grid-card');
+  assert.deepEqual(calls, ['https://x.test/list//1.html'], '相对 url 要按 host 补全，占位要展开');
+});
+
+test('category：tid 与页码进入 url 模板', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({
+    key: 'k', type: 3, api: 'localjs://abc/rule.js', ext: 'localjs://abc/rule.js', _ruleText: RULE_TEXT,
+  });
+  assert.ok(compiled.rule);
+  const calls: string[] = [];
+  const req: UnifiedRequest = { action: 'category', page: 3, extra: { tid: '动作' } };
+  const res = await e.category(compiled.rule, req, makeCtx(LIST_HTML, calls));
+  assert.equal(res.items.length, 2);
+  assert.deepEqual(calls, ['https://x.test/list/动作/3.html']);
+});
+
+test('没有 _ruleText：给明确 hint，不静默返回空列表', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({ key: 'k', type: 3, api: 'https://x/a.js', ext: './js/a.js' });
+  assert.ok(compiled.rule);
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(LIST_HTML));
+  assert.equal(res.items.length, 0);
+  assert.match(res.hint ?? '', /_ruleText/);
+});
+
+test('取页失败：hint 带原因，不是白屏', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({
+    key: 'k', type: 3, api: 'localjs://abc/rule.js', ext: 'localjs://abc/rule.js', _ruleText: RULE_TEXT,
+  });
+  assert.ok(compiled.rule);
+  const ctx = {
+    ...makeCtx(''),
+    http: { request: async () => { throw new Error('连接被拒'); } },
+  } as unknown as EngineContext;
+  const res = await e.home(compiled.rule, HOME_REQ, ctx);
+  assert.equal(res.items.length, 0);
+  assert.match(res.hint ?? '', /连接被拒/);
+});
+
+test('jar 源：明确说取数未接通（不能让用户以为源坏了）', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({ key: 'k', type: 3, api: 'csp_Demo' });
+  assert.ok(compiled.rule);
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(LIST_HTML));
+  assert.equal(res.items.length, 0);
+  assert.match(res.hint ?? '', /尚未接通/);
+});
+
+test('规则原文会被 compile 保留（不丢字段）', () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({ key: 'k', type: 3, api: 'localjs://h/a.js', _ruleText: RULE_TEXT });
+  assert.equal(compiled.rule?.ruleText, RULE_TEXT);
+});

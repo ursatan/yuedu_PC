@@ -25,6 +25,8 @@ export type TriageStatus = 'ready' | 'planned' | 'blocked';
 
 export interface Triage {
   runtime: TvBoxRuntime;
+  /** JS 运行时内的方言（只有 `runtime==='js'` 时有）：drpy 规则 ≈ 语料 92.5% */
+  flavor?: 'drpy' | 'catvod' | 'js-local';
   /** 仅 `cms` 有：XML（type 0）还是 JSON（type 1） */
   cmsFormat?: 'xml' | 'json';
   /** jar 类名提示（`csp_Xxx` 去前缀后的 `Xxx`），给诊断面板用 */
@@ -89,7 +91,7 @@ function classHintOf(api: string): string | undefined {
  * 那一步在 JVM 侧车的 `nativeClass` 检测里做——所以 `jar` 的 status 是 `planned` 而不是 `ready`，
  * 且不承诺「能跑」。
  */
-export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'>): Triage {
+export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'> & { ext?: string }): Triage {
   const api = (site.api ?? '').trim();
   const type = site.type;
 
@@ -97,13 +99,14 @@ export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'>): Triage {
     return { runtime: 'unknown', status: 'blocked', reason: '未配置接口地址（api 为空）' };
   }
 
-  // ① 本仓的本地资产协议（用户导入的 .py/.jar/.js）：归了运行时，但执行端在 C/D/E 阶段
+  // ① 本仓的本地资产协议（用户导入的 .py/.jar/.js）：归了运行时
   const asset = localAssetRuntime(api);
   if (asset) {
     return {
       runtime: asset.runtime,
+      ...(asset.runtime === 'js' ? { flavor: 'js-local' } : {}),
       status: 'planned',
-      reason: `${asset.label}（本地资产已落盘，运行时未接）`,
+      reason: `${asset.label}（本地资产已落盘）`,
     };
   }
 
@@ -118,7 +121,13 @@ export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'>): Triage {
 
   // ② api 形态优先于 type（上游 getCSP 的真实判据）
   if (isJsApi(api)) {
-    return { runtime: 'js', status: 'planned', reason: 'JS spider（需 JS 运行时，阶段 C）' };
+    const isDrpy = /drpy|hipy/i.test(api) || /\.js(\?|$)/i.test(String(site.ext ?? ''));
+    return {
+      runtime: 'js',
+      flavor: isDrpy ? 'drpy' : 'catvod',
+      status: 'planned',
+      reason: isDrpy ? 'drpy 规则（规则文件在 ext，C 阶段）' : 'JS spider（C 阶段）',
+    };
   }
   if (isPyApi(api)) {
     return { runtime: 'py', status: 'planned', reason: 'Python spider（需嵌入式 CPython，阶段 E）' };

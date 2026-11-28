@@ -3786,10 +3786,23 @@ app.post<{ Body: { files?: unknown } }>('/api/tvbox/assets', async (req) => {
   for (const a of r.saved) {
     const api = tvboxAssets.apiOf(a);
     try {
-      const res = hub.importSource(
-        { key: `local-${a.id}-${a.name}`, name: a.name.replace(/\.[^.]+$/, ''), type: 3, api },
-        { preferred: 'tvbox' },
-      );
+      const raw: Record<string, unknown> = {
+        key: `local-${a.id}-${a.name}`,
+        name: a.name.replace(/\.[^.]+$/, ''),
+        type: 3,
+        api,
+      };
+      if (a.kind === 'js') {
+        // `#891` C1：JS 规则的 `ext` 常是相对路径（./js/xxx.js），脱离原配置地址无法还原。
+        // 把规则原文随源存下来，engine-tvbox 的 compile 会读到 `_ruleText` 并直接解析。
+        const p = tvboxAssets.pathOf(api);
+        if (p) {
+          try {
+            raw['_ruleText'] = fs.readFileSync(p, 'utf8');
+          } catch { /* 读不到就让它走「缺规则原文」的明确提示，不静默 */ }
+        }
+      }
+      const res = hub.importSource(raw, { preferred: 'tvbox' });
       imported.push({ id: res.id, name: res.name, api });
     } catch (e) {
       failed.push({ name: a.name, error: e instanceof Error ? e.message : String(e) });
