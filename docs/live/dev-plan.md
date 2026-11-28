@@ -155,3 +155,8 @@
   2. `YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`
   3. `pnpm --filter @yuedu/desktop exec electron-builder --win --config.directories.output=release-<版本>`
   4. 确认 zip / 目录名用**展示版本**（不带任何补齐位），并删掉超出「最近三个」的旧 `release-*` 目录。
+   - ★ **下载源要用镜像**（2026-11-28 实测）：直连时 electron zip 能下完，但构建辅助资源会 `HTTP 502 Bad Gateway` 中断；
+     前缀 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` 与
+     `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/` 后一次通过。
+   - ★ 打包应用内若含 `fs.rmSync` 大目录删除，注意沙箱环境会把删除劫持到回收站外部程序并超时——
+     构建类命令必要时脱离沙箱执行。
