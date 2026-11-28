@@ -29,14 +29,14 @@
 
 | # | 结论 | 依据 | 影响 |
 |---|---|---|---|
-| **1** | **jar（DEX）支持立项，走 PC 端 JVM 侧车**（不做 Android Runtime） | `F:\Win-box`（MIT）与 `F:\MisaTV`（GPL-3.0）**各自独立实现过**：dex2jar + jlink JRE + Android 桩 + 反射 Runner；Win-box 的 spider 目录 **5715 行**且在迭代（产物格式已到 v5） | 这条路**被验证两次**，但代价是 6000 行级工程量，且**永远达不到 100% 覆盖** |
+| **1** | **jar（DEX）支持立项，走 PC 端 JVM 侧车**（Android Runtime 暂搁置，待可行性评估） | `F:\Win-box`（MIT）与 `F:\MisaTV`（GPL-3.0）**各自独立实现过**：dex2jar + jlink JRE + Android 桩 + 反射 Runner；Win-box 的 spider 目录 **5715 行**且在迭代（产物格式已到 v5） | 这条路**被验证两次**，但代价是 6000 行级工程量，且**永远达不到 100% 覆盖** |
 | **2** | **`.py` 支持立项**，嵌入式 CPython | Win-box 首次用到 `.py` 时下载 `python-3.11.6-embed`（≈11MB），装 wheel，离线降级 | 与 jar 共用「侧车 + 按需下载」模式 |
 | **3** | **TVBox type 0/1 已被本仓 `engine-maccms` 覆盖** | `engine-maccms` 已支持 XML（`src/xml.ts`）与 `ac=videolist` 回退（`engine.ts:142-151`）；安卓端 type 0 = `ac=videolist`+XML、type 1 = `ac=detail`+JSON | 不写新解析器，只做 `site → CmsSource` 映射（`S`） |
 | **4** | **自有语料里 jar 占七成**，这是必须做侧车的直接理由 | 实测 `data/TVBox`（A 阶段脚本全链路跑出，JSONC 生效后的权威口径）：98 份配置 / 11 个多仓 → 6775 条站点条目、**去重 654 个**；唯一站点里 **jar 467（71.4%）**、cms 122（18.7%）、js 55（8.4%）、py 9（1.4%）。**条目层面 77.5% 是 jar，且 90.3% 是跨仓库重复** | v1 的「jar 不划算」判断建立在别人的 13 个样本上，**不适用于我们的语料** |
 | **5** | **源管理不另起页面**，做「三层模型 + 同一列表 + kind 过滤」 | 现有页面已有动态引擎下拉、健康检查、批量、回收站、导入预览、订阅地址簿 | 只需加「仓库折叠」与「运行时状态」两列（见评估分册） |
 
 **净结论**：TVBox 可以纳入，路线是 **「协议兼容 + 四条运行时（CMS / JS+drpy / JVM / CPython）」**；
-**不做 Android Runtime**（不模拟 Dalvik、不模拟 WebView、不加载 `.so`、不执行二级动态 DEX）。
+**Android Runtime 暂搁置**：当前不模拟 Dalvik / WebView / `.so` / 二级动态 DEX；是否实现待可行性评估后再定（用户 2026-11-28 调整）。
 
 ---
 
@@ -216,7 +216,7 @@ A 阶段脚本（`unwrapConfigShell` → 仓库展开 → `normalizeConfig` → 
 
 | 边界 | 后果 |
 |---|---|
-| **不做 Android Runtime** | 不模拟 Dalvik / WebView / JNI `.so` / 二级动态 DEX。含 native 的 5 个 jar 直接拒绝 |
+| **Android Runtime 暂搁置** | 当前不模拟 Dalvik / WebView / JNI `.so` / 二级动态 DEX；含 native 的 5 个 jar **不硬拒绝**，标记「搁置·待评估」并如实呈现取数失败原因（用户 2026-11-28 调整） |
 | **12/25 的 jar 引用 `android/webkit`** | 这些源里「播放解析走 WebView」的部分必然失败 |
 | **永远到不了 100%** | 加固壳、服务端改协议、壳 API 变更都会让「能加载」的源「取不到数据」（MisaTV 为 `csp_HmysGuard` 单独写了 Dart 兜底就是证据） |
 | **需要运行时资产** | jlink JRE(40–50MB) + dex2jar(≈20MB) + CPython embed(≈11MB)。本机当前**没有 Java**，S1 前必须先拉资产 |
@@ -243,7 +243,7 @@ A 阶段脚本（`unwrapConfigShell` → 仓库展开 → `normalizeConfig` → 
 | drpy 规则解释器 | 无 | **缺**（`M`，覆盖 65% 的 js） |
 | JVM / CPython 侧车 | 无 | **缺**（`L`，本期主体） |
 | 直播 m3u/txt + EPG | 无 | **缺**（`L`，独立子系统） |
-| Android Runtime | — | **不做**（用户拍板） |
+| Android Runtime | — | **暂时搁置**（用户 2026-11-28 调整，待可行性评估） |
 
 ---
 
@@ -269,7 +269,7 @@ A 阶段脚本（`unwrapConfigShell` → 仓库展开 → `normalizeConfig` → 
 | **F 播放链** | `playerContent` → `UnifiedPlay`；多线路/选集；parse 0/1 可选 | 决策 3 | 同源多线路可切；m3u8 经代理起播 |
 | **G 直播（独立子系统）** | m3u/txt/json + 多线路合并 + 线路体检 + EPG | 决策 2 | 独立排期，不阻塞 A~F |
 
-**明确不做**：Android Runtime / WebView 仿真 / JNI `.so` / 二级动态 DEX。
+**当前不做、但不硬拒绝**：Android Runtime / WebView 仿真 / JNI `.so` / 二级动态 DEX —— 是否实现待可行性评估后决定（用户 2026-11-28 调整）。
 **决策 2 的口径**：首版发布**不含**直播；直播作为独立子系统并行开发，但不进首版验收门。
 
 ---

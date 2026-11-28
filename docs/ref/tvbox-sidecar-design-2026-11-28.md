@@ -1,7 +1,7 @@
 # TVBox 三运行时（JVM / CPython / JS）侧车技术方案
 
 > 2026-11-28 · 回应 `docs/ref/tvbox-ecosystem-research-2026-11-28.md` 的遗留问题：
-> **JVM 侧车、`.py` 支持，都不做 Android Runtime，只走 PC 端方案。**
+> **JVM 侧车、`.py` 支持，当前只走 PC 端方案；Android Runtime 暂时搁置，待可行性评估后再定。**
 > 本文给出「能不能做」的实测依据、架构、资产清单、已知五坑与降级策略。
 > 结论先说：**能做，而且已经被两个项目各自验证过一遍**；我们不是发明，是移植 + 接自己的契约。
 
@@ -14,9 +14,9 @@
 | **JAR（DEX）** | **可做**，dex2jar + jlink JRE + Android 桩 + 反射 Runner | `F:\Win-box`（MIT）与 `F:\MisaTV`（GPL-3.0）**都走这条路**，且都在生产里跑了多轮修坑 |
 | **`.py`** | **可做**，嵌入式 CPython + `base.spider` 桩 | Win-box 首次用到 `.py` 时下载 `python-3.11.6-embed`（≈11MB），离线降级 |
 | **`.js`** | **可做**，`node:vm` 沙箱（无需新引擎） | 本仓 `core/sandbox` 已有 worker 池；Win-box 用 `node:vm` + drpy 方言层 |
-| **Android Runtime** | **不做** | 用户拍板；且免费的就是这四条不变量：不模拟 Dalvik、不模拟 WebView、不加载 `.so`、不执行二级动态 DEX |
+| **Android Runtime** | **暂时搁置（待可行性评估）** | 用户 2026-11-28 调整：不再「明确不做」。当前实现仍遵守四条不变量（不模拟 Dalvik、不模拟 WebView、不加载 `.so`、不执行二级动态 DEX），但 native 方法类 / WebView 类源**不做硬拒绝**，标记「搁置·待评估」后如实呈现取数失败原因 |
 
-**代价要提前说清**：这是一条 `6000+ 行`级别的工程量（Win-box 的 spider 目录合计 **5715 行**），而且**永远达不到 100% 覆盖**——native 方法类、WebView 类必然失败。它的价值是「把 77% 的站点从不可用变成多数可用」，不是「全都能跑」。
+**代价要提前说清**：这是一条 `6000+ 行`级别的工程量（Win-box 的 spider 目录合计 **5715 行**），而且在**当前 PC 侧车方案下达不到 100% 覆盖**——native 方法类、WebView 类取不到数据。它的价值是「把 77% 的站点从不可用变成多数可用」，不是「全都能跑」。native 方法类 / WebView 类在当前 PC 侧车下取不到数据；是否补 Android Runtime 属于**待评估项**，不再预先判死刑。
 
 ---
 
