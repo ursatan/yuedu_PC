@@ -52,6 +52,14 @@ export {
 export { toCmsSource, type CmsSourceLike } from './config/cms';
 
 export {
+  isLazyScript,
+  runLazy,
+  normalizeLazyOutput,
+  type LazyResult,
+  type LazyOptions,
+} from './drpy/lazy';
+
+export {
   parseDrpyRule,
   pdfh,
   pdfa,

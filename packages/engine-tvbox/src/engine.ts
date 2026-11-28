@@ -28,10 +28,13 @@ import type {
   UnifiedRequest,
   UnifiedListResult,
   UnifiedItem,
+  UnifiedPlay,
 } from '@yuedu/core';
+import { EngineError, curlSyncFetch } from '@yuedu/core';
 import { isTvBoxSite, normalizeSite, type TvBoxSite } from './config/model';
 import { triageSite, type Triage } from './config/triage';
 import { categoryList, expandTemplate, parseClass, parseDrpyRule } from './drpy/rule';
+import { isLazyScript, normalizeLazyOutput, runLazy } from './drpy/lazy';
 
 /** 编译产物：站点本体 + 分诊结论（分诊随规则一起缓存，避免每次请求重算） */
 export interface CompiledTvBoxSite {
@@ -45,7 +48,17 @@ export interface CompiledTvBoxSite {
   ruleText?: string;
 }
 
+export interface TvBoxEngineOptions {
+  /**
+   * lazy 脚本里的同步 `request(url)`。缺省走 core 的 `curlSyncFetch`（子进程 curl）。
+   * 测试可注入桩，宿主也可换成自己的同步传输。
+   */
+  lazyRequest?: (url: string) => string;
+}
+
 export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
+  constructor(private readonly opts: TvBoxEngineOptions = {}) {}
+
   readonly kind = 'tvbox';
   readonly version = '0.1.0';
 
@@ -53,7 +66,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
    * 阶段 A：还没有可用的取数能力。
    * 阶段 C 起依次加 `home`/`category`/`search`/`detail`/`play`，加之前必须先在真实源上跑通。
    */
-  readonly capabilities: EngineAction[] = ['home', 'category', 'search'];
+  readonly capabilities: EngineAction[] = ['home', 'category', 'search', 'play'];
 
   detect(raw: unknown): boolean {
     return isTvBoxSite(raw);
@@ -142,6 +155,60 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       req.extra?.['tid'] ?? req.filters?.['class'] ?? req.filters?.['tid'] ?? '',
     );
     return this.drpyList(rule, req, ctx, tid);
+  }
+
+  /**
+   * drpy 播放：执行规则的 `lazy:'js:…'` 把播放页地址变成直链。
+   *
+   * 合规边界：输出里 `jx>0` / `parse:true` 表示「需要外部解析接口」——
+   * 本仓**不内置、不预置**任何解析接口（NOTICE 立场），这里如实报错让用户自备。
+   */
+  async play(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay> {
+    if (!rule.ruleText) throw this.playError(ctx.sourceId, '缺少规则原文（_ruleText），无法执行 lazy 播放脚本');
+    const parsed = parseDrpyRule(rule.ruleText);
+    if (!parsed.ok) throw this.playError(ctx.sourceId, `规则解析失败：${parsed.reason}`);
+
+    const lazy = String(parsed.parsed.rule['lazy'] ?? '');
+    if (!isLazyScript(lazy)) {
+      throw this.playError(ctx.sourceId, '该规则没有 js: 形态的 lazy 播放脚本，播放未接通');
+    }
+
+    const input = String(req.extra?.['url'] ?? req.id ?? '').trim();
+    if (!input) throw this.playError(ctx.sourceId, '缺少播放地址（req.id）');
+    const href = absoluteUrl(input, String(parsed.parsed.rule.host ?? ''));
+
+    const request = this.opts.lazyRequest ?? ((url: string): string => {
+      const res = curlSyncFetch({
+        url,
+        method: 'GET',
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        timeoutMs: 15_000,
+      });
+      return res.body;
+    });
+    const r = runLazy(lazy, href, { request });
+    if (!r.ok) throw this.playError(ctx.sourceId, r.reason ?? 'lazy 执行失败');
+
+    const norm = normalizeLazyOutput(r.output);
+    if (!norm) throw this.playError(ctx.sourceId, 'lazy 输出不是可识别的播放地址');
+    if (norm.parse) {
+      throw this.playError(ctx.sourceId, '该源需要外部解析接口（jx>0）；本仓不内置解析，请在源里自备直链');
+    }
+
+    return {
+      url: norm.url,
+      ...(norm.headers ? { headers: norm.headers } : {}),
+      format: /\.m3u8(\?|$)/i.test(norm.url) ? 'm3u8' : /\.mp4(\?|$)/i.test(norm.url) ? 'mp4' : 'unknown',
+    };
+  }
+
+  private playError(sourceId: string, reason: string): EngineError {
+    return new EngineError('RULE_PARSE', 'parse', {
+      engine: this.kind,
+      sourceId,
+      input: reason,
+      trace: [],
+    });
   }
 
   /**

@@ -50,11 +50,11 @@ function makeCtx(html: string, calls: string[] = []): EngineContext {
 
 const HOME_REQ: UnifiedRequest = { action: 'home', page: 1 };
 
-test('capabilities：C2 声明 home/category/search，没跑通的 detail/play 不声明', () => {
+test('capabilities：C3 声明 home/category/search/play，没跑通的 detail/content 不声明', () => {
   const e = new TvBoxEngine();
-  assert.deepEqual(e.capabilities.sort(), ['category', 'home', 'search']);
+  assert.deepEqual(e.capabilities.sort(), ['category', 'home', 'play', 'search']);
   const view = e as unknown as Record<string, unknown>;
-  for (const m of ['detail', 'content', 'play'] as const) {
+  for (const m of ['detail', 'content'] as const) {
     assert.equal(view[m], undefined, `不应实现 ${m}`);
   }
 });
@@ -150,4 +150,48 @@ test('search：规则没有 searchUrl 时给明确 hint', async () => {
   const res = await e.search(compiled.rule, { action: 'search', keyword: 'x' }, makeCtx(LIST_HTML));
   assert.equal(res.items.length, 0);
   assert.match(res.hint ?? '', /searchUrl/);
+});
+
+test('play：lazy 脚本把播放页变成 m3u8 直链（注入同步 request）', async () => {
+  const lazyRule = `
+muban.T.二级.tabs = '.list li';
+muban.T.二级.desc = '.t&&Text;.i&&Text';
+var rule = {
+  title:'播放测试', 模板:'T', host:'https://x.test',
+  url:'/v/{fyid}.html',
+  lazy:'js:var m=request(input).match(/PLAY=(.*)/); input=m?m[1]:"";'
+};
+`;
+  const e = new TvBoxEngine({ lazyRequest: () => 'PLAY=https://cdn/a.m3u8' });
+  const compiled = e.compile({
+    key: 'k', type: 3, api: 'localjs://abc/rule.js', ext: 'localjs://abc/rule.js', _ruleText: lazyRule,
+  });
+  assert.ok(compiled.rule);
+  const play = await e.play(compiled.rule, { action: 'play', id: '/v/1.html' }, makeCtx(''));
+  assert.equal(play.url, 'https://cdn/a.m3u8');
+  assert.equal(play.format, 'm3u8');
+});
+
+test('play：jx>0 需要外部解析 → 明确拒绝（合规：不内置 parse 接口）', async () => {
+  const lazyRule = `
+var rule = { title:'x', host:'https://x.test',
+  lazy:'js:input={jx:1,url:"https://jx/?url=x",parse:1};' };
+`;
+  const e = new TvBoxEngine({ lazyRequest: () => '' });
+  const compiled = e.compile({ key: 'k', type: 3, api: 'localjs://h/a.js', _ruleText: lazyRule });
+  assert.ok(compiled.rule);
+  await assert.rejects(
+    e.play(compiled.rule, { action: 'play', id: '/v/1' }, makeCtx('')),
+    (e: unknown) => String((e as { detail?: { input?: unknown } }).detail?.input ?? '').includes('外部解析接口'),
+  );
+});
+
+test('play：没有 lazy 脚本时明确报错，不静默返回空 url', async () => {
+  const e = new TvBoxEngine({ lazyRequest: () => '' });
+  const compiled = e.compile({ key: 'k', type: 3, api: 'localjs://h/a.js', _ruleText: 'var rule={title:"x"};' });
+  assert.ok(compiled.rule);
+  await assert.rejects(
+    e.play(compiled.rule, { action: 'play', id: '/v/1' }, makeCtx('')),
+    (e: unknown) => String((e as { detail?: { input?: unknown } }).detail?.input ?? '').includes('lazy'),
+  );
 });
