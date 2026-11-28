@@ -110,16 +110,11 @@ export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'> & { ext?: strin
     };
   }
 
-  // ② 别人的本地包 / 内置资源：上游由 App 自带资源兜住，桌面端没有
-  if (LOCAL_SCHEME.test(api)) {
-    return {
-      runtime: 'local',
-      status: 'blocked',
-      reason: '依赖本地包或内置资源，桌面端无法直接请求',
-    };
-  }
-
   // ② api 形态优先于 type（上游 getCSP 的真实判据）
+  //    ★ 也必须**优先于 LOCAL_SCHEME**：语料里 433 个 drpy 站点写的是
+  //      `clan://TVBox/JS/lib/drpy2.min.js` + `ext: ./js/xxx.js`，
+  //      旧顺序先撞 `clan:` 判据把它们全判成 local/blocked（实测误判）。
+  //      本地包里的 .js/.py 是**能跑的**（B3 已支持包根解析），只有 jar 才仍受运行时限制。
   if (isJsApi(api)) {
     const isDrpy = /drpy|hipy/i.test(api) || /\.js(\?|$)/i.test(String(site.ext ?? ''));
     return {
@@ -133,7 +128,16 @@ export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'> & { ext?: strin
     return { runtime: 'py', status: 'planned', reason: 'Python spider（需嵌入式 CPython，阶段 E）' };
   }
 
-  // ③ CMS：type 0 = XML（ac=videolist）· type 1 = JSON（ac=detail）
+  // ③ 其它本地包 / 内置资源：上游由 App 自带资源兜住，桌面端没有
+  if (LOCAL_SCHEME.test(api)) {
+    return {
+      runtime: 'local',
+      status: 'blocked',
+      reason: '依赖本地包或内置资源，桌面端无法直接请求',
+    };
+  }
+
+  // ④ CMS：type 0 = XML（ac=videolist）· type 1 = JSON（ac=detail）
   if (type === 0 || type === 1) {
     if (!/^https?:\/\//i.test(api)) {
       return {
@@ -150,7 +154,7 @@ export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'> & { ext?: strin
     };
   }
 
-  // ④ jar / 内置类名：type 3（spider）与 type 4（api）都进 JarLoader
+  // ⑤ jar / 内置类名：type 3（spider）与 type 4（api）都进 JarLoader
   if (type === 3 || type === 4) {
     if (!looksLikeJar(api) && /^https?:\/\//i.test(api)) {
       // type=3 却给了个普通网页地址：上游会把它当类名加载失败，这里如实标注

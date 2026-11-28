@@ -54,7 +54,24 @@ test('clan:// / assets: 这类本地资源 → blocked（桌面端没有内置�
   assert.equal(t.runtime, 'local');
   assert.equal(t.status, 'blocked');
   assert.match(t.reason, /本地包/);
-  assert.equal(triageSite({ type: 3, api: 'assets://js/x.js' }).runtime, 'local');
+  // .js 例外：本地包内的 JS 规则能跑（C1/C2），不能和 jar 一起 blocked
+  assert.equal(triageSite({ type: 3, api: 'assets://js/x.js' }).runtime, 'js');
+});
+
+test('★ clan:// 的 drpy 站点不再被误判 local（语料 433 个站点靠这条）', () => {
+  const t = triageSite({
+    type: 3,
+    api: 'clan://TVBox/JS/lib/drpy2.min.js',
+    ext: 'clan://TVBox/JS/js/虎牙直播.js',
+  });
+  assert.equal(t.runtime, 'js');
+  assert.equal(t.flavor, 'drpy');
+  assert.notEqual(t.status, 'blocked');
+
+  // 但 clan:// 的 jar 仍然 blocked（没有 JVM 运行时）
+  const j = triageSite({ type: 3, api: 'clan://localhost/spider.jar' });
+  assert.equal(j.runtime, 'local');
+  assert.equal(j.status, 'blocked');
 });
 
 test('api 为空 → blocked，且原因点名「api 为空」', () => {

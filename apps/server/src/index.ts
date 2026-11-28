@@ -3761,9 +3761,39 @@ app.post<{ Body: { name?: string; zipBase64?: string } }>('/api/tvbox/package', 
   }
   const r = tvboxPackages.install(String(req.body?.name ?? ''), zip);
   if (!r.ok) return reply.code(400).send({ error: r.error });
+
+  // `#891` C2：把包内规则文件原文注入站点的 `_ruleText`。
+  // drpy 的 `ext` 常写 `./js/xxx.js`（相对主配置），脱离包就没法还原；
+  // B3 的包根解析在这里用上，注入后本地包导入的源和本地 .js 导入的源走同一条取数路径。
+  let main = r.main;
+  if (main && r.pkg) {
+    const u = unwrapConfigShell(main.text);
+    if (u.ok && u.json && typeof u.json === 'object' && !Array.isArray(u.json)) {
+      const cfg = u.json as Record<string, unknown>;
+      const sites = Array.isArray(cfg['sites']) ? cfg['sites'] : [];
+      let injected = 0;
+      for (const item of sites) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const site = item as Record<string, unknown>;
+        const rawExt = String(site['ext'] ?? '').trim();
+        const rawApi = String(site['api'] ?? '').trim();
+        // 规则文件路径优先取 ext（drpy 形态），其次 api（catvod 形态）
+        const candidate = /\.js(\?|$)/i.test(rawExt) ? rawExt : /\.js(\?|$)/i.test(rawApi) ? rawApi : '';
+        if (!candidate) continue;
+        const p = tvboxPackages.resolveClan(r.pkg.id, candidate);
+        if (!p) continue;
+        try {
+          site['_ruleText'] = fs.readFileSync(p, 'utf8');
+          injected += 1;
+        } catch { /* 读不到就保持原样，引擎会给「缺规则原文」提示 */ }
+      }
+      if (injected) main = { ...main, text: JSON.stringify(cfg) };
+    }
+  }
+
   return {
     pkg: r.pkg,
-    main: r.main,
+    main,
     hint: r.main
       ? `包里有 ${r.pkg?.configs.length ?? 0} 份站点配置，已选出「${r.pkg?.configs[0]?.name ?? ''}」供预览；可在包管理里改选其它配置`
       : '包里没有找到站点配置（可能只有脚本/资源），请换一个本地包',

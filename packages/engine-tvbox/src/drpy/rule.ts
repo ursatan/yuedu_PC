@@ -190,7 +190,13 @@ export function extractFields(containerHtml: string, fieldRule: string): string[
 
 /** `fy*` / `{{fl.x}}` 这类占位展开（只展开传进来的键，未提供的原样留下便于诊断） */
 export function expandTemplate(tpl: string, vars: Record<string, string | number>): string {
-  return String(tpl ?? '').replace(/\{([A-Za-z0-9_.]+)\}/g, (whole, key: string) => {
+  const braced = String(tpl ?? '').replace(/\{([A-Za-z0-9_.]+)\}/g, (whole, key: string) => {
+    const v = vars[key];
+    return v === undefined ? whole : String(v);
+  });
+  // 真实 drpy 规则里还有**裸占位**（007影视：`/show/fyclass--------fypage---.html`），
+  // 只处理花括号会让这类源换页时永远请求第 1 页。
+  return braced.replace(/\b(fyclass|fypage)\b/g, (whole, key: string) => {
     const v = vars[key];
     return v === undefined ? whole : String(v);
   });

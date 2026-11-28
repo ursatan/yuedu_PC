@@ -20,6 +20,7 @@ var rule = {
   模板:'测试',
   host:'https://x.test',
   url:'/list/{fyclass}/{fypage}.html',
+  searchUrl:'/search/**----------fypage---.html',
   class_parse:'ul.nav li;a&&Text;a&&href'
 };
 `;
@@ -49,11 +50,11 @@ function makeCtx(html: string, calls: string[] = []): EngineContext {
 
 const HOME_REQ: UnifiedRequest = { action: 'home', page: 1 };
 
-test('capabilities：阶段 C1 只声明 home/category，没跑通的 search/detail 不声明', () => {
+test('capabilities：C2 声明 home/category/search，没跑通的 detail/play 不声明', () => {
   const e = new TvBoxEngine();
-  assert.deepEqual(e.capabilities.sort(), ['category', 'home']);
+  assert.deepEqual(e.capabilities.sort(), ['category', 'home', 'search']);
   const view = e as unknown as Record<string, unknown>;
-  for (const m of ['search', 'detail', 'content', 'play'] as const) {
+  for (const m of ['detail', 'content', 'play'] as const) {
     assert.equal(view[m], undefined, `不应实现 ${m}`);
   }
 });
@@ -127,4 +128,26 @@ test('规则原文会被 compile 保留（不丢字段）', () => {
   const e = new TvBoxEngine();
   const compiled = e.compile({ key: 'k', type: 3, api: 'localjs://h/a.js', _ruleText: RULE_TEXT });
   assert.equal(compiled.rule?.ruleText, RULE_TEXT);
+});
+
+
+test('search：** 占位替换为关键词（encodeURIComponent），结果取到列表', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({
+    key: 'k', type: 3, api: 'localjs://abc/rule.js', ext: 'localjs://abc/rule.js', _ruleText: RULE_TEXT,
+  });
+  assert.ok(compiled.rule);
+  const calls: string[] = [];
+  const res = await e.search(compiled.rule, { action: 'search', keyword: '电 影', page: 2 }, makeCtx(LIST_HTML, calls));
+  assert.equal(res.items.length, 2);
+  assert.deepEqual(calls, ['https://x.test/search/%E7%94%B5%20%E5%BD%B1----------2---.html']);
+});
+
+test('search：规则没有 searchUrl 时给明确 hint', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({ key: 'k', type: 3, api: 'https://x/a.js', ext: './js/a.js', _ruleText: 'var rule={title:"x",url:"/"};' });
+  assert.ok(compiled.rule);
+  const res = await e.search(compiled.rule, { action: 'search', keyword: 'x' }, makeCtx(LIST_HTML));
+  assert.equal(res.items.length, 0);
+  assert.match(res.hint ?? '', /searchUrl/);
 });

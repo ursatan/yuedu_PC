@@ -14,12 +14,12 @@ import { TvBoxEngine } from './engine';
 
 const engine = new TvBoxEngine();
 
-test('kind/version/capabilities：C1 只声明 home/category（没跑通的不声明）', () => {
+test('kind/version/capabilities：C2 声明 home/category/search（没跑通的不声明）', () => {
   assert.equal(engine.kind, 'tvbox');
   // 阶段 A 是空数组；C1 接通 drpy 的 home/category 后只加这两项。
-  assert.deepEqual([...engine.capabilities].sort(), ['category', 'home']);
+  assert.deepEqual([...engine.capabilities].sort(), ['category', 'home', 'search']);
   const view = engine as unknown as Record<string, unknown>;
-  for (const m of ['search', 'detail', 'content', 'play'] as const) {
+  for (const m of ['detail', 'content', 'play'] as const) {
     assert.equal(view[m], undefined, `不应实现 ${m}`);
   }
 });

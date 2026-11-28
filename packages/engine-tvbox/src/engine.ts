@@ -53,7 +53,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
    * 阶段 A：还没有可用的取数能力。
    * 阶段 C 起依次加 `home`/`category`/`search`/`detail`/`play`，加之前必须先在真实源上跑通。
    */
-  readonly capabilities: EngineAction[] = ['home', 'category'];
+  readonly capabilities: EngineAction[] = ['home', 'category', 'search'];
 
   detect(raw: unknown): boolean {
     return isTvBoxSite(raw);
@@ -142,6 +142,53 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       req.extra?.['tid'] ?? req.filters?.['class'] ?? req.filters?.['tid'] ?? '',
     );
     return this.drpyList(rule, req, ctx, tid);
+  }
+
+  /**
+   * drpy 搜索：`searchUrl` 用 `**` 作关键词占位（drpy 生态约定），
+   * 兼容 `{wd}` / `{key}` 写法。结果用同一个「二级」模板解析。
+   */
+  async search(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    const empty = (hint: string): UnifiedListResult => ({
+      items: [],
+      page: { page: 1, pageCount: 0, total: 0, hasMore: false },
+      hint,
+    });
+    if (rule.triage.flavor !== 'drpy' && rule.triage.flavor !== 'js-local') {
+      return empty(`该源归 ${rule.triage.runtime} 运行时，搜索尚未接通（${rule.triage.reason}）`);
+    }
+    if (!rule.ruleText) return empty('缺少规则原文（_ruleText），无法解析 searchUrl');
+
+    const parsed = parseDrpyRule(rule.ruleText);
+    if (!parsed.ok) return empty(`规则解析失败：${parsed.reason}`);
+    const tpl = String(parsed.parsed.rule.searchUrl ?? '').trim();
+    if (!tpl) return empty('规则里没有 searchUrl');
+
+    const kw = encodeURIComponent(String(req.keyword ?? ''));
+    const href = expandTemplate(
+      tpl.replace(/\*\*/g, kw).replace(/\{(wd|key|keyword)\}/gi, kw),
+      { fypage: Math.max(1, Number(req.page) || 1) },
+    );
+    const url = absoluteUrl(href, String(parsed.parsed.rule.host ?? ''));
+
+    let html: string;
+    try {
+      const res = await ctx.http.request(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: ctx.signal });
+      html = typeof res.body === 'string' ? res.body : String(res.body ?? '');
+    } catch (e) {
+      return empty(`搜索请求失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+    const items = categoryList(parsed.parsed, html);
+    if (!items.length) return empty('搜索页没有取到条目（可能无结果，或搜索模板未配置）');
+    return {
+      items: items.map((it) => ({
+        id: it.id, kind: 'video' as const, title: it.title,
+        ...(it.pic ? { cover: it.pic } : {}),
+        layout: 'grid-card' as const,
+        payload: { id: it.id, url: it.id }, raw: { fields: it.fields },
+      })),
+      page: { page: Math.max(1, Number(req.page) || 1), pageCount: 0, total: 0, hasMore: false },
+    };
   }
 
   private async drpyList(
