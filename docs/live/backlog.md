@@ -78,7 +78,7 @@
 | 编号 | 任务 | 状态 |
 |-|-|-|
 | **`#879`** | **AUD-1 荔枝有声「能播不能离线」**：`/api/proxy` 200/206 但 `prefetch` 403（同 URL 同时刻，非源侧）；需对齐两路请求特征 | ⬜ 未开工：见 `ref/audio-real-source-audit-2026-11-25.md` |
-| **`#891`** | **TVBox 引擎接入（A~G）**：A 配置层已交付（`packages/engine-tvbox`：外壳/模型/分诊/仓库/CMS 投影，53 用例全绿，见 `rounds/2026-11-28-01`）；**待办 = B 导入拆分 + 订阅实体扩展**（`ImportFormat` 加 `tvbox` 且排在 maccms 前，因 `detectCmsSource` 见非空 `api` 就认领）、C JS+drpy、D JVM 侧车、E CPython、F 播放链、G 直播（独立子系统） | 🟡 A 已交付 · B~G 待排：方案见 `ref/tvbox-ecosystem-research-2026-11-28.md` |
+| **`#891`** | **TVBox 引擎接入（A~G）**：A 配置层 + B1 导入（粘贴/本地 JSON/单仓 URL 三路可用，多仓给引导）已交付（`rounds/2026-11-28-01`/`-02`）；**待办 = B2**：订阅实体扩展 + 多仓展开端点、本地资产目录 + `/api/tvbox/assets`（`.py` 多选）、本地包/zip 解包与包根绑定；再后 C JS+drpy、D JVM 侧车、E CPython、F 播放链、G 直播（独立子系统） | 🟡 A+B1 已交付 · B2~G 待排：方案见 `ref/tvbox-ecosystem-research-2026-11-28.md` |
 
 > ✅ 已完成并从本表移除（2026-11-25）：`#537`（bitmap 桥三优化）· `#821`（B2 双音色默认关）· `#872`（既有测试失败清理）· `#873`（发现页窄窗）—— 原文见 [`../archive/backlog-fold-20261125.md`](../archive/backlog-fold-20261125.md) §2。
 > 其余 `#463`~`#630` ⇒ done-index。`#802`~`#870` ⇒ `rounds/2026-11-06-11`~`2026-11-08-12`（编号订正见 `rounds/2026-11-08-13` §5）；`#477` ⇒ `rounds/2026-11-07-08`；`#821`/`#835` ⇒ `rounds/2026-11-07-10`。`#836`/`#849` 为占位/空号，无规范任务。
