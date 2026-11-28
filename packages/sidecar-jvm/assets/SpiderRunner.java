@@ -57,6 +57,9 @@ public class SpiderRunner {
             } catch (Throwable t) {
                 Throwable cause = (t instanceof InvocationTargetException && t.getCause() != null)
                         ? t.getCause() : t;
+                // `SPIDER_DEBUG=1` 时把完整栈打到 stderr（客户端会折叠保留首行），
+                // 用于定位「桩返回 null 导致 Gson NPE」这类只看 message 看不出的故障。
+                if (System.getenv("SPIDER_DEBUG") != null) cause.printStackTrace();
                 out.println("{\"id\":" + Json.quote(id) + ",\"ok\":false,\"data\":"
                         + Json.quote(String.valueOf(cause)) + "}");
             }
