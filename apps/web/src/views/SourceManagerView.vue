@@ -18,7 +18,7 @@ import {
   // `B21` 源订阅：地址簿 + 用订阅 URL 打开「导入源」强制预览
   getSourceSubscriptions, putSourceSubscriptions, type SourceSubscription,
   // `#891` B2：本地蜘蛛文件（.py/.js）导入
-  uploadTvboxAssets,
+  uploadTvboxAssets, installTvboxPackage,
 } from '../api';
 import ImportSourcesDialog from '../components/ImportSourcesDialog.vue';
 import SourceSubscriptionsDialog from '../components/SourceSubscriptionsDialog.vue';
@@ -423,7 +423,7 @@ const importMsg = ref('');
  * ★ 更新永远复用 `ImportSourcesDialog`，不另造一套预览/确认。
  */
 const subsOpen = ref(false);
-const importInitial = ref<{ url: string; format: SourceSubscription['format']; subId: string } | null>(null);
+const importInitial = ref<{ url?: string; text?: string; format: SourceSubscription['format']; subId: string } | null>(null);
 
 /**
  * `#891` B2 本地蜘蛛文件导入（`.py` / `.js`，可多选）。
@@ -434,6 +434,54 @@ const importInitial = ref<{ url: string; format: SourceSubscription['format']; s
  */
 const spiderInput = ref<HTMLInputElement | null>(null);
 const spiderBusy = ref(false);
+
+/**
+ * `#891` B3 本地包导入：zip → base64 → 服务端解包 → 主配置原文交给导入对话框预览。
+ * 这里只负责选择文件与转交，不做「服务端猜哪份配置最好就静默导入」。
+ */
+const packageInput = ref<HTMLInputElement | null>(null);
+const packageBusy = ref(false);
+
+function pickPackageFile(): void {
+  packageInput.value?.click();
+}
+
+function toBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let out = '';
+  // 分块 join，避免超长展开把栈撑爆
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(out);
+}
+
+async function onPackageFile(e: Event): Promise<void> {
+  const el = e.target as HTMLInputElement;
+  const f = el.files?.[0];
+  el.value = '';
+  if (!f) return;
+  if (f.size > 60 * 1024 * 1024) {
+    alert(`本地包 ${(f.size / 1024 / 1024).toFixed(1)}MB 超过 60MB 上限`);
+    return;
+  }
+  packageBusy.value = true;
+  try {
+    const r = await installTvboxPackage(f.name.replace(/\.zip$/i, ''), toBase64(await f.arrayBuffer()));
+    if (!r.main?.text) {
+      alert(r.hint || '包里没有找到可用的站点配置');
+      await st.loadMeta(true);
+      return;
+    }
+    // 用 initialText 复用既有导入对话框：预览、勾选、确认、订阅回写全都现成
+    importInitial.value = { text: r.main.text, format: 'tvbox', subId: '' };
+    importOpen.value = true;
+  } catch (err) {
+    alert(`本地包导入失败：${String(err instanceof Error ? err.message : err)}`);
+  } finally {
+    packageBusy.value = false;
+  }
+}
 
 function pickSpiderFiles(): void {
   spiderInput.value?.click();
@@ -612,6 +660,15 @@ function startEdit(s: SourceInfo) {
         <button class="btn primary sm" @click="importOpen = true">＋ 导入源</button>
         <!-- `#891` B2：直接导入本地蜘蛛文件（可多选）。与「导入源」分开：
              它没有可预览的条目，落盘即建源，结果用一句汇总说明 -->
+        <!-- `#891` B3：本地包（zip）。解包后把配置原文交给既有导入对话框预览，
+             不在这一步直接入库 —— 一个包里常有多份配置，让用户在预览页勾选更可靠 -->
+        <button class="btn sm" data-package-import :disabled="packageBusy" @click="pickPackageFile">
+          📦 {{ packageBusy ? '解包中…' : '本地包' }}
+        </button>
+        <input
+          ref="packageInput" type="file" accept=".zip"
+          style="display: none" @change="onPackageFile"
+        />
         <button class="btn sm" data-spider-import :disabled="spiderBusy" @click="pickSpiderFiles">
           🧩 {{ spiderBusy ? '导入中…' : '本地蜘蛛' }}
         </button>
@@ -777,6 +834,7 @@ function startEdit(s: SourceInfo) {
     <ImportSourcesDialog
       v-if="importOpen"
       :initial-url="importInitial?.url"
+      :initial-text="importInitial?.text"
       :initial-format="importInitial?.format"
       @close="closeImport" @imported="onImported"
     />

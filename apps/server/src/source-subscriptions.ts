@@ -11,7 +11,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export type SourceSubFormat = 'auto' | 'legado' | 'maccms';
+export type SourceSubFormat = 'auto' | 'legado' | 'maccms' | 'rss' | 'tvbox';
+/** `#891` B3：订阅指向的是单份配置、多仓清单，还是本地包 */
+export type SourceSubScope = 'single' | 'multi' | 'local';
+export type SourceSubDialect = 'legado' | 'tvbox';
+
+/** `#891` B3：最近一次同步的分诊计数（UI 上「这批源现在能跑几条」） */
+export interface SourceSubTriage {
+  total: number; cms: number; js: number; py: number; jar: number; local: number; unknown: number; ready: number;
+}
 
 export interface SourceSubscription {
   id: string;
@@ -22,6 +30,15 @@ export interface SourceSubscription {
   createdAt: number;
   /** 最近一次成功确认导入的时间（毫秒）；0 = 从未更新过 */
   updatedAt: number;
+
+  /* ↓ `#891` B3：全部可选 ⇒ 老地址簿零迁移 */
+  dialect?: SourceSubDialect;
+  scope?: SourceSubScope;
+  /** 多仓展开出的子配置指回父仓库 */
+  parentId?: string;
+  /** 本地包根目录（clan:// 解析用；http 订阅为空） */
+  root?: string;
+  triage?: SourceSubTriage;
 }
 
 export interface SourceSubsStore {
@@ -32,7 +49,22 @@ export interface SourceSubsStore {
 }
 
 const MAX_SUBS = 200;
-const FORMATS: readonly SourceSubFormat[] = ['auto', 'legado', 'maccms'];
+const FORMATS: readonly SourceSubFormat[] = ['auto', 'legado', 'maccms', 'rss', 'tvbox'];
+const SCOPES: readonly SourceSubScope[] = ['single', 'multi', 'local'];
+const DIALECTS: readonly SourceSubDialect[] = ['legado', 'tvbox'];
+const TRIAGE_KEYS = ['total', 'cms', 'js', 'py', 'jar', 'local', 'unknown', 'ready'] as const;
+
+function normalizeTriage(v: unknown): SourceSubTriage | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const o = v as Record<string, unknown>;
+  const out = {} as SourceSubTriage;
+  for (const k of TRIAGE_KEYS) {
+    const n = o[k];
+    if (typeof n !== 'number' || !Number.isFinite(n)) return undefined;
+    out[k] = n;
+  }
+  return out;
+}
 
 function isHttpUrl(s: string): boolean {
   try {
@@ -78,7 +110,14 @@ function normalize(input: unknown, prev: SourceSubscription[]): SourceSubscripti
       : 'auto';
     const createdAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : (old?.createdAt ?? now);
     const updatedAt = typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : (old?.updatedAt ?? 0);
-    out.push({ id, name, url, format, createdAt, updatedAt });
+    const item: SourceSubscription = { id, name, url, format, createdAt, updatedAt };
+    if (r.dialect && DIALECTS.includes(r.dialect)) item.dialect = r.dialect;
+    if (r.scope && SCOPES.includes(r.scope)) item.scope = r.scope;
+    if (typeof r.parentId === 'string' && r.parentId.trim()) item.parentId = r.parentId.trim().slice(0, 120);
+    if (typeof r.root === 'string' && r.root.trim()) item.root = r.root.trim().slice(0, 500);
+    const triage = normalizeTriage(r.triage);
+    if (triage) item.triage = triage;
+    out.push(item);
   }
   return out;
 }

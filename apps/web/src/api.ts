@@ -1183,6 +1183,46 @@ export interface ImportTriageCount {
   ready: number;
 }
 
+/** `#891` B3：本地包（zip）安装结果 */
+export interface TvboxPackageInstallResult {
+  pkg: {
+    id: string;
+    name: string;
+    configs: Array<{ path: string; name: string; sites: number; ready: number; bytes: number }>;
+    skipped: string[];
+  };
+  /** 服务端建议的主配置原文 —— 直接喂给既有导入预览 */
+  main?: { path: string; text: string };
+  hint: string;
+}
+
+/** `#891` B3：上传本地包 zip（浏览器读成 base64，服务端解包并挑主配置） */
+export async function installTvboxPackage(
+  name: string,
+  zipBase64: string,
+): Promise<TvboxPackageInstallResult> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/package`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, zipBase64 }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as TvboxPackageInstallResult;
+}
+
+/** `#891` B3：改选包内另一份配置 */
+export async function getTvboxPackageConfig(id: string, configPath: string): Promise<{ text: string }> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/package/config`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id, path: configPath }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as { text: string };
+}
+
 /** `#891` B2：本地蜘蛛资产（.py/.js）导入结果 */
 export interface TvboxAssetUploadResult {
   saved: Array<{ id: string; name: string; kind: 'py' | 'js'; bytes: number }>;
@@ -1325,6 +1365,16 @@ export interface SourceSubscription {
   createdAt: number;
   /** 最近一次确认预览/导入的时间；0 = 从未 */
   updatedAt: number;
+  /* ↓ `#891` B3：全部可选，老地址簿零迁移 */
+  dialect?: 'legado' | 'tvbox';
+  /** 单线路 / 多仓 / 本地包 */
+  scope?: 'single' | 'multi' | 'local';
+  /** 多仓展开出的子配置指回父仓库 */
+  parentId?: string;
+  /** 本地包根目录（clan:// 解析用） */
+  root?: string;
+  /** 最近一次同步的分诊计数 */
+  triage?: { total: number; cms: number; js: number; py: number; jar: number; local: number; unknown: number; ready: number };
 }
 
 export async function getSourceSubscriptions(): Promise<SourceSubscription[]> {

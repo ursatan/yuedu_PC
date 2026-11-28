@@ -27,6 +27,7 @@ import { runImportInChunks, type ImportRowsBatch } from './import-job';
 // `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
 import { createSourceSubsStore } from './source-subscriptions';
 import { createTvboxAssetsStore } from './tvbox-assets';
+import { createTvboxPackageStore } from './tvbox-package';
 // `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
 import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
 // **音频缓存**（对齐上游 `AudioCacheManager`）：独立根目录 + 文件存在即权威 + 后台整章落盘
@@ -413,6 +414,7 @@ const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 const sourceSubsStore = createSourceSubsStore(DATA_DIR);
 // `#891` B2：TVBox 本地资产（用户导入的 .py/.js 蜘蛛文件）
 const tvboxAssets = createTvboxAssetsStore(DATA_DIR);
+const tvboxPackages = createTvboxPackageStore(DATA_DIR);
 // 登录窗口的浏览器 profile 根目录（每个源一个持久子目录：关窗/重启服务都不丢登录态）
 setBrowserProfileRoot(path.join(DATA_DIR, 'browser-profiles'));
 /**
@@ -3737,6 +3739,45 @@ app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, 
  * 返回 `saved`（落盘结果）/ `imported`（建成的源）/ `failed`（逐条原因），前端据此一次说清结果。
  */
 app.get('/api/tvbox/assets', async () => ({ items: tvboxAssets.list(), root: tvboxAssets.root }));
+
+/**
+ * `#891` B3：本地包（zip）导入。
+ *
+ * 流程刻意分两段：**先解包并返回配置原文，再让用户走既有导入预览**。
+ * 为什么不在这一段直接入库：一个包里常有好几份配置（不同线路），
+ * 让用户在预览页勾选比服务端猜「哪份是主配置」可靠 —— 服务端只按 config.json > 浅层 > 站点多 排序给个建议。
+ */
+app.get('/api/tvbox/packages', async () => ({ items: tvboxPackages.list() }));
+
+app.post<{ Body: { name?: string; zipBase64?: string } }>('/api/tvbox/package', async (req, reply) => {
+  const b64 = String(req.body?.zipBase64 ?? '').trim();
+  if (!b64) return reply.code(400).send({ error: '缺少 zipBase64' });
+  if (b64.length > 60 * 1024 * 1024) return reply.code(400).send({ error: '文件超过 60MB 上限' });
+  let zip: Buffer;
+  try {
+    zip = Buffer.from(b64, 'base64');
+  } catch {
+    return reply.code(400).send({ error: 'base64 解码失败' });
+  }
+  const r = tvboxPackages.install(String(req.body?.name ?? ''), zip);
+  if (!r.ok) return reply.code(400).send({ error: r.error });
+  return {
+    pkg: r.pkg,
+    main: r.main,
+    hint: r.main
+      ? `包里有 ${r.pkg?.configs.length ?? 0} 份站点配置，已选出「${r.pkg?.configs[0]?.name ?? ''}」供预览；可在包管理里改选其它配置`
+      : '包里没有找到站点配置（可能只有脚本/资源），请换一个本地包',
+  };
+});
+
+/** 从已安装的包里取另一份配置原文（用户改选线路时用） */
+app.post<{ Body: { id?: string; path?: string } }>('/api/tvbox/package/config', async (req, reply) => {
+  const id = String(req.body?.id ?? '');
+  const rel = String(req.body?.path ?? '');
+  const text = tvboxPackages.configText(id, rel);
+  if (text === undefined) return reply.code(400).send({ error: '配置不存在或路径越界' });
+  return { text, path: rel };
+});
 
 app.post<{ Body: { files?: unknown } }>('/api/tvbox/assets', async (req) => {
   const r = tvboxAssets.save(req.body?.files);
