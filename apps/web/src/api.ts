@@ -1133,7 +1133,7 @@ export async function getSourceHealth(): Promise<Array<SourceHealth & { id: stri
 }
 
 // ---- 导入源（格式识别 + 预览 + 提交）：解析在服务端做一份权威实现 ----
-export type ImportFormat = 'legado' | 'maccms' | 'rss';
+export type ImportFormat = 'legado' | 'maccms' | 'rss' | 'tvbox';
 export type ImportFormatHint = 'auto' | ImportFormat;
 
 export interface ImportPreviewItem {
@@ -1164,6 +1164,23 @@ export interface ImportPreview {
   rowCount: number;
   /** 预览提示（如超大合集只采样编译了前 N 条） */
   note?: string;
+  /** `#891` TVBox 分诊计数（仅 format='tvbox' 有）：告诉用户这批源「现在能跑几条」 */
+  triage?: ImportTriageCount;
+}
+
+/**
+ * `#891` 一份 TVBox 配置里各类站点的数量。
+ * `ready` = 现在就能跑（只有 CMS 型）；其余 `planned` 要等 JS/JVM/CPython 运行时。
+ */
+export interface ImportTriageCount {
+  total: number;
+  cms: number;
+  js: number;
+  py: number;
+  jar: number;
+  local: number;
+  unknown: number;
+  ready: number;
 }
 
 export interface ImportInput {

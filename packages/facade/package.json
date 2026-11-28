@@ -9,6 +9,7 @@
     "test": "tsx --test \"src/**/*.test.ts\""
   },
   "dependencies": {
-    "@yuedu/core": "workspace:*"
+    "@yuedu/core": "workspace:*",
+    "@yuedu/engine-tvbox": "workspace:*"
   }
 }

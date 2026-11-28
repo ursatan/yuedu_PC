@@ -658,6 +658,8 @@ export class EngineHub {
       preview: parsed.preview,
       rowCount: parsed.rows.length,
       note,
+      // `#891` TVBox：分诊计数要原样上屏（「这批源现在能跑几条」是用户决定导不导的依据）
+      ...(parsed.triage ? { triage: parsed.triage } : {}),
     };
   }
 

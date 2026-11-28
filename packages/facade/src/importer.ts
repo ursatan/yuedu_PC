@@ -10,18 +10,34 @@
  *  · `legado`  —— Legado 书源：单个对象 / 对象数组
  *  · `maccms`  —— 苹果 CMS（MacCMS）影视源：`{apiUrl|api, name}`
  *                也支持纯文本清单（每行一条 `name,apiUrl`，非 JSON，便于批量导入）
+ *  · `rss`     —— RSS 订阅源：`{sourceUrl}`
+ *  · `tvbox`   —— TVBox 站点配置：`{sites:[…]}`（`#891`）
+ *                **一份配置展开成 N 条源**：CMS 型（type 0/1）投影成 `maccms` 源，
+ *                其余（js/jar/py）入 `tvbox` 源。多仓清单（`{urls:[…]}`）**不在本函数展开**
+ *                —— 它要联网抓子配置，属于订阅层的职责，这里只提示用户改用订阅导入。
  */
 
 import { isLegadoBookSource } from '@yuedu/core/contract';
+import {
+  countTriage,
+  detectRepoScope,
+  isTvBoxConfig,
+  isTvBoxSite,
+  normalizeConfig,
+  toCmsSource,
+  triageSite,
+  unwrapConfigShell,
+  type TriageCount,
+} from '@yuedu/engine-tvbox';
 
-export type ImportFormat = 'legado' | 'maccms' | 'rss';
+export type ImportFormat = 'legado' | 'maccms' | 'rss' | 'tvbox';
 export type ImportFormatHint = 'auto' | ImportFormat;
 
 /** 解析出的单条待导入源（还没有进 hub） */
 export interface ImportRow {
   /** 入库 id（与 hub 的 deriveId 同一规则，便于前端预览时判定重复） */
   id: string;
-  /** 引擎 kind：legado / maccms / rss */
+  /** 引擎 kind：legado / maccms / rss / tvbox */
   kind: string;
   name: string;
   group?: string;
@@ -70,6 +86,12 @@ export interface ImportPreview {
   rowCount: number;
   /** 预览提示（如超大合集只采样编译了前 N 条） */
   note?: string;
+  /**
+   * `#891` TVBox 配置的分诊计数（仅 `format='tvbox'` 时有）。
+   * UI 直接显示「本配置 98 站：可跑 12 / 需 jar 71 / 需 JS 9 …」，这是用户判断
+   * 「值不值得导入」的唯一依据 —— 不给这个数字，导进来一片 planned 源只会让人困惑。
+   */
+  triage?: TriageCount;
 }
 
 export interface ImportParseResult {
@@ -85,6 +107,8 @@ export interface ImportParseResult {
    * 逐条错误只说明「缺哪个字段」，这里补一句「你选的格式不对，应该选哪个」。
    */
   hint?: string;
+  /** `#891` 同 `ImportPreview.triage`（仅 tvbox 有） */
+  triage?: TriageCount;
 }
 
 /**
@@ -247,18 +271,25 @@ function voteImportFormat(raw: unknown): ImportFormat | null {
     let legado = 0;
     let maccms = 0;
     let rss = 0;
+    let tvbox = 0;
     for (const it of sample) {
-      if (looksLegado(it)) legado++;
+      // ★ tvbox 必须排在 maccms 之前：一条 TVBox 站点也有 `api`，
+      //   `looksMaccms` 会把它当 CMS 抢走（见 cms-source.ts 的 `detectCmsSource`）。
+      if (isTvBoxSite(it)) tvbox++;
+      else if (looksLegado(it)) legado++;
       else if (looksMaccms(it)) maccms++;
       else if (looksRss(it)) rss++;
     }
-    if (legado + maccms + rss === 0) return null;
+    if (legado + maccms + rss + tvbox === 0) return null;
+    if (tvbox > 0 && tvbox >= legado && tvbox >= maccms && tvbox >= rss) return 'tvbox';
     if (rss > 0 && rss >= legado && rss >= maccms) return 'rss';
     if (maccms > legado) return 'maccms';
     return 'legado';
   }
   if (raw && typeof raw === 'object') {
     const o = raw as Record<string, unknown>;
+    // ★ 同理：整份配置（含 sites/urls）与单条站点都要先于 maccms 判
+    if (isTvBoxConfig(o) || isTvBoxSite(o)) return 'tvbox';
     if (looksRss(o)) return 'rss';
     if (looksMaccms(o)) return 'maccms';
     if (looksLegado(o)) return 'legado';
@@ -272,7 +303,13 @@ export function detectImportFormat(raw: unknown): ImportFormat {
 
 /** 格式的中文名（错误/提示文案统一用词，避免各处叫法不一） */
 export function formatLabel(f: ImportFormat): string {
-  return f === 'legado' ? 'Legado 书源' : f === 'rss' ? 'RSS 订阅源' : 'CMS 影视源';
+  return f === 'legado'
+    ? 'Legado 书源'
+    : f === 'rss'
+      ? 'RSS 订阅源'
+      : f === 'tvbox'
+        ? 'TVBox 站点源'
+        : 'CMS 影视源';
 }
 
 /**
@@ -280,6 +317,7 @@ export function formatLabel(f: ImportFormat): string {
  * 仅用于**显式选错格式**时把报错说清楚：不是靠它做识别（识别用 `voteImportFormat`）。
  */
 function looksLikeKind(o: Record<string, unknown>): ImportFormat | null {
+  if (isTvBoxConfig(o) || isTvBoxSite(o)) return 'tvbox';
   if (looksLegado(o)) return 'legado';
   if (looksRss(o)) return 'rss';
   if (looksMaccms(o)) return 'maccms';
@@ -293,14 +331,17 @@ function looksLikeKind(o: Record<string, unknown>): ImportFormat | null {
  * 「缺少 bookSourceUrl」这类字段级报错，不知道其实是**格式选错**。
  * ⇒ 认出这条其实是 RSS/CMS 时直接点名该选哪个。
  */
+/** 各方言的「主键」——报错时要点名用户到底缺了什么（`#891` 加 tvbox） */
+function primaryKeyOf(f: ImportFormat): string {
+  return f === 'legado' ? 'bookSourceUrl' : f === 'rss' ? 'sourceUrl' : f === 'tvbox' ? 'sites / api' : 'apiUrl';
+}
+
 function mismatchReason(o: Record<string, unknown>, want: ImportFormat, index: number): string {
   const actual = looksLikeKind(o);
   if (actual && actual !== want) {
-    const key = actual === 'legado' ? 'bookSourceUrl' : actual === 'rss' ? 'sourceUrl' : 'apiUrl';
-    return `第 ${index} 条是 ${formatLabel(actual)}（含 ${key}），与所选格式「${formatLabel(want)}」不符：请选择「${formatLabel(actual)}」或「自动识别」`;
+    return `第 ${index} 条是 ${formatLabel(actual)}（含 ${primaryKeyOf(actual)}），与所选格式「${formatLabel(want)}」不符：请选择「${formatLabel(actual)}」或「自动识别」`;
   }
-  const key = want === 'legado' ? 'bookSourceUrl' : want === 'rss' ? 'sourceUrl' : 'apiUrl';
-  return `第 ${index} 条缺少 ${key}（${formatLabel(want)}必需）`;
+  return `第 ${index} 条缺少 ${primaryKeyOf(want)}（${formatLabel(want)}必需）`;
 }
 
 // （MacCMS 接口有效性交由引擎运行时校验；导入层只要求 apiUrl 为非空 http(s) 地址）
@@ -352,6 +393,89 @@ function tryCmsLines(text: string): Array<Record<string, unknown>> | null {
  * 只做语法/结构层解析 —— **不**做引擎编译（那一步由 hub.previewImport 干，以便把
  * 「能解析但编译不过」的条目也如实报成错误）。
  */
+/**
+ * `#891` TVBox 展开：**一份配置 → N 条源**。
+ *
+ * 三条规则（都由实测数据决定，不是拍脑袋）：
+ *  1. **CMS 型（type 0/1）投影成 `maccms` 源**，不走 `tvbox` 引擎 —— `engine-maccms` 早已支持
+ *     XML 与 `ac=videolist`，投影是零成本覆盖率；走 tvbox 引擎等于重写一遍解析器。
+ *  2. **其余（js/jar/py）入 `tvbox` 源**，`blocked` 的不入库（只记 error 给用户看原因）。
+ *  3. **同 `key` 的重复站点只留一条**（上游 `normalizeConfig` 的语义：后者不覆盖前者）。
+ *     跨仓库/跨导入的重复**不在这里处理** —— 那由 `hub.importRows` 按派生 id 判「重复」，
+ *     预览里默认不勾选（`#351`），比在这里按 (type,api) 粗暴去重更安全：
+ *     同一个 CMS 接口挂两条不同线路名（`key` 不同）是**合法且常见**的，不能合并。
+ *
+ * 多仓（`{urls:[…]}`）**不在这里展开**：展开要联网抓子配置，属于订阅层的职责。
+ * 这里如实返回一条 hint，引导用户走「订阅导入」——比返回 0 条 + 一句「格式不对」有用得多。
+ */
+function expandTvBox(
+  input: unknown,
+  push: (raw: Record<string, unknown>, kind: string) => void,
+): { parsedTotal: number; errors: Array<{ index: number; reason: string }>; triage?: TriageCount; hint?: string } {
+  const errors: Array<{ index: number; reason: string }> = [];
+
+  if (isTvBoxConfig(input)) {
+    if (detectRepoScope(input) === 'multi') {
+      return {
+        parsedTotal: 0,
+        errors,
+        hint: '这是「多仓」清单（含 urls 数组）：展开它需要联网抓取每个子配置。请改用「订阅地址」导入，系统会按仓库展开成 N 个子配置后再逐条导入。',
+      };
+    }
+    const cfg = normalizeConfig(input);
+    const triage = countTriage(cfg.sites);
+    let blocked = 0;
+    for (const site of cfg.sites) {
+      const t = triageSite(site);
+      if (t.status === 'blocked') {
+        blocked += 1;
+        errors.push({ index: errors.length + 1, reason: `${site.name}：${t.reason}` });
+        continue;
+      }
+
+      const cms = toCmsSource(site);
+      if (cms) {
+        push({ ...cms, name: site.name }, 'maccms');
+      } else {
+        // warehouse 记到派生源上：多仓展开后按仓库分组/折叠要用
+        push(cfg.name && !site.warehouse ? { ...site, warehouse: cfg.name } : { ...site }, 'tvbox');
+      }
+    }
+
+    const out: { parsedTotal: number; errors: Array<{ index: number; reason: string }>; triage?: TriageCount; hint?: string } = {
+      parsedTotal: cfg.sites.length,
+      errors,
+      triage,
+    };
+    if (blocked) out.hint = `${blocked} 条不支持，未导入（原因见下方）`;
+    return out;
+  }
+
+  // 直接贴「站点数组」或「单条站点」也收（用户常从别人的 sites 里抠一条出来）
+  const list = Array.isArray(input) ? input : [input];
+  let n = 0;
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      errors.push({ index: errors.length + 1, reason: '不是 JSON 对象' });
+      continue;
+    }
+    const o = item as Record<string, unknown>;
+    if (!isTvBoxSite(o)) {
+      errors.push({ index: errors.length + 1, reason: mismatchReason(o, 'tvbox', errors.length + 1) });
+      continue;
+    }
+    const t = triageSite({ type: Number(o['type']), api: String(o['api'] ?? '') });
+    if (t.status === 'blocked') {
+      errors.push({ index: errors.length + 1, reason: `${String(o['name'] ?? o['key'] ?? '')}：${t.reason}` });
+      continue;
+    }
+    // 单条站点没有归一化（没有 warehouse/默认值），但引擎侧 compile 会再归一一次
+    push(o, 'tvbox');
+    n += 1;
+  }
+  return { parsedTotal: n, errors };
+}
+
 export function parseImportText(
   input: string | unknown,
   opts: { format?: ImportFormatHint; defaultGroup?: string } = {},
@@ -380,19 +504,40 @@ export function parseImportText(
     try {
       parsed = JSON.parse(t);
     } catch {
-      // 非 JSON：尝试当作「name,apiUrl」文本清单（CMS 批量导入）
-      const cmsLines = tryCmsLines(t);
-      if (cmsLines) {
-        parsed = cmsLines;
-        forcedFormat = 'maccms';
+      /**
+       * 宽松兜底（`#891`）：TVBox 配置有**四成带 `//` 注释**（JSONC，语料实测 428/1046），
+       * 严格 `JSON.parse` 必失败；顺带把 `base64**` / hex / hex-dollar 这类「加密外壳」也解开
+       * —— 用户从别人那里拿到的配置地址，贴过来经常是这些形态。
+       *
+       * ★ **不能对所有文本都宽松**：`parseJsonLoose` 会把 `{ "bookSourceUrl": }` 这种**语法错误**
+       *   悄悄"修"成 `{bookSourceUrl:''}`，于是报错从「JSON 语法错误」退化成「缺少 bookSourceUrl」，
+       *   诊断质量下降（`importer.test.ts` 有用例锁这条）。所以只在两种情况下放行：
+       *   ① 解出来确实是 TVBox 形态；② 走的是加密外壳（`kind !== 'plain'`，形态无歧义）。
+       */
+      const shell = unwrapConfigShell(t);
+      const shellIsTvBox = shell.ok && (isTvBoxConfig(shell.json) || isTvBoxSite(shell.json));
+      if (shell.ok && shell.json !== undefined && (shellIsTvBox || shell.kind !== 'plain')) {
+        parsed = shell.json;
       } else {
-        return {
-          format: opts.format && opts.format !== 'auto' ? opts.format : 'legado',
-          parsedTotal: 0,
-          rows: [],
-          errors: [{ index: 0, reason: '既不是合法的书源 JSON，也不是「name,apiUrl」形式的 CMS 文本清单' }],
-          preview,
-        };
+        // 非 JSON：尝试当作「name,apiUrl」文本清单（CMS 批量导入）
+        const cmsLines = tryCmsLines(t);
+        if (cmsLines) {
+          parsed = cmsLines;
+          forcedFormat = 'maccms';
+        } else {
+          return {
+            format: opts.format && opts.format !== 'auto' ? opts.format : 'legado',
+            parsedTotal: 0,
+            rows: [],
+            errors: [
+              {
+                index: 0,
+                reason: `既不是合法的源 JSON（含 TVBox 配置），也不是「name,apiUrl」形式的 CMS 文本清单${shell.reason ? `；外壳识别：${shell.reason}` : ''}`,
+              },
+            ],
+            preview,
+          };
+        }
       }
     }
   }
@@ -424,40 +569,60 @@ export function parseImportText(
   const rows: ImportRow[] = [];
   /** 解析出的候选条目数（不含「lives 已忽略」这类整体提示） */
   let parsedTotal = 0;
+  /** `#891` TVBox 分诊计数（只有 tvbox 格式才填） */
+  let triageOut: TriageCount | undefined;
+  const mergeHint = (h: string | undefined): void => {
+    if (!h) return;
+    hint = hint ? `${hint}；${h}` : h;
+  };
 
   if (Array.isArray(parsed)) {
-    parsedTotal = parsed.length;
-    parsed.forEach((it, i) => {
-      if (!it || typeof it !== 'object' || Array.isArray(it)) {
-        errors.push({ index: i + 1, reason: '不是 JSON 对象' });
-        return;
-      }
-      const o = it as Record<string, unknown>;
-      if (format === 'legado') {
-        if (!str(o['bookSourceUrl'])) {
-          errors.push({ index: i + 1, reason: mismatchReason(o, 'legado', i + 1) });
+    if (format === 'tvbox') {
+      const r = expandTvBox(parsed, push);
+      parsedTotal = r.parsedTotal;
+      errors.push(...r.errors);
+      triageOut = r.triage;
+      mergeHint(r.hint);
+    } else {
+      parsedTotal = parsed.length;
+      parsed.forEach((it, i) => {
+        if (!it || typeof it !== 'object' || Array.isArray(it)) {
+          errors.push({ index: i + 1, reason: '不是 JSON 对象' });
           return;
         }
-        push(o, 'legado');
-      } else if (format === 'rss') {
-        if (!str(o['sourceUrl'])) {
-          errors.push({ index: i + 1, reason: mismatchReason(o, 'rss', i + 1) });
-          return;
+        const o = it as Record<string, unknown>;
+        if (format === 'legado') {
+          if (!str(o['bookSourceUrl'])) {
+            errors.push({ index: i + 1, reason: mismatchReason(o, 'legado', i + 1) });
+            return;
+          }
+          push(o, 'legado');
+        } else if (format === 'rss') {
+          if (!str(o['sourceUrl'])) {
+            errors.push({ index: i + 1, reason: mismatchReason(o, 'rss', i + 1) });
+            return;
+          }
+          push(o, 'rss');
+        } else {
+          const api = str(o['apiUrl']) || str(o['api']);
+          if (!api) {
+            errors.push({ index: i + 1, reason: mismatchReason(o, 'maccms', i + 1) });
+            return;
+          }
+          push(o, 'maccms');
         }
-        push(o, 'rss');
-      } else {
-        const api = str(o['apiUrl']) || str(o['api']);
-        if (!api) {
-          errors.push({ index: i + 1, reason: mismatchReason(o, 'maccms', i + 1) });
-          return;
-        }
-        push(o, 'maccms');
-      }
-    });
+      });
+    }
   } else if (parsed && typeof parsed === 'object') {
     const o = parsed as Record<string, unknown>;
     parsedTotal = 1;
-    if (format === 'legado') {
+    if (format === 'tvbox') {
+      const r = expandTvBox(o, push);
+      parsedTotal = r.parsedTotal;
+      errors.push(...r.errors);
+      triageOut = r.triage;
+      mergeHint(r.hint);
+    } else if (format === 'legado') {
       if (!str(o['bookSourceUrl'])) errors.push({ index: 1, reason: mismatchReason(o, 'legado', 1) });
       else push(o, 'legado');
     } else if (format === 'rss') {
@@ -472,5 +637,13 @@ export function parseImportText(
     errors.push({ index: 0, reason: '顶层必须是 JSON 对象或数组' });
   }
 
-  return { format, parsedTotal, rows, errors, preview, ...(hint ? { hint } : {}) };
+  return {
+    format,
+    parsedTotal,
+    rows,
+    errors,
+    preview,
+    ...(hint ? { hint } : {}),
+    ...(triageOut ? { triage: triageOut } : {}),
+  };
 }

@@ -38,6 +38,8 @@ const FORMATS: Array<{ v: ImportFormatHint; label: string; icon: string }> = [
   { v: 'legado', label: 'Legado 书源', icon: '📚' },
   { v: 'maccms', label: 'CMS 影视源', icon: '🎬' },
   { v: 'rss', label: 'RSS 订阅源', icon: '📰' },
+  // `#891` TVBox：一份配置展开成 N 条（CMS 型转 maccms 源，其余入 tvbox 源）
+  { v: 'tvbox', label: 'TVBox 站点源', icon: '📺' },
 ];
 
 type Mode = 'text' | 'file' | 'url';
@@ -127,7 +129,7 @@ const allRows = computed<Row[]>(() => {
 /** 提交用的勾选集（就是 `checked` 本身，保留此别名让模板/提交处语义清晰） */
 const checkedIds = checked;
 
-const FMT_LABEL: Record<string, string> = { legado: 'Legado 书源', maccms: 'CMS 影视源', rss: 'RSS 订阅源' };
+const FMT_LABEL: Record<string, string> = { legado: 'Legado 书源', maccms: 'CMS 影视源', rss: 'RSS 订阅源', tvbox: 'TVBox 站点源' };
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 function schedulePreview(delay = 400): void {
@@ -408,6 +410,17 @@ onBeforeUnmount(() => {
             <div class="stat blue">更新 <b>{{ preview.updatable.length }}</b></div>
             <div class="stat orange">重复 <b>{{ preview.duplicates.length }}</b></div>
             <div class="stat red">错误 <b>{{ preview.errors.length }}</b></div>
+          </div>
+          <!-- `#891` TVBox：这批源「现在能跑几条」是用户决定导不导的唯一依据，
+               不给这个数字，导进来一片「需运行时」的源只会让人困惑 -->
+          <div v-if="preview.triage" class="hint" style="margin-top: 8px">
+            本配置 {{ preview.triage.total }} 站：现在能跑 <b>{{ preview.triage.ready }}</b>
+            <template v-if="preview.triage.cms">（CMS {{ preview.triage.cms }}）</template>
+            · 需 JS 运行时 {{ preview.triage.js }} · 需 jar 运行时 {{ preview.triage.jar }}
+            <template v-if="preview.triage.py">· 需 Python {{ preview.triage.py }}</template>
+            <template v-if="preview.triage.local || preview.triage.unknown">
+              · 不支持 {{ preview.triage.local + preview.triage.unknown }}
+            </template>
           </div>
           <div v-if="preview.note" class="hint" style="margin-top: 8px">{{ preview.note }}</div>
 

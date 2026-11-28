@@ -216,6 +216,9 @@ importers:
       '@yuedu/core':
         specifier: workspace:*
         version: link:../core
+      '@yuedu/engine-tvbox':
+        specifier: workspace:*
+        version: link:../engine-tvbox
 
 packages:
 
