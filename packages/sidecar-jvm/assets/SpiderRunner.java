@@ -1,0 +1,198 @@
+/*
+ * SpiderRunner —— TVBox jar spider 的 PC 侧最小宿主（`D` 阶段 S1）
+ *
+ * 用法：
+ *   java -cp <classes> SpiderRunner --serve <jar1>;<jar2>
+ *
+ * stdin 每请求一行：
+ *   {"id":"1","className":"com.github.catvod.spider.Demo","method":"homeContent","args":[true]}
+ * stdout 每响应一行（data 是**JSON 字符串**，物理单行，结果里的换行被转义）：
+ *   {"id":"1","ok":true,"data":"{\"class\":[...]}"}
+ * 读到 "quit" 行退出。
+ *
+ * 设计取舍：
+ *  - **不引 gson**：S1 只验证「dex2jar 产物能被 JVM 加载 + 行协议能往返」，
+ *    自带一个仅支持扁平 JSON 的迷你解析器足够；正式接 gson 放在 S2（随 libs 一起下发）。
+ *  - **每请求 new 一个 spider 实例，复用 JVM**：避免跨请求状态串扰，又不反复付启动成本。
+ *  - 类名固定 `com.github.catvod.spider.<Xxx>`（对齐上游 DexClassLoader 约定）。
+ *  - 方法匹配按名字 + 实参类型兼容（boolean/String/int），不做重载全匹配。
+ */
+import java.io.*;
+import java.lang.reflect.*;
+import java.net.*;
+import java.util.*;
+
+public class SpiderRunner {
+    private static URLClassLoader loader;
+
+    public static void main(String[] args) throws Exception {
+        String jars = args.length > 1 ? args[1] : "";
+        List<URL> urls = new ArrayList<URL>();
+        for (String j : jars.split(";")) {
+            if (j == null || j.trim().isEmpty()) continue;
+            urls.add(new File(j.trim()).toURI().toURL());
+        }
+        loader = new URLClassLoader(urls.toArray(new URL[0]), SpiderRunner.class.getClassLoader());
+
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
+        PrintWriter out = new PrintWriter(new OutputStreamWriter(System.out, "UTF-8"), true);
+        String line;
+        while ((line = in.readLine()) != null) {
+            if ("quit".equals(line.trim())) break;
+            String id = "";
+            try {
+                Map<String, Object> req = Json.parseObject(line);
+                id = str(req.get("id"));
+                String cls = str(req.get("className"));
+                String method = str(req.get("method"));
+                Object[] argv = req.get("args") instanceof List
+                        ? ((List<?>) req.get("args")).toArray() : new Object[0];
+
+                Class<?> c = Class.forName(cls, true, loader);
+                Object inst = c.getDeclaredConstructor().newInstance();
+                Method m = findMethod(c, method, argv);
+                Object result = m.invoke(inst, argv);
+                String data = result == null ? "" : String.valueOf(result);
+                out.println("{\"id\":" + Json.quote(id) + ",\"ok\":true,\"data\":" + Json.quote(data) + "}");
+            } catch (Throwable t) {
+                Throwable cause = (t instanceof InvocationTargetException && t.getCause() != null)
+                        ? t.getCause() : t;
+                out.println("{\"id\":" + Json.quote(id) + ",\"ok\":false,\"data\":"
+                        + Json.quote(String.valueOf(cause)) + "}");
+            }
+        }
+    }
+
+    /** 按方法名 + 实参兼容找第一个可调用的 public 方法 */
+    private static Method findMethod(Class<?> c, String name, Object[] argv) throws NoSuchMethodException {
+        for (Method m : c.getMethods()) {
+            if (!m.getName().equals(name)) continue;
+            Class<?>[] ps = m.getParameterTypes();
+            if (ps.length != argv.length) continue;
+            boolean ok = true;
+            for (int i = 0; i < ps.length; i++) {
+                Class<?> p = ps[i];
+                Object v = argv[i];
+                if (p == String.class && (v == null || v instanceof String)) continue;
+                if ((p == boolean.class || p == Boolean.class) && v instanceof Boolean) continue;
+                if ((p == int.class || p == Integer.class) && v instanceof Double) continue;
+                if (!p.isInstance(v)) { ok = false; break; }
+            }
+            if (ok) return m;
+        }
+        throw new NoSuchMethodException(name);
+    }
+
+    private static String str(Object o) { return o == null ? "" : String.valueOf(o); }
+
+    /** 只支持本协议会用到的 JSON 子集；解析失败抛异常由外层包成 ok=false 信封 */
+    static final class Json {
+        private final String s;
+        private int i;
+        private Json(String s) { this.s = s; }
+
+        static Map<String, Object> parseObject(String text) {
+            Json p = new Json(text);
+            p.ws();
+            Object v = p.value();
+            if (!(v instanceof Map)) throw new IllegalArgumentException("请求不是 JSON 对象");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> m = (Map<String, Object>) v;
+            return m;
+        }
+
+        static String quote(String v) {
+            StringBuilder b = new StringBuilder("\"");
+            for (int k = 0; k < v.length(); k++) {
+                char c = v.charAt(k);
+                if (c == '"') b.append("\\\"");
+                else if (c == '\\') b.append("\\\\");
+                else if (c == '\n') b.append("\\n");
+                else if (c == '\r') b.append("\\r");
+                else if (c == '\t') b.append("\\t");
+                else if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+                else b.append(c);
+            }
+            return b.append('"').toString();
+        }
+
+        private void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
+        private char peek() { if (i >= s.length()) throw new IllegalArgumentException("JSON 意外结束"); return s.charAt(i); }
+
+        private Object value() {
+            ws();
+            char c = peek();
+            if (c == '{') return object();
+            if (c == '[') return array();
+            if (c == '"') return string();
+            if (c == 't') { expect("true"); return Boolean.TRUE; }
+            if (c == 'f') { expect("false"); return Boolean.FALSE; }
+            if (c == 'n') { expect("null"); return null; }
+            return number();
+        }
+
+        private void expect(String word) {
+            if (!s.startsWith(word, i)) throw new IllegalArgumentException("非法 JSON 字面量");
+            i += word.length();
+        }
+
+        private Map<String, Object> object() {
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            i++; // {
+            ws();
+            while (i < s.length() && peek() != '}') {
+                ws();
+                String k = string();
+                ws();
+                if (peek() != ':') throw new IllegalArgumentException("缺少 :");
+                i++;
+                m.put(k, value());
+                ws();
+                if (i < s.length() && peek() == ',') i++;
+            }
+            if (i < s.length()) i++; // }
+            return m;
+        }
+
+        private List<Object> array() {
+            List<Object> a = new ArrayList<Object>();
+            i++; // [
+            ws();
+            while (i < s.length() && peek() != ']') {
+                a.add(value());
+                ws();
+                if (i < s.length() && peek() == ',') i++;
+            }
+            if (i < s.length()) i++; // ]
+            return a;
+        }
+
+        private String string() {
+            if (peek() != '"') throw new IllegalArgumentException("期望字符串");
+            i++;
+            StringBuilder b = new StringBuilder();
+            while (i < s.length()) {
+                char c = s.charAt(i++);
+                if (c == '"') return b.toString();
+                if (c != '\\') { b.append(c); continue; }
+                if (i >= s.length()) break;
+                char e = s.charAt(i++);
+                if (e == 'u' && i + 4 <= s.length()) {
+                    b.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+                    i += 4;
+                } else {
+                    b.append(e == 'n' ? '\n' : e == 'r' ? '\r' : e == 't' ? '\t' : e);
+                }
+            }
+            throw new IllegalArgumentException("字符串未闭合");
+        }
+
+        private Double number() {
+            int start = i;
+            while (i < s.length() && (Character.isDigit(s.charAt(i)) || s.charAt(i) == '-'
+                    || s.charAt(i) == '.' || s.charAt(i) == 'e' || s.charAt(i) == 'E')) i++;
+            if (start == i) throw new IllegalArgumentException("非法数字");
+            return Double.valueOf(s.substring(start, i));
+        }
+    }
+}

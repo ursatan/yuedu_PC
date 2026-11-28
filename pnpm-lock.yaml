@@ -220,6 +220,8 @@ importers:
         specifier: workspace:*
         version: link:../engine-tvbox
 
+  packages/sidecar-jvm: {}
+
 packages:
 
   '@asamuzakjp/css-color@6.0.7':
