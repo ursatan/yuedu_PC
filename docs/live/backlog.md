@@ -78,7 +78,7 @@
 | 编号 | 任务 | 状态 |
 |-|-|-|
 | **`#879`** | **AUD-1 荔枝有声「能播不能离线」**：`/api/proxy` 200/206 但 `prefetch` 403（同 URL 同时刻，非源侧）；需对齐两路请求特征 | ⬜ 未开工：见 `ref/audio-real-source-audit-2026-11-25.md` |
-| **`#891`** | **TVBox 引擎接入（A~G）**：A 配置层 · B1 导入展开 · B2 多仓自动展开 + 本地蜘蛛 · B3 本地包 zip + 订阅实体 均已交付（`rounds/2026-11-28-01~04`，五条导入通道全通）；**下一步 = C JS+drpy 运行时**（hiker 桩 → catvod 装载 → drpy 解释器 492 条 → 包内资产映射），再后 D JVM 侧车、E CPython、F 播放链、G 直播（独立子系统） | 🟡 A+B 已交付 · C~G 待排：方案见 `ref/tvbox-ecosystem-research-2026-11-28.md` |
+| **`#891`** | **TVBox 引擎接入（A~G）**：A 配置层 · B1 导入展开 · B2 多仓自动展开 + 本地蜘蛛 · B3 本地包 zip + 订阅实体 均已交付（`rounds/2026-11-28-01~04`，五条导入通道全通）；**C1 drpy 运行时已交付**（home/category 取到列表，79 用例全绿）；**C2 待办**：分诊修正（clan:// JS 被误判 local）、包内规则注入 _ruleText、catvod 装载、lazy js 进 worker、search/detail/play；再后 D JVM 侧车、E CPython、F 播放链、G 直播（独立子系统） | 🟡 A+B+C1 已交付 · C2~G 待排：方案见 `ref/tvbox-ecosystem-research-2026-11-28.md` |
 
 > ✅ 已完成并从本表移除（2026-11-25）：`#537`（bitmap 桥三优化）· `#821`（B2 双音色默认关）· `#872`（既有测试失败清理）· `#873`（发现页窄窗）—— 原文见 [`../archive/backlog-fold-20261125.md`](../archive/backlog-fold-20261125.md) §2。
 > 其余 `#463`~`#630` ⇒ done-index。`#802`~`#870` ⇒ `rounds/2026-11-06-11`~`2026-11-08-12`（编号订正见 `rounds/2026-11-08-13` §5）；`#477` ⇒ `rounds/2026-11-07-08`；`#821`/`#835` ⇒ `rounds/2026-11-07-10`。`#836`/`#849` 为占位/空号，无规范任务。
