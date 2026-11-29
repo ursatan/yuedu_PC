@@ -73,6 +73,8 @@ export {
   type DrpyItem,
 } from './drpy/rule';
 
+export { absolutizeSite, absolutizeSites, looksLikeRelativePath } from './config/paths';
+
 export {
   mergeRepoConfigs,
   type RepoChildResult,

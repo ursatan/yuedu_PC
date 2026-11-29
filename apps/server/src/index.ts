@@ -50,6 +50,7 @@ import {
   detectRepoScope,
   listRepoEntries,
   mergeRepoConfigs,
+  absolutizeSite,
   unwrapConfigShell,
   type RepoChildResult,
 } from '@yuedu/engine-tvbox';
@@ -3406,6 +3407,23 @@ async function fetchImportText(url: string): Promise<{ ok: true; text: string } 
 }
 
 /**
+ * 把配置里每个站点的 `jar` / `ext` / 相对 `api` 补成绝对地址（按配置自身地址解析）。
+ *
+ * 为什么在导入期做而不是运行时：运行时只能看到一条源，已经不知道它当初从哪个地址来的；
+ * 而导入这一刻 base URL 是确知的。补完之后，`jarStore.ensure()` 拿到的永远是可直接下载的地址。
+ */
+function absolutizeConfigJson(json: unknown, baseUrl: string): unknown {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return json;
+  const o = json as Record<string, unknown>;
+  const sites = o['sites'];
+  if (!Array.isArray(sites)) return json;
+  const fixed = sites.map((s) =>
+    s && typeof s === 'object' && !Array.isArray(s) ? absolutizeSite(s as never, baseUrl) : s,
+  );
+  return { ...o, sites: fixed };
+}
+
+/**
  * `#891` **多仓自动展开**：把 `{"urls":[…]}` 清单抓成一份合并配置。
  *
  * 为什么要自动做（而不是让用户先点「展开」）：用户拿到的「订阅地址」十有八九就是多仓清单，
@@ -3482,7 +3500,9 @@ async function expandTvBoxRepo(
         if (!got.ok) return { name: e.name, error: got.error };
         const sub = unwrapConfigShell(got.text);
         if (!sub.ok || sub.json === undefined) return { name: e.name, error: sub.reason ?? '不是配置 JSON' };
-        return { name: e.name, config: sub.json };
+        // `jar`/`ext` 常是 `./lib/spider.jar` 这种相对路径（在线语料 55% 如此），
+        // 必须按**子仓自身地址**补全，否则下游下载器无从下手
+        return { name: e.name, config: absolutizeConfigJson(sub.json, abs) };
       }),
     );
     children.push(...done);
@@ -3521,7 +3541,14 @@ async function resolveImportInput(
   const got = await fetchImportText(url);
   if (!got.ok) return got;
   const exp = await expandTvBoxRepo(got.text, url);
-  return exp ? { ok: true, text: exp.text, note: exp.note } : got;
+  if (exp) return { ok: true, text: exp.text, note: exp.note };
+  // 单仓也要补相对路径（同一批站点，只是没有子仓这一层）
+  const shell = unwrapConfigShell(got.text);
+  if (shell.ok && shell.json !== undefined) {
+    const fixed = absolutizeConfigJson(shell.json, url);
+    if (fixed !== shell.json) return { ok: true, text: JSON.stringify(fixed) };
+  }
+  return got;
 }
 
 /**
