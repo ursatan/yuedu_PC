@@ -29,6 +29,7 @@ import { createSourceSubsStore } from './source-subscriptions';
 import { createTvboxAssetsStore } from './tvbox-assets';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
 import { resolveSidecarAssets } from './sidecar-assets-path';
+import { buildParseUrl, loadTvboxParse, normalizeParseUrl, saveTvboxParse } from './tvbox-parse';
 import { findRepoRoot } from './repo-root';
 import { BROWSER_UA, describeFetchError, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
 import { createTvboxPackageStore } from './tvbox-package';
@@ -906,7 +907,11 @@ const tvboxJarRuntime = createTvboxJarRuntime({
   sidecarAssets: sidecarAssets.dir,
   onLog: (m: string) => console.log(`[tvbox-jar] ${m}`),
 });
-  hub.registerEngine(new TvBoxEngine({ jarRuntime: tvboxJarRuntime }));
+  hub.registerEngine(new TvBoxEngine({
+    jarRuntime: tvboxJarRuntime,
+    // 用户自备解析接口：每次播放读一次配置（文件很小，省掉失效缓存的问题）
+    resolveParse: (target: string) => buildParseUrl(loadTvboxParse(DATA_DIR).parseUrl, target),
+  }));
 hub.registerEngine(new DemoEngine());
 // 演示源：仅供本地 UI 验证完整链路（不参与真实解析）
 hub.importSource(
@@ -3865,6 +3870,20 @@ app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, 
  * 能告诉用户的只有「文件名 / 大小 / 归哪个运行时」——落盘后源管理页本来就会显示这些。
  * 返回 `saved`（落盘结果）/ `imported`（建成的源）/ `failed`（逐条原因），前端据此一次说清结果。
  */
+/**
+ * TVBox 外部解析接口设置（`#891`）。
+ *
+ * 只存用户自己填的模板；空串 = 关闭。**不内置、不预置任何解析服务**（见 NOTICE）。
+ */
+app.get('/api/tvbox/parse', async () => loadTvboxParse(DATA_DIR));
+
+app.put<{ Body: { parseUrl?: string } }>('/api/tvbox/parse', async (req, reply) => {
+  const v = normalizeParseUrl(String(req.body?.parseUrl ?? ''));
+  if (!v.ok) return reply.code(400).send({ error: 'BAD_PARSE_URL', detail: v.error });
+  saveTvboxParse(DATA_DIR, { parseUrl: v.value });
+  return { ok: true, parseUrl: v.value };
+});
+
 app.get('/api/tvbox/assets', async () => ({ items: tvboxAssets.list(), root: tvboxAssets.root }));
 
 /**

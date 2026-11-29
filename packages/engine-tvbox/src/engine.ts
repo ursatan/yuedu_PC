@@ -69,6 +69,14 @@ export interface TvBoxEngineOptions {
   /** jar 站点运行时；缺省时 jar 源如实返回「需 JVM 侧车」而不是假装空列表 */
   jarRuntime?: JarRuntime;
   /**
+   * 用户自备的「外部解析接口」（`#891`）。
+   *
+   * 有些源 `playerContent` 返回 `parse > 0`，表示这条地址要经外部解析服务换成真实直链。
+   * 本仓**不内置、不预置**任何解析服务；这里只把用户自己配的模板接上。
+   * 返回 undefined 表示没配 ⇒ 维持原来的行为（如实报错，不假装能播）。
+   */
+  resolveParse?: (targetUrl: string) => string | undefined;
+  /**
    * lazy 脚本里的同步 `request(url)`。缺省走 core 的 `curlSyncFetch`（子进程 curl）。
    * 测试可注入桩，宿主也可换成自己的同步传输。
    */
@@ -282,9 +290,17 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const raw = await rt.call(prepared.className, 'playerContent', [flag, url, []]);
     const play = parseCatvodPlay(raw);
     if (play.needParse) {
+      /**
+       * `parse > 0`：需要外部解析服务。用户配了模板就走他的；
+       * 没配就如实报错 —— 绝不悄悄接一个公共解析接口。
+       */
+      const viaUser = play.url ? this.opts.resolveParse?.(play.url) : undefined;
+      if (viaUser) {
+        return { url: viaUser, format: 'unknown' };
+      }
       throw this.playError(
         ctx.sourceId,
-        '该源需要外部解析接口（parse>0）；本仓不内置解析，请在源里自备直链',
+        '该源需要外部解析接口（parse>0）；本仓不内置解析。可在「设置 · TVBox 外部解析」里填自己的解析地址，或改用直链源',
       );
     }
     if (!play.url) throw this.playError(ctx.sourceId, play.reason ?? '没有解析出播放地址');

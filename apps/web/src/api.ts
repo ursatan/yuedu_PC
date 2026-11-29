@@ -1317,6 +1317,28 @@ export interface ImportJobProgress {
   error?: string;
 }
 
+/** TVBox 外部解析接口（`#891`）：用户自备；空串 = 关闭 */
+export async function getTvboxParse(): Promise<{ parseUrl: string }> {
+  try {
+    const r = await fetchOrExplain(`${BASE}/tvbox/parse`, { method: 'GET' });
+    if (!r.ok) return { parseUrl: '' };
+    return (await r.json()) as { parseUrl: string };
+  } catch {
+    return { parseUrl: '' };
+  }
+}
+
+export async function saveTvboxParse(parseUrl: string): Promise<{ ok: boolean; parseUrl: string }> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/parse`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ parseUrl }),
+  });
+  const j = (await r.json()) as { ok?: boolean; parseUrl?: string; detail?: string; error?: string };
+  if (!r.ok) throw new Error(String(j.detail ?? j.error ?? r.status));
+  return { ok: true, parseUrl: String(j.parseUrl ?? '') };
+}
+
 /** 导入预览 job（`#891`）：多仓展开可能近百秒，用它拿到「已展开 n/m」 */
 export interface PreviewJob {
   id: string;

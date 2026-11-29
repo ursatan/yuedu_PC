@@ -382,3 +382,30 @@ test('detail 的裸 id（非 JSON）照样能用', async () => {
   const d = await e.detail(compiled.rule, { action: 'detail', id: 'x' }, makeCtx(''));
   assert.equal(d.title, 'X');
 });
+
+/* ---------------- parse>0 与用户自备解析（#891） ---------------- */
+
+test('★ parse>0 且用户配了解析接口 → 走用户的模板，不报错', async () => {
+  const rt = fakeRuntime({ play: JSON.stringify({ parse: 1, url: 'https://cdn.test/v.m3u8' }) });
+  const calls: string[] = [];
+  const e = new TvBoxEngine({
+    jarRuntime: rt,
+    resolveParse: (t) => { calls.push(t); return `https://jx.test/?url=${encodeURIComponent(t)}`; },
+  });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const p = await e.play(compiled.rule, { action: 'play', id: 'u', extra: { url: 'http://cdn/page' } }, makeCtx(''));
+  assert.ok(p.url.startsWith('https://jx.test/?url='), `实际 ${p.url}`);
+  assert.deepEqual(calls, ['https://cdn.test/v.m3u8'], '应把 spider 给的真实地址交给用户模板');
+});
+
+test('parse>0 且没配解析 → 报错里指向设置页（不是一句"不支持"）', async () => {
+  const rt = fakeRuntime({ play: JSON.stringify({ parse: 1, url: 'https://cdn.test/v.m3u8' }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  await assert.rejects(
+    e.play(compiled.rule, { action: 'play', id: 'u', extra: { url: 'http://cdn/page' } }, makeCtx('')),
+    (err: unknown) => String((err as { detail?: { input?: unknown } }).detail?.input ?? '').includes('外部解析'),
+  );
+});

@@ -16,6 +16,7 @@ import SiteCustomizeDialog from '../components/SiteCustomizeDialog.vue';
 // `#816` B5 六类缓存治理（分类占用 / 单类清理 / 配额可调）
 import CacheGovernancePanel from '../components/CacheGovernancePanel.vue';
 import TtsEnginePanel from '../components/TtsEnginePanel.vue';
+import { getTvboxParse, saveTvboxParse } from '../api';
 import { listSiteCustomize, removeSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 // `#635` 启停（本机偏好）+ 列表展示用纯逻辑（源归属 / 更新时间 / 内容摘要）
 import { isSiteCustomizeEnabled, setSiteCustomizeEnabled } from '../site-customize';
@@ -218,6 +219,31 @@ function removeThemeItem(name: string): void {
 function onDocClickCloseThemeDd(): void {
   themeDdOpen.value = false;
 }
+/**
+ * `#891` TVBox 外部解析接口。
+ *
+ * 有些源播放时 `parse>0`，需要外部解析服务换直链。本仓不内置、不预置 ——
+ * 这里只让用户填**自己的**地址；留空则这类源如实报错，不假装能播。
+ */
+const tvboxParse = ref('');
+const tvboxParseSaved = ref('');
+const tvboxParseErr = ref('');
+async function loadTvboxParse(): Promise<void> {
+  const r = await getTvboxParse();
+  tvboxParse.value = r.parseUrl;
+  tvboxParseSaved.value = r.parseUrl;
+}
+async function doSaveTvboxParse(): Promise<void> {
+  tvboxParseErr.value = '';
+  try {
+    const r = await saveTvboxParse(tvboxParse.value.trim());
+    tvboxParse.value = r.parseUrl;
+    tvboxParseSaved.value = r.parseUrl;
+  } catch (e) {
+    tvboxParseErr.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
 onMounted(() => document.addEventListener('click', onDocClickCloseThemeDd));
 onBeforeUnmount(() => document.removeEventListener('click', onDocClickCloseThemeDd));
 onBeforeUnmount(() => {
@@ -759,6 +785,7 @@ watch(section, (s) => {
   }
 });
 onMounted(() => {
+  void loadTvboxParse();
   // 别处（阅读器/内置浏览器）改了配置 ⇒ 列表跟着刷新
   offSiteChange = onSiteCustomizeChange(() => {
     if (section.value === 'site') void refreshSiteList();
@@ -2031,6 +2058,25 @@ watch(section, (s) => {
           <div class="setting-info"><b>播放内核</b><span>m3u8/mp4 直链（video 标签）；播放页管道待接入 play action</span></div>
           <span class="tag orange">建设中</span>
         </div>
+        <!-- `#891` TVBox 外部解析：只接用户自己的服务，不内置不预置 -->
+        <div class="setting-row" style="align-items: flex-start">
+          <div class="setting-info">
+            <b>TVBox 外部解析</b>
+            <span>
+              部分影视源播放要求经过「解析接口」换真实直链（`parse&gt;0`）。本软件<b>不提供</b>解析服务，
+              请填自己的地址：支持 <code>{{ '{url}' }}</code> 占位符，留空则这类源如实报错。
+            </span>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center; min-width: 320px">
+            <input
+              v-model="tvboxParse" class="inp" style="flex: 1" spellcheck="false"
+              placeholder="https://你的解析服务/jx/?url={url}"
+              @keyup.enter="doSaveTvboxParse"
+            />
+            <button class="btn sm primary" :disabled="tvboxParse === tvboxParseSaved" @click="doSaveTvboxParse">保存</button>
+          </div>
+        </div>
+        <div v-if="tvboxParseErr" class="hint err" style="margin: -4px 0 8px">{{ tvboxParseErr }}</div>
       </template>
 
       <!-- `#822` 朗读（HTTP TTS） -->
