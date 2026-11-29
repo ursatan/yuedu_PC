@@ -51,7 +51,7 @@ export async function ensureLibs(opts: LibsOptions): Promise<string[]> {
       return Buffer.from(await r.arrayBuffer());
     } catch (e) {
       const { execFileSync } = await import('node:child_process');
-      return execFileSync('curl', ['-fL', '--retry', '2', '--connect-timeout', '15', '--max-time', '120', url], {
+      return execFileSync('curl', ['-sS', '-fL', '--retry', '2', '--connect-timeout', '15', '--max-time', '120', url], {
         maxBuffer: 64 * 1024 * 1024,
         timeout: 130_000,
       }) as Buffer;

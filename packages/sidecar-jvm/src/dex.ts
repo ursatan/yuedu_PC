@@ -78,7 +78,8 @@ export function createDexTool(opts: DexToolOptions): DexTool {
           // 与 core 的 curlSyncFetch 同一思路 —— 大文件走 curl，失败再报原始错误。
           log(`fetch 失败（${e instanceof Error ? e.message : String(e)}），改用 curl`);
           try {
-            return execFileSync('curl', ['-fL', '--retry', '2', '--connect-timeout', '15', '--max-time', '300', u], {
+            // `-sS`：静默进度条但保留错误信息——进度条会污染服务日志（每次几十行百分号）
+            return execFileSync('curl', ['-sS', '-fL', '--retry', '2', '--connect-timeout', '15', '--max-time', '300', u], {
               maxBuffer: 200 * 1024 * 1024,
               timeout: 310_000,
             });

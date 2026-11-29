@@ -104,7 +104,7 @@ export function createJarStore(opts: JarStoreOptions): JarStore {
     } catch (e) {
       const { execFileSync } = await import('node:child_process');
       try {
-        return execFileSync('curl', ['-fL', '--retry', '2', '--connect-timeout', '15', '--max-time', '120', url], {
+        return execFileSync('curl', ['-sS', '-fL', '--retry', '2', '--connect-timeout', '15', '--max-time', '120', url], {
           maxBuffer: maxBytes,
           timeout: 130_000,
         });
