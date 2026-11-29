@@ -35,6 +35,7 @@ import { isTvBoxSite, normalizeSite, type TvBoxSite } from './config/model';
 import { triageSite, type Triage } from './config/triage';
 import { categoryList, expandTemplate, parseClass, parseDrpyRule } from './drpy/rule';
 import { isLazyScript, normalizeLazyOutput, runLazy } from './drpy/lazy';
+import { parseCatvodList, toUnifiedItems } from './jar/response';
 
 /** 编译产物：站点本体 + 分诊结论（分诊随规则一起缓存，避免每次请求重算） */
 export interface CompiledTvBoxSite {
@@ -48,7 +49,23 @@ export interface CompiledTvBoxSite {
   ruleText?: string;
 }
 
+/**
+ * JVM 侧车的最小接口（`#891` S6）。
+ *
+ * 引擎只描述「要什么」，不关心进程、dex 转换与下载缓存 —— 那些在 server 侧实现
+ * （`jarStore → dexTool → sidecar`）。这样引擎可以用假实现测通全链路，
+ * 而进程生命周期只在一个地方管理。
+ */
+export interface JarRuntime {
+  /** 确保该站点的 jar 可加载（下载 + 转换 + 缓存），返回实际类名 */
+  prepare(site: { jar?: string; api: string; ext?: unknown }): Promise<{ jarPath: string; className: string }>;
+  /** 调用 spider 方法，返回它给的 JSON 字符串 */
+  call(className: string, method: string, args: unknown[]): Promise<string>;
+}
+
 export interface TvBoxEngineOptions {
+  /** jar 站点运行时；缺省时 jar 源如实返回「需 JVM 侧车」而不是假装空列表 */
+  jarRuntime?: JarRuntime;
   /**
    * lazy 脚本里的同步 `request(url)`。缺省走 core 的 `curlSyncFetch`（子进程 curl）。
    * 测试可注入桩，宿主也可换成自己的同步传输。
@@ -146,6 +163,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
    * 返回空列表 + hint 说清原因，绝不静默给空 —— 用户分不清「源坏了」和「功能没做」是最糟的。
    */
   async home(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    if (rule.triage.runtime === 'jar') return this.jarList(rule, req, ctx, 'home', '');
     return this.drpyList(rule, req, ctx, '');
   }
 
@@ -154,6 +172,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const tid = String(
       req.extra?.['tid'] ?? req.filters?.['class'] ?? req.filters?.['tid'] ?? '',
     );
+    if (rule.triage.runtime === 'jar') return this.jarList(rule, req, ctx, 'category', tid);
     return this.drpyList(rule, req, ctx, tid);
   }
 
@@ -258,6 +277,67 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     };
   }
 
+  /**
+   * jar 站点取数：`jarStore.ensure` → `dex 转换` → `侧车 call`（这三段都在 server 的 JarRuntime 里）。
+   *
+   * 分级降级（都要说清原因，绝不静默空列表）：
+   *   未注入运行时 → 「需要 JVM 侧车」；
+   *   没 jar 字段   → 「规则缺 jar」；
+   *   下载/转换/调用失败 → 原样带出错误首行。
+   */
+  private async jarList(
+    rule: CompiledTvBoxSite,
+    req: UnifiedRequest,
+    _ctx: EngineContext,
+    mode: 'home' | 'category',
+    tid: string,
+  ): Promise<UnifiedListResult> {
+    const empty = (hint: string): UnifiedListResult => ({
+      items: [], page: { page: 1, pageCount: 0, total: 0, hasMore: false }, hint,
+    });
+    const rt = this.opts.jarRuntime;
+    if (!rt) return empty('jar 源需要 JVM 侧车（D 阶段运行时未启用）');
+    const jar = String(rule.site.jar ?? '').trim();
+    if (!jar) return empty('该源没有 jar 字段，无法加载 spider');
+
+    const page = Math.max(1, Number(req.page) || 1);
+    let className = classNameOf(rule.site.api);
+    try {
+      const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
+      className = prepared.className || className;
+      const raw = mode === 'home'
+        ? await rt.call(className, 'homeContent', [true])
+        : await rt.call(className, 'categoryContent', [tid, String(page), false]);
+      const parsed = parseCatvodList(raw);
+      const items = toUnifiedItems(parsed);
+      if (!items.length) {
+        // 分类为空但 spider 给了分类表：至少把分类回给用户（首页常见）
+        if (parsed.classes.length) {
+          return {
+            items: parsed.classes.map((c) => ({
+              id: c.type_id, kind: 'video' as const, title: c.type_name, layout: 'grid-card' as const,
+              payload: { tid: c.type_id, kind: 'category' }, raw: c,
+            })),
+            page: { page: 1, pageCount: 0, total: 0, hasMore: false },
+            hint: parsed.reason ?? '该分类没有条目，以下为分类',
+          };
+        }
+        return empty(parsed.reason ?? 'spider 没有返回条目');
+      }
+      return {
+        items,
+        page: {
+          page: parsed.page || page,
+          pageCount: parsed.pageCount,
+          total: parsed.total,
+          hasMore: parsed.pageCount > 0 && (parsed.page || page) < parsed.pageCount,
+        },
+      };
+    } catch (e) {
+      return empty(`jar 源执行失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   private async drpyList(
     rule: CompiledTvBoxSite,
     req: UnifiedRequest,
@@ -341,6 +421,18 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       ...(out.length ? {} : { hint: '规则解析成功，但列表选择器没有取到条目' }),
     };
   }
+}
+
+/**
+ * TVBox 的类名约定：`api` 常写 `csp_Xxx`（对应 `com.github.catvod.spider.Xxx`），
+ * 也允许直接写全限定名。缺包名时补上默认前缀。
+ */
+export function classNameOf(api: string): string {
+  let a = String(api ?? '').trim();
+  if (!a) return '';
+  if (a.includes('.')) return a;
+  if (a.startsWith('csp_')) a = a.slice(4);
+  return `com.github.catvod.spider.${a}`;
 }
 
 /** 相对 url 按规则 host 补全（`host` 本身可能是带路径的根） */

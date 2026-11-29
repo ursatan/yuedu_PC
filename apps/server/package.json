@@ -16,7 +16,8 @@
     "@yuedu/engine-rss": "workspace:*",
     "@yuedu/engine-tvbox": "workspace:*",
     "@yuedu/facade": "workspace:*",
-    "fastify": "^5.0.0"
+    "fastify": "^5.0.0",
+    "@yuedu/sidecar-jvm": "workspace:*"
   },
   "devDependencies": {
     "tsx": "^4.20.3",

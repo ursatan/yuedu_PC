@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { EngineContext, UnifiedRequest } from '@yuedu/core';
-import { TvBoxEngine } from './engine';
+import { TvBoxEngine, classNameOf, type JarRuntime } from './engine';
 
 const RULE_TEXT = `
 muban.测试.二级.tabs = '.list li';
@@ -115,13 +115,13 @@ test('取页失败：hint 带原因，不是白屏', async () => {
   assert.match(res.hint ?? '', /连接被拒/);
 });
 
-test('jar 源：明确说取数未接通（不能让用户以为源坏了）', async () => {
+test('jar 源：明确说缺 JVM 侧车（不能让用户以为源坏了）', async () => {
   const e = new TvBoxEngine();
   const compiled = e.compile({ key: 'k', type: 3, api: 'csp_Demo' });
   assert.ok(compiled.rule);
   const res = await e.home(compiled.rule, HOME_REQ, makeCtx(LIST_HTML));
   assert.equal(res.items.length, 0);
-  assert.match(res.hint ?? '', /尚未接通/);
+  assert.match(res.hint ?? '', /JVM 侧车/);
 });
 
 test('规则原文会被 compile 保留（不丢字段）', () => {
@@ -194,4 +194,106 @@ test('play：没有 lazy 脚本时明确报错，不静默返回空 url', async 
     e.play(compiled.rule, { action: 'play', id: '/v/1' }, makeCtx('')),
     (e: unknown) => String((e as { detail?: { input?: unknown } }).detail?.input ?? '').includes('lazy'),
   );
+});
+
+/* ---------------- S6：jar 源取数（注入假 JarRuntime，不碰真进程） ---------------- */
+
+function jarSource(api = 'csp_Demo', jar = 'https://cdn.test/spider.jar') {
+  return { key: 'j', name: 'jar源', type: 3, api, jar } as Record<string, unknown>;
+}
+
+/** 假运行时：记录调用、按方法返回真实形状的 JSON */
+function fakeRuntime(opts: {
+  home?: string; category?: string; throwOnPrepare?: string;
+}): JarRuntime & { calls: Array<{ method: string; args: unknown[]; className: string }> } {
+  const calls: Array<{ method: string; args: unknown[]; className: string }> = [];
+  return {
+    calls,
+    async prepare(site) {
+      if (opts.throwOnPrepare) throw new Error(opts.throwOnPrepare);
+      return { jarPath: '/tmp/classes.jar', className: classNameOf(site.api) };
+    },
+    async call(className, method, args) {
+      calls.push({ className, method, args });
+      if (method === 'homeContent') return opts.home ?? '{}';
+      return opts.category ?? '{}';
+    },
+  };
+}
+
+test('classNameOf：csp_ 前缀补成 com.github.catvod.spider，全限定名原样', () => {
+  assert.equal(classNameOf('csp_Demo'), 'com.github.catvod.spider.Demo');
+  assert.equal(classNameOf('Demo'), 'com.github.catvod.spider.Demo');
+  assert.equal(classNameOf('com.x.Y'), 'com.x.Y');
+  assert.equal(classNameOf(''), '');
+});
+
+test('jar 首页：走 homeContent(true)，映射成统一条目', async () => {
+  const rt = fakeRuntime({
+    home: JSON.stringify({ list: [{ vod_id: '1', vod_name: '甲', vod_pic: 'https://i/a.jpg' }] }),
+  });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
+  assert.equal(res.items.length, 1);
+  assert.equal(res.items[0]?.title, '甲');
+  assert.equal(rt.calls[0]?.method, 'homeContent');
+  assert.deepEqual(rt.calls[0]?.args, [true]);
+  assert.equal(rt.calls[0]?.className, 'com.github.catvod.spider.Demo');
+});
+
+test('jar 分类：走 categoryContent(tid, page, false)，带出分页信息', async () => {
+  const rt = fakeRuntime({
+    category: JSON.stringify({ page: 2, pagecount: 5, total: 150, list: [{ vod_id: 'x', vod_name: '乙' }] }),
+  });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.category(compiled.rule, { action: 'category', page: 2, extra: { tid: '7' } }, makeCtx(''));
+  assert.equal(res.items.length, 1);
+  assert.deepEqual(rt.calls[0]?.args, ['7', '2', false]);
+  assert.equal(res.page.page, 2);
+  assert.equal(res.page.pageCount, 5);
+  assert.equal(res.page.hasMore, true);
+});
+
+test('jar 源没有运行时：明确提示「需 JVM 侧车」', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
+  assert.equal(res.items.length, 0);
+  assert.match(res.hint ?? '', /JVM 侧车/);
+});
+
+test('jar 源没有 jar 字段：明确提示，不去下载', async () => {
+  const rt = fakeRuntime({});
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile({ key: 'j', name: 'n', type: 3, api: 'csp_Demo' });
+  assert.ok(compiled.rule);
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
+  assert.equal(res.items.length, 0);
+  assert.match(res.hint ?? '', /jar 字段/);
+  assert.equal(rt.calls.length, 0);
+});
+
+test('jar 运行时抛错：把原因带给用户（不是 500、不是空列表装没事）', async () => {
+  const rt = fakeRuntime({ throwOnPrepare: 'md5 不匹配（期望 a，实际 b）' });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
+  assert.equal(res.items.length, 0);
+  assert.match(res.hint ?? '', /md5 不匹配/);
+});
+
+test('spider 只给分类不给列表：把分类回给用户而不是白屏', async () => {
+  const rt = fakeRuntime({ home: JSON.stringify({ class: [{ type_id: '1', type_name: '电影' }], list: [] }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
+  assert.equal(res.items.length, 1);
+  assert.equal(res.items[0]?.title, '电影');
 });

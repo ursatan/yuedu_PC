@@ -27,6 +27,7 @@ import { runImportInChunks, type ImportRowsBatch } from './import-job';
 // `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
 import { createSourceSubsStore } from './source-subscriptions';
 import { createTvboxAssetsStore } from './tvbox-assets';
+import { createTvboxJarRuntime } from './tvbox-jar-runtime';
 import { createTvboxPackageStore } from './tvbox-package';
 // `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
 import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
@@ -895,7 +896,15 @@ hub = new EngineHub({
 hub.registerEngine(new LegadoEngine());
 hub.registerEngine(new MacCmsEngine());
 hub.registerEngine(new RssEngine());
-  hub.registerEngine(new TvBoxEngine());
+// `#891` S6：jar 源需要 JVM 侧车。惰性创建（首个 jar 请求才编桩/起进程），
+// 常驻进程在 server 关闭时释放。
+const tvboxJarRuntime = createTvboxJarRuntime({
+  cacheRoot: path.join(DATA_DIR, 'tvbox-assets'),
+  // sidecar 包的资源（SpiderRunner.java + Android/catvod 桩）：开发期从仓库取
+  sidecarAssets: path.join(REPO_ROOT, 'packages', 'sidecar-jvm', 'assets'),
+  onLog: (m: string) => console.log(`[tvbox-jar] ${m}`),
+});
+  hub.registerEngine(new TvBoxEngine({ jarRuntime: tvboxJarRuntime }));
 hub.registerEngine(new DemoEngine());
 // 演示源：仅供本地 UI 验证完整链路（不参与真实解析）
 hub.importSource(

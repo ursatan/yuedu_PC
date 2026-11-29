@@ -57,6 +57,9 @@ importers:
       '@yuedu/facade':
         specifier: workspace:*
         version: link:../../packages/facade
+      '@yuedu/sidecar-jvm':
+        specifier: workspace:*
+        version: link:../../packages/sidecar-jvm
       fastify:
         specifier: ^5.0.0
         version: 5.12.3

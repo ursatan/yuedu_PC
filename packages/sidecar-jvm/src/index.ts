@@ -33,6 +33,11 @@ export interface SpiderCall {
   className: string;
   method: string;
   args?: unknown[];
+  /**
+   * 站点 `ext`：多数 spider 在 `init(context, extend)` 里用它当 API 地址/配置，
+   * 不传就等于「不知道要访问哪个站」——实测 `AppYs` 系分类页会直接返回空。
+   */
+  extend?: string;
 }
 
 export interface SpiderReply {
@@ -57,7 +62,7 @@ export interface JvmSidecar {
 }
 
 /** 从 JAVA_HOME 或 PATH 找可执行文件 */
-export function findJavaBin(name: 'java' | 'javac', explicit?: string): string {
+export function findJavaBin(name: 'java' | 'javac' | 'jar', explicit?: string): string {
   if (explicit) return explicit;
   const home = process.env['JAVA_HOME'];
   if (home) {
@@ -197,7 +202,9 @@ export function createJvmSidecar(opts: JvmSidecarOptions = {}): JvmSidecar {
     call(req: SpiderCall): Promise<SpiderReply> {
       if (!proc || !proc.stdin) return Promise.reject(new Error('侧车未启动'));
       const id = String(++seq);
-      const line = JSON.stringify({ id, className: req.className, method: req.method, args: req.args ?? [] });
+      const line = JSON.stringify({
+        id, className: req.className, method: req.method, args: req.args ?? [], extend: req.extend ?? '',
+      });
       return new Promise<SpiderReply>((ok, bad) => {
         const timer = setTimeout(() => {
           pending.delete(id);
@@ -223,3 +230,8 @@ export function createJvmSidecar(opts: JvmSidecarOptions = {}): JvmSidecar {
 
   return api;
 }
+
+export { createJarStore, parseJarRef, type JarStore, type JarRef, type JarStoreOptions } from './jar-store';
+export { createDexTool, DEX_CACHE_VERSION, DEX_TOOL_VERSION, type DexTool, type DexToolOptions } from './dex';
+export { ensureLibs, DEFAULT_LIBS, type LibSpec, type LibsOptions } from './libs';
+export { ensureStubJar, stubsDirOf, type StubJarOptions } from './stubs';

@@ -45,6 +45,7 @@ public class SpiderRunner {
                 id = str(req.get("id"));
                 String cls = str(req.get("className"));
                 String method = str(req.get("method"));
+                String extend = str(req.get("extend"));
                 Object[] argv = req.get("args") instanceof List
                         ? ((List<?>) req.get("args")).toArray() : new Object[0];
 
@@ -53,7 +54,7 @@ public class SpiderRunner {
                 // ★ 真实 TVBox 是 `init(context)` 之后再调 home/category 等方法；
                 //   不少 spider 在 init 里缓存 Context 或读配置，不 init 直接调会 NPE
                 //   （实测 AliShare：Context.getPackageName() 的空接收者）。
-                if (!"init".equals(method)) { initGlobal(); initIfPossible(c, inst); }
+                if (!"init".equals(method)) { initGlobal(); initIfPossible(c, inst, extend); }
                 Method m = findMethod(c, method, argv);
                 Object result = m.invoke(inst, argv);
                 String data = result == null ? "" : String.valueOf(result);
@@ -123,14 +124,14 @@ public class SpiderRunner {
     }
 
     /** 尽力 init：spider 可能不重写 init，也可能签名不同；失败不影响后续调用 */
-    private static void initIfPossible(Class<?> c, Object inst) {
+    private static void initIfPossible(Class<?> c, Object inst, String extend) {
         Object ctx = makeContext();
         for (Method im : c.getMethods()) {
             if (!"init".equals(im.getName())) continue;
             Class<?>[] ps = im.getParameterTypes();
             try {
                 if (ps.length == 1) { im.invoke(inst, ctx); return; }
-                if (ps.length == 2) { im.invoke(inst, ctx, ""); return; }
+                if (ps.length == 2) { im.invoke(inst, ctx, extend); return; }
             } catch (Throwable ignore) {
                 // init 抛错时继续尝试其它重载；最终都不行也不阻断目标方法
             }

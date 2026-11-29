@@ -1,0 +1,148 @@
+/**
+ * `#891` S6：TVBox jar 站点的运行时装配（server 侧）
+ *
+ * 把四段能力串成 `JarRuntime`：
+ * ```
+ * jarStore.ensure(site.jar)      下载/缓存（含 md5 校验）
+ *   → isDexJar? dex.convert()      DEX 才需要 dex2jar 转换
+ *   → ensureLibs()                json/gson/okhttp/okio/nanohttpd
+ *   → ensureStubJar()             Android + catvod 桩
+ *   → sidecar.start() + call()    常驻 JVM 反射调用
+ * ```
+ *
+ * ## 为什么 classpath 变化要重启
+ * `SpiderRunner` 的 `URLClassLoader` 在启动时固定 jar 列表，运行中追加不了。
+ * 换了 jar 就重建进程 —— 单次代价 ~1s，换来的是"不同源之间不串类"这种确定性。
+ * 后续可做**按 jar 分池**（同一 jar 的多个源共享一个进程），当前先保证正确。
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { readZip } from '@yuedu/core';
+import { classNameOf, type JarRuntime } from '@yuedu/engine-tvbox';
+import {
+  createDexTool,
+  createJarStore,
+  createJvmSidecar,
+  ensureLibs,
+  ensureStubJar,
+  type JvmSidecar,
+} from '@yuedu/sidecar-jvm';
+
+export interface JarRuntimeOptions {
+  /** 缓存根（建议 `<DATA_DIR>/tvbox-assets`） */
+  cacheRoot: string;
+  /** sidecar 包 assets 目录（其下有 `stubs/` 与 `SpiderRunner.java`） */
+  sidecarAssets: string;
+  java?: string;
+  javac?: string;
+  onLog?: (msg: string) => void;
+}
+
+export interface TvboxJarRuntime extends JarRuntime {
+  dispose(): void;
+  /** 诊断：当前已加载的 jar */
+  currentJar(): string | undefined;
+}
+
+/** 判断是 DEX jar（只有 classes.dex）还是普通 JVM jar（有 .class） */
+export function isDexJar(path: string): boolean {
+  try {
+    const z = readZip(readFileSync(path));
+    if (!z.ok) return false;
+    const names = z.entries.map((e) => e.name);
+    const hasClass = names.some((n) => n.endsWith('.class'));
+    if (hasClass) return false;
+    return names.some((n) => /^classes\d*\.dex$/.test(n));
+  } catch {
+    return false;
+  }
+}
+
+export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime {
+  const log = (m: string): void => opts.onLog?.(m);
+  const jars = createJarStore({ dir: join(opts.cacheRoot, 'jars') });
+  const dex = createDexTool({ assetsDir: join(opts.cacheRoot, 'dex2jar'), java: opts.java, onLog: log });
+
+  let libsPromise: Promise<string[]> | undefined;
+  let stubsPromise: Promise<string> | undefined;
+  let sidecar: JvmSidecar | undefined;
+  let loadedJar: string | undefined;
+  /** 当前源的 `ext`（spider 的 init 需要它当 API 地址/配置） */
+  let currentExtend = '';
+
+  const libs = (): Promise<string[]> => {
+    libsPromise ??= ensureLibs({ dir: join(opts.cacheRoot, 'libs'), onLog: log }).catch((e) => {
+      libsPromise = undefined; // 失败允许重试
+      throw e;
+    });
+    return libsPromise;
+  };
+
+  const stubs = (cp: string[]): Promise<string> => {
+    stubsPromise ??= ensureStubJar({
+      assetsDir: opts.sidecarAssets,
+      cacheDir: join(opts.cacheRoot, 'stubs'),
+      classpath: cp,
+      ...(opts.javac ? { javac: opts.javac } : {}),
+    }).catch((e) => {
+      stubsPromise = undefined;
+      throw e;
+    });
+    return stubsPromise;
+  };
+
+  const ensureSidecar = async (jarPath: string, stubJar: string, libJars: string[]): Promise<JvmSidecar> => {
+    if (sidecar && loadedJar === jarPath) return sidecar;
+    sidecar?.dispose();
+    sidecar = undefined;
+    const sc = createJvmSidecar({
+      assetsDir: opts.sidecarAssets,
+      cacheDir: join(opts.cacheRoot, 'runner'),
+      ...(opts.java ? { java: opts.java } : {}),
+      ...(opts.javac ? { javac: opts.javac } : {}),
+      callTimeoutMs: 20_000,
+      startTimeoutMs: 25_000,
+      onStderr: (line) => log(`[jvm] ${line}`),
+    });
+    sc.addJars(jarPath, stubJar, ...libJars);
+    await sc.start();
+    sidecar = sc;
+    loadedJar = jarPath;
+    log(`[jvm] 已加载 ${jarPath}`);
+    return sc;
+  };
+
+  return {
+    currentJar: () => loadedJar,
+
+    async prepare(site) {
+      currentExtend = String((site as { ext?: unknown }).ext ?? '').trim();
+      const jarRef = String(site.jar ?? '').trim();
+      if (!jarRef) throw new Error('该源没有 jar 字段');
+      const className = classNameOf(String(site.api ?? ''));
+      if (!className) throw new Error('该源没有可用的类名（api 为空）');
+
+      const got = await jars.ensure(jarRef);
+      // 普通 JVM jar 不需要转换（语料里 25 个都是 DEX，但用户可能导入真正的 jar）
+      const jarPath = isDexJar(got.path) ? await dex.convert(got.path) : got.path;
+      const libJars = await libs();
+      const stubJar = await stubs(libJars);
+      await ensureSidecar(jarPath, stubJar, libJars);
+      return { jarPath, className };
+    },
+
+    async call(className, method, args) {
+      if (!sidecar || !sidecar.running) throw new Error('JVM 侧车未启动（请先调用 prepare）');
+      const r = await sidecar.call({ className, method, args, extend: currentExtend });
+      if (!r.ok) throw new Error(r.data || `${method} 调用失败`);
+      return r.data;
+    },
+
+    dispose() {
+      sidecar?.dispose();
+      sidecar = undefined;
+      loadedJar = undefined;
+    },
+  };
+}
