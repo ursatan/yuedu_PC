@@ -1183,6 +1183,20 @@ export interface ImportTriageCount {
   ready: number;
 }
 
+/** 在线线路预设（`#891`）：服务端内置快照，供导入对话框一键选用 */
+export interface TvboxLine { name: string; url: string; scope: 'multi' | 'single' | 'unknown' }
+
+export async function getTvboxLines(): Promise<{ items: TvboxLine[] }> {
+  try {
+    const r = await fetchOrExplain(`${BASE}/tvbox/lines`, { method: 'GET' });
+    if (!r.ok) return { items: [] };
+    return (await r.json()) as { items: TvboxLine[] };
+  } catch {
+    // 预设缺失不应影响导入本身
+    return { items: [] };
+  }
+}
+
 /** `#891` B3：本地包（zip）安装结果 */
 export interface TvboxPackageInstallResult {
   pkg: {

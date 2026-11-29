@@ -18,8 +18,9 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
-  importCommit, importPreview,
+  importCommit, importPreview, getTvboxLines,
   type ImportFormatHint, type ImportJobProgress, type ImportPreview, type ImportPreviewItem,
+  type TvboxLine,
 } from '../api';
 
 const props = defineProps<{
@@ -293,7 +294,15 @@ watch(mode, (m) => {
   if (m === 'file' && fileContent.value.trim()) schedulePreview(150);
 });
 
+/** 在线线路预设（服务端内置快照；拿不到就静默不显示） */
+const lines = ref<TvboxLine[]>([]);
+function pickLine(u: string): void {
+  url.value = u;
+  void fetchUrl();
+}
+
 onMounted(() => {
+  void getTvboxLines().then((r) => { lines.value = r.items; });
   preview.value = null;
   // `#343` 唤起导入：带上 URL ⇒ 切 URL 通道并**走预览**（不静默导入）；带上文本 ⇒ 文本通道预览。
   // 用户要求「不管是源导入还是订阅源导入，导入都应有预览」—— 与恢复备份（直接还原）语义不同。
@@ -389,6 +398,20 @@ onBeforeUnmount(() => {
           </div>
           <div class="hint" style="margin-top: 6px">
             由<b>服务端</b>抓取（绕开浏览器跨域限制，可带 UA）；抓取成功即出预览。若站点需要登录/校验，请先下载文件再用「上传文件」。
+          </div>
+
+          <!-- 在线线路预设：点一下填进输入框并直接抓取（多仓会展开，耗时较长） -->
+          <div v-if="lines.length" class="lines">
+            <div class="lines-h">在线线路（{{ lines.length }}）<span class="lines-tip">· 快照，可能失效；多仓展开较慢</span></div>
+            <div class="lines-list">
+              <button
+                v-for="l in lines" :key="l.url" class="line-chip"
+                :title="l.url" :disabled="fetching" @click="pickLine(l.url)"
+              >
+                <span class="line-name">{{ l.name || l.url }}</span>
+                <span v-if="l.scope === 'multi'" class="line-badge">多仓</span>
+              </button>
+            </div>
           </div>
         </template>
 
@@ -530,6 +553,24 @@ onBeforeUnmount(() => {
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .lab { font-size: 12px; color: var(--muted); min-width: 58px; }
 .hint { font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+/* 在线线路预设：横向流式小卡，长列表可滚（53 条） */
+.lines { margin-top: 10px; }
+.lines-h { font-size: 11.5px; color: var(--muted); margin-bottom: 6px; }
+.lines-tip { opacity: .75; }
+.lines-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow-y: auto; padding: 2px; }
+.line-chip {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 260px;
+  padding: 4px 9px; font-size: 12px; border-radius: 999px;
+  background: var(--bg-2); color: var(--text-1);
+  border: 1px solid var(--border); cursor: pointer;
+}
+.line-chip:hover:not(:disabled) { border-color: var(--acc); color: var(--acc); }
+.line-chip:disabled { opacity: .5; cursor: default; }
+.line-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.line-badge {
+  flex: none; font-size: 10px; padding: 0 5px; border-radius: 999px;
+  background: var(--acc-weak, var(--bg-3)); color: var(--acc);
+}
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip {
   padding: 4px 10px; font-size: 12px; border-radius: 999px;

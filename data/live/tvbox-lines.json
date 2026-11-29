@@ -1,0 +1,273 @@
+{
+ "meta": {
+  "source": "86 条在线清单（用户提供，2026-11-29 实测）",
+  "note": "仅收录当日可解析为 TVBox 配置的线路；失效项需重新实测后补"
+ },
+ "items": [
+  {
+   "name": "王二小",
+   "url": "https://9280.kstore.vip/newwex.json",
+   "scope": "single"
+  },
+  {
+   "name": "少儿频道",
+   "url": "https://jihulab.com/ymz1231/xymz/-/raw/main/ymshaoer",
+   "scope": "single"
+  },
+  {
+   "name": "二月红接口",
+   "url": "https://700sjro44343.vicp.fun/eggp/0211/tv.json",
+   "scope": "single"
+  },
+  {
+   "name": "饭太硬",
+   "url": "https://qist.wyfc.qzz.io/fty.json",
+   "scope": "single"
+  },
+  {
+   "name": "宝盒接口",
+   "url": "http://宝盒接口.top",
+   "scope": "single"
+  },
+  {
+   "name": "牛二",
+   "url": "https://9280.kstore.space/newwex.json",
+   "scope": "single"
+  },
+  {
+   "name": "my interface",
+   "url": "http://124.223.214.31:8/api.json",
+   "scope": "single"
+  },
+  {
+   "name": "软件",
+   "url": "http://47.96.82.41:5188/api.json",
+   "scope": "single"
+  },
+  {
+   "name": "ok",
+   "url": "https://gist.githubusercontent.com/ph7368/20ee6c7b64d77d82f8f4162cdd04ad61/raw/gistfile1.txt",
+   "scope": "single"
+  },
+  {
+   "name": "xn--6orr3pi6g9uu",
+   "url": "http://xn--6orr3pi6g9uu.top/",
+   "scope": "single"
+  },
+  {
+   "name": "摸鱼儿",
+   "url": "https://6800.kstore.vip/fish.json",
+   "scope": "single"
+  },
+  {
+   "name": "tv",
+   "url": "http://www.xn--sss604efuw.net/tv",
+   "scope": "single"
+  },
+  {
+   "name": "牛儿",
+   "url": "https://9280.kstore.space/wex.json",
+   "scope": "single"
+  },
+  {
+   "name": "金鹰",
+   "url": "http://550.3vcn.work/wdjyys.json",
+   "scope": "single"
+  },
+  {
+   "name": "2",
+   "url": "https://gitee.com/fuleishu/fulei/raw/master/fuleixyx.json",
+   "scope": "single"
+  },
+  {
+   "name": "1",
+   "url": "https://9280.kstore.vip/aiwex.json",
+   "scope": "single"
+  },
+  {
+   "name": "liu123",
+   "url": "http://xhztv.top/dc",
+   "scope": "multi"
+  },
+  {
+   "name": "多个多仓",
+   "url": "http://raw.liucn.cc/box/dc.txt",
+   "scope": "multi"
+  },
+  {
+   "name": "影视仓高清",
+   "url": "http://124.223.214.31:16/8888",
+   "scope": "single"
+  },
+  {
+   "name": "5",
+   "url": "https://gh-proxy.org/https://raw.github.com/tly824/TM-TY/main/8.10.json",
+   "scope": "single"
+  },
+  {
+   "name": "香雅情",
+   "url": "https://raw.githubusercontent.com/xyq254245/xyqonlinerule/main/XYQTVBox.json",
+   "scope": "single"
+  },
+  {
+   "name": "我",
+   "url": "https://dxawi.github.io/0/0.json",
+   "scope": "single"
+  },
+  {
+   "name": "vv",
+   "url": "https://qist.wyfc.qzz.io/jsm.json",
+   "scope": "single"
+  },
+  {
+   "name": "御制(无采集)-加速",
+   "url": "https://yqx.imgos.cn/yqx/tv/yqx2.json",
+   "scope": "single"
+  },
+  {
+   "name": "45",
+   "url": "https://gitlab.com/noimank/tvbox/-/raw/main/tvboxmuti.json",
+   "scope": "multi"
+  },
+  {
+   "name": "宝盒VIP",
+   "url": "https://raw.githubusercontent.com/guot55/YGBH/main/vip2.json",
+   "scope": "single"
+  },
+  {
+   "name": "高级的很",
+   "url": "https://gh-proxy.org/https://raw.githubusercontent.com/n3rddd/N3RD/master/JN/lemj.json",
+   "scope": "single"
+  },
+  {
+   "name": "111",
+   "url": "https://raw.githubusercontent.com/wwb521/live/refs/heads/main/video.json",
+   "scope": "single"
+  },
+  {
+   "name": "1",
+   "url": "http://8.138.7.223/tv.txt",
+   "scope": "single"
+  },
+  {
+   "name": "月光宝盒",
+   "url": "https://jihulab.com/ygbh1/box/-/raw/main/dcang/dc2.json",
+   "scope": "multi"
+  },
+  {
+   "name": "feimao.json",
+   "url": "https://www.ls660.com/TV/feimao.json",
+   "scope": "single"
+  },
+  {
+   "name": "Noimank · 多仓",
+   "url": "https://gh-proxy.com/https://raw.githubusercontent.com/noimank/tvbox/master/tvboxmuti.json",
+   "scope": "multi"
+  },
+  {
+   "name": "极速",
+   "url": "https://jszyapi.com/api.php/provide/vod/at/json",
+   "scope": "single"
+  },
+  {
+   "name": "zwz",
+   "url": "https://api.starlink.fan/api/FwaII1.json",
+   "scope": "multi"
+  },
+  {
+   "name": "PG",
+   "url": "https://www.252035.xyz/p/jsm.json",
+   "scope": "single"
+  },
+  {
+   "name": "tvbox放飞",
+   "url": "https://jinenge.us.kg/app/tvbox/tvbox.json",
+   "scope": "single"
+  },
+  {
+   "name": "拾光多仓",
+   "url": "http://xmbjm.fh4u.org/dc.txt",
+   "scope": "multi"
+  },
+  {
+   "name": "我的",
+   "url": "https://gh-proxy.org/https://raw.githubusercontent.com/ggrrttyyiii/CatVodSpider/refs/heads/main/json/demo.json",
+   "scope": "single"
+  },
+  {
+   "name": "我的",
+   "url": "https://gh-proxy.org/raw.githubusercontent.com/bin1site1/bin1site1.github.io/refs/heads/main/OS.json",
+   "scope": "single"
+  },
+  {
+   "name": "1",
+   "url": "https://700sjro44343.vicp.fun/240731/one/duo.txt",
+   "scope": "multi"
+  },
+  {
+   "name": "接口",
+   "url": "https://700sjro44343.vicp.fun/vip/vip/duo.txt",
+   "scope": "multi"
+  },
+  {
+   "name": "|号线路",
+   "url": "https://cnb.cool/srka/aow/-/git/raw/main/config",
+   "scope": "single"
+  },
+  {
+   "name": "直播",
+   "url": "https://mpimg.cn/text.php?hash=aeada10283cf466c508e6b05b5a11719",
+   "scope": "single"
+  },
+  {
+   "name": "嘎嘎好",
+   "url": "https://pastebin.com/raw/gtbKvnE1",
+   "scope": "single"
+  },
+  {
+   "name": "我的",
+   "url": "https://teach.link/7BgCf8",
+   "scope": "multi"
+  },
+  {
+   "name": "123",
+   "url": "http://47.96.82.41:5188/rose/18/xgg.json",
+   "scope": "single"
+  },
+  {
+   "name": "我的TV接口",
+   "url": "http://z.qiqiv.cn/123.txt",
+   "scope": "multi"
+  },
+  {
+   "name": "大嗷呜",
+   "url": "https://9763.kstore.vip/aowu.json",
+   "scope": "single"
+  },
+  {
+   "name": "noimank",
+   "url": "https://gitlab.com/noimank/tvbox/-/raw/main/tvbox1.json",
+   "scope": "single"
+  },
+  {
+   "name": "TvBox 单仓",
+   "url": "https://gh-proxy.com/https://raw.githubusercontent.com/1771245847/TvBox/master/tvbox.json",
+   "scope": "single"
+  },
+  {
+   "name": "fun.json",
+   "url": "https://clun.top/fun.json",
+   "scope": "single"
+  },
+  {
+   "name": "1",
+   "url": "http://xtvantsc.xyz/4gtv.json",
+   "scope": "single"
+  },
+  {
+   "name": "tv",
+   "url": "https://www.252035.xyz/z/FongMi.json",
+   "scope": "single"
+  }
+ ]
+}
