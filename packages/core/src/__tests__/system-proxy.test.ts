@@ -94,7 +94,7 @@ test('#386 apply(true, url)：global fetch 真过代理；apply(false) 恢复直
 test('#386 apply(true, 空地址)：装的是 EnvHttpProxyAgent（loopback 不会走代理）', async () => {
   __resetSystemProxyForTest();
   const origin = createServer((_req, res) => res.writeHead(200).end('via-env'));
-  const { server: proxy, hits } = makeForwardProxy();
+  const { server: proxy } = makeForwardProxy();
   await listen(origin);
   await listen(proxy);
   const prev = process.env.http_proxy;

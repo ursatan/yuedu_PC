@@ -26,6 +26,7 @@ import {
   createJvmSidecar,
   ensureLibs,
   ensureStubJar,
+  probeJdk,
   type JvmSidecar,
 } from '@yuedu/sidecar-jvm';
 
@@ -151,6 +152,10 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
       if (!jarRef) throw new Error('该源没有 jar 字段');
       const className = classNameOf(String(site.api ?? ''));
       if (!className) throw new Error('该源没有可用的类名（api 为空）');
+
+      // 编译适配层需要 JDK（不是 JRE）。先探测，缺了就给人话而不是 `spawnSync javac ENOENT`
+      const jdk = probeJdk({ ...(opts.java ? { java: opts.java } : {}), ...(opts.javac ? { javac: opts.javac } : {}) });
+      if (!jdk.ok) throw new Error(jdk.reason ?? 'JDK 不可用');
 
       const got = await jars.ensure(jarRef);
       // 普通 JVM jar 不需要转换（语料里 25 个都是 DEX，但用户可能导入真正的 jar）

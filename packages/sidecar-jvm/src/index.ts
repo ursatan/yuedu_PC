@@ -235,3 +235,4 @@ export { createJarStore, parseJarRef, type JarStore, type JarRef, type JarStoreO
 export { createDexTool, DEX_CACHE_VERSION, DEX_TOOL_VERSION, type DexTool, type DexToolOptions } from './dex';
 export { ensureLibs, DEFAULT_LIBS, type LibSpec, type LibsOptions } from './libs';
 export { ensureStubJar, stubsDirOf, type StubJarOptions } from './stubs';
+export { probeJdk, __resetJdkProbeForTest, type JdkProbe } from './jdk';
