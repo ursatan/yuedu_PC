@@ -1,6 +1,6 @@
 {
   "name": "@yuedu/desktop",
-  "version": "1.0.26112801",
+  "version": "1.0.26112901",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -44,14 +44,16 @@
       "dom-worker.mjs",
       "batch-child.mjs",
       "xhr-sync-worker.js",
-      "web-dist/**/*"
+      "web-dist/**/*",
+      "sidecar-assets/**/*"
     ],
     "asarUnpack": [
       "server-bundle.mjs",
       "dom-worker.mjs",
       "batch-child.mjs",
       "xhr-sync-worker.js",
-      "web-dist/**/*"
+      "web-dist/**/*",
+      "sidecar-assets/**/*"
     ],
     "fileAssociations": [
       {

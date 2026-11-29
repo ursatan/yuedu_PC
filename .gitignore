@@ -23,6 +23,8 @@ apps/desktop/release-*/
 
 # prepare-dist.mjs 的复制产物（源分别是 apps/web/dist、data/sources/book-482、apps/server/sources/cms）
 apps/desktop/web-dist/
+# `#891` prepare-dist 从 packages/sidecar-jvm/assets 拷来的构建产物（源在仓库里，别提交副本）
+apps/desktop/sidecar-assets/
 apps/desktop/book-482/
 apps/desktop/cms/
 

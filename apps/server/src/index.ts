@@ -28,6 +28,8 @@ import { runImportInChunks, type ImportRowsBatch } from './import-job';
 import { createSourceSubsStore } from './source-subscriptions';
 import { createTvboxAssetsStore } from './tvbox-assets';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
+import { resolveSidecarAssets } from './sidecar-assets-path';
+import { findRepoRoot } from './repo-root';
 import { createTvboxPackageStore } from './tvbox-package';
 // `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
 import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
@@ -377,16 +379,6 @@ const __dirname = computeServerDir();
  *    展开成 `<repo>/apps/desktop`，再上跳 3 层就落到了**盘根**（曾把 imported-sources.json
  *    写到 F://data//）。按标志文件向上找是确定性做法。
  */
-function findRepoRoot(start: string): string {
-  let d = path.resolve(start);
-  for (let i = 0; i < 8; i++) {
-    if (fs.existsSync(path.join(d, 'pnpm-workspace.yaml'))) return d;
-    const up = path.dirname(d);
-    if (up === d) break;
-    d = up;
-  }
-  return process.cwd();
-}
 const REPO_ROOT = findRepoRoot(__dirname);
 /**
  * `#651` **源只从源库读**：`BOOK_DIR` / `CMS_DIR` / `YUEDU_BOOK_DIR` 全部退役
@@ -898,10 +890,19 @@ hub.registerEngine(new MacCmsEngine());
 hub.registerEngine(new RssEngine());
 // `#891` S6：jar 源需要 JVM 侧车。惰性创建（首个 jar 请求才编桩/起进程），
 // 常驻进程在 server 关闭时释放。
+const sidecarAssets = resolveSidecarAssets({ repoRoot: REPO_ROOT });
+if (sidecarAssets.missing) {
+  // 不阻断启动：不碰 jar 源的用户完全用不到它。但必须在日志里点名找过哪些位置，
+  // 否则「发布版 jar 源全红、开发机全绿」这类事故要花很久才能定位。
+  console.log(
+    `[tvbox-jar] ⚠️ 未找到 sidecar 资产（jar 源将报「缺少适配层」）。找过：\n  ${sidecarAssets.tried.join('\n  ')}`,
+  );
+} else {
+  console.log(`[tvbox-jar] 适配层资产：${sidecarAssets.dir}`);
+}
 const tvboxJarRuntime = createTvboxJarRuntime({
   cacheRoot: path.join(DATA_DIR, 'tvbox-assets'),
-  // sidecar 包的资源（SpiderRunner.java + Android/catvod 桩）：开发期从仓库取
-  sidecarAssets: path.join(REPO_ROOT, 'packages', 'sidecar-jvm', 'assets'),
+  sidecarAssets: sidecarAssets.dir,
   onLog: (m: string) => console.log(`[tvbox-jar] ${m}`),
 });
   hub.registerEngine(new TvBoxEngine({ jarRuntime: tvboxJarRuntime }));

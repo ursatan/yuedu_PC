@@ -45,6 +45,11 @@ const webDist = path.join(root, 'apps/web/dist');
 execFileSync('pnpm', ['--filter', '@yuedu/web', 'exec', 'vite', 'build'], { cwd: root, stdio: 'inherit', shell: true });
 copyDir(webDist, path.join(here, 'web-dist'));
 
+// `#891` jar 路线：适配层资产（SpiderRunner.java + 桩）必须随包。
+// 放 sidecar-assets/ 并在 package.json 里 asarUnpack —— `javac` 读不了 asar 虚拟文件系统。
+const sidecarAssets = path.join(root, 'packages', 'sidecar-jvm', 'assets');
+copyDir(sidecarAssets, path.join(here, 'sidecar-assets'));
+
 const bookDest = path.join(here, 'book-482');
 const cmsDest = path.join(here, 'cms');
 

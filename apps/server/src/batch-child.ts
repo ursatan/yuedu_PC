@@ -40,6 +40,9 @@ import { EngineHub, createVaultStore, openJsonFile } from '@yuedu/facade';
 import { LegadoEngine } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
 import { RssEngine } from '@yuedu/engine-rss';
+import { createTvboxJarRuntime } from './tvbox-jar-runtime';
+import { resolveSidecarAssets } from './sidecar-assets-path';
+import { findRepoRoot } from './repo-root';
 import { TvBoxEngine } from '@yuedu/engine-tvbox';
 import { DemoEngine } from './demo-engine';
 import type { BatchJobMessage, BatchLoginPayload, BatchPatrolRow } from './batch-protocol';
@@ -157,7 +160,14 @@ function buildHub(): EngineHub {
   hub.registerEngine(new LegadoEngine());
   hub.registerEngine(new MacCmsEngine());
   hub.registerEngine(new RssEngine());
-  hub.registerEngine(new TvBoxEngine());
+  // 与主进程同构：jar 源在批处理里也要能跑（否则巡检/基线对 jar 源一律判「需要 JVM 侧车」）
+  const batchSidecarAssets = resolveSidecarAssets({ repoRoot: findRepoRoot(__dirname) });
+  const batchJarRuntime = createTvboxJarRuntime({
+    cacheRoot: path.join(DATA_DIR, 'tvbox-assets'),
+    sidecarAssets: batchSidecarAssets.dir,
+    onLog: (m: string) => console.log(`[tvbox-jar] ${m}`),
+  });
+  hub.registerEngine(new TvBoxEngine({ jarRuntime: batchJarRuntime }));
   // 与主进程同构：演示源是**内存内置**的一条（不在源库里），少注册它会让巡检少 1 源
   hub.registerEngine(new DemoEngine());
   hub.importSource(
