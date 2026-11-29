@@ -43,6 +43,8 @@ export interface TvboxJarRuntime extends JarRuntime {
   dispose(): void;
   /** 诊断：当前已加载的 jar */
   currentJar(): string | undefined;
+  /** 诊断：池内进程数 / 复用次数 / 新建次数 */
+  stats(): { pools: number; reused: number; created: number; jars: string[] };
 }
 
 /** 判断是 DEX jar（只有 classes.dex）还是普通 JVM jar（有 .class） */
@@ -66,8 +68,12 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
 
   let libsPromise: Promise<string[]> | undefined;
   let stubsPromise: Promise<string> | undefined;
-  let sidecar: JvmSidecar | undefined;
-  let loadedJar: string | undefined;
+  /** 按 jar 分池：同一 jar 的多个源共享一个 JVM（LRU，最多 `MAX_POOLS` 个） */
+  const pools = new Map<string, { sc: JvmSidecar; lastUsed: number }>();
+  const MAX_POOLS = 3;
+  let reused = 0;
+  let created = 0;
+  let lastJar: string | undefined;
   /** 当前源的 `ext`（spider 的 init 需要它当 API 地址/配置） */
   let currentExtend = '';
 
@@ -92,10 +98,31 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
     return stubsPromise;
   };
 
+  const disposePool = (jarPath: string): void => {
+    const hit = pools.get(jarPath);
+    if (!hit) return;
+    hit.sc.dispose();
+    pools.delete(jarPath);
+  };
+
   const ensureSidecar = async (jarPath: string, stubJar: string, libJars: string[]): Promise<JvmSidecar> => {
-    if (sidecar && loadedJar === jarPath) return sidecar;
-    sidecar?.dispose();
-    sidecar = undefined;
+    const hit = pools.get(jarPath);
+    if (hit && hit.sc.running) {
+      hit.lastUsed = Date.now();
+      reused += 1;
+      lastJar = jarPath;
+      return hit.sc;
+    }
+    if (hit) disposePool(jarPath); // 进程已死，重建
+
+    // 超出上限时淘汰最久未用的（不动当前要用的这个）
+    if (pools.size >= MAX_POOLS) {
+      const victim = [...pools.entries()]
+        .filter(([k]) => k !== jarPath)
+        .sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
+      if (victim) disposePool(victim[0]);
+    }
+
     const sc = createJvmSidecar({
       assetsDir: opts.sidecarAssets,
       cacheDir: join(opts.cacheRoot, 'runner'),
@@ -107,14 +134,16 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
     });
     sc.addJars(jarPath, stubJar, ...libJars);
     await sc.start();
-    sidecar = sc;
-    loadedJar = jarPath;
-    log(`[jvm] 已加载 ${jarPath}`);
+    pools.set(jarPath, { sc, lastUsed: Date.now() });
+    created += 1;
+    lastJar = jarPath;
+    log(`[jvm] 新建进程（池内 ${pools.size}/${MAX_POOLS}）${jarPath}`);
     return sc;
   };
 
   return {
-    currentJar: () => loadedJar,
+    currentJar: () => lastJar,
+    stats: () => ({ pools: pools.size, reused, created, jars: [...pools.keys()] }),
 
     async prepare(site) {
       currentExtend = String((site as { ext?: unknown }).ext ?? '').trim();
@@ -133,16 +162,16 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
     },
 
     async call(className, method, args) {
-      if (!sidecar || !sidecar.running) throw new Error('JVM 侧车未启动（请先调用 prepare）');
-      const r = await sidecar.call({ className, method, args, extend: currentExtend });
+      const sc = lastJar ? pools.get(lastJar)?.sc : undefined;
+      if (!sc || !sc.running) throw new Error('JVM 侧车未启动（请先调用 prepare）');
+      const r = await sc.call({ className, method, args, extend: currentExtend });
       if (!r.ok) throw new Error(r.data || `${method} 调用失败`);
       return r.data;
     },
 
     dispose() {
-      sidecar?.dispose();
-      sidecar = undefined;
-      loadedJar = undefined;
+      for (const jarPath of [...pools.keys()]) disposePool(jarPath);
+      lastJar = undefined;
     },
   };
 }
