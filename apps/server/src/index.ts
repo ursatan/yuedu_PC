@@ -3748,30 +3748,6 @@ app.get('/api/tvbox/assets', async () => ({ items: tvboxAssets.list(), root: tvb
  * 为什么不在这一段直接入库：一个包里常有好几份配置（不同线路），
  * 让用户在预览页勾选比服务端猜「哪份是主配置」可靠 —— 服务端只按 config.json > 浅层 > 站点多 排序给个建议。
  */
-/**
- * 在线线路预设（`#891`）：`data/tvbox-lines.json` 里的清单，供导入对话框一键选用。
- *
- * 只读、不做网络探测：列表是**某次实测的快照**，线路随时会失效，
- * 因此每条都带 `scope`（multi/single）让 UI 提示「这个是多仓，展开会慢」。
- */
-app.get('/api/tvbox/lines', async (_req, reply) => {
-  // 预设属于**内置资源**（随仓库走），不是用户数据：优先 DATA_DIR（允许用户覆盖），
-  // 其次仓库 data/（开发与发布包都从这里取）。
-  // 放 `data/live/`：`data/*.json` 被忽略（那是书源语料），而线路清单是**元数据不是源**，
-  // 需要随仓库分发才能让「在线线路」入口在新机器上可用。
-  const candidates = [path.join(DATA_DIR, 'tvbox-lines.json'), path.join(REPO_ROOT, 'data', 'live', 'tvbox-lines.json')];
-  const file = candidates.find((f) => fs.existsSync(f));
-  if (!file) return { meta: {}, items: [] };
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { meta?: unknown; items?: unknown };
-    const items = Array.isArray(raw.items) ? raw.items : [];
-    return { meta: raw.meta ?? {}, items };
-  } catch {
-    // 解析失败也不报错：预设缺失只影响快捷入口，不影响导入本身
-    return reply.code(200).send({ meta: {}, items: [] });
-  }
-});
-
 app.get('/api/tvbox/packages', async () => ({ items: tvboxPackages.list() }));
 
 app.post<{ Body: { name?: string; zipBase64?: string } }>('/api/tvbox/package', async (req, reply) => {
