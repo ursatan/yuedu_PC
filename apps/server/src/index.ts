@@ -30,6 +30,7 @@ import { createTvboxAssetsStore } from './tvbox-assets';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
 import { resolveSidecarAssets } from './sidecar-assets-path';
 import { findRepoRoot } from './repo-root';
+import { BROWSER_UA, describeFetchError, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
 import { createTvboxPackageStore } from './tvbox-package';
 // `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
 import { createCacheStore, SERVER_CACHE_CATEGORIES, type ServerCacheCategory } from './cache-store';
@@ -3391,28 +3392,60 @@ app.post<{ Querystring: { preferred?: string } }>('/api/sources', async (req, re
 // URL 导入由**服务端**抓取：绕开浏览器 CORS，且源站各类防盗链也能带上 UA。
 
 /** 服务端抓取导入 URL（限 http(s)、10MB、15s） */
-async function fetchImportText(url: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
-  if (!/^https?:\/\//i.test(url)) return { ok: false, error: '只支持 http(s) 地址' };
+async function fetchImportOnce(
+  url: string,
+  ua: string,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 30_000);
     const res = await fetch(url, {
       redirect: 'follow',
       signal: ctrl.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        Accept: 'application/json,text/plain,*/*',
-      },
+      headers: { 'User-Agent': ua, Accept: 'application/json,text/plain,*/*' },
     });
     clearTimeout(timer);
-    if (!res.ok) return { ok: false, error: `抓取失败：HTTP ${res.status}` };
+    if (!res.ok) return { ok: false, error: describeFetchError(res.status) };
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length > 60 * 1024 * 1024) return { ok: false, error: '文件超过 60MB，请改用「上传文件」' };
     return { ok: true, text: buf.toString('utf-8') };
   } catch (e) {
     return { ok: false, error: `抓取失败：${String(e instanceof Error ? e.message : e)}` };
   }
+}
+
+/**
+ * 抓取导入文本（`#891`）。
+ *
+ * ★ 必须先用 **TVBox 的 UA**：实测 `tvbox.xn--4kq62z5rby2qupq9ub.top` 这类站点按 UA 分发 ——
+ * `okhttp/3.14.9` 拿到的是真配置（还伪装成 `image/jpeg`），浏览器 UA 只给「线路导航页」。
+ * 拿不到配置再退回浏览器 UA（少数站点反过来歧视 okhttp）；
+ * 两次都是网页 ⇒ 当导航页处理，抽出里面的配置地址让用户选，而不是丢一句「无法识别外壳」。
+ */
+async function fetchImportText(url: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: '只支持 http(s) 地址' };
+
+  let got = await fetchImportOnce(url, importUa());
+  if (got.ok && !looksLikeHtml(got.text)) return got;
+
+  // 换个身份再试一次（浏览器 UA）
+  const second = await fetchImportOnce(url, BROWSER_UA);
+  if (second.ok && !looksLikeHtml(second.text)) return second;
+
+  const final = got.ok ? got : second;
+  if (!final.ok) return final;
+
+  // 两次都是网页：可能是「线路导航页」，把候选地址找出来给用户
+  const candidates = extractConfigUrls(final.text);
+  if (candidates.length) {
+    return {
+      ok: false,
+      error:
+        `该地址是「线路导航页」而不是配置本身（${explainNonConfig(final.text) ?? '返回网页'}）。`
+        + `请改用下面其中一条：\n${candidates.map((c) => `· ${c}`).join('\n')}`,
+    };
+  }
+  return { ok: false, error: explainNonConfig(final.text) ?? '返回内容不是配置' };
 }
 
 /**

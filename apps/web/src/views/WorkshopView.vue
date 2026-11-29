@@ -117,11 +117,23 @@ const rssSections: SectionTab[] = [
   { id: 'list', name: '列表' },
   { id: 'webview', name: 'WEB_VIEW' },
 ];
+/**
+ * `#891` TVBox 站点分区 —— 必须与 `WorkshopEditor.TVBOX_TABS` 的 id 一致，
+ * 否则点左栏时中栏不跟着切（书源那套「搜索/发现/详情/目录/正文/段评」对 TVBox 不适用）。
+ */
+const tvboxSections: SectionTab[] = [
+  { id: 'json', name: 'JSON' },
+  { id: 'basic', name: '基本' },
+  { id: 'runtime', name: '运行时' },
+  { id: 'flags', name: '开关' },
+];
+
 const sections = computed<SectionTab[]>(() => {
   if (!picked.value) return [];
   if (picked.value.kind === 'maccms') return maccmsSections;
   if (picked.value.kind === 'legado') return legadoSections;
   if (picked.value.kind === 'rss') return rssSections;
+  if (picked.value.kind === 'tvbox') return tvboxSections;
   return [{ id: 'json', name: 'JSON' }];
 });
 const activeSection = ref('json');

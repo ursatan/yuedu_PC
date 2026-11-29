@@ -15,6 +15,8 @@ import { test } from 'node:test';
 import { createJarStore, parseJarRef } from './jar-store';
 
 const md5 = (s: string): string => createHash('md5').update(s).digest('hex');
+/** 造一个「看起来像 zip」的字节串：内容是次要的，魔数必须是 PK\x03\x04（真校验会拦非 zip） */
+const jarBytes = (body: string): Buffer => Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from(body)]);
 
 test('parseJarRef：三种形态（远程 / 本地路径 / 本地包）', () => {
   assert.deepEqual(parseJarRef('https://x/a.jar'), {
@@ -38,7 +40,7 @@ test('远程下载 + 缓存命中（第二次不再请求）', async () => {
     let calls = 0;
     const store = createJarStore({
       dir: join(dir, 'jars'),
-      fetchBytes: async () => { calls += 1; return Buffer.from('JAR-BYTES'); },
+      fetchBytes: async () => { calls += 1; return jarBytes('JAR-BYTES'); },
     });
     const a = await store.ensure('https://x/a.jar');
     assert.equal(a.from, 'download');
@@ -55,8 +57,8 @@ test('远程下载 + 缓存命中（第二次不再请求）', async () => {
 test('md5 校验：匹配才落盘，不匹配报错且不留缓存', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'jar-store-md5-'));
   try {
-    const body = Buffer.from('GOOD');
-    const good = md5('GOOD');
+    const body = jarBytes('GOOD');
+    const good = md5(body.toString('latin1'));
     const store = createJarStore({ dir: join(dir, 'jars'), fetchBytes: async () => body });
 
     const ok = await store.ensure(`https://x/a.jar;md5;${good}`);
@@ -76,10 +78,10 @@ test('同 md5 不同 URL 共享同一份缓存（跨仓互抄同一 jar 的常�
   const dir = mkdtempSync(join(tmpdir(), 'jar-store-share-'));
   try {
     let calls = 0;
-    const h = md5('SAME');
+    const h = md5(jarBytes('SAME').toString('latin1'));
     const store = createJarStore({
       dir: join(dir, 'jars'),
-      fetchBytes: async () => { calls += 1; return Buffer.from('SAME'); },
+      fetchBytes: async () => { calls += 1; return jarBytes('SAME'); },
     });
     await store.ensure(`https://a/x.jar;md5;${h}`);
     const second = await store.ensure(`https://b/y.jar;md5;${h}`);
@@ -109,6 +111,21 @@ test('clan:// 给出可执行指引而不是含糊失败', async () => {
   try {
     const store = createJarStore({ dir: join(dir, 'jars') });
     await assert.rejects(store.ensure('clan://TVBox/jar/s.jar'), /本地包/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('★ 下载到网页/错误页：拒绝且不进缓存（真实事故：站点按 UA 分发）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jar-store-html-'));
+  try {
+    const store = createJarStore({
+      dir: join(dir, 'jars'),
+      fetchBytes: async () => Buffer.from('\ufeff<!DOCTYPE html><html>导航页</html>'),
+    });
+    await assert.rejects(store.ensure('https://x/a.jar'), /不是 jar/);
+    assert.equal(store.cached('https://x/a.jar'), undefined, '坏内容绝不能进缓存');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

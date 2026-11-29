@@ -161,7 +161,9 @@ function buildHub(): EngineHub {
   hub.registerEngine(new MacCmsEngine());
   hub.registerEngine(new RssEngine());
   // 与主进程同构：jar 源在批处理里也要能跑（否则巡检/基线对 jar 源一律判「需要 JVM 侧车」）
-  const batchSidecarAssets = resolveSidecarAssets({ repoRoot: findRepoRoot(__dirname) });
+  const batchSidecarAssets = // ★ 不能用 `__dirname`：batch-child 被 esbuild 打成 **ESM**（`batch-child.mjs`）后会报
+  //   「__dirname is not defined」，巡检任务直接失败。用 cwd —— 它由父进程设成仓库/应用目录。
+  resolveSidecarAssets({ repoRoot: findRepoRoot(process.cwd()) });
   const batchJarRuntime = createTvboxJarRuntime({
     cacheRoot: path.join(DATA_DIR, 'tvbox-assets'),
     sidecarAssets: batchSidecarAssets.dir,

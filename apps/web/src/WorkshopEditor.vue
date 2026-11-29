@@ -1487,11 +1487,44 @@ const RSS_TABS: TabDef[] = [
   ]},
 ];
 
+/**
+ * TVBox 站点分区（`#891`）。
+ *
+ * 用户报障：TVBox 源在规则工坊里显示的是**书源**的「基本/搜索/发现/详情/目录/正文/段评」，
+ * 这些分区对 TVBox 站点毫无意义（没有 `ruleSearch` 这类字段）。
+ * 字段取 `packages/engine-tvbox/src/config/model.ts` 的 `TvBoxSite`，
+ * **只列引擎真的读的**（`ext` 原样透传给 spider，不做语义拆解——拆了会让一半源在换页/搜索时失效）。
+ */
+const TVBOX_TABS: TabDef[] = [
+  { id: 'basic', name: '基本', note: 'type 决定运行时：0=XML CMS · 1=JSON CMS · 3=spider(jar/drpy) · 4=api。', fields: [
+    { path: 'name', label: '名称 (name)' },
+    { path: 'key', label: '标识 (key)：配置内唯一，改动会让已收藏/进度对不上' },
+    { path: 'type', label: '类型 (type)：0/1/3/4' },
+    { path: 'api', label: '接口 (api)：type=3 时是类名（如 csp_Xxx）或 drpy 脚本地址；type=0/1 时是 CMS 地址' },
+    { path: 'warehouse', label: '来源仓库 (warehouse)：多仓展开时自动填，可留空' },
+  ]},
+  { id: 'runtime', name: '运行时', note: 'ext 原样透传给 spider 的 init(context, extend)；jar 支持 http 地址、本地路径与 ;md5; 校验。', fields: [
+    { path: 'ext', label: '扩展参数 (ext)：JSON 串/地址，原样传给 spider（不做拆分）', long: true },
+    { path: 'jar', label: 'spider 包 (jar)：https://…jar 或 ;md5; 校验形式；留空表示用 drpy/内置' },
+    { path: 'playUrl', label: '播放再解析 (playUrl)：留空 = 直链直接播' },
+    { path: 'header', label: '请求头 header（JSON，如 {"Referer":"https://站点/"}）', long: true },
+    { path: 'playerType', label: '播放器类型 (playerType)：0 系统 · 1 自定义' },
+  ]},
+  { id: 'flags', name: '开关', note: '这些只影响入口可见性，不影响解析。', fields: [
+    { path: 'searchable', label: '可搜索 (searchable)：true / false' },
+    { path: 'quickSearch', label: '快速搜索 (quickSearch)：true / false' },
+    { path: 'filterable', label: '可筛选 (filterable)：true / false' },
+    { path: 'hide', label: '隐藏 (hide)：true / false' },
+    { path: 'categories', label: '分类限制 (categories)：逗号分隔；留空=全部', long: true },
+  ]},
+];
+
 const isCms = computed(() => props.source.kind === 'maccms');
 const isRss = computed(() => props.source.kind === 'rss');
+const isTvBox = computed(() => props.source.kind === 'tvbox');
 const tabs = computed<TabDef[]>(() =>
   [{ id: 'json', name: 'JSON 源码', fields: [] as FieldDef[] }].concat(
-    isCms.value ? MACCMS_TABS : isRss.value ? RSS_TABS : LEGADO_TABS,
+    isCms.value ? MACCMS_TABS : isRss.value ? RSS_TABS : isTvBox.value ? TVBOX_TABS : LEGADO_TABS,
   ),
 );
 /**

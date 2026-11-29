@@ -60,6 +60,8 @@ export interface JarStoreOptions {
   fetchBytes?: (url: string) => Promise<Buffer>;
   /** 单文件上限 */
   maxBytes?: number;
+  /** 下载 UA（缺省用 TVBox 的 okhttp 串；站点常按 UA 分发） */
+  userAgent?: string;
 }
 
 export interface JarStore {
@@ -72,7 +74,9 @@ export interface JarStore {
   size(): number;
 }
 
-const DEFAULT_MAX = 40 * 1024 * 1024; // 40MB：TVBox spider jar 通常 1~5MB
+const DEFAULT_MAX = 40 * 1024 * 1024;
+/** TVBox 系客户端的 UA（OkHttp 默认串）：站点按它给 jar，浏览器 UA 只会拿到落地页 */
+const TVBOX_UA = 'okhttp/3.14.9'; // 40MB：TVBox spider jar 通常 1~5MB
 
 function md5Of(buf: Buffer): string {
   return createHash('md5').update(buf).digest('hex');
@@ -97,17 +101,23 @@ export function createJarStore(opts: JarStoreOptions): JarStore {
   };
 
   const fetchBytes = opts.fetchBytes ?? (async (url: string): Promise<Buffer> => {
+    // ★ 必须带 TVBox 的 UA：实测站点会按 UA 分发（okhttp 给 jar，浏览器给落地页），
+    //   不带 UA 时拿到的是 17KB 的 HTML，还会被当缓存存下来 —— 后续全是「类找不到」。
+    const headers = { 'User-Agent': opts.userAgent ?? TVBOX_UA };
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+      // 慢宿主实测（118.89.172.248:8025 的 941KB jar）60s 不够，放宽到 120s：
+      // 否则 fetch 超时后再用 curl 从零重下，总耗时翻倍。
+      const r = await fetch(url, { signal: AbortSignal.timeout(120_000), headers });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return Buffer.from(await r.arrayBuffer());
     } catch (e) {
       const { execFileSync } = await import('node:child_process');
       try {
-        return execFileSync('curl', ['-sS', '-fL', '--retry', '2', '--connect-timeout', '15', '--max-time', '120', url], {
-          maxBuffer: maxBytes,
-          timeout: 130_000,
-        });
+        return execFileSync(
+          'curl',
+          ['-sS', '-fL', '--retry', '2', '--connect-timeout', '15', '--max-time', '120', '-A', headers['User-Agent'], url],
+          { maxBuffer: maxBytes, timeout: 130_000 },
+        );
       } catch {
         throw new Error(`jar 下载失败：${e instanceof Error ? e.message : String(e)}`);
       }
@@ -153,6 +163,13 @@ export function createJarStore(opts: JarStoreOptions): JarStore {
 
       const buf = await fetchBytes(ref.url);
       if (!buf.length) throw new Error('下载到空文件');
+      // 不是 zip（PK）也不是 dex（dex\n）⇒ 站点给的是网页/错误页，绝不能进缓存
+      const isZip = buf.length > 3 && buf[0] === 0x50 && buf[1] === 0x4b;
+      const isDex = buf.length > 8 && buf.toString('latin1', 0, 4) === 'dex\n';
+      if (!isZip && !isDex) {
+        const head = buf.subarray(0, 60).toString('utf8').replace(/\s+/g, ' ');
+        throw new Error(`下载到的不是 jar（可能被站点换成网页/错误页）：${head.slice(0, 60)}`);
+      }
       if (buf.length > maxBytes) throw new Error(`jar 超过 ${(maxBytes / 1024 / 1024).toFixed(0)}MB 上限`);
 
       if (ref.md5) {

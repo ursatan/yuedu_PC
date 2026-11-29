@@ -64,6 +64,14 @@ export interface TvBoxConfig {
   notice?: string;
   version?: string;
   sites: TvBoxSite[];
+  /**
+   * 全局 spider 包（配置顶层的 `"spider"`）。
+   *
+   * ★ TVBox 语义：站点自己没写 `jar` 时，**默认用这个包**。
+   * 之前我们把它丢了，导致「type=3 但没写 jar」的站点一律报「该源没有 jar 字段」——
+   * 而在线配置里这种写法非常普遍（33/33 个站点都这样）。
+   */
+  spider?: string;
   lives: TvBoxLive[];
   parses: TvBoxParse[];
   flags: string[];
@@ -230,6 +238,25 @@ function normalizeHeaders(v: unknown): TvBoxHeaderRule[] {
 }
 
 /**
+ * 让缺 `jar` 的 spider 站点继承配置顶层的 `spider`（`#891`）。
+ *
+ * 只对**类名型 api** 生效：`csp_Xxx` / `com.x.Y` 这种才是 jar 里的类；
+ * `./lib/drpy.min.js`、`.py` 走的是脚本运行时，塞 jar 反而会让它走错路。
+ */
+export function applyGlobalSpider(sites: TvBoxSite[], spider: string | undefined): void {
+  const pack = String(spider ?? '').trim();
+  if (!pack) return;
+  for (const s of sites) {
+    if (s.jar && s.jar.trim()) continue;
+    if (s.type !== 3) continue;
+    const api = String(s.api ?? '').trim();
+    if (!api) continue;
+    if (/\.(js|py)(\?|$)/i.test(api)) continue; // 脚本运行时
+    s.jar = pack;
+  }
+}
+
+/**
  * 归一化一份配置。`name` 缺省取 `urls` 里给的名字（多仓展开时由调用方传入）。
  * 重复 `key` 以**先出现者**为准（与上游「后者不覆盖前者」一致）。
  */
@@ -246,11 +273,13 @@ export function normalizeConfig(raw: unknown, name?: string): TvBoxConfig {
     sites.push(s);
   }
 
+  applyGlobalSpider(sites, str(o['spider']) || undefined);
   const cfg: TvBoxConfig = {
     name: name || str(o['name']) || '未命名配置',
     sites,
     lives: normalizeLives(o['lives']),
     parses: normalizeParses(o['parses']),
+    ...(str(o['spider']) ? { spider: str(o['spider']) } : {}),
     flags: Array.isArray(o['flags']) ? o['flags'].map((f) => String(f)) : [],
     headers: normalizeHeaders(o['headers']),
     raw,

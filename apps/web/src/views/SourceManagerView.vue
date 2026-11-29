@@ -7,6 +7,7 @@ import SourceGroupFilter from '../components/SourceGroupFilter.vue';
 // `#280` 引擎/类型筛选统一组件（弹层样式与 SourceGroupFilter 一致）
 import FilterDropdown from '../components/FilterDropdown.vue';
 import RestoreRemovedDialog from '../components/RestoreRemovedDialog.vue';
+import TvBoxBrowseDialog from '../components/TvBoxBrowseDialog.vue';
 import SourceSearchDialog from '../components/SourceSearchDialog.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 // `#359` 源变量（`source.getVariable()`）：聚合源的 `Get('url')` 靠它，服务端早有端点、缺界面
@@ -634,6 +635,14 @@ async function remove(s: SourceInfo) {
 function startEdit(s: SourceInfo) {
   void router.push({ path: '/workshop', query: { id: s.id } });
 }
+
+/**
+ * `#891` TVBox 源的浏览入口。
+ *
+ * 此前 TVBox 源只能「编辑/置顶/删除」，**没有任何办法看内容** ——
+ * 用户报「导入完不知道对不对」。它走 `/api/run`，与书院/影院的取数同一条链路。
+ */
+const browsing = ref<SourceInfo | null>(null);
 </script>
 
 <template>
@@ -845,6 +854,14 @@ function startEdit(s: SourceInfo) {
       @close="subsOpen = false" @refresh="openSubRefresh"
     />
 
+    <!-- `#891` TVBox 源浏览/测试/观看 -->
+    <TvBoxBrowseDialog
+      v-if="browsing"
+      :source-id="browsing.id"
+      :name="browsing.name || browsing.id"
+      @close="browsing = null"
+    />
+
     <!-- `#269` 恢复已删除：独立浮层对话框（与「导入源」同一套样式，不是内嵌式） -->
     <RestoreRemovedDialog v-if="restoreOpen" @close="restoreOpen = false" @restored="onRestored" />
 
@@ -984,6 +1001,10 @@ function startEdit(s: SourceInfo) {
                    `#293`（用户 2026-10-05）：行内 🔍 **收进 ⋯ 菜单**，且**只有能搜的源**才给这一项
                    —— 与「登录」（`hasLogin`）完全同一套门控逻辑：能力不具备就不出现入口。
                    常驻按钮回到 编辑 / 置顶 / ⋯ 三个。 -->
+              <button
+                v-if="s.kind === 'tvbox'" class="btn mini" title="浏览/测试这个 TVBox 源"
+                @click.stop="browsing = s"
+              >浏览</button>
               <button class="btn mini" @click="startEdit(s)">编辑</button>
               <SourcePinButton :id="s.id" block @toggle="(id) => st.togglePin(id)" />
               <button

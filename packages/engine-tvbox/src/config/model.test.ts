@@ -102,3 +102,44 @@ test('warehouse 会写到派生站点上（多仓展开后的分组依据）', (
   const s = normalizeSite({ key: 'k', type: 1, api: 'https://a/' }, '无忧总线路');
   assert.equal(s?.warehouse, '无忧总线路');
 });
+
+/* ---------------- 全局 spider 继承（#891） ---------------- */
+
+test('缺 jar 的 spider 站点继承配置顶层 spider', () => {
+  const cfg = normalizeConfig({
+    spider: 'https://cdn.test/main.jar;md5;abc',
+    sites: [
+      { key: 'a', name: 'A', type: 3, api: 'csp_One' },
+      { key: 'b', name: 'B', type: 3, api: 'csp_Two', jar: 'https://cdn.test/b.jar' },
+    ],
+  });
+  assert.equal(cfg.spider, 'https://cdn.test/main.jar;md5;abc');
+  assert.equal(cfg.sites[0]?.jar, 'https://cdn.test/main.jar;md5;abc');
+  assert.equal(cfg.sites[1]?.jar, 'https://cdn.test/b.jar', '自带 jar 不能被覆盖');
+});
+
+test('脚本运行时（.js/.py）不塞 jar', () => {
+  const cfg = normalizeConfig({
+    spider: 'https://cdn.test/main.jar',
+    sites: [
+      { key: 'js', name: 'JS', type: 3, api: './lib/drpy.min.js' },
+      { key: 'py', name: 'PY', type: 3, api: './py/a.py' },
+    ],
+  });
+  assert.equal(cfg.sites[0]?.jar, undefined);
+  assert.equal(cfg.sites[1]?.jar, undefined);
+});
+
+test('非 type=3（CMS 源）不继承 spider', () => {
+  const cfg = normalizeConfig({
+    spider: 'https://cdn.test/main.jar',
+    sites: [{ key: 'c', name: 'C', type: 1, api: 'https://cms.test/api.php/provide/vod/' }],
+  });
+  assert.equal(cfg.sites[0]?.jar, undefined);
+});
+
+test('没有全局 spider 时行为不变', () => {
+  const cfg = normalizeConfig({ sites: [{ key: 'a', name: 'A', type: 3, api: 'csp_One' }] });
+  assert.equal(cfg.spider, undefined);
+  assert.equal(cfg.sites[0]?.jar, undefined);
+});
