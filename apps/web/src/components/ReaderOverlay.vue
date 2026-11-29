@@ -2714,6 +2714,7 @@ async function loadComicNeighbor(dir: -1 | 1): Promise<void> {
     releaseComicFarChapters();
     await nextTick();
     if (dir === -1 && beforeTop !== null) {
+      comicAnchorBusy.value = true; // `#862` 前插补偿期间同样关原生锚定
       const body = pageBodyEl.value;
       const afterTop = comicChTopRel(curAtStart);
       if (body && afterTop !== null) {
@@ -2721,6 +2722,7 @@ async function loadComicNeighbor(dir: -1 | 1): Promise<void> {
         if (Math.abs(delta) >= 1) body.scrollTop += delta;
         comicLastSt = body.scrollTop;
       }
+      comicAnchorBusy.value = false;
     }
     setupComicObserver();
   } catch {
@@ -2785,6 +2787,17 @@ function setupComicObserver(): void {
 /** 交接目标（供 `watch(r.chapter)` 识别「这是滚动接续，不是用户翻章」） */
 const comicAdoptTarget = ref<{ idx: number } | null>(null);
 const comicAdopting = ref(false);
+/**
+ * `#862` **手动补偿窗口**：这段窗口内关掉浏览器原生滚动锚定。
+ *
+ * 原来整个拼接模式都关着它（`.se-comic-merge`），于是「视口上方的图片加载出真实高度」
+ * 没有任何机制兜住 ⇒ 画面被顶走（用户报的「交界处回跳」）。
+ * 现在只在**我们自己要手动改 scrollTop** 的时刻关：
+ *  · `comicAdopt`（交接落位）
+ *  · `loadComicNeighbor(-1)` 的前插补偿
+ * 其余时间交给浏览器原生锚定 —— 图片高度变化、远处章被释放都由它兜。
+ */
+const comicAnchorBusy = ref(false);
 let comicLastSt = 0;
 let comicLastDir = 0;
 
@@ -2822,6 +2835,7 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
   const anchor = comicAnchor();
   const stAtTrigger = body.scrollTop;
   comicAdopting.value = true;
+  comicAnchorBusy.value = true; // `#862` 手动落位期间关原生锚定，避免过冲
   comicAdoptTarget.value = { idx: chunk.chIdx };
   try {
     await r.openChapter(ch, { cache: 'read' });
@@ -2855,6 +2869,7 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
     /* 取章失败 ⇒ 留在原章（下次滚动重试） */
   } finally {
     comicAdopting.value = false;
+    comicAnchorBusy.value = false;
     comicAdoptTarget.value = null;
     comicLastSt = pageBodyEl.value?.scrollTop ?? 0;
     releaseComicFarChapters();
@@ -7166,6 +7181,7 @@ watch(
           'se-html': isHtmlChapter,
           'se-inf-scroll': infiniteActive,
           'se-comic-merge': comicMergeOn,
+          'se-comic-adopting': comicAnchorBusy,
           'se-comic-fill': comicFill,
           [`se-paged-${pageAnim}`]: pagedActive,
           'se-flip-fwd': pagedActive && flip?.dir === 1,
@@ -8434,7 +8450,7 @@ watch(
 .se-body.se-inf-scroll { overflow-anchor: none; }
 /* `#841` 漫画三章拼接同样关原生滚动锚定：拼接/释放章会增删视口上方内容，
    浏览器锚定会先替我们改一次 `scrollTop`，再叠加我们自己的补偿 = 过冲（实测 ~1481px）。 */
-.se-body.se-comic-merge { overflow-anchor: none; }
+.se-body.se-comic-adopting { overflow-anchor: none; }
 /* 拼接章之间的边界：细横线 + 呼吸感，明确「这是另一章」而不是正文缺段 */
 .rd-inf-sec { border-top: 1px solid var(--line, rgba(128,128,128,0.18)); margin-top: 10px; padding-top: 10px; }
 .rd-inf-sec.rd-inf-prev { margin-bottom: 10px; }
