@@ -50,6 +50,10 @@ public class SpiderRunner {
 
                 Class<?> c = Class.forName(cls, true, loader);
                 Object inst = c.getDeclaredConstructor().newInstance();
+                // ★ 真实 TVBox 是 `init(context)` 之后再调 home/category 等方法；
+                //   不少 spider 在 init 里缓存 Context 或读配置，不 init 直接调会 NPE
+                //   （实测 AliShare：Context.getPackageName() 的空接收者）。
+                if (!"init".equals(method)) { initGlobal(); initIfPossible(c, inst); }
                 Method m = findMethod(c, method, argv);
                 Object result = m.invoke(inst, argv);
                 String data = result == null ? "" : String.valueOf(result);
@@ -62,6 +66,73 @@ public class SpiderRunner {
                 if (System.getenv("SPIDER_DEBUG") != null) cause.printStackTrace();
                 out.println("{\"id\":" + Json.quote(id) + ",\"ok\":false,\"data\":"
                         + Json.quote(String.valueOf(cause)) + "}");
+            }
+        }
+    }
+
+    /** 构造一个 Context 桩实例（优先 Application.instance，其次无参构造）；失败返回 null */
+    private static Object makeContext() {
+        String[] candidates = {"android.app.Application", "android.content.Context"};
+        for (String name : candidates) {
+            try {
+                Class<?> c = Class.forName(name, true, loader);
+                try {
+                    java.lang.reflect.Field f = c.getField("instance");
+                    Object v = f.get(null);
+                    if (v != null) return v;
+                } catch (Throwable ignore) { /* 没有 instance 字段就走构造 */ }
+                try {
+                    return c.getDeclaredConstructor().newInstance();
+                } catch (Throwable ignore) { /* 再看下一个候选 */ }
+            } catch (Throwable ignore) { /* 桩不存在就跳过 */ }
+        }
+        return null;
+    }
+
+    private static boolean globalInited;
+
+    /**
+     * 上游 TVBox 在 App 启动时调 `com.github.catvod.spider.Init.init(context)`，
+     * 之后各 spider 通过 `Init.context()` 取全局 Context。
+     * 我们只调实例的 `init()` 是不够的 —— 实测 AliShare 就死在 `Init.context()` 为 null。
+     */
+    private static void initGlobal() {
+        if (globalInited) return;
+        globalInited = true;
+        Object ctx = makeContext();
+        try {
+            Class<?> init = Class.forName("com.github.catvod.spider.Init", true, loader);
+            for (Method m : init.getMethods()) {
+                if (!"init".equals(m.getName())) continue;
+                Class<?>[] ps = m.getParameterTypes();
+                if (ps.length == 1) { m.invoke(null, ctx); return; }
+                if (ps.length == 2) { m.invoke(null, ctx, ""); return; }
+            }
+        } catch (Throwable ignore) {
+            // 没有 Init 类或签名不同：不影响其它 spider
+        }
+        // 有些壳直接读 `Init.get().d`（Application 字段）而不是走 init 方法
+        try {
+            Class<?> init = Class.forName("com.github.catvod.spider.Init", true, loader);
+            Object singleton = init.getMethod("get").invoke(null);
+            java.lang.reflect.Field d = init.getField("d");
+            if (singleton != null && d.get(singleton) == null) d.set(singleton, ctx);
+        } catch (Throwable ignore) {
+            // 字段名/签名不同就跳过
+        }
+    }
+
+    /** 尽力 init：spider 可能不重写 init，也可能签名不同；失败不影响后续调用 */
+    private static void initIfPossible(Class<?> c, Object inst) {
+        Object ctx = makeContext();
+        for (Method im : c.getMethods()) {
+            if (!"init".equals(im.getName())) continue;
+            Class<?>[] ps = im.getParameterTypes();
+            try {
+                if (ps.length == 1) { im.invoke(inst, ctx); return; }
+                if (ps.length == 2) { im.invoke(inst, ctx, ""); return; }
+            } catch (Throwable ignore) {
+                // init 抛错时继续尝试其它重载；最终都不行也不阻断目标方法
             }
         }
     }
