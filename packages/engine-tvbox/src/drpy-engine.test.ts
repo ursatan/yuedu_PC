@@ -52,9 +52,9 @@ const HOME_REQ: UnifiedRequest = { action: 'home', page: 1 };
 
 test('capabilities：C3 声明 home/category/search/play，没跑通的 detail/content 不声明', () => {
   const e = new TvBoxEngine();
-  assert.deepEqual(e.capabilities.sort(), ['category', 'home', 'play', 'search']);
+  assert.deepEqual(e.capabilities.sort(), ['category', 'detail', 'home', 'play', 'search']);
   const view = e as unknown as Record<string, unknown>;
-  for (const m of ['detail', 'content'] as const) {
+  for (const m of ['content'] as const) {
     assert.equal(view[m], undefined, `不应实现 ${m}`);
   }
 });
@@ -204,9 +204,12 @@ function jarSource(api = 'csp_Demo', jar = 'https://cdn.test/spider.jar') {
 
 /** 假运行时：记录调用、按方法返回真实形状的 JSON */
 function fakeRuntime(opts: {
-  home?: string; category?: string; throwOnPrepare?: string;
+  home?: string; category?: string; detail?: string; play?: string; throwOnPrepare?: string;
 }): JarRuntime & { calls: Array<{ method: string; args: unknown[]; className: string }> } {
   const calls: Array<{ method: string; args: unknown[]; className: string }> = [];
+  const byMethod: Record<string, string | undefined> = {
+    homeContent: opts.home, categoryContent: opts.category, detailContent: opts.detail, playerContent: opts.play,
+  };
   return {
     calls,
     async prepare(site) {
@@ -215,8 +218,7 @@ function fakeRuntime(opts: {
     },
     async call(className, method, args) {
       calls.push({ className, method, args });
-      if (method === 'homeContent') return opts.home ?? '{}';
-      return opts.category ?? '{}';
+      return byMethod[method] ?? '{}';
     },
   };
 }
@@ -296,4 +298,51 @@ test('spider 只给分类不给列表：把分类回给用户而不是白屏', a
   const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
   assert.equal(res.items.length, 1);
   assert.equal(res.items[0]?.title, '电影');
+});
+
+test('jar 详情：detailContent([id]) → 展开成 chapters', async () => {
+  const rt = fakeRuntime({
+    detail: JSON.stringify({ list: [{ vod_id: 'x', vod_name: '甲', vod_pic: 'http://i/a.jpg',
+      vod_content: '简介', vod_play_from: 'L1', vod_play_url: '第1集$http://cdn/1.m3u8#第2集$http://cdn/2.m3u8' }] }),
+  });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const d = await e.detail(compiled.rule, { action: 'detail', id: 'x' }, makeCtx(''));
+  assert.equal(d.title, '甲');
+  assert.equal(d.summary, '简介');
+  assert.equal(d.chapters?.length, 2);
+  assert.equal(rt.calls[0]?.method, 'detailContent');
+  assert.deepEqual(rt.calls[0]?.args, [['x']]);
+});
+
+test('jar 详情：非 jar 源给明确提示而不是空详情', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({ key: 'c', name: 'cms', type: 1, api: 'https://a.test/api.php/provide/vod/' });
+  assert.ok(compiled.rule);
+  const d = await e.detail(compiled.rule, { action: 'detail', id: '1' }, makeCtx(''));
+  assert.match(d.tocError ?? '', /不是 jar 运行时/);
+});
+
+test('jar 播放：playerContent(flag, url, []) → 直链', async () => {
+  const rt = fakeRuntime({ play: JSON.stringify({ parse: 0, url: 'http://cdn/x.m3u8' }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const p = await e.play(compiled.rule, { action: 'play', id: 'ignored', extra: { flag: 'L1', url: 'http://cdn/page' } }, makeCtx(''));
+  assert.equal(p.url, 'http://cdn/x.m3u8');
+  assert.equal(p.format, 'm3u8');
+  assert.equal(rt.calls[0]?.method, 'playerContent');
+  assert.deepEqual(rt.calls[0]?.args, ['L1', 'http://cdn/page', []]);
+});
+
+test('jar 播放：parse>0 明确拒绝（合规：不内置外部解析接口）', async () => {
+  const rt = fakeRuntime({ play: JSON.stringify({ parse: 1, playUrl: 'http://jx/?url=x' }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  await assert.rejects(
+    e.play(compiled.rule, { action: 'play', id: 'u', extra: { url: 'http://cdn/page' } }, makeCtx('')),
+    (err: unknown) => String((err as { detail?: { input?: unknown } }).detail?.input ?? '').includes('外部解析接口'),
+  );
 });

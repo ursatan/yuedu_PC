@@ -29,6 +29,7 @@ import type {
   UnifiedListResult,
   UnifiedItem,
   UnifiedPlay,
+  UnifiedDetail,
 } from '@yuedu/core';
 import { EngineError, curlSyncFetch } from '@yuedu/core';
 import { isTvBoxSite, normalizeSite, type TvBoxSite } from './config/model';
@@ -36,6 +37,7 @@ import { triageSite, type Triage } from './config/triage';
 import { categoryList, expandTemplate, parseClass, parseDrpyRule } from './drpy/rule';
 import { isLazyScript, normalizeLazyOutput, runLazy } from './drpy/lazy';
 import { parseCatvodList, toUnifiedItems } from './jar/response';
+import { parseCatvodDetail, parseCatvodPlay, toUnifiedDetail } from './jar/detail';
 
 /** 编译产物：站点本体 + 分诊结论（分诊随规则一起缓存，避免每次请求重算） */
 export interface CompiledTvBoxSite {
@@ -83,7 +85,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
    * 阶段 A：还没有可用的取数能力。
    * 阶段 C 起依次加 `home`/`category`/`search`/`detail`/`play`，加之前必须先在真实源上跑通。
    */
-  readonly capabilities: EngineAction[] = ['home', 'category', 'search', 'play'];
+  readonly capabilities: EngineAction[] = ['home', 'category', 'search', 'detail', 'play'];
 
   detect(raw: unknown): boolean {
     return isTvBoxSite(raw);
@@ -182,7 +184,45 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
    * 合规边界：输出里 `jx>0` / `parse:true` 表示「需要外部解析接口」——
    * 本仓**不内置、不预置**任何解析接口（NOTICE 立场），这里如实报错让用户自备。
    */
+  /**
+   * jar 源的详情：`detailContent([id])` → 统一详情（剧集按线路展开成 chapters）。
+   *
+   * drpy 源暂未实现详情（多数规则把详情藏在 lazy 里，属另一件事），
+   * 这里只对 jar 生效，其余给明确 hint。
+   */
+  async detail(rule: CompiledTvBoxSite, req: UnifiedRequest, _ctx: EngineContext): Promise<UnifiedDetail> {
+    const id = String(req.extra?.['vodId'] ?? req.id ?? '').trim();
+    if (rule.triage.runtime !== 'jar') {
+      return {
+        id, kind: 'video', title: id,
+        chapters: [],
+        tocError: '该源不是 jar 运行时，详情未接通',
+      };
+    }
+    const rt = this.opts.jarRuntime;
+    if (!rt) {
+      return { id, kind: 'video', title: id, chapters: [], tocError: 'jar 源需要 JVM 侧车（未启用）' };
+    }
+    const jar = String(rule.site.jar ?? '').trim();
+    if (!jar) return { id, kind: 'video', title: id, chapters: [], tocError: '该源没有 jar 字段' };
+
+    try {
+      const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
+      const raw = await rt.call(prepared.className, 'detailContent', [[id]]);
+      const parsed = parseCatvodDetail(raw);
+      const unified = toUnifiedDetail(parsed, id);
+      if (parsed.reason) unified.tocError = parsed.reason;
+      return unified;
+    } catch (e) {
+      return {
+        id, kind: 'video', title: id, chapters: [],
+        tocError: `jar 详情失败：${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+  }
+
   async play(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay> {
+    if (rule.triage.runtime === 'jar') return this.jarPlay(rule, req, ctx);
     if (!rule.ruleText) throw this.playError(ctx.sourceId, '缺少规则原文（_ruleText），无法执行 lazy 播放脚本');
     const parsed = parseDrpyRule(rule.ruleText);
     if (!parsed.ok) throw this.playError(ctx.sourceId, `规则解析失败：${parsed.reason}`);
@@ -218,6 +258,34 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       url: norm.url,
       ...(norm.headers ? { headers: norm.headers } : {}),
       format: /\.m3u8(\?|$)/i.test(norm.url) ? 'm3u8' : /\.mp4(\?|$)/i.test(norm.url) ? 'mp4' : 'unknown',
+    };
+  }
+
+  /** jar 源的播放：`playerContent(flag, url, [])` → 直链 / 明确拒绝需要解析接口的源 */
+  private async jarPlay(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay> {
+    const rt = this.opts.jarRuntime;
+    if (!rt) throw this.playError(ctx.sourceId, 'jar 源需要 JVM 侧车（未启用）');
+    const jar = String(rule.site.jar ?? '').trim();
+    if (!jar) throw this.playError(ctx.sourceId, '该源没有 jar 字段');
+
+    const flag = String(req.extra?.['flag'] ?? '').trim();
+    const url = String(req.extra?.['url'] ?? req.id ?? '').trim();
+    if (!url) throw this.playError(ctx.sourceId, '缺少播放地址（extra.url）');
+
+    const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
+    const raw = await rt.call(prepared.className, 'playerContent', [flag, url, []]);
+    const parsed = parseCatvodPlay(raw);
+    if (parsed.needParse) {
+      throw this.playError(
+        ctx.sourceId,
+        '该源需要外部解析接口（parse>0）；本仓不内置解析，请在源里自备直链',
+      );
+    }
+    if (!parsed.url) throw this.playError(ctx.sourceId, parsed.reason ?? '没有解析出播放地址');
+    return {
+      url: parsed.url,
+      ...(parsed.headers ? { headers: parsed.headers } : {}),
+      format: /\.m3u8(\?|$)/i.test(parsed.url) ? 'm3u8' : /\.mp4(\?|$)/i.test(parsed.url) ? 'mp4' : 'unknown',
     };
   }
 

@@ -1,0 +1,199 @@
+/**
+ * jar spider 的 detail / play 解析（`#891`）
+ *
+ * ## 数据形态（catvod 约定）
+ * ```
+ * detailContent(["id"]) →
+ *   {"list":[{"vod_id","vod_name","vod_pic","vod_content","vod_year","vod_area","vod_actor",
+ *             "vod_play_from":"flag1$$$flag2","vod_play_url":"第1集$url1#第2集$url2$$$第1集$url3"}]}
+ * playerContent(flag, url, vipFlags) →
+ *   {"parse":0,"url":"https://cdn/x.m3u8","header":{"Referer":"…"}}
+ *   {"parse":1,"playUrl":"https://jx/?url=…","url":"…"}   ← 需要外部解析接口
+ * ```
+ *
+ * ## 两个必须处理的历史包袱
+ * 1. **分隔符不统一**：`$$$` 分线路、`#` 分集、`$` 分「名称/地址」；
+ *    但也有源只给 `#` 不给 `$$$`，或名称里带 `$`。这里按「先从右切断 url」处理。
+ * 2. **`parse>0` 意味着要外部解析接口**：本仓立场是不内置、不预置（见 NOTICE），
+ *    因此解析出来但**明确拒绝**，让用户自备直链 —— 不能悄悄接一个公共接口。
+ */
+import type { UnifiedChapter, UnifiedDetail } from '@yuedu/core';
+
+import { pickVod, type CatvodVod } from './response';
+
+export interface JarEpisode {
+  /** 线路标识（`vod_play_from` 的一项） */
+  flag: string;
+  name: string;
+  url: string;
+}
+
+export interface JarDetail {
+  vod?: CatvodVod;
+  title: string;
+  cover?: string;
+  summary?: string;
+  remarks?: string;
+  meta: Record<string, string>;
+  groups: Array<{ flag: string; episodes: JarEpisode[] }>;
+  reason?: string;
+}
+
+function str(v: unknown): string {
+  if (v === undefined || v === null) return '';
+  return String(v).trim();
+}
+
+/**
+ * 拆「名称$地址」。
+ *
+ * 用**最后一个** `$` 切：有些站点剧集名里带 `$`（如 `第1集$特别篇$http://…`），
+ * 从左切会把地址切坏。
+ */
+function splitNameUrl(seg: string): { name: string; url: string } {
+  const t = seg.trim();
+  const i = t.lastIndexOf('$');
+  if (i < 0) return { name: '', url: t };
+  return { name: t.slice(0, i).trim(), url: t.slice(i + 1).trim() };
+}
+
+/** 解析 `vod_play_from` / `vod_play_url` 成线路分组 */
+export function parsePlayGroups(playFrom: string, playUrl: string): Array<{ flag: string; episodes: JarEpisode[] }> {
+  const froms = playFrom.split('$$$').map((s) => s.trim()).filter(Boolean);
+  const urlGroups = playUrl.split('$$$');
+
+  // 没有 from 时用「线路1」占位，保持结构一致
+  const flags = froms.length ? froms : urlGroups.map((_, i) => `线路${i + 1}`);
+  const out: Array<{ flag: string; episodes: JarEpisode[] }> = [];
+
+  urlGroups.forEach((group, gi) => {
+    const flag = flags[gi] ?? `线路${gi + 1}`;
+    const episodes: JarEpisode[] = [];
+    for (const seg of group.split('#')) {
+      if (!seg.trim()) continue;
+      const { name, url } = splitNameUrl(seg);
+      if (!url) continue;
+      episodes.push({ flag, name: name || `第${episodes.length + 1}集`, url });
+    }
+    if (episodes.length) out.push({ flag, episodes });
+  });
+  return out;
+}
+
+/** 解析 `detailContent` 返回的 JSON */
+export function parseCatvodDetail(raw: string): JarDetail {
+  const empty = (reason: string): JarDetail => ({ title: '', meta: {}, groups: [], reason });
+  const text = String(raw ?? '').trim();
+  if (!text || text === 'null') return empty('spider 返回空结果（详情未实现或站点无数据）');
+
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return empty(`spider 返回的不是 JSON：${text.slice(0, 80)}`);
+  }
+  const list = (json && typeof json === 'object' && Array.isArray((json as Record<string, unknown>)['list']))
+    ? ((json as Record<string, unknown>)['list'] as unknown[])
+    : [];
+  const first = list.find((x): x is CatvodVod => !!x && typeof x === 'object' && !Array.isArray(x));
+  if (!first) return empty('详情列表为空（站点结构可能变了）');
+
+  const p = pickVod(first);
+  const meta: Record<string, string> = {};
+  for (const [k, label] of [
+    ['vod_year', '年份'], ['vod_area', '地区'], ['vod_actor', '主演'],
+    ['vod_director', '导演'], ['type_name', '类型'], ['vod_lang', '语言'],
+  ] as const) {
+    const v = str(first[k]);
+    if (v) meta[label] = v;
+  }
+
+  const summary = str(first['vod_content']) || str(first['vod_blurb']) || str(first['desc']);
+  const groups = parsePlayGroups(str(first['vod_play_from']), str(first['vod_play_url']));
+
+  return {
+    vod: first,
+    title: p.title || p.id,
+    ...(p.pic ? { cover: p.pic } : {}),
+    ...(summary ? { summary } : {}),
+    ...(p.remarks ? { remarks: p.remarks } : {}),
+    meta,
+    groups,
+    ...(groups.length ? {} : { reason: '详情里没有可播放线路（vod_play_url 为空）' }),
+  };
+}
+
+/** 映射成统一详情：每集一条 chapter，`payload` 带 flag+url 供 play 使用 */
+export function toUnifiedDetail(d: JarDetail, id: string): UnifiedDetail {
+  const chapters: UnifiedChapter[] = [];
+  const multi = d.groups.length > 1;
+  for (const g of d.groups) {
+    for (const ep of g.episodes) {
+      chapters.push({
+        // 多线路时把线路名带进标题，单线路保持干净
+        title: multi ? `${g.flag} · ${ep.name}` : ep.name,
+        payload: { flag: g.flag, url: ep.url },
+        order: chapters.length,
+      });
+    }
+  }
+  const detail: UnifiedDetail = {
+    id,
+    kind: 'video',
+    title: d.title || id,
+    meta: d.meta,
+    chapters,
+    raw: d.vod,
+  };
+  if (d.cover) detail.cover = d.cover;
+  if (d.summary) detail.summary = d.summary;
+  if (d.remarks) detail.subtitle = d.remarks;
+  if (!chapters.length) detail.tocError = d.reason ?? '没有解析到剧集';
+  return detail;
+}
+
+export interface CatvodPlay {
+  url?: string;
+  headers?: Record<string, string>;
+  /** true = 需要外部解析接口（jx）。本仓不内置，调用方应拒绝 */
+  needParse: boolean;
+  reason?: string;
+}
+
+/** 解析 `playerContent` 返回的 JSON */
+export function parseCatvodPlay(raw: string): CatvodPlay {
+  const text = String(raw ?? '').trim();
+  if (!text || text === 'null') return { needParse: false, reason: 'spider 返回空结果（播放未实现或站点无数据）' };
+
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // 少数 spider 直接返回直链字符串（不带 JSON 包装）
+    if (/^https?:\/\//i.test(text)) return { url: text, needParse: false };
+    return { needParse: false, reason: `spider 返回的不是 JSON：${text.slice(0, 80)}` };
+  }
+  if (typeof json === 'string') {
+    return /^https?:\/\//i.test(json) ? { url: json, needParse: false } : { needParse: false, reason: '播放地址不合法' };
+  }
+  if (!json || typeof json !== 'object') return { needParse: false, reason: '播放返回的 JSON 不是对象' };
+
+  const o = json as Record<string, unknown>;
+  const url = str(o['url']);
+  const playUrl = str(o['playUrl']);
+  const parse = Number(o['parse'] ?? 0);
+
+  let headers: Record<string, string> | undefined;
+  const rawHeader = o['header'];
+  if (rawHeader && typeof rawHeader === 'object' && !Array.isArray(rawHeader)) {
+    headers = {};
+    for (const [k, v] of Object.entries(rawHeader as Record<string, unknown>)) headers[k] = String(v);
+    if (!Object.keys(headers).length) headers = undefined;
+  }
+
+  if (parse > 0) {
+    return { needParse: true, ...(url ? { url } : playUrl ? { url: playUrl } : {}), ...(headers ? { headers } : {}), reason: '需要外部解析接口（parse>0）' };
+  }
+  if (!url) return { needParse: false, ...(headers ? { headers } : {}), reason: playUrl ? '只有解析地址、没有直链' : '播放返回里没有 url' };
+  return { url, needParse: false, ...(headers ? { headers } : {}) };
+}
