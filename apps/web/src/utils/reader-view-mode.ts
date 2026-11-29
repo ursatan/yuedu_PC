@@ -142,3 +142,34 @@ export function saveInfiniteScroll(on: boolean): boolean {
     return false;
   }
 }
+
+/**
+ * `#862` **漫画「三章拼接」开关**的持久化（默认**开**）。
+ *
+ * 为什么默认开：这是漫画阅读的既有行为（`comicMergeOn` 一直是无条件启用），
+ * 改成默认关等于悄悄改变所有漫画用户的行为。但用户实测发现**交界处会回跳**，
+ * 且没有任何入口能关掉它 —— 所以先给出口子，让受影响的用户能立刻止损。
+ *
+ * 键名与 `INFINITE_SCROLL_KEY` 同族：都是「这台机器上我习惯怎么读」的本地偏好。
+ */
+export const COMIC_MERGE_KEY = 'yuedu-reader-comic-merge:v1';
+
+/** 读持久化开关（无值 ⇒ **开**，保持既有行为） */
+export function loadComicMerge(): boolean {
+  try {
+    const v = localStorage.getItem(COMIC_MERGE_KEY);
+    return v === null ? true : v === '1';
+  } catch {
+    return true;
+  }
+}
+
+/** 写回开关；失败不抛（与 `saveInfiniteScroll` 同一取舍） */
+export function saveComicMerge(on: boolean): boolean {
+  try {
+    localStorage.setItem(COMIC_MERGE_KEY, on ? '1' : '0');
+    return true;
+  } catch {
+    return false;
+  }
+}

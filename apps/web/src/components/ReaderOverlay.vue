@@ -2600,7 +2600,11 @@ const comicVisible = computed(
   () => isComic.value && !isPdfChapter.value && showImages.value && !r.chapter?.html,
 );
 /** 拼接是否生效：**分页模式下不拼邻章**（`#848`），只渲染当前章 */
-const comicMergeOn = computed(() => !isPaged.value && comicVisible.value);
+/**
+ * `#862` 三章拼接是否生效：**用户开关**（默认开）× 非分页 × 漫画正文。
+ * 关掉后滚到章末即停 —— 这是「交界处回跳」时用户的止损开关。
+ */
+const comicMergeOn = computed(() => !!r.comicMerge && !isPaged.value && comicVisible.value);
 /** 漫画/图片阅读**左右铺满**（用户 2026-11-09）：去掉 `.se-body` 与 `.rd-content` 的左右留白 */
 const comicFill = computed(() => comicVisible.value);
 const comicChunks = computed<ComicChunk[]>(() => {

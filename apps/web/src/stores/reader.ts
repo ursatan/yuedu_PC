@@ -61,6 +61,7 @@ import {
 // `#224` 视图模式（滚动 / 分页）：落 localStorage，白名单校验见模块内注释
 import {
   loadInfiniteScroll, loadReaderViewMode, normalizeReaderViewMode, saveInfiniteScroll,
+  loadComicMerge, saveComicMerge,
   saveReaderViewMode, type ReaderViewMode,
 } from '../utils/reader-view-mode';
 import {
@@ -3607,6 +3608,20 @@ export const useReaderStore = defineStore('reader', () => {
     saveInfiniteScroll(on);
   }
 
+  /**
+   * `#862` **漫画三章拼接开关**（默认开）。
+   *
+   * 关掉后：漫画滚到章末即停，不再预读拼接邻章 —— 用户遇到「交界处回跳」时可以先用它止损。
+   * 真正干活的是 `ReaderOverlay` 的 `comicMergeOn`（这里只持有开关状态）。
+   */
+  const comicMerge = ref<boolean>(loadComicMerge());
+
+  function setComicMerge(on: boolean): void {
+    if (comicMerge.value === on) return;
+    comicMerge.value = on;
+    saveComicMerge(on);
+  }
+
   /* ---------------- 阅读样式：全局默认 vs 每本覆盖（`#164`） ----------------
    * 两件事**必须分开**（用户 2026-09-30 明确要求）：
    *  · **设置页 → 改全局默认**（`patchReadStyle`）：所有「没单独设过」的书都跟着变；
@@ -3773,5 +3788,6 @@ export const useReaderStore = defineStore('reader', () => {
     viewMode, setViewMode,
     // `#833`：滚动模式「无限滚动」开关（默认关）
     infiniteScroll, setInfiniteScroll,
+    comicMerge, setComicMerge,
   };
 });

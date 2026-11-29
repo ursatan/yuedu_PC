@@ -910,6 +910,25 @@ function onColorInput(k: string, e: Event): void {
           data-infinite-toggle @click="reader.setInfiniteScroll(!reader.infiniteScroll)"
         >{{ reader.infiniteScroll ? '开' : '关' }}</button>
       </div>
+      <!--
+        `#862` **漫画三章拼接**（只在「滚动 + 漫画」下有效；默认开）。
+        用户实测：交界处会回跳，且此前**没有任何入口**能关 —— 先给出口子止损。
+      -->
+      <div
+        v-if="reader.viewMode === 'scroll' && reader.detail?.kind === 'image'"
+        class="rsp-row" data-comic-merge-row
+      >
+        <span
+          class="rsp-label"
+          title="漫画向下滚到章末时预读下一章并拼接，交接处无缝。若遇「交界处回跳」，可先关掉它。"
+        >漫画拼接邻章</span>
+        <button
+          type="button" class="rsp-toggle" :class="{ on: reader.comicMerge }"
+          :title="reader.comicMerge ? '已开启：滚到章末自动接下一章' : '已关闭：漫画章末即停'"
+          data-comic-merge-toggle @click="reader.setComicMerge(!reader.comicMerge)"
+        >{{ reader.comicMerge ? '开' : '关' }}</button>
+      </div>
+
       <div v-if="activeDef.viewMode && animTab === 'scroll' && reader.infiniteScroll" class="rsp-hint" data-infinite-hint>
         已开启：向下滚到章末会自动接下一章；向上滚到章首也会加载上一章（阅读位置不会跳）。
         加载失败会就地给出重试入口。
