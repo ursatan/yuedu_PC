@@ -191,7 +191,12 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
    * 这里只对 jar 生效，其余给明确 hint。
    */
   async detail(rule: CompiledTvBoxSite, req: UnifiedRequest, _ctx: EngineContext): Promise<UnifiedDetail> {
-    const id = String(req.extra?.['vodId'] ?? req.id ?? '').trim();
+    /**
+     * ★ 客户端的 `detail` 传的是 **`JSON.stringify(payload)`**（见 `VDetailOverlay`：
+     * `const id = JSON.stringify(s.payload ?? {})`），不是裸 id。
+     * 直接把这段 JSON 当 vod_id 传给 spider ⇒ 详情必然为空，且看起来像「源没数据」。
+     */
+    const id = resolvePayloadId(req);
     if (rule.triage.runtime !== 'jar') {
       return {
         id, kind: 'video', title: id,
@@ -268,24 +273,25 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const jar = String(rule.site.jar ?? '').trim();
     if (!jar) throw this.playError(ctx.sourceId, '该源没有 jar 字段');
 
-    const flag = String(req.extra?.['flag'] ?? '').trim();
-    const url = String(req.extra?.['url'] ?? req.id ?? '').trim();
+    const parsed = payloadOf(req);
+    const flag = String(req.extra?.['flag'] ?? parsed['flag'] ?? '').trim();
+    const url = String(req.extra?.['url'] ?? parsed['url'] ?? req.id ?? '').trim();
     if (!url) throw this.playError(ctx.sourceId, '缺少播放地址（extra.url）');
 
     const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
     const raw = await rt.call(prepared.className, 'playerContent', [flag, url, []]);
-    const parsed = parseCatvodPlay(raw);
-    if (parsed.needParse) {
+    const play = parseCatvodPlay(raw);
+    if (play.needParse) {
       throw this.playError(
         ctx.sourceId,
         '该源需要外部解析接口（parse>0）；本仓不内置解析，请在源里自备直链',
       );
     }
-    if (!parsed.url) throw this.playError(ctx.sourceId, parsed.reason ?? '没有解析出播放地址');
+    if (!play.url) throw this.playError(ctx.sourceId, play.reason ?? '没有解析出播放地址');
     return {
-      url: parsed.url,
-      ...(parsed.headers ? { headers: parsed.headers } : {}),
-      format: /\.m3u8(\?|$)/i.test(parsed.url) ? 'm3u8' : /\.mp4(\?|$)/i.test(parsed.url) ? 'mp4' : 'unknown',
+      url: play.url,
+      ...(play.headers ? { headers: play.headers } : {}),
+      format: /\.m3u8(\?|$)/i.test(play.url) ? 'm3u8' : /\.mp4(\?|$)/i.test(play.url) ? 'mp4' : 'unknown',
     };
   }
 
@@ -489,6 +495,37 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       ...(out.length ? {} : { hint: '规则解析成功，但列表选择器没有取到条目' }),
     };
   }
+}
+
+/**
+ * 取出客户端 payload（`detail`/`play` 的 `id` 可能是 `JSON.stringify(payload)`）。
+ *
+ * 这是本仓的既有契约，不是 TVBox 的：`VDetailOverlay` 传 `JSON.stringify(s.payload)`，
+ * `PlayOverlay` 传 `JSON.stringify(chapter.payload)`。引擎必须两边都认。
+ */
+function payloadOf(req: UnifiedRequest): Record<string, unknown> {
+  if (req.extra && typeof req.extra === 'object') {
+    const e = req.extra as Record<string, unknown>;
+    if (e['vodId'] || e['url'] || e['flag']) return e;
+  }
+  const raw = String(req.id ?? '').trim();
+  if (raw.startsWith('{')) {
+    try {
+      const o = JSON.parse(raw) as Record<string, unknown>;
+      if (o && typeof o === 'object') return o;
+    } catch {
+      // 不是 JSON 就当裸 id
+    }
+  }
+  return {};
+}
+
+/** 详情用的 vod_id：优先 payload.vodId，其次裸 id */
+function resolvePayloadId(req: UnifiedRequest): string {
+  const p = payloadOf(req);
+  const fromPayload = String(p['vodId'] ?? p['id'] ?? '').trim();
+  if (fromPayload) return fromPayload;
+  return String(req.id ?? '').trim();
 }
 
 /**

@@ -101,3 +101,31 @@ export function computeHasStartPage(kind: string, raw: Record<string, unknown>):
   if (kind !== 'rss') return false;
   return Boolean((str(raw, 'startHtml') ?? '').trim());
 }
+
+/**
+ * `#237` 引擎 kind + 上游 `bookSourceType` ⇒ 统一的源类型。
+ * 映射与 `engine-legado` 的 `mapKind` 一致（0/缺省=文本、1=音频、2=图片、3=文件、4=视频）。
+ *
+ * `#891` 补两个引擎级特例：`maccms` 与 `tvbox` 产出的基本是影视内容，
+ * 它们的配置里没有 `bookSourceType` 这类字段 —— 落到 `default` 会被判成「文本」，
+ * 于是影院页的「视频」筛选点进去 0 条。
+ */
+export function sourceTypeOf(
+  engineKind: string,
+  bookSourceType: number | undefined,
+): 'text' | 'audio' | 'image' | 'file' | 'video' {
+  if (engineKind === 'maccms') return 'video';
+  if (engineKind === 'tvbox') return 'video';
+  switch (bookSourceType) {
+    case 1:
+      return 'audio';
+    case 2:
+      return 'image';
+    case 3:
+      return 'file';
+    case 4:
+      return 'video';
+    default:
+      return 'text';
+  }
+}

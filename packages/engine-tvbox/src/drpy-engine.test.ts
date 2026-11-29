@@ -346,3 +346,39 @@ test('jar 播放：parse>0 明确拒绝（合规：不内置外部解析接口�
     (err: unknown) => String((err as { detail?: { input?: unknown } }).detail?.input ?? '').includes('外部解析接口'),
   );
 });
+
+/* ---------------- 客户端 payload 契约（影院页融合） ---------------- */
+
+test('★ detail 收到 JSON.stringify(payload) 也能取出 vod_id（客户端既有契约）', async () => {
+  const rt = fakeRuntime({ detail: JSON.stringify({ list: [{ vod_id: 'v1', vod_name: '片名' }] }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  // VDetailOverlay 就是这么传的：`const id = JSON.stringify(s.payload ?? {})`
+  const d = await e.detail(compiled.rule, { action: 'detail', id: '{"vodId":"v1"}' }, makeCtx(''));
+  assert.equal(d.title, '片名', '取不到 vodId 会退回整串 JSON，详情就空了');
+  assert.deepEqual(rt.calls[0]?.args, [['v1']]);
+});
+
+test('play 收到 JSON.stringify(chapter.payload) 也能取出 flag/url', async () => {
+  const rt = fakeRuntime({ play: JSON.stringify({ parse: 0, url: 'http://cdn/1.mp4' }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const p = await e.play(
+    compiled.rule,
+    { action: 'play', id: '{"flag":"L1","url":"http://cdn/page"}' },
+    makeCtx(''),
+  );
+  assert.equal(p.url, 'http://cdn/1.mp4');
+  assert.deepEqual(rt.calls[0]?.args, ['L1', 'http://cdn/page', []]);
+});
+
+test('detail 的裸 id（非 JSON）照样能用', async () => {
+  const rt = fakeRuntime({ detail: JSON.stringify({ list: [{ vod_id: 'x', vod_name: 'X' }] }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const d = await e.detail(compiled.rule, { action: 'detail', id: 'x' }, makeCtx(''));
+  assert.equal(d.title, 'X');
+});

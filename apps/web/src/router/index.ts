@@ -29,7 +29,11 @@ const routes: RouteRecordRaw[] = [
       { path: 'shelf', name: 'shelf', component: ShelfView, meta: { title: '书架' } },
       { path: 'video', name: 'video', component: VideoLibView, meta: { title: '影视' } },
       { path: 'discovery/books', name: 'discovery-books', component: DiscoverView, meta: { title: '书院 · 书源发现', kinds: ['legado'] } },
-      { path: 'discovery/video', name: 'discovery-video', component: DiscoverView, meta: { title: '影院 · 影视源发现', kinds: ['maccms'] } },
+      { path: 'discovery/video', name: 'discovery-video', component: DiscoverView, meta: {
+        title: '影院 · 影视源发现',
+        // `#891` TVBox 也是影视源：同一页收两种 kind（用户口径：融进影院，不另开对话框）
+        kinds: ['maccms', 'tvbox'],
+      } },
       { path: 'discovery/rss', name: 'discovery-rss', component: DiscoverView, meta: { title: 'RSS 订阅发现', kinds: ['rss'] } },
       { path: 'workshop', name: 'workshop', component: WorkshopView, meta: { title: '规则工坊' } },
       { path: 'source-mgr', name: 'source-mgr', component: SourceManagerView, meta: { title: '源管理' } },

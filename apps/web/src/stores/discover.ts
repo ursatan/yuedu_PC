@@ -311,7 +311,32 @@ export const useDiscoverStore = defineStore('discover', () => {
       b.page = pg?.page ?? 1;
       b.hasMore = !!pg?.hasMore;
       b.nextUrl = pg?.nextUrl ?? '';
-      b.items = (r.items ?? []).map((it) => ({ ...it, sourceId: b.sourceId }));
+      /**
+       * `#891` **分类即结果**：有些引擎（TVBox 的 jar/cms）的 `home` 只返回分类、不给片子，
+       * 它们以「卡片」形态出现在 `items` 里（`payload.kind === 'category'`）。
+       * 这里把它们转成分类条并自动选第一个 —— 否则用户会看到一排「电影 / 剧集 / 动漫」卡片，
+       * 点进去还会走详情，完全不对。
+       */
+      const rawItems = (r.items ?? []) as Array<Record<string, unknown>>;
+      const catCards = rawItems.filter((it) => (it['payload'] as Record<string, unknown> | undefined)?.['kind'] === 'category');
+      if (catCards.length && !b.filters.length && rawItems.length === catCards.length) {
+        b.filters = [{
+          key: 'explore',
+          options: catCards.map((c) => {
+            const p = (c['payload'] ?? {}) as Record<string, unknown>;
+            return { name: String(c['title'] ?? ''), value: String(p['tid'] ?? c['id'] ?? '') };
+          }),
+        }];
+        b.hint = r.hint ?? '';
+        const first = catCards[0];
+        const fp = (first?.['payload'] ?? {}) as Record<string, unknown>;
+        const firstTid = String(fp['tid'] ?? first?.['id'] ?? '');
+        if (firstTid) {
+          selectExplore(kind, 'explore', firstTid);
+          return;
+        }
+      }
+      b.items = rawItems.map((it) => ({ ...it, sourceId: b.sourceId }));
       b.hint = r.hint ?? '';
       // 分类本地化：category 动作响应不返回 filters，保留已有分类（点「刷新分类」才重新拉取）
       if (r.filters?.length) b.filters = r.filters;
@@ -695,13 +720,15 @@ export const useDiscoverStore = defineStore('discover', () => {
    *  · **用户开关** `exploreEnabled`，**但 RSS 没有这个开关 ⇒ 跳过它**（见 source-gate 文件头）。
    * 另加 `state.enabled`：**源管理里禁用的源不得出现在发现页源列表**（用户明确要求）。
    */
-  function discoverableSources(kind: string) {
+  function discoverableSources(kind: string | string[]) {
     const st = useSourcesStore();
-    return st.sources.filter((s) => s.kind === kind && exploreUsable(s));
+    // `#891` 影院页同时收 maccms 与 tvbox（两者都是「影视源」，对用户是同一件事）
+    const kinds = Array.isArray(kind) ? kind : [kind];
+    return st.sources.filter((s) => kinds.includes(s.kind) && exploreUsable(s));
   }
 
   /** 该发现页可选的源（按 kind）——列表直接复用发现能力过滤 */
-  function sourcesOf(kind: string) {
+  function sourcesOf(kind: string | string[]) {
     return discoverableSources(kind);
   }
 

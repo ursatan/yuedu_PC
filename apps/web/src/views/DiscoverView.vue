@@ -44,7 +44,13 @@ const st = useSourcesStore();
 const reader = useReaderStore();
 const vod = useVodStore();
 
-const kind = computed(() => ((route.meta.kinds as string[]) ?? ['legado'])[0]!);
+/**
+ * `#891` 影院页收两种 kind（maccms + tvbox）。
+ * `kinds` 用于**取源**，`kind` 仍是首个（bucket 键、路由语义、分类归属都按它走）——
+ * 引擎调用只依赖 sourceId，与 kind 无关，所以混排是安全的。
+ */
+const kinds = computed(() => ((route.meta.kinds as string[]) ?? ['legado']));
+const kind = computed(() => kinds.value[0]!);
 const b = computed(() => disc.bucket(kind.value));
 /**
  * `#404` **RSS 启动页 srcdoc**：复用正文同一套壳（`buildHtmlDoc`）——
@@ -268,10 +274,10 @@ const viewMode = computed({
   // 组件里直接 `b.viewMode = v` 的话刷新页面布局就又回去了（用户 2026-10-01 明确要求「持久化」）。
   set: (v: 'grid' | 'list' | 'wide') => { disc.setViewMode(kind.value, v); },
 });
-const sources = computed(() => disc.sourcesOf(kind.value));
+const sources = computed(() => disc.sourcesOf(kinds.value));
 
 const kindLabel = computed(() => {
-  const map: Record<string, string> = { legado: '书源', maccms: '影视', rss: 'RSS' };
+  const map: Record<string, string> = { legado: '书源', maccms: '影视', tvbox: 'TVBox', rss: 'RSS' };
   return map[kind.value] ?? kind.value;
 });
 
@@ -570,7 +576,7 @@ watch(
  *   `source-caps.ts` / 引擎 `singleUrlOnly` 同一条），这里不另写一份。
  */
 function pickSource(id: string) {
-  const s = disc.sourcesOf(kind.value).find((x) => x.id === id);
+  const s = disc.sourcesOf(kinds.value).find((x) => x.id === id);
   /**
    * `#362`：**先切源，再决定要不要走网页分支**。
    *
@@ -736,7 +742,7 @@ async function onLoginChanged(): Promise<void> {
  * `refreshContent` 只会撞 `UNSUPPORTED`（把单卡片冲掉、弹一条错误）⇒ 直接忽略。
  */
 function onRefreshContent(): void {
-  const s = disc.sourcesOf(kind.value).find((x) => x.id === b.value.sourceId);
+  const s = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
   if (s && isWebViewOnly(s)) return;
   void disc.refreshContent(kind.value);
 }
@@ -804,7 +810,7 @@ function openDetail(it: Record<string, unknown>) {
    */
   if (isRss.value) {
     const link = String((it.payload as { link?: string } | undefined)?.link ?? '');
-    const src = disc.sourcesOf(kind.value).find((x) => x.id === b.value.sourceId);
+    const src = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
     if (src && isWebViewOnly(src) && /^https?:\/\//i.test(link)) {
       void reader.openWeb(b.value.sourceId, link, String(it.title ?? src.name ?? link));
       return;

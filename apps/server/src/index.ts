@@ -157,7 +157,7 @@ import { installOffloadedLogSink } from './log-sink';
 import { SourceDbLayer } from './source-db';
 import { migrateLegacySources } from './source-migrate';
 // `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
-import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage } from './source-caps';
+import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage, sourceTypeOf } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist, staticCacheControl } from './web-dist';
 import { isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from './hls';
@@ -1386,26 +1386,6 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
   };
 }
 
-/**
- * `#237` 引擎 kind + 上游 `bookSourceType` ⇒ 统一的源类型。
- * 映射与 `engine-legado` 的 `mapKind` 一致（0/缺省=文本、1=音频、2=图片、3=文件、4=视频）。
- */
-function sourceTypeOf(engineKind: string, bookSourceType: number | undefined): 'text' | 'audio' | 'image' | 'file' | 'video' {
-  // CMS 引擎（maccms）产出的永远是影视内容，不看 bookSourceType（它没这个字段）
-  if (engineKind === 'maccms') return 'video';
-  switch (bookSourceType) {
-    case 1:
-      return 'audio';
-    case 2:
-      return 'image';
-    case 3:
-      return 'file';
-    case 4:
-      return 'video';
-    default:
-      return 'text';
-  }
-}
 
 // 列出已注册引擎
 // 内部：桌面端注册/注销 WebViewProvider 渲染桥端口（本机 127.0.0.1，无鉴权）
