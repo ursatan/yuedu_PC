@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { JSDOM } from 'jsdom';
+import { JSDOM, VirtualConsole } from 'jsdom';
 // `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）
 import { probeEnter, probeLeave } from '../diag/freeze-probe';
 
@@ -46,7 +46,39 @@ export const parseHtmlStats = {
   /** 单次最长耗时（ms）与对应输入长度：定位「一个巨型页面拖垮整轮」 */
   maxMs: 0,
   maxLen: 0,
+  /**
+   * 被**吞掉**的 jsdom 内部错误数（CSS 解析告警为主）。
+   *
+   * 为什么要吞：站点样式表里普遍有 jsdom（cssom）不认的语法，
+   * 每次 parse 都会发一条 `Could not parse CSS stylesheet`。
+   * 它**不影响 DOM 结构与选择器结果**（jsoup 干脆不解析 CSS），
+   * 但默认 VirtualConsole 会打到 `console.error`，既刷屏又可能被上层错误面板收走，
+   * 用户看到的就是「正文页报 CSS 错 → 以为播放坏了」。
+   */
+  cssNoise: 0,
 };
+
+/**
+ * 静默的虚拟控制台：只计数、不转发。
+ *
+ * 为什么不用默认的：jsdom 默认会把 `jsdomError`（绝大多数是 `Could not parse CSS stylesheet`）
+ * 转到 `console.error`。在本项目里 console 是被日志/诊断面板消费的，
+ * 结果就是「用户看到 CSS 报错，以为正文页坏了」——而实际 DOM 完全正常。
+ */
+let sharedQuietConsole: VirtualConsole | undefined;
+function quietConsole(): VirtualConsole {
+  if (sharedQuietConsole) return sharedQuietConsole;
+  const vc = new VirtualConsole();
+  vc.on('jsdomError', (e: unknown) => {
+    parseHtmlStats.cssNoise += 1;
+    // 只在显式诊断时才看，正常路径一律不输出
+    if (process.env['YUEDU_DEBUG_JSDOM'] === '1') {
+      console.log(`[jsdom] ${(e as Error)?.message ?? String(e)}`);
+    }
+  });
+  sharedQuietConsole = vc;
+  return vc;
+}
 
 /** 输入长度 → 桶名（阈值按实测分布定：短串包装 / 常规页面 / 超大页面） */
 function bucketOf(len: number): keyof typeof parseHtmlStats.buckets {
@@ -223,6 +255,8 @@ export function parseHtml(html: string, baseUrl?: string): DomHandle {
       url: baseUrl ?? 'about:blank',
       // 不执行任何脚本，避免副作用 / 注入
       pretendToBeVisual: false,
+      // 见 parseHtmlStats.cssNoise：CSS 解析告警是噪声，不接 console 也不影响解析结果
+      virtualConsole: quietConsole(),
     });
   } finally {
     probeLeave();

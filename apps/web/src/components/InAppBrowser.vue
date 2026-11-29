@@ -429,15 +429,6 @@ watch(cur, (u) => {
         title="源内联页面"
       ></iframe>
       <div v-else class="iab-empty">（没有可显示的地址）</div>
-      <div class="iab-tip">
-        应用内浏览器：源作者的「更新 / 发布页 / 仓库」这类页面在这里打开 —— 页面里的
-        <b>导入书源</b> 按钮点了就生效（外部浏览器点了没用）。<br />
-        需要<b>浏览器 Cookie</b> 的登录（源用 `startBrowserAwait` / 登录页型）请点「本机 ↗」：
-        跨域站点的 Cookie 取不回服务端，只能由本机真浏览器登录后自动回传。<br />
-        <b>页内新窗口链接（`target="_blank"` / `window.open`）在本应用内不弹出</b> ——
-        免得把您甩到浏览器标签页；需要真浏览器请点上面的「本机 ↗」。
-        <template v-if="useView"><br />（当前由<b>内嵌真浏览器</b>渲染：页内跳转 / 返回走浏览器原生能力）</template>
-      </div>
     </div>
   </div>
 </template>
@@ -470,5 +461,4 @@ watch(cur, (u) => {
 /* 真 view 的占位：透明即可 —— 真浏览器由主进程画在这块区域上 */
 .iab-host { min-height: 0; background: transparent; }
 .iab-empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 13px; }
-.iab-tip { flex: 0 0 auto; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.6; }
 </style>
