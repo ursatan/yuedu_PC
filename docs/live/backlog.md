@@ -78,7 +78,7 @@
 | 编号 | 任务 | 状态 |
 |-|-|-|
 | **`#879`** | **AUD-1 荔枝有声「能播不能离线」**：`/api/proxy` 200/206 但 `prefetch` 403（同 URL 同时刻，非源侧）；需对齐两路请求特征 | ⬜ 未开工：见 `ref/audio-real-source-audit-2026-11-25.md` |
-| **`#891`** | **TVBox 引擎接入（A~G）**：A 配置层 · B 导入五通道 · C1~C3 drpy · D-S1 侧车协议 · D-S2 DEX 25/25 · S3 评估 · S5 覆盖率 · 路径规范化 · 多仓递归 · 预览进度 · S6 jar 接入（列表） · **jar detail/play** 均已交付（`rounds/2026-11-28-01~12`、`-29-01~06`）；**待办**：按 jar 分池（换源即重建 JVM ~1s，多仓后代价累积）、打包约束（sidecar assets 随包 + JDK 检测）、batch-child 注入 jarRuntime；再后 C4 catvod（35 站）、drpy detail、E CPython、F 播放链、G 直播 | 🟡 A~C3+D-S1~S6+detail/play 已交付 · 分池/打包/C4~G 待排 |
+| **`#891`** | **TVBox 引擎接入（A~G）**：A 配置层 · B 导入五通道 · C1~C3 drpy · D-S1 侧车协议 · D-S2 DEX 25/25 · S3 评估 · S5 覆盖率 · 路径规范化 · 多仓递归 · 预览进度 · S6 jar 接入（列表/详情/播放） · **jar 按池复用** · jsdom CSS 告警静默 均已交付（`rounds/2026-11-28-01~12`、`-29-01~07`）；**待办**：打包约束（sidecar assets 随包 + JDK 检测）、batch-child 注入 jarRuntime、RSS 网页模式的播放在 jsdom 链路外（单独立项）；再后 C4 catvod（35 站）、drpy detail、E CPython、F 播放链、G 直播 | 🟡 A~C3+D-S1~S6 已交付 · 打包/RSS-WebView/C4~G 待排 |
 
 > ✅ 已完成并从本表移除（2026-11-25）：`#537`（bitmap 桥三优化）· `#821`（B2 双音色默认关）· `#872`（既有测试失败清理）· `#873`（发现页窄窗）—— 原文见 [`../archive/backlog-fold-20261125.md`](../archive/backlog-fold-20261125.md) §2。
 > 其余 `#463`~`#630` ⇒ done-index。`#802`~`#870` ⇒ `rounds/2026-11-06-11`~`2026-11-08-12`（编号订正见 `rounds/2026-11-08-13` §5）；`#477` ⇒ `rounds/2026-11-07-08`；`#821`/`#835` ⇒ `rounds/2026-11-07-10`。`#836`/`#849` 为占位/空号，无规范任务。
