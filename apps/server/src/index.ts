@@ -3438,6 +3438,11 @@ function absolutizeConfigJson(json: unknown, baseUrl: string): unknown {
 const TVBOX_REPO_MAX = Math.max(1, Number(process.env['YUEDU_TVBOX_REPO_MAX'] ?? 60) || 60);
 /** 下钻层数：真实存在「子仓本身就是多仓」的二级清单 */
 const TVBOX_REPO_DEPTH = Math.max(1, Number(process.env['YUEDU_TVBOX_REPO_DEPTH'] ?? 2) || 2);
+/**
+ * 多仓展开的**总时间预算**（毫秒）。实测尾部死地址会把 54 仓拖过 2 分钟，
+ * 与其无限等，不如到点收工并如实说明还剩几个未抓。
+ */
+const TVBOX_REPO_BUDGET_MS = Math.max(10_000, Number(process.env['YUEDU_TVBOX_REPO_BUDGET_MS'] ?? 120_000) || 120_000);
 /** 一次并发抓几个子仓库：全量并发会在慢站点上把事件循环挤住 */
 const TVBOX_REPO_CONCURRENCY = 6;
 
@@ -3457,9 +3462,13 @@ function repoCacheKey(text: string, baseUrl: string): string {
   return `${baseUrl}\u0000${text}`;
 }
 
+/** 多仓展开进度（透传给 engine 的 expandRepoTree） */
+type RepoProgress = (p: { fetched: number; declared: number; depth: number }) => void;
+
 async function expandTvBoxRepo(
   text: string,
   baseUrl: string,
+  onProgress?: RepoProgress,
 ): Promise<{ text: string; note?: string } | undefined> {
   const shell = unwrapConfigShell(text);
   if (!shell.ok || shell.json === undefined) return undefined;
@@ -3479,6 +3488,8 @@ async function expandTvBoxRepo(
     maxRepos: TVBOX_REPO_MAX,
     maxDepth: TVBOX_REPO_DEPTH,
     concurrency: TVBOX_REPO_CONCURRENCY,
+    budgetMs: TVBOX_REPO_BUDGET_MS,
+    ...(onProgress ? { onProgress } : {}),
   });
   if (!tree.children.length) return undefined;
 
@@ -3503,18 +3514,19 @@ async function expandTvBoxRepo(
 /** 导入入参：text 优先；否则 url 抓取。format 为空/'auto' = 自动识别 */
 async function resolveImportInput(
   body: { text?: string; url?: string } | undefined,
+  onProgress?: RepoProgress,
 ): Promise<{ ok: true; text: string; note?: string } | { ok: false; error: string }> {
   const text = typeof body?.text === 'string' ? body.text : '';
   if (text.trim()) {
     // 粘贴进来的多仓清单：子地址只能是绝对 http(s)，相对的无法补全
-    const exp = await expandTvBoxRepo(text, '');
+    const exp = await expandTvBoxRepo(text, '', onProgress);
     return exp ? { ok: true, text: exp.text, note: exp.note } : { ok: true, text };
   }
   const url = String(body?.url ?? '').trim();
   if (!url) return { ok: false, error: 'EMPTY_INPUT' };
   const got = await fetchImportText(url);
   if (!got.ok) return got;
-  const exp = await expandTvBoxRepo(got.text, url);
+  const exp = await expandTvBoxRepo(got.text, url, onProgress);
   if (exp) return { ok: true, text: exp.text, note: exp.note };
   // 单仓也要补相对路径（同一批站点，只是没有子仓这一层）
   const shell = unwrapConfigShell(got.text);
@@ -3584,6 +3596,97 @@ app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: 
     };
   },
 );
+
+/**
+ * 导入预览的**带进度**版本（`#891`）。
+ *
+ * 为什么需要：一条多仓展开实测 **97.6 秒**（拾光多仓 16/54 子仓、2252 站），
+ * 同步 POST 只能让前端干等，用户分不清「在跑」和「卡死」。
+ * 这里把展开进度（已抓/已知子仓数）暴露出来，前端轮询即可显示 n/m。
+ *
+ * 形态对齐既有的 `importJobs`：POST 建 job → GET 轮询；**不写任何持久状态**。
+ */
+interface PreviewJobRecord {
+  id: string;
+  state: 'running' | 'done' | 'error';
+  /** running 时细分阶段：expand（多仓展开）→ parse（解析+采样编译） */
+  stage: 'expand' | 'parse' | 'done';
+  fetched: number;
+  declared: number;
+  depth: number;
+  startedAt: number;
+  preview?: unknown;
+  error?: string;
+}
+
+let previewJobSeq = 0;
+const previewJobs = new Map<string, PreviewJobRecord>();
+
+function prunePreviewJobs(): void {
+  if (previewJobs.size <= 20) return;
+  for (const [id, job] of previewJobs) {
+    if (previewJobs.size <= 12) break;
+    if (job.state !== 'running') previewJobs.delete(id);
+  }
+}
+
+app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: string } }>(
+  '/api/sources/import-preview-job',
+  async (req) => {
+    const id = `pv${++previewJobSeq}`;
+    const rec: PreviewJobRecord = {
+      id, state: 'running', stage: 'expand', fetched: 0, declared: 0, depth: 0, startedAt: Date.now(),
+    };
+    previewJobs.set(id, rec);
+    prunePreviewJobs();
+
+    // 不 await：立即返回 id，展开过程在后台推进
+    void (async () => {
+      try {
+        const got = await resolveImportInput(req.body, (pr) => {
+          rec.fetched = pr.fetched;
+          rec.declared = pr.declared;
+          rec.depth = pr.depth;
+        });
+        if (!got.ok) { rec.state = 'error'; rec.error = got.error; return; }
+        rec.stage = 'parse';
+        const preview = hub.previewImport(got.text, {
+          format: (req.body?.format ?? 'auto') as ImportFormatHint,
+          defaultGroup: req.body?.defaultGroup,
+        });
+        const noteParts = [preview.note, got.note].filter((x): x is string => !!x);
+        rec.preview = {
+          ...preview,
+          bytes: Buffer.byteLength(got.text, 'utf-8'),
+          ...(noteParts.length ? { note: noteParts.join('；') } : {}),
+        };
+        rec.stage = 'done';
+        rec.state = 'done';
+      } catch (e) {
+        rec.state = 'error';
+        rec.error = e instanceof Error ? e.message : String(e);
+      }
+    })();
+
+    return { id };
+  },
+);
+
+app.get<{ Params: { id: string } }>('/api/sources/import-preview-job/:id', async (req, reply) => {
+  const job = previewJobs.get(req.params.id);
+  if (!job) return reply.code(404).send({ error: '未知的预览任务' });
+  return {
+    id: job.id,
+    state: job.state,
+    stage: job.stage,
+    fetched: job.fetched,
+    declared: job.declared,
+    depth: job.depth,
+    elapsedMs: Date.now() - job.startedAt,
+    ...(job.preview !== undefined ? { preview: job.preview } : {}),
+    ...(job.error !== undefined ? { error: job.error } : {}),
+  };
+});
 
 /** 导入提交：重新解析同一份文本后入库，结果即最终结果（新增/覆盖/跳过/失败） */
 app.post<{

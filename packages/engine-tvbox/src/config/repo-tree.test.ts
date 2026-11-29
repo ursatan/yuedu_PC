@@ -129,3 +129,42 @@ test('local 地址（clan://）在根清单里就直接标错，不浪费抓取�
   assert.equal(calls.length, 0);
   assert.match(r.children[0]?.error ?? '', /本地包/);
 });
+
+
+test('★ 时间预算：尾部慢地址不会把整个展开拖死，且如实说明剩余数', async () => {
+  const urls: Array<[string, string]> = Array.from({ length: 6 }, (_, i) => [`S${i}`, `https://repo.test/s${i}.json`]);
+  const map: Record<string, string> = {};
+  urls.forEach(([, u]) => { map[u] = single(1); });
+  let calls = 0;
+  const fetchText = async (u: string): Promise<string | undefined> => {
+    calls += 1;
+    // 第 3 个之后每个都慢 40ms（模拟死地址），预算 80ms ⇒ 应提前收工
+    if (calls > 2) await new Promise((r) => setTimeout(r, 40));
+    return map[u];
+  };
+  const t0 = Date.now();
+  const r = await expandRepoTree(JSON.parse(multi(urls)), ROOT, {
+    fetchText, maxRepos: 6, concurrency: 1, budgetMs: 80,
+  });
+  const cost = Date.now() - t0;
+  assert.ok(cost < 400, `应在预算附近收工，实际 ${cost}ms`);
+  assert.ok(r.notes.some((n) => /时间预算/.test(n)), '必须说明预算用尽');
+});
+
+test('进度回调：f 递增且不超过已声明数', async () => {
+  const map: Record<string, string> = {};
+  const urls: Array<[string, string]> = [];
+  for (let i = 0; i < 4; i += 1) {
+    urls.push([`P${i}`, `https://repo.test/p${i}.json`]);
+    map[`https://repo.test/p${i}.json`] = single(1);
+  }
+  const ticks: number[] = [];
+  await expandRepoTree(JSON.parse(multi(urls)), ROOT, {
+    fetchText: async (u) => map[u],
+    concurrency: 2,
+    onProgress: (p) => ticks.push(p.fetched),
+  });
+  assert.ok(ticks.length >= 4, '每个子仓完成都应回报');
+  assert.equal(ticks[ticks.length - 1], 4);
+  assert.ok(ticks.every((n) => n <= 4));
+});

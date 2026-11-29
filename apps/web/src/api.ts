@@ -1317,6 +1317,42 @@ export interface ImportJobProgress {
   error?: string;
 }
 
+/** 导入预览 job（`#891`）：多仓展开可能近百秒，用它拿到「已展开 n/m」 */
+export interface PreviewJob {
+  id: string;
+  state: 'running' | 'done' | 'error';
+  stage: 'expand' | 'parse' | 'done';
+  fetched: number;
+  declared: number;
+  depth: number;
+  elapsedMs: number;
+  preview?: ImportPreview;
+  error?: string;
+}
+
+export async function startPreviewJob(body: {
+  text?: string;
+  url?: string;
+  format?: ImportFormatHint;
+  defaultGroup?: string;
+}): Promise<string> {
+  const r = await fetchOrExplain(`${BASE}/sources/import-preview-job`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = (await r.json()) as { id?: string; error?: string };
+  if (!r.ok || !j.id) throw new Error(String(j.error ?? r.status));
+  return j.id;
+}
+
+export async function getPreviewJob(id: string): Promise<PreviewJob> {
+  const r = await fetchOrExplain(`${BASE}/sources/import-preview-job/${encodeURIComponent(id)}`, { method: 'GET' });
+  const j = (await r.json()) as PreviewJob & { error?: string };
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
 export async function getImportJob(jobId: string): Promise<ImportJobProgress> {
   const r = await fetchOrExplain(`${BASE}/sources/import/${encodeURIComponent(jobId)}`, { method: 'GET' });
   const j = await r.json();

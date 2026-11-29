@@ -41,6 +41,22 @@ export interface ExpandTreeOptions {
   maxDepth?: number;
   /** 并发度，缺省 4 */
   concurrency?: number;
+  /**
+   * 进度回调（每批抓取后触发一次）。
+   *
+   * 为什么必须有：一条多仓全展开实测 **97.6 秒**（拾光多仓 16/54 子仓、2252 站），
+   * 前端只转圈无法区分「在跑」和「卡死」。`declared` 是**已知**的子仓总数，
+   * 会随递归发现而增长，所以 UI 要按「已完成/已知」显示而不是死盯百分比。
+   */
+  onProgress?: (p: { fetched: number; declared: number; depth: number }) => void;
+  /**
+   * **总时间预算**（毫秒）。超了就带着已抓到的子仓返回，并在 notes 说明。
+   *
+   * 实测教训：拾光多仓 54 个子仓，前 42 个 50 秒抓完，剩下 12 个里有几个是死地址，
+   * 每个都要等满超时 ⇒ 尾部拖了 70 秒以上，用户看到进度「停在 42/54」以为卡死。
+   * 与其无限等，不如**给一个上限并如实说明还剩几个没抓**。
+   */
+  budgetMs?: number;
 }
 
 export interface ExpandTreeResult {
@@ -55,6 +71,8 @@ export interface ExpandTreeResult {
     depth: number;
     /** 清单里声称的子仓总数（各层相加） */
     declared: number;
+    /** 进度回调触发次数（诊断用） */
+    progressFired: number;
   };
   notes: string[];
 }
@@ -98,10 +116,12 @@ export async function expandRepoTree(
   const maxDepth = Math.max(1, opts.maxDepth ?? 2);
   const concurrency = Math.max(1, opts.concurrency ?? 4);
 
+  const startedAt = Date.now();
+  const budgetMs = opts.budgetMs ?? 0;
   const children: RepoChild[] = [];
   const notes: string[] = [];
   const seen = new Set<string>();
-  const stats = { repos: 0, ok: 0, failed: 0, skipped: 0, depth: 0, declared: 0 };
+  const stats = { repos: 0, ok: 0, failed: 0, skipped: 0, depth: 0, declared: 0, progressFired: 0 };
 
   type Node = { name: string; url: string; depth: number };
   const level: Node[] = [];
@@ -134,20 +154,30 @@ export async function expandRepoTree(
 
     const next: Node[] = [];
     for (let i = 0; i < batch.length; i += concurrency) {
+      if (budgetMs > 0 && Date.now() - startedAt > budgetMs) {
+        const left = batch.length - i + queue.length - batch.length;
+        notes.push(`时间预算 ${Math.round(budgetMs / 1000)}s 用尽，仍有 ${Math.max(0, left)} 个子仓未抓`);
+        queue = [];
+        break;
+      }
       const slice = batch.slice(i, i + concurrency);
       const results = await Promise.all(
         slice.map(async (node): Promise<{ node: Node; nested?: Node[]; child?: RepoChild }> => {
           stats.repos += 1;
           let text: string | undefined;
+          // 每个子仓**完成即回报**（不是等整批）：尾部有死地址时用户仍能看到进度在动
+          const tick = (): void => opts.onProgress?.({ fetched: stats.repos, declared: stats.declared, depth: stats.depth });
           try {
             text = await opts.fetchText(node.url);
           } catch (e) {
+            tick();
             return { node, child: { name: node.name, url: node.url, depth: node.depth, error: e instanceof Error ? e.message : String(e) } };
           }
-          if (!text) return { node, child: { name: node.name, url: node.url, depth: node.depth, error: '抓取失败' } };
+          if (!text) { tick(); return { node, child: { name: node.name, url: node.url, depth: node.depth, error: '抓取失败' } }; }
 
           const shell = unwrapConfigShell(text);
           if (!shell.ok || shell.json === undefined) {
+            tick();
             return { node, child: { name: node.name, url: node.url, depth: node.depth, error: shell.reason ?? '不是配置 JSON' } };
           }
           // 子仓还是多仓 ⇒ 继续下钻（受 maxDepth 约束）
@@ -162,11 +192,15 @@ export async function expandRepoTree(
               }
               nestedList.push({ name: e.name, url: abs, depth: node.depth + 1 });
             }
+            tick();
             return { node, nested: nestedList };
           }
+          tick();
           return { node, child: { name: node.name, url: node.url, depth: node.depth, config: absolutizeConfigJson(shell.json, node.url) } };
         }),
       );
+      stats.progressFired += 1;
+      opts.onProgress?.({ fetched: stats.repos, declared: stats.declared, depth: stats.depth });
       for (const r of results) {
         if (r.child) {
           children.push(r.child);

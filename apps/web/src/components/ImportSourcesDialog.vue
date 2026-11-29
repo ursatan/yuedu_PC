@@ -18,8 +18,9 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
-  importCommit, importPreview,
+  importCommit, importPreview, startPreviewJob, getPreviewJob,
   type ImportFormatHint, type ImportJobProgress, type ImportPreview, type ImportPreviewItem,
+  type PreviewJob,
 } from '../api';
 
 const props = defineProps<{
@@ -57,6 +58,8 @@ const fileContent = ref('');
 const preview = ref<ImportPreview | null>(null);
 const busy = ref(false);
 const fetching = ref(false);
+/** 抓取阶段文案（多仓展开会显示「已抓 n/m」） */
+const fetchStage = ref('');
 const committing = ref(false);
 /** `D5` 导入 job 进度（提交后轮询填充；失败行留着供二次提交重试） */
 const progress = ref<ImportJobProgress | null>(null);
@@ -174,20 +177,43 @@ async function fetchUrl(): Promise<void> {
   err.value = '';
   fetching.value = true;
   preview.value = null;
+  fetchStage.value = '正在抓取…';
   try {
-    const p = await importPreview({
+    // 走 job：多仓展开实测近百秒，必须能把「已展开 n/m」显示出来
+    const jobId = await startPreviewJob({
       url: u,
       format: formatHint.value,
       ...(group.value.trim() ? { defaultGroup: group.value.trim() } : {}),
     });
-    preview.value = p;
+    const job = await pollPreviewJob(jobId);
+    if (job.state === 'error') throw new Error(job.error ?? '预览失败');
+    if (!job.preview) throw new Error('预览结果为空');
+    preview.value = job.preview;
     seedChecked();
-    fileName.value = `URL 抓取（${(p.bytes / 1024).toFixed(1)} KB）`;
-    fileBytes.value = p.bytes;
+    fileName.value = `URL 抓取（${(job.preview.bytes / 1024).toFixed(1)} KB）`;
+    fileBytes.value = job.preview.bytes;
   } catch (e) {
     err.value = '抓取失败：' + (e instanceof Error ? e.message : String(e));
   } finally {
     fetching.value = false;
+    fetchStage.value = '';
+  }
+}
+
+/** 轮询预览任务：每 700ms 一次，把阶段与多仓进度写进 fetchStage */
+async function pollPreviewJob(id: string): Promise<PreviewJob> {
+  const started = Date.now();
+  for (;;) {
+    const j = await getPreviewJob(id);
+    if (j.state === 'done' || j.state === 'error') return j;
+    fetchStage.value = j.stage === 'expand' && j.fetched > 0
+      ? `多仓展开中：已抓 ${j.fetched}/${j.declared || '?'} 个子仓（${Math.round(j.elapsedMs / 1000)}s）`
+      : j.stage === 'parse'
+        ? '解析配置中…'
+        : '正在抓取…';
+    // 兜底：10 分钟仍未完成就放弃，避免无限轮询挂住界面
+    if (Date.now() - started > 600_000) throw new Error('预览超时（超过 10 分钟）');
+    await new Promise((r) => setTimeout(r, 700));
   }
 }
 
@@ -384,7 +410,7 @@ onBeforeUnmount(() => {
               @keyup.enter="fetchUrl"
             />
             <button class="btn sm primary" :disabled="fetching" @click="fetchUrl">
-              {{ fetching ? '⟳ 抓取中…' : '抓取' }}
+              {{ fetching ? (fetchStage || '⟳ 抓取中…') : '抓取' }}
             </button>
           </div>
           <div class="hint" style="margin-top: 6px">
