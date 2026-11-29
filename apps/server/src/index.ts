@@ -48,11 +48,10 @@ import { RssEngine } from '@yuedu/engine-rss';
 import {
   TvBoxEngine,
   detectRepoScope,
-  listRepoEntries,
   mergeRepoConfigs,
+  expandRepoTree,
   absolutizeSite,
   unwrapConfigShell,
-  type RepoChildResult,
 } from '@yuedu/engine-tvbox';
 // 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
@@ -3435,23 +3434,12 @@ function absolutizeConfigJson(json: unknown, baseUrl: string): unknown {
  *  2. **相对地址要按清单地址补全**（`new URL(rel, baseUrl)`）—— 很多清单里写的是 `./api.json`；
  *  3. **`clan://` / `file://` 子项服务端读不到**（那是用户本地包），如实标注并引导用「本地包导入」。
  */
-const TVBOX_REPO_MAX = 30;
+/** 子仓抓取预算（含嵌套各层）。在线实测有 100 仓的清单，30 太小 ⇒ 环境变量可调 */
+const TVBOX_REPO_MAX = Math.max(1, Number(process.env['YUEDU_TVBOX_REPO_MAX'] ?? 60) || 60);
+/** 下钻层数：真实存在「子仓本身就是多仓」的二级清单 */
+const TVBOX_REPO_DEPTH = Math.max(1, Number(process.env['YUEDU_TVBOX_REPO_DEPTH'] ?? 2) || 2);
 /** 一次并发抓几个子仓库：全量并发会在慢站点上把事件循环挤住 */
 const TVBOX_REPO_CONCURRENCY = 6;
-
-function resolveRepoUrl(raw: string, baseUrl: string): string | undefined {
-  const u = raw.trim();
-  if (!u) return undefined;
-  if (/^(clan|file):\/\//i.test(u)) return undefined; // 本地包，服务端不可读
-  if (/^https?:\/\//i.test(u)) return u;
-  // 相对地址：按清单所在地址补全；粘贴（无 baseUrl）时无法补全
-  if (!baseUrl) return undefined;
-  try {
-    return new URL(u, baseUrl).toString();
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * 展开结果的短期缓存：**预览与提交必须看到同一份展开结果**。
@@ -3483,35 +3471,21 @@ async function expandTvBoxRepo(
     return hit.note !== undefined ? { text: hit.text, note: hit.note } : { text: hit.text };
   }
 
-  const all = listRepoEntries(shell.json);
-  if (!all.length) return undefined;
-  const picked = all.slice(0, TVBOX_REPO_MAX);
+  const tree = await expandRepoTree(shell.json, baseUrl, {
+    fetchText: async (u: string) => {
+      const got = await fetchImportText(u);
+      return got.ok ? got.text : undefined;
+    },
+    maxRepos: TVBOX_REPO_MAX,
+    maxDepth: TVBOX_REPO_DEPTH,
+    concurrency: TVBOX_REPO_CONCURRENCY,
+  });
+  if (!tree.children.length) return undefined;
 
-  const children: RepoChildResult[] = [];
-  for (let i = 0; i < picked.length; i += TVBOX_REPO_CONCURRENCY) {
-    const batch = picked.slice(i, i + TVBOX_REPO_CONCURRENCY);
-    const done = await Promise.all(
-      batch.map(async (e): Promise<RepoChildResult> => {
-        const abs = resolveRepoUrl(e.url, baseUrl);
-        if (!abs) {
-          return { name: e.name, error: '本地包地址，服务端读不到（请用「本地包」导入）' };
-        }
-        const got = await fetchImportText(abs);
-        if (!got.ok) return { name: e.name, error: got.error };
-        const sub = unwrapConfigShell(got.text);
-        if (!sub.ok || sub.json === undefined) return { name: e.name, error: sub.reason ?? '不是配置 JSON' };
-        // `jar`/`ext` 常是 `./lib/spider.jar` 这种相对路径（在线语料 55% 如此），
-        // 必须按**子仓自身地址**补全，否则下游下载器无从下手
-        return { name: e.name, config: absolutizeConfigJson(sub.json, abs) };
-      }),
-    );
-    children.push(...done);
-  }
-
-  const merged = mergeRepoConfigs(children);
+  const merged = mergeRepoConfigs(tree.children);
   const notes = [`多仓已展开：${merged.stats.ok}/${merged.stats.repos} 个子仓库可用`];
   if (merged.stats.dup) notes.push(`跨仓重复 ${merged.stats.dup} 条已合并`);
-  if (all.length > picked.length) notes.push(`清单共 ${all.length} 个仓库，本次只展开前 ${picked.length} 个`);
+  for (const n of tree.notes) notes.push(n);
   if (merged.failed.length) {
     const names = merged.failed.slice(0, 3).map((f) => f.name).join('、');
     notes.push(`失败 ${merged.failed.length} 个：${names}${merged.failed.length > 3 ? ' 等' : ''}`);

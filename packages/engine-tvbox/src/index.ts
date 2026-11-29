@@ -74,6 +74,7 @@ export {
 } from './drpy/rule';
 
 export { absolutizeSite, absolutizeSites, looksLikeRelativePath } from './config/paths';
+export { expandRepoTree, resolveRepoUrl, type RepoChild, type ExpandTreeOptions, type ExpandTreeResult } from './config/repo-tree';
 
 export {
   mergeRepoConfigs,
