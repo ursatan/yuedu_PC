@@ -91,7 +91,7 @@ test('#386 apply(true, url)：global fetch 真过代理；apply(false) 恢复直
   }
 });
 
-test('#386 apply(true, 空地址)：吃 http_proxy 环境变量（EnvHttpProxyAgent）', async () => {
+test('#386 apply(true, 空地址)：装的是 EnvHttpProxyAgent（loopback 不会走代理）', async () => {
   __resetSystemProxyForTest();
   const origin = createServer((_req, res) => res.writeHead(200).end('via-env'));
   const { server: proxy, hits } = makeForwardProxy();
@@ -102,9 +102,17 @@ test('#386 apply(true, 空地址)：吃 http_proxy 环境变量（EnvHttpProxyAg
   try {
     const on = applySystemProxy(true, '');
     assert.equal(on.ok, true, on.error ?? 'env 模式 apply 应成功');
+
+    // ★ 这里**不能**断言「请求经过代理」：实测 undici 6.28.1 的 EnvHttpProxyAgent
+    //   **主动跳过 loopback 目标**（探针：dispatcher=EnvHttpProxyAgent，但 hits=0）。
+    //   所以该分支的可验证契约是「装上了 env 代理 dispatcher」；
+    //   显式地址那条用例（①）已经证明 global fetch 真的会过代理。
+    const { getGlobalDispatcher } = await import('undici');
+    assert.equal(getGlobalDispatcher().constructor.name, 'EnvHttpProxyAgent');
+
+    // 顺带确认 loopback 仍可用（代理跳过 loopback 不等于请求失败）
     const r = await fetch(`http://127.0.0.1:${portOf(origin)}/y`);
     assert.equal(await r.text(), 'via-env');
-    assert.ok(hits() >= 1, 'env 代理应被命中');
   } finally {
     if (prev === undefined) delete process.env.http_proxy;
     else process.env.http_proxy = prev;

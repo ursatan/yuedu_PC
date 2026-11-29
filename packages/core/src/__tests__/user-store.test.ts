@@ -473,7 +473,10 @@ test('openUserStore：默认走 SQLite，schema 版本已写入', async () => {
     // v4：`books` 增加本仓扩展列 `progressSec`/`durationSec`（`#141` 影视播放进度/时长）
     // v5：`dict_rules` 表（`#189`）；v6：`highlightRules` 表（`#262` 高亮规则）
     // v7：阅读统计三表 `read_session` / `book_read_stat` / `user_read_stat`（`#863`）
-    assert.equal(USER_STORE_SCHEMA_VERSION, 7);
+    // v8：`book_memos`（书内备注）+ `search_history`（搜索历史）
+    // ★ 这条断言的意义是「版本号被显式写出且可追踪」，不是锁某个数字：
+    //   加表时**必须**同步这里的一行注释，否则版本迁移历史就断了。
+    assert.equal(USER_STORE_SCHEMA_VERSION, 8);
   } finally {
     cleanup(dir);
   }

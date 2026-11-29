@@ -110,7 +110,9 @@ test('#821 选槽：单音色与原来逐字节一致；副槽缺失回退主槽
   const reqSingle = await buildTtsRequest(single.engine, '你好', { speed: 1.2, evalJs });
   assert.equal(reqSingle.ok, true);
   if (reqSingle.ok) {
-    assert.equal(reqSingle.request.url, 'https://a.test/tts?text=%E4%BD%A0%E5%A5%BD&speed=1.2');
+    // ★ `{{speakSpeed}}` 按 Legado 语义绑定为**整数**（倍率 × 10，见 tts/request.ts 文件头）：
+    //   1.2 ⇒ 12。写成 1.2 是早期实现的原样替换，已与上游对齐，这里跟着改。
+    assert.equal(reqSingle.request.url, 'https://a.test/tts?text=%E4%BD%A0%E5%A5%BD&speed=12');
     assert.equal(reqSingle.request.headers['X-Common'], '1');
   }
 
