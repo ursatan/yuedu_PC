@@ -11,6 +11,7 @@ import { test } from 'node:test';
 
 import type { EngineContext, UnifiedRequest } from '@yuedu/core';
 import { TvBoxEngine, classNameOf, type JarRuntime } from './engine';
+import { parseCatvodDetail } from './jar/detail';
 
 const RULE_TEXT = `
 muban.测试.二级.tabs = '.list li';
@@ -529,4 +530,27 @@ test('jar 搜索：空关键词 / 缺 jar / 缺运行时都给明确 hint', asyn
   assert.ok(c2.rule);
   const r2 = await noJar.search(c2.rule, { action: 'search', keyword: 'x', page: 1 }, makeCtx(''));
   assert.match(r2.hint ?? '', /JVM 侧车/);
+});
+
+/* ---------------- #893b/#893c：msg 透传与分类级筛选 ---------------- */
+
+test('detail 列表空但带 msg：msg 进 reason（网盘源提示直达用户）', () => {
+  const d = parseCatvodDetail(JSON.stringify({
+    list: [], msg: '该资源暂无可用网盘链接（需夸克/UC/百度）',
+  }));
+  assert.match(d.reason ?? '', /网盘链接/);
+});
+
+test('category 响应带该分类的筛选定义（不同分类筛选项不同）', async () => {
+  const rt = fakeRuntime({
+    category: JSON.stringify({
+      list: [{ vod_id: 'v', vod_name: '片' }],
+      filters: { '3': [{ key: 'year', name: '年份', value: [{ n: '2024', v: '2024' }] }] },
+    }),
+  });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.category(compiled.rule, { action: 'category', page: 1, filters: { tid: '3' } }, makeCtx(''));
+  assert.equal(res.filters?.[0]?.key, 'year', 'category 也要带当前分类的筛选条');
 });

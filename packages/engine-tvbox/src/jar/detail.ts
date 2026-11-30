@@ -96,7 +96,13 @@ export function parseCatvodDetail(raw: string): JarDetail {
     ? ((json as Record<string, unknown>)['list'] as unknown[])
     : [];
   const first = list.find((x): x is CatvodVod => !!x && typeof x === 'object' && !Array.isArray(x));
-  if (!first) return empty('详情列表为空（站点结构可能变了）');
+  if (!first) {
+    // `#893b` spider 顶层 msg 是**给用户看的原因**——网盘源实测返回
+    // `{"list":[],"msg":"该资源暂无可用网盘链接（需夸克/UC/百度）"}`。
+    // 此前丢掉 msg，UI 只能显示笼统的「详情列表为空」，用户无从知道要配网盘 cookie。
+    const msg = (json && typeof json === 'object' ? String((json as Record<string, unknown>)['msg'] ?? '').trim() : '');
+    return empty(msg || '详情列表为空（站点结构可能变了）');
+  }
 
   const p = pickVod(first);
   const meta: Record<string, string> = {};

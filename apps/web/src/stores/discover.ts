@@ -403,7 +403,13 @@ export const useDiscoverStore = defineStore('discover', () => {
     const b = bucket(kind);
     if (b.inputs[name] === value && !action) return;
     b.inputs = { ...b.inputs, [name]: value };
-    b.active = null;
+    /**
+     * `#893c` 何时清已选分类？
+     *  - Legado 探索：筛选改变 ⇒ 分类列表**整体重算**，旧 URL 失效 ⇒ 必须清。
+     *  - TVBox：分类（key='tid'）与筛选（年份/地区）是**并存正交**的两层——
+     *    筛选是 categoryContent 的 extend 参数，不清 ⇒ 「点筛选项时分类失焦」。
+     */
+    if (b.active?.key !== 'tid') b.active = null;
     b.items = [];
     void load(kind, action);
   }

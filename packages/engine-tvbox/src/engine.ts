@@ -421,7 +421,18 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
         const raw = await rt.call(className, 'categoryContent', [
           tid, String(page), Object.keys(extend).length > 0, extend,
         ]);
-        return this.jarListResult(parseCatvodList(raw), page, undefined);
+        const parsed = parseCatvodList(raw);
+        /**
+         * `#893c` category 响应也要带该分类的筛选定义（用户实测：不同分类下的筛选项
+         * 不一样，有些分类没有）。此前只有 home 带 filters，切分类后筛选条冻结在
+         * 首页那一套。spider 若在 category 响应里给 filters，覆盖使用。
+         */
+        const catFilters = tidFilters(parsed, tid);
+        const groups: FilterGroup[] = catFilters.map((g) => ({
+          name: g.name, key: g.key,
+          options: g.value.map((v) => ({ name: v.n, value: v.v })),
+        }));
+        return this.jarListResult(parsed, page, groups.length ? groups : undefined);
       }
 
       const raw = await rt.call(className, 'homeContent', [true]);
