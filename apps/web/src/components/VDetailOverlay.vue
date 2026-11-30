@@ -45,6 +45,7 @@ interface VodDetail {
   title?: string; cover?: string; subtitle?: string; summary?: string;
   tags?: string[]; meta?: Record<string, string>;
   chapters?: Array<{ title: string; payload: unknown; isVolume?: boolean }>;
+  tocError?: string;
 }
 const detail = ref<VodDetail | null>(null);
 
@@ -134,6 +135,9 @@ const lines = computed<EpLine[]>(() => {
   // m3u8 线路排最前，其余保持原顺序
   return list.sort((a, b) => Number(b.isM3u8) - Number(a.isM3u8));
 });
+/** `#893r` spider 的原因是否指向「网盘 cookie」——据此给可行动指引 */
+const needsNetDiskCookie = computed(() => /网盘|cookie|夸克|百度|UC|登录/i.test(detail.value?.tocError ?? ''));
+
 const activeLine = ref(0);
 const curLine = computed(() => lines.value[activeLine.value] ?? null);
 
@@ -305,7 +309,19 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
             <div v-if="!shownEps.length" class="empty">没有匹配「{{ epFilter }}」的集数</div>
           </div>
           <div v-else-if="tocPending" class="empty">目录加载中…</div>
-          <div v-else-if="!loading" class="err-text">没有解析到选集——该源可能未返回播放列表。</div>
+          <!--
+            `#893r` 空选集时**必须显示引擎给的原因**：spider 的 msg 常是可直接行动的信息
+            （网盘源实测：「该资源暂无可用网盘链接（需夸克/UC/百度）」）。
+            此前这里是硬编码「没有解析到选集」——用户既不知道真因，也不知道下一步做什么。
+          -->
+          <div v-else-if="!loading" class="err-text">
+            {{ detail?.tocError || '没有解析到选集——该源可能未返回播放列表。' }}
+            <template v-if="needsNetDiskCookie">
+              <br /><span class="sub">
+                该源走网盘（夸克/百度/UC），需要在「规则工坊 → 该源 → 运行时 → ext」里按站点要求补充登录后的 Cookie。
+              </span>
+            </template>
+          </div>
         </template>
       </div>
     </div>
