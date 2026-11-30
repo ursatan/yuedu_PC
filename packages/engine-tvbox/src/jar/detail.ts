@@ -198,6 +198,39 @@ export interface CatvodPlay {
   reason?: string;
 }
 
+
+/**
+ * `#906` **拆掉 spider 自带的本地代理**。
+ *
+ * 夸克系 spider（至臻/快映/玩偶…）转存成功后，`playerContent` 返回的不是 CDN 直链，而是
+ * **它自己进程里 NanoHTTPD 的地址**：
+ * ```
+ * http://127.0.0.1:7778/?url=https%3A%2F%2Fdl-c-zb-u.drive.quark.cn%2F…
+ * ```
+ * 那是 App 端（同一进程内起了 HTTP 服务）才成立的形态。我们的 JVM 是独立进程、端口也常被
+ * 并发的 worker 抢掉，把它交给播放器就是「点了没反应」。
+ *
+ * 好在**真正的签名直链就在 `url` 参数里**（`auth_key` 已带），直接解出来就能播。
+ * 只认「本机回环 + 有 url 参数」这一种形态，其余一律原样返回（不猜）。
+ */
+export function unwrapSpiderLocalProxy(rawUrl: string): string {
+  let cur = String(rawUrl ?? '').trim();
+  for (let i = 0; i < 3; i += 1) {
+    let u: URL;
+    try {
+      u = new URL(cur);
+    } catch {
+      return cur;
+    }
+    const loopback = /^(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)$/i.test(u.hostname);
+    if (!loopback) return cur;
+    const inner = u.searchParams.get('url');
+    if (!inner || !/^https?:\/\//i.test(inner)) return cur;
+    cur = inner.trim();
+  }
+  return cur;
+}
+
 /** 解析 `playerContent` 返回的 JSON */
 export function parseCatvodPlay(raw: string): CatvodPlay {
   const text = String(raw ?? '').trim();
@@ -208,11 +241,13 @@ export function parseCatvodPlay(raw: string): CatvodPlay {
     json = JSON.parse(text);
   } catch {
     // 少数 spider 直接返回直链字符串（不带 JSON 包装）
-    if (/^https?:\/\//i.test(text)) return { url: text, needParse: false };
+    if (/^https?:\/\//i.test(text)) return { url: unwrapSpiderLocalProxy(text), needParse: false };
     return { needParse: false, reason: `spider 返回的不是 JSON：${text.slice(0, 80)}` };
   }
   if (typeof json === 'string') {
-    return /^https?:\/\//i.test(json) ? { url: json, needParse: false } : { needParse: false, reason: '播放地址不合法' };
+    return /^https?:\/\//i.test(json)
+      ? { url: unwrapSpiderLocalProxy(json), needParse: false }
+      : { needParse: false, reason: '播放地址不合法' };
   }
   if (!json || typeof json !== 'object') return { needParse: false, reason: '播放返回的 JSON 不是对象' };
 
@@ -233,5 +268,5 @@ export function parseCatvodPlay(raw: string): CatvodPlay {
     return { needParse: true, ...(url ? { url } : playUrl ? { url: playUrl } : {}), ...(headers ? { headers } : {}), reason: '需要外部解析接口（parse>0）' };
   }
   if (!url) return { needParse: false, ...(headers ? { headers } : {}), reason: playUrl ? '只有解析地址、没有直链' : '播放返回里没有 url' };
-  return { url, needParse: false, ...(headers ? { headers } : {}) };
+  return { url: unwrapSpiderLocalProxy(url), needParse: false, ...(headers ? { headers } : {}) };
 }

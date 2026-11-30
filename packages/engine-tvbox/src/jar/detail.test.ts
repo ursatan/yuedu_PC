@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { orderPlayGroups, parseCatvodDetail, parseCatvodPlay, parsePlayGroups, toUnifiedDetail } from './detail';
+import {unwrapSpiderLocalProxy, orderPlayGroups, parseCatvodDetail, parseCatvodPlay, parsePlayGroups, toUnifiedDetail} from './detail';
 
 test('parsePlayGroups：两条线路 × 各 2 集', () => {
   const g = parsePlayGroups('线路A$$$线路B', '第1集$http://a/1.m3u8#第2集$http://a/2.m3u8$$$第1集$http://b/1.m3u8');
@@ -142,4 +142,26 @@ test('#899 名字带「换线/失效」的线路排到末尾，其余保持原�
 test('#899 没有占位线路时顺序纹丝不动', () => {
   const groups = [{ flag: 'A' }, { flag: 'B' }];
   assert.deepEqual(orderPlayGroups(groups).map((g) => g.flag), ['A', 'B']);
+});
+
+/**
+ * `#906` 夸克系 spider 返回的是**它自己进程的本地代理**（`127.0.0.1:7778/?url=<签名直链>`）。
+ * 交给播放器就是「点了没反应」—— 真正能播的地址在 `url` 参数里。
+ */
+test('★ 拆掉 spider 的本地代理，取出签名直链', () => {
+  const inner = 'https://dl-c-zb-u.drive.quark.cn/GxZRrr48%2Ff844.mkv?auth_key=1796370257-7215572-288620';
+  const wrapped = `http://127.0.0.1:7778/?url=${encodeURIComponent(inner)}`;
+  const out = parseCatvodPlay(JSON.stringify({ url: wrapped, header: { Referer: 'https://pan.quark.cn/' } }));
+  assert.equal(out.url, inner);
+  assert.equal(out.needParse, false);
+});
+
+test('对偶：非本机回环 / 没有 url 参数 ⇒ 原样返回（不猜）', () => {
+  const direct = 'https://v.qq.com/a.m3u8';
+  assert.equal(unwrapSpiderLocalProxy(direct), direct);
+  assert.equal(unwrapSpiderLocalProxy('http://127.0.0.1:7778/proxy?u=abc'), 'http://127.0.0.1:7778/proxy?u=abc');
+  // 套了两层也认（有的 spider 自己又包了一层）
+  const inner = 'https://cdn.example.com/x.m3u8';
+  const twice = `http://localhost:7778/?url=${encodeURIComponent(`http://127.0.0.1:7778/?url=${encodeURIComponent(inner)}`)}`;
+  assert.equal(unwrapSpiderLocalProxy(twice), inner);
 });

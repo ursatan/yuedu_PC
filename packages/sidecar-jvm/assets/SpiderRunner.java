@@ -103,6 +103,28 @@ public class SpiderRunner {
         PAN_FILES.put("baidu", "baidu.txt");
     }
 
+    /**
+     * `#906` 夸克/UC 的 cookie 文件是 **JSON**，且是 `{"cookie":"<原始 Cookie 串>"}` 这种**包一层**的形态
+     * （实测：给 `{"__pus":"…"}` 这种扁平 map 时，spider 报
+     *  `Cannot invoke "JsonElement.getAsString()" because "JsonObject.get(String)" is null`）。
+     */
+    private static String cookieToJson(String cookie) {
+        return "{\"cookie\":\"" + esc(cookie) + "\"}";
+    }
+
+    private static String esc(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"' || c == '\\') sb.append('\\').append(c);
+            else if (c == '\n') sb.append("\\n");
+            else if (c == '\r') sb.append("\\r");
+            else if (c == '\t') sb.append("\\t");
+            else sb.append(c);
+        }
+        return sb.toString();
+    }
+
     private static void seedPanCookies(java.util.Map<?, ?> pan) {
         try {
             // ★ 不能直接 import android.os.Environment：SpiderRunner 是**脱离桩 jar 单独编译**的
@@ -122,6 +144,11 @@ public class SpiderRunner {
                 if (file == null) continue;
                 String v = str(e.getValue()).trim();
                 if (v.isEmpty()) continue;
+                // `#906` 夸克/UC 读的是 **JSON 对象**（实测 Gson 报
+                //   `MalformedJsonException ... at line 1 column 14`，正是把 `__itrace_wid=…` 当 JSON 解析），
+                // 百度读的是**原始 Cookie 串**（`已加载Cookie…来源：TVBox/baidu.txt` 后整条流程走通）。
+                String key = String.valueOf(e.getKey());
+                if ("quark".equals(key) || "uc".equals(key)) v = cookieToJson(v);
                 byte[] bytes = v.getBytes("UTF-8");
                 java.io.File f = new java.io.File(dir, file);
                 // 内容没变就不写（每个请求都落一次盘没必要）
