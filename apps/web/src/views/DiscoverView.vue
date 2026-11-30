@@ -638,6 +638,10 @@ const hasInteractive = computed(() => toolbarInteractives.value.length > 0);
 /** 组件区是否有内容（控件 or 分组选择器）；都没有就不渲染那一行 */
 const hasToolbar = computed(() => hasInteractive.value || hasGroups.value);
 /** 交互输入变更（Legado infoMap 写回 → 执行控件 action → 重算分类） */
+/** `#893h` 次级筛选（TVBox）：写入 inputs（可叠加），保留已选分类 */
+function onFilterPick(key: string, value: string) {
+  disc.setInput(kind.value, key, value);
+}
 function onCatInput(p: { name: string; value: string; action?: string }) {
   disc.setInput(kind.value, p.name, p.value, p.action);
 }
@@ -1197,14 +1201,19 @@ watch(
       </div>
 
       <!-- 其余筛选组（普通 chips） -->
+      <!--
+        `#893h` **次级筛选组**（TVBox 的年份/地区等）：必须
+        ① 走 `setInput`（inputs 是 map，**可叠加**）；② 不覆盖已选分类（active）。
+        此前走 `selectExplore`（单值 active）⇒ 点筛选后分类失焦、且只能点一个。
+      -->
       <div v-for="g in restGroups" :key="g.key" class="catbar rest-cats">
         <span class="cat-label">{{ g.key }}</span>
         <div
           v-for="o in g.options"
           :key="o.value || o.name"
           class="cat-chip"
-          :class="{ on: b.active && b.active.key === g.key && b.active.value === o.value, 'hd': o.header }"
-          @click="o.header || disc.selectExplore(kind, g.key, o.value)"
+          :class="{ on: (b.inputs[g.key] ?? '') === o.value && o.value !== '', 'hd': o.header }"
+          @click="o.header || onFilterPick(g.key, o.value ?? '')"
         >{{ o.name }}</div>
       </div>
       <!-- 分区线：分类条 → 内容区（工具条视作内容区的表头，跟着内容区一起固定） -->

@@ -27,11 +27,15 @@ public abstract class Spider {
     public String homeContent(boolean filter) { return ""; }
     public String homeVideoContent() { return ""; }
     public String categoryContent(String tid, String pg, boolean filter) { return ""; }
+    // ★ 两套签名都要：子类可能 override HashMap 版，但**内部会 super.xxx(List/Map 版)**
     public String categoryContent(String tid, String pg, boolean filter, java.util.HashMap<String, String> extend) { return ""; }
+    public String categoryContent(String tid, String pg, boolean filter, java.util.Map<String, String> extend) { return ""; }
     public String detailContent(java.util.ArrayList<String> ids) { return ""; }
+    public String detailContent(java.util.List<String> ids) { return ""; }
     public String searchContent(String key, boolean quick) { return ""; }
     public String searchContent(String key, boolean quick, String pg) { return ""; }
     public String playerContent(String flag, String id, java.util.ArrayList<String> vipFlags) { return ""; }
+    public String playerContent(String flag, String id, java.util.List<String> vipFlags) { return ""; }
     public String liveContent(String url) { return ""; }
     public Object[] proxy(java.util.HashMap<String, String> params) { return new Object[0]; }
     public boolean manualVideoCheck() { return false; }

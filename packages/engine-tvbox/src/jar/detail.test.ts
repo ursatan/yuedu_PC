@@ -108,7 +108,7 @@ test('多线路按「卷」分节：isVolume 行承载线路，集名干净（�
       vod_play_url: '第1集$http://a/1.m3u8#第2集$http://a/2.m3u8$$$第1集$http://b/1.m3u8$$$第1集$http://c/1.m3u8',
     }],
   })), 'x');
-  assert.equal(d.chapters.length, 3 + 4, '3 行卷标题 + 4 集');
+  assert.equal(d.chapters?.length, 3 + 4, '3 行卷标题 + 4 集');
   const volumes = (d.chapters ?? []).filter((c) => c.isVolume);
   assert.deepEqual(volumes.map((v) => v.title), ['夸克', '百度', 'UC']);
   // 集名不再带「线路名 ·」前缀；payload 仍带 flag 供播放
@@ -121,6 +121,6 @@ test('单线路保持干净（无卷行）', () => {
   const d = toUnifiedDetail(parseCatvodDetail(JSON.stringify({
     list: [{ vod_name: 'B', vod_play_from: 'L1', vod_play_url: '第1集$http://a/1.m3u8' }],
   })), 'y');
-  assert.equal(d.chapters.length, 1);
+  assert.equal(d.chapters?.length, 1);
   assert.equal(d.chapters?.[0]?.isVolume, undefined);
 });

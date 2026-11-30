@@ -19,6 +19,20 @@ public final class TextUtils {
         }
         return true;
     }
+    /** 真实签名是 Iterable（spider 用它拼剧集/线路，缺它 ⇒ detail 直接 NoSuchMethodError） */
+    public static String join(CharSequence delimiter, Iterable<?> tokens) {
+        StringBuilder sb = new StringBuilder();
+        boolean first = true;
+        if (tokens != null) {
+            for (Object t : tokens) {
+                if (!first) sb.append(delimiter);
+                sb.append(t);
+                first = false;
+            }
+        }
+        return sb.toString();
+    }
+
     public static String join(CharSequence delimiter, Object[] tokens) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < tokens.length; i += 1) {

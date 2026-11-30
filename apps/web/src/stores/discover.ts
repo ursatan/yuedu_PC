@@ -389,6 +389,13 @@ export const useDiscoverStore = defineStore('discover', () => {
   function buildFilters(b: DiscState, action?: string): Record<string, string> | undefined {
     const f: Record<string, string> = {};
     if (b.active) f[b.active.key] = b.active.value ?? '';
+    /**
+     * `#893h` TVBox 的筛选组（年份/地区…）必须**逐个展开到 filters 顶层**：
+     * 引擎把这些键打包成 `categoryContent` 的 extend（`{$: value}`），spider 才认。
+     * 只塞进 `$input`（Legado 脚本约定）对 jar 源无效 —— 用户实测「点了筛选没生效」。
+     * `$input` 仍保留：Legado 源的脚本要它。
+     */
+    if (b.active?.key === 'tid' && Object.keys(b.inputs).length) Object.assign(f, b.inputs);
     if (Object.keys(b.inputs).length) f['$input'] = JSON.stringify(b.inputs);
     if (action) f['$action'] = action;
     return Object.keys(f).length ? f : undefined;
