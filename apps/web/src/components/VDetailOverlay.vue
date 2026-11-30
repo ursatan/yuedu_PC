@@ -44,7 +44,7 @@ const errMsg = ref('');
 interface VodDetail {
   title?: string; cover?: string; subtitle?: string; summary?: string;
   tags?: string[]; meta?: Record<string, string>;
-  chapters?: Array<{ title: string; payload: unknown }>;
+  chapters?: Array<{ title: string; payload: unknown; isVolume?: boolean }>;
 }
 const detail = ref<VodDetail | null>(null);
 
@@ -116,8 +116,17 @@ interface EpLine {
 const lines = computed<EpLine[]>(() => {
   const map = new Map<string, EpLine>();
   for (const ch of detail.value?.chapters ?? []) {
+    /**
+     * `#893o` 两个必须的兼容：
+     *  · **卷行不是集**：TVBox 引擎用 `isVolume` 承载线路名（多线路分节），
+     *    把它当集会多出空标题项。
+     *  · **字段名**：TVBox 的 payload 是 `{flag, url}`，maccms/legado 是 `{from, …}`。
+     *    此前只读 `from` ⇒ TVBox 的 33 条线路全部落进「默认线路」，
+     *    界面显示「1023 集 · 1 条线路」（用户实测）。
+     */
+    if (ch.isVolume) continue;
     const p = (ch.payload ?? {}) as Record<string, unknown>;
-    const name = String(p['from'] ?? '默认线路');
+    const name = String(p['from'] ?? p['flag'] ?? '默认线路');
     if (!map.has(name)) map.set(name, { name, isM3u8: /m3u8/i.test(name), episodes: [] });
     map.get(name)!.episodes.push({ title: ch.title, payload: ch.payload });
   }
