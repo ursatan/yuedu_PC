@@ -1,0 +1,388 @@
+/*
+ * SpiderRunner —— TVBox jar spider 的 PC 侧最小宿主（`D` 阶段 S1）
+ *
+ * 用法：
+ *   java -cp <classes> SpiderRunner --serve <jar1>;<jar2>
+ *
+ * stdin 每请求一行：
+ *   {"id":"1","className":"com.github.catvod.spider.Demo","method":"homeContent","args":[true]}
+ * stdout 每响应一行（data 是**JSON 字符串**，物理单行，结果里的换行被转义）：
+ *   {"id":"1","ok":true,"data":"{\"class\":[...]}"}
+ * 读到 "quit" 行退出。
+ *
+ * 设计取舍：
+ *  - **不引 gson**：S1 只验证「dex2jar 产物能被 JVM 加载 + 行协议能往返」，
+ *    自带一个仅支持扁平 JSON 的迷你解析器足够；正式接 gson 放在 S2（随 libs 一起下发）。
+ *  - **每请求 new 一个 spider 实例，复用 JVM**：避免跨请求状态串扰，又不反复付启动成本。
+ *  - 类名固定 `com.github.catvod.spider.<Xxx>`（对齐上游 DexClassLoader 约定）。
+ *  - 方法匹配按名字 + 实参类型兼容（boolean/String/int），不做重载全匹配。
+ */
+import java.io.*;
+import java.lang.reflect.*;
+import java.net.*;
+import java.util.*;
+
+public class SpiderRunner {
+    private static URLClassLoader loader;
+
+    public static void main(String[] args) throws Exception {
+        String jars = args.length > 1 ? args[1] : "";
+        List<URL> urls = new ArrayList<URL>();
+        for (String j : jars.split(";")) {
+            if (j == null || j.trim().isEmpty()) continue;
+            urls.add(new File(j.trim()).toURI().toURL());
+        }
+        loader = new URLClassLoader(urls.toArray(new URL[0]), SpiderRunner.class.getClassLoader());
+
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
+        PrintWriter out = new PrintWriter(new OutputStreamWriter(System.out, "UTF-8"), true);
+        String line;
+        while ((line = in.readLine()) != null) {
+            if ("quit".equals(line.trim())) break;
+            String id = "";
+            try {
+                Map<String, Object> req = Json.parseObject(line);
+                id = str(req.get("id"));
+                String cls = str(req.get("className"));
+                String method = str(req.get("method"));
+                String extend = str(req.get("extend"));
+                Object[] argv = req.get("args") instanceof List
+                        ? ((List<?>) req.get("args")).toArray() : new Object[0];
+
+                // `#891` **全局 Init 必须先于蜘蛛类加载**：TVBox 在 App 启动时就
+                // Init.init(context)，蜘蛛的 <clinit>（静态块）会读 Init 的全局状态；
+                // 我们此前在方法调用阶段才做全局初始化 ⇒ 静态块读到空值
+                // （实测 AppDrama：<clinit> 里 Charset.forName("") 抛 IllegalCharsetNameException）。
+                if (!globalInited) initGlobal();
+                // `#903` 网盘 cookie：spider 读的是**外部存储里的文件**（见 seedPanCookies 头注），
+                // 必须在 Class.forName/init 之前落盘，否则 init 里读到的还是旧的空文件。
+                Object panRaw = req.get("panCookies");
+                if (panRaw instanceof java.util.Map) {
+                    seedPanCookies((java.util.Map<?, ?>) panRaw);
+                }
+                Class<?> c = Class.forName(cls, true, loader);
+                Object inst = c.getDeclaredConstructor().newInstance();
+                // ★ 真实 TVBox 是 `init(context)` 之后再调 home/category 等方法；
+                //   不少 spider 在 init 里缓存 Context 或读配置，不 init 直接调会 NPE
+                //   （实测 AliShare：Context.getPackageName() 的空接收者）。
+                if (!"init".equals(method)) { initGlobal(); initIfPossible(c, inst, extend); }
+                Method m = findMethod(c, method, argv);
+                Object result = m.invoke(inst, argv);
+                String data = result == null ? "" : String.valueOf(result);
+                out.println("{\"id\":" + Json.quote(id) + ",\"ok\":true,\"data\":" + Json.quote(data) + "}");
+            } catch (Throwable t) {
+                Throwable cause = (t instanceof InvocationTargetException && t.getCause() != null)
+                        ? t.getCause() : t;
+                // `SPIDER_DEBUG=1` 时把完整栈打到 stderr（客户端会折叠保留首行），
+                // 用于定位「桩返回 null 导致 Gson NPE」这类只看 message 看不出的故障。
+                if (System.getenv("SPIDER_DEBUG") != null) cause.printStackTrace();
+                out.println("{\"id\":" + Json.quote(id) + ",\"ok\":false,\"data\":"
+                        + Json.quote(exceptionChainOf(cause)) + "}");
+            }
+        }
+    }
+
+    /**
+     * `#903` **把网盘 cookie 写成 spider 期待的文件**。
+     *
+     * 反编译 `CookieLoginDialog` 的静态表得到的真实存储位置：
+     * ```
+     * w = {baidu=TVBox/baidu.txt, quark=TVBox/quark_cookie.txt, uc=TVBox/uc_cookie.txt}
+     * ```
+     * App 端扫码登录后由对话框写这些文件，spider 再从文件读。
+     * 我们此前只把 cookie 塞进 `ext`（`quarkCookie` 字段）—— spider 不认，
+     * 于是「cookie 实测有效、播放却说 Cookie 已失效」。
+     *
+     * 目录用 `android.os.Environment.getExternalStorageDirectory()`（桩指向 JVM 临时目录，
+     * 读写双方看到的是同一个路径）。
+     */
+    private static final java.util.Map<String, String> PAN_FILES = new java.util.HashMap<String, String>();
+    static {
+        PAN_FILES.put("quark", "quark_cookie.txt");
+        PAN_FILES.put("uc", "uc_cookie.txt");
+        PAN_FILES.put("baidu", "baidu.txt");
+    }
+
+    private static void seedPanCookies(java.util.Map<?, ?> pan) {
+        try {
+            // ★ 不能直接 import android.os.Environment：SpiderRunner 是**脱离桩 jar 单独编译**的
+            //   （桩在运行时才挂上 classpath），编译期引用会 javac 报「找不到符号」。
+            //   反射调桩方法，顺便天然跟桩的路径实现保持一致。
+            java.io.File base;
+            try {
+                Class<?> env = Class.forName("android.os.Environment");
+                base = (java.io.File) env.getMethod("getExternalStorageDirectory").invoke(null);
+            } catch (Throwable ignore) {
+                base = new java.io.File(System.getProperty("java.io.tmpdir"), "tvbox-ext");
+            }
+            java.io.File dir = new java.io.File(base, "TVBox");
+            if (!dir.exists() && !dir.mkdirs()) return;
+            for (java.util.Map.Entry<?, ?> e : pan.entrySet()) {
+                String file = PAN_FILES.get(String.valueOf(e.getKey()));
+                if (file == null) continue;
+                String v = str(e.getValue()).trim();
+                if (v.isEmpty()) continue;
+                byte[] bytes = v.getBytes("UTF-8");
+                java.io.File f = new java.io.File(dir, file);
+                // 内容没变就不写（每个请求都落一次盘没必要）
+                if (f.exists() && f.length() == bytes.length) continue;
+                java.io.FileOutputStream fo = new java.io.FileOutputStream(f);
+                try {
+                    fo.write(bytes);
+                } finally {
+                    fo.close();
+                }
+                if (System.getenv("SPIDER_DEBUG") != null) {
+                    System.err.println("[pan-cookie] 写入 " + f.getAbsolutePath() + " （" + bytes.length + " 字节）");
+                }
+            }
+        } catch (Throwable t) {
+            if (System.getenv("SPIDER_DEBUG") != null) t.printStackTrace();
+        }
+    }
+
+    /** 构造一个 Context 桩实例（优先 Application.instance，其次无参构造）；失败返回 null */
+    private static Object makeContext() {
+        String[] candidates = {"android.app.Application", "android.content.Context"};
+        for (String name : candidates) {
+            try {
+                Class<?> c = Class.forName(name, true, loader);
+                try {
+                    java.lang.reflect.Field f = c.getField("instance");
+                    Object v = f.get(null);
+                    if (v != null) return v;
+                } catch (Throwable ignore) { /* 没有 instance 字段就走构造 */ }
+                try {
+                    return c.getDeclaredConstructor().newInstance();
+                } catch (Throwable t2) {
+                    // `#891` 静默吞掉会让「静态初始化炸了」这类故障变成 NoClassDefFound 猜谜
+                    if (System.getenv("SPIDER_DEBUG") != null) t2.printStackTrace();
+                }
+            } catch (Throwable ignore) { /* 桩不存在就跳过 */ }
+        }
+        return null;
+    }
+
+
+    /**
+     * `#891` 展开异常因果链。
+     *
+     * ExceptionInInitializerError / InvocationTargetException 的 toString() 不含根因：
+     * 只回它的话，「蜘蛛静态初始化炸了」这类故障就变成猜谜（实测 AppDrama 就是这样定位的）。
+     * 逐层展开 cause，最内层的类名 + 消息才是答案。
+     */
+    private static String exceptionChainOf(Throwable t) {
+        StringBuilder sb = new StringBuilder(String.valueOf(t));
+        Throwable seen = t;
+        for (Throwable c = t.getCause(); c != null && c != seen; c = c.getCause()) {
+            sb.append(" <- caused by ").append(c);
+            seen = c;
+        }
+        return sb.toString();
+    }
+    private static boolean globalInited;
+
+    /**
+     * 上游 TVBox 在 App 启动时调 `com.github.catvod.spider.Init.init(context)`，
+     * 之后各 spider 通过 `Init.context()` 取全局 Context。
+     * 我们只调实例的 `init()` 是不够的 —— 实测 AliShare 就死在 `Init.context()` 为 null。
+     */
+    private static void initGlobal() {
+        if (globalInited) return;
+        globalInited = true;
+        /**
+         * ★ 注册 BouncyCastle（**排在末位**：默认算法仍走 SunJCE，只有它不认识的
+         * 变换名才落到 BC）。实测瓜子 `Cipher.getInstance("RSA/None/PKCS1Padding")`
+         * 直接抛「Cannot find any provider supporting RSA/None/PKCS1Padding」——
+         * 这个变换是 Android 自带 BC 的专有写法，标准 JDK 没有 ⇒ token 初始化失败
+         * ⇒ home 有分类、categoryContent 全空。
+         */
+        try {
+            Class<?> bc = Class.forName("org.bouncycastle.jce.provider.BouncyCastleProvider", true, loader);
+            java.security.Security.addProvider((java.security.Provider) bc.getDeclaredConstructor().newInstance());
+        } catch (Throwable ignore) {
+            // 没带 BC 就继续（其它源不依赖它）
+            if (System.getenv("SPIDER_DEBUG") != null) System.err.println("[spider-bc] 未注册 BouncyCastle：" + ignore);
+        }
+        Object ctx = makeContext();
+        try {
+            Class<?> init = Class.forName("com.github.catvod.spider.Init", true, loader);
+            for (Method m : init.getMethods()) {
+                if (!"init".equals(m.getName())) continue;
+                Class<?>[] ps = m.getParameterTypes();
+                if (ps.length == 1) { m.invoke(null, ctx); return; }
+                if (ps.length == 2) { m.invoke(null, ctx, ""); return; }
+            }
+        } catch (Throwable ignore) {
+            // 没有 Init 类或签名不同：不影响其它 spider
+        }
+        // 有些壳直接读 `Init.get().d`（Application 字段）而不是走 init 方法
+        try {
+            Class<?> init = Class.forName("com.github.catvod.spider.Init", true, loader);
+            Object singleton = init.getMethod("get").invoke(null);
+            java.lang.reflect.Field d = init.getField("d");
+            if (singleton != null && d.get(singleton) == null) d.set(singleton, ctx);
+        } catch (Throwable ignore) {
+            // 字段名/签名不同就跳过
+        }
+    }
+
+    /** 尽力 init：spider 可能不重写 init，也可能签名不同；失败不影响后续调用 */
+    private static void initIfPossible(Class<?> c, Object inst, String extend) {
+        Object ctx = makeContext();
+        for (Method im : c.getMethods()) {
+            if (!"init".equals(im.getName())) continue;
+            Class<?>[] ps = im.getParameterTypes();
+            try {
+                if (ps.length == 1) { im.invoke(inst, ctx); return; }
+                if (ps.length == 2) { im.invoke(inst, ctx, extend); return; }
+            } catch (Throwable t3) {
+                // `#893a` init 抛错时继续尝试其它重载；但 SPIDER_DEBUG 下必须打印——
+                // 实测 csp_Bili 的 init 抛异常被这里吞掉后 this.a 永远为 null，
+                // 表现是「无分类无内容」且日志一片干净，极难定位。
+                // ★ 光打因果链不够：`NoClassDefFoundError: android/graphics/Bitmap`
+                //   这种只能看到「缺哪个类」，看不到「谁在要它」——必须打完整栈
+                //   （抛出点的帧就是缺桩的调用方），否则补桩只能靠猜。
+                if (System.getenv("SPIDER_DEBUG") != null) {
+                    System.err.println("[spider-init] " + exceptionChainOf(t3));
+                    Throwable root = (t3 instanceof InvocationTargetException && t3.getCause() != null)
+                            ? t3.getCause() : t3;
+                    root.printStackTrace();
+                }
+            }
+        }
+    }
+
+    /** 按方法名 + 实参兼容找第一个可调用的 public 方法 */
+    private static Method findMethod(Class<?> c, String name, Object[] argv) throws NoSuchMethodException {
+        for (Method m : c.getMethods()) {
+            if (!m.getName().equals(name)) continue;
+            Class<?>[] ps = m.getParameterTypes();
+            if (ps.length != argv.length) continue;
+            boolean ok = true;
+            for (int i = 0; i < ps.length; i++) {
+                Class<?> p = ps[i];
+                Object v = argv[i];
+                if (p == String.class && (v == null || v instanceof String)) continue;
+                if ((p == boolean.class || p == Boolean.class) && v instanceof Boolean) continue;
+                if ((p == int.class || p == Integer.class) && v instanceof Double) continue;
+                if (!p.isInstance(v)) { ok = false; break; }
+            }
+            if (ok) return m;
+        }
+        throw new NoSuchMethodException(name);
+    }
+
+    private static String str(Object o) { return o == null ? "" : String.valueOf(o); }
+
+    /** 只支持本协议会用到的 JSON 子集；解析失败抛异常由外层包成 ok=false 信封 */
+    static final class Json {
+        private final String s;
+        private int i;
+        private Json(String s) { this.s = s; }
+
+        static Map<String, Object> parseObject(String text) {
+            Json p = new Json(text);
+            p.ws();
+            Object v = p.value();
+            if (!(v instanceof Map)) throw new IllegalArgumentException("请求不是 JSON 对象");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> m = (Map<String, Object>) v;
+            return m;
+        }
+
+        static String quote(String v) {
+            StringBuilder b = new StringBuilder("\"");
+            for (int k = 0; k < v.length(); k++) {
+                char c = v.charAt(k);
+                if (c == '"') b.append("\\\"");
+                else if (c == '\\') b.append("\\\\");
+                else if (c == '\n') b.append("\\n");
+                else if (c == '\r') b.append("\\r");
+                else if (c == '\t') b.append("\\t");
+                else if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+                else b.append(c);
+            }
+            return b.append('"').toString();
+        }
+
+        private void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
+        private char peek() { if (i >= s.length()) throw new IllegalArgumentException("JSON 意外结束"); return s.charAt(i); }
+
+        private Object value() {
+            ws();
+            char c = peek();
+            if (c == '{') return object();
+            if (c == '[') return array();
+            if (c == '"') return string();
+            if (c == 't') { expect("true"); return Boolean.TRUE; }
+            if (c == 'f') { expect("false"); return Boolean.FALSE; }
+            if (c == 'n') { expect("null"); return null; }
+            return number();
+        }
+
+        private void expect(String word) {
+            if (!s.startsWith(word, i)) throw new IllegalArgumentException("非法 JSON 字面量");
+            i += word.length();
+        }
+
+        private Map<String, Object> object() {
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            i++; // {
+            ws();
+            while (i < s.length() && peek() != '}') {
+                ws();
+                String k = string();
+                ws();
+                if (peek() != ':') throw new IllegalArgumentException("缺少 :");
+                i++;
+                m.put(k, value());
+                ws();
+                if (i < s.length() && peek() == ',') i++;
+            }
+            if (i < s.length()) i++; // }
+            return m;
+        }
+
+        private List<Object> array() {
+            List<Object> a = new ArrayList<Object>();
+            i++; // [
+            ws();
+            while (i < s.length() && peek() != ']') {
+                a.add(value());
+                ws();
+                if (i < s.length() && peek() == ',') i++;
+            }
+            if (i < s.length()) i++; // ]
+            return a;
+        }
+
+        private String string() {
+            if (peek() != '"') throw new IllegalArgumentException("期望字符串");
+            i++;
+            StringBuilder b = new StringBuilder();
+            while (i < s.length()) {
+                char c = s.charAt(i++);
+                if (c == '"') return b.toString();
+                if (c != '\\') { b.append(c); continue; }
+                if (i >= s.length()) break;
+                char e = s.charAt(i++);
+                if (e == 'u' && i + 4 <= s.length()) {
+                    b.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+                    i += 4;
+                } else {
+                    b.append(e == 'n' ? '\n' : e == 'r' ? '\r' : e == 't' ? '\t' : e);
+                }
+            }
+            throw new IllegalArgumentException("字符串未闭合");
+        }
+
+        private Double number() {
+            int start = i;
+            while (i < s.length() && (Character.isDigit(s.charAt(i)) || s.charAt(i) == '-'
+                    || s.charAt(i) == '.' || s.charAt(i) == 'e' || s.charAt(i) == 'E')) i++;
+            if (start == i) throw new IllegalArgumentException("非法数字");
+            return Double.valueOf(s.substring(start, i));
+        }
+    }
+}

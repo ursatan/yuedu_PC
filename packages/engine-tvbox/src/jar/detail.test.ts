@@ -1,0 +1,145 @@
+/**
+ * jar detail / play 解析用例（`#891`）。
+ *
+ * 样本按 catvod 真实形态写：`$$$` 分线路、`#` 分集、`$` 分名称与地址。
+ * 重点锁住三个真实坑：剧集名里带 `$`、只有一条线路时标题要干净、`parse>0` 必须拒绝。
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { orderPlayGroups, parseCatvodDetail, parseCatvodPlay, parsePlayGroups, toUnifiedDetail } from './detail';
+
+test('parsePlayGroups：两条线路 × 各 2 集', () => {
+  const g = parsePlayGroups('线路A$$$线路B', '第1集$http://a/1.m3u8#第2集$http://a/2.m3u8$$$第1集$http://b/1.m3u8');
+  assert.equal(g.length, 2);
+  assert.equal(g[0]?.flag, '线路A');
+  assert.equal(g[0]?.episodes.length, 2);
+  assert.equal(g[0]?.episodes[1]?.url, 'http://a/2.m3u8');
+  assert.equal(g[1]?.episodes[0]?.url, 'http://b/1.m3u8');
+});
+
+test('parsePlayGroups：剧集名里带 $ 时，用最后一个 $ 切断（不能切坏地址）', () => {
+  const g = parsePlayGroups('L', '第1集$特别篇$http://a/1.m3u8');
+  assert.equal(g[0]?.episodes[0]?.name, '第1集$特别篇');
+  assert.equal(g[0]?.episodes[0]?.url, 'http://a/1.m3u8');
+});
+
+test('parsePlayGroups：没有 from 时用「线路N」占位，结构保持一致', () => {
+  const g = parsePlayGroups('', 'http://a/1.m3u8#http://a/2.m3u8');
+  assert.equal(g.length, 1);
+  assert.equal(g[0]?.flag, '线路1');
+  assert.equal(g[0]?.episodes[0]?.name, '第1集', '无名称时按序号补');
+});
+
+test('parseCatvodDetail：字段与 meta 都取到', () => {
+  const d = parseCatvodDetail(JSON.stringify({
+    list: [{
+      vod_id: '1', vod_name: '示例剧', vod_pic: 'http://i/p.jpg', vod_remarks: '更新至2集',
+      vod_content: '简介文本', vod_year: '2024', vod_area: '大陆', vod_actor: '张三,李四',
+      vod_play_from: 'L1$$$L2', vod_play_url: '第1集$http://a/1.m3u8$$$第1集$http://b/1.m3u8',
+    }],
+  }));
+  assert.equal(d.title, '示例剧');
+  assert.equal(d.cover, 'http://i/p.jpg');
+  assert.equal(d.summary, '简介文本');
+  assert.equal(d.meta['年份'], '2024');
+  assert.equal(d.groups.length, 2);
+  assert.equal(d.reason, undefined);
+});
+
+test('toUnifiedDetail：多线路时标题带线路名，单线路保持干净', () => {
+  const multi = toUnifiedDetail(parseCatvodDetail(JSON.stringify({
+    list: [{ vod_name: 'A', vod_play_from: 'L1$$$L2',
+      vod_play_url: '第1集$http://a/1.m3u8$$$第1集$http://b/1.m3u8' }],
+  })), 'id1');
+  assert.equal(multi.chapters?.length, 2 + 2, '2 行卷标题 + 2 集');
+  assert.equal(multi.chapters?.[0]?.isVolume, true, '卷行承载线路');
+  assert.equal(multi.chapters?.[1]?.payload && (multi.chapters[1].payload as {flag:string}).flag, 'L1');
+
+  const single = toUnifiedDetail(parseCatvodDetail(JSON.stringify({
+    list: [{ vod_name: 'B', vod_play_from: 'L1', vod_play_url: '第1集$http://a/1.m3u8' }],
+  })), 'id2');
+  assert.equal(single.chapters?.[0]?.title, '第1集');
+  assert.deepEqual(single.chapters?.[0]?.payload, { flag: 'L1', url: 'http://a/1.m3u8' });
+});
+
+test('toUnifiedDetail：没有线路 → tocError 说明原因（不让 UI 空着）', () => {
+  const d = toUnifiedDetail(parseCatvodDetail(JSON.stringify({ list: [{ vod_name: 'C' }] })), 'id3');
+  assert.equal(d.chapters?.length, 0);
+  assert.match(d.tocError ?? '', /线路|剧集/);
+});
+
+test('parseCatvodDetail：空 / 非 JSON / 空列表都给 reason', () => {
+  assert.match(parseCatvodDetail('').reason ?? '', /空结果/);
+  assert.match(parseCatvodDetail('<html>').reason ?? '', /不是 JSON/);
+  assert.match(parseCatvodDetail('{"list":[]}').reason ?? '', /详情列表为空/);
+});
+
+test('parseCatvodPlay：parse=0 → 直链 + header', () => {
+  const p = parseCatvodPlay(JSON.stringify({ parse: 0, url: 'http://cdn/a.m3u8', header: { Referer: 'http://site/' } }));
+  assert.equal(p.needParse, false);
+  assert.equal(p.url, 'http://cdn/a.m3u8');
+  assert.equal(p.headers?.['Referer'], 'http://site/');
+});
+
+test('★ parseCatvodPlay：parse>0 → needParse=true（本仓不内置解析，必须拒绝）', () => {
+  const p = parseCatvodPlay(JSON.stringify({ parse: 1, playUrl: 'http://jx/?url=x', url: 'http://cdn/a.m3u8' }));
+  assert.equal(p.needParse, true);
+  assert.match(p.reason ?? '', /解析/);
+});
+
+test('parseCatvodPlay：裸 URL 字符串也能认（少数 spider 这么返回）', () => {
+  assert.equal(parseCatvodPlay('http://cdn/a.mp4').url, 'http://cdn/a.mp4');
+  assert.equal(parseCatvodPlay(JSON.stringify('http://cdn/b.mp4')).url, 'http://cdn/b.mp4');
+});
+
+test('parseCatvodPlay：没有 url、空响应都给 reason', () => {
+  assert.match(parseCatvodPlay('{}').reason ?? '', /没有 url/);
+  assert.match(parseCatvodPlay('').reason ?? '', /空结果/);
+  assert.match(parseCatvodPlay('not json').reason ?? '', /不是 JSON/);
+});
+
+test('多线路按「卷」分节：isVolume 行承载线路，集名干净（不再摊平 900 行）', () => {
+  const d = toUnifiedDetail(parseCatvodDetail(JSON.stringify({
+    list: [{
+      vod_name: '示例剧',
+      vod_play_from: '夸克$$$百度$$$UC',
+      vod_play_url: '第1集$http://a/1.m3u8#第2集$http://a/2.m3u8$$$第1集$http://b/1.m3u8$$$第1集$http://c/1.m3u8',
+    }],
+  })), 'x');
+  assert.equal(d.chapters?.length, 3 + 4, '3 行卷标题 + 4 集');
+  const volumes = (d.chapters ?? []).filter((c) => c.isVolume);
+  assert.deepEqual(volumes.map((v) => v.title), ['夸克', '百度', 'UC']);
+  // 集名不再带「线路名 ·」前缀；payload 仍带 flag 供播放
+  const ep1 = (d.chapters ?? []).find((c) => !c.isVolume);
+  assert.equal(ep1?.title, '第1集');
+  assert.deepEqual(ep1?.payload, { flag: '夸克', url: 'http://a/1.m3u8' });
+});
+
+test('单线路保持干净（无卷行）', () => {
+  const d = toUnifiedDetail(parseCatvodDetail(JSON.stringify({
+    list: [{ vod_name: 'B', vod_play_from: 'L1', vod_play_url: '第1集$http://a/1.m3u8' }],
+  })), 'y');
+  assert.equal(d.chapters?.length, 1);
+  assert.equal(d.chapters?.[0]?.isVolume, undefined);
+});
+
+/**
+ * `#899` 「点击换线」类占位线路排到最后（热播实测：第一条 178ms 本地失败，
+ * 后两条才是正常 m3u8 —— 默认选第一条会让用户以为整条源播不了）。
+ */
+test('#899 名字带「换线/失效」的线路排到末尾，其余保持原顺序', () => {
+  const groups = [
+    { flag: '线路二 (点击换线)', episodes: [] },
+    { flag: '线路三 (勿信广告)', episodes: [] },
+    { flag: '线路四 (勿信广告)', episodes: [] },
+  ];
+  const ordered = orderPlayGroups(groups).map((g) => g.flag);
+  assert.deepEqual(ordered, ['线路三 (勿信广告)', '线路四 (勿信广告)', '线路二 (点击换线)']);
+});
+
+test('#899 没有占位线路时顺序纹丝不动', () => {
+  const groups = [{ flag: 'A' }, { flag: 'B' }];
+  assert.deepEqual(orderPlayGroups(groups).map((g) => g.flag), ['A', 'B']);
+});

@@ -1,0 +1,78 @@
+/**
+ * 引擎契约用例（阶段 A 的边界）。
+ *
+ * 这里锁的是「承诺与能力必须一致」：
+ *   · `capabilities` 空 ⇒ 不许偷偷实现 home/search 之类（否则 UI 会显示一个点了报错的入口）；
+ *   · `compile` 必须是**纯函数**：同样输入两次结果一致、不碰网络；
+ *   · `planned` 运行时（js/jar/py）**不算编译失败**——源是合法的，只是本仓还没接上。
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { TvBoxEngine } from './engine';
+
+const engine = new TvBoxEngine();
+
+test('kind/version/capabilities：C3 声明 home/category/search/play（没跑通的不声明）', () => {
+  assert.equal(engine.kind, 'tvbox');
+  // 阶段 A 是空数组；C1 接通 drpy 的 home/category 后只加这两项。
+  assert.deepEqual([...engine.capabilities].sort(), ['category', 'detail', 'home', 'play', 'search']);
+  const view = engine as unknown as Record<string, unknown>;
+  for (const m of ['content'] as const) {
+    assert.equal(view[m], undefined, `不应实现 ${m}`);
+  }
+});
+
+test('detect：只认单条 TVBox 站点，不抢别家方言', () => {
+  assert.equal(engine.detect({ key: 'a', type: 3, api: 'csp_X' }), true);
+  assert.equal(engine.detect({ apiUrl: 'https://x/api.php/provide/vod/' }), false, 'CMS 源不该被抢');
+  assert.equal(engine.detect({ bookSourceUrl: 'https://x', ruleSearch: {} }), false, 'Legado 源不该被抢');
+  assert.equal(engine.detect({ feedUrl: 'https://x/feed' }), false, 'RSS 源不该被抢');
+});
+
+test('compile：CMS 站点 ok=true 且无 error 级 issue', () => {
+  const r = engine.compile({ key: 'a', name: '甲', type: 1, api: 'https://a/api.php/provide/vod/' });
+  assert.equal(r.ok, true);
+  assert.equal(r.rule?.triage.runtime, 'cms');
+  assert.equal(r.rule?.triage.status, 'ready');
+  assert.equal(r.issues.filter((i) => i.level === 'error').length, 0);
+});
+
+test('compile：jar 站点是 warn 不是 error（合法源，只是运行时未接）', () => {
+  const r = engine.compile({ key: 'b', type: 3, api: 'csp_Demo', ext: '{"site":"x"}' });
+  assert.equal(r.ok, true, '不能因为「我们还没接 JVM」就把源判成非法');
+  assert.equal(r.rule?.triage.runtime, 'jar');
+  assert.equal(r.rule?.triage.classHint, 'Demo');
+  const warns = r.issues.filter((i) => i.level === 'warn');
+  assert.ok(warns.length >= 1);
+  assert.match(warns[0]?.message ?? '', /JVM/);
+});
+
+test('compile：api 为空 → ok=false 且给 error', () => {
+  const r = engine.compile({ key: 'c' });
+  assert.equal(r.ok, false);
+  assert.equal(r.issues[0]?.level, 'error');
+});
+
+test('compile：非对象/完全不像站点 → ok=false', () => {
+  assert.equal(engine.compile('字符串').ok, false);
+  assert.equal(engine.compile(null).ok, false);
+});
+
+test('compile 是纯函数：两次调用结果深相等', () => {
+  const raw = { key: 'd', name: '丁', type: 3, api: 'https://a/x.js', ext: { a: 1 } };
+  assert.deepEqual(engine.compile(raw), engine.compile(raw));
+});
+
+test('validate：type 越界给 warn，jar 缺 ext 给 info', () => {
+  const r = engine.compile({ key: 'e', type: 9, api: 'https://a/x' });
+  // type 9 → unknown/blocked ⇒ compile ok=false，此时 validate 拿不到 rule，用合法源另测
+  assert.equal(r.ok, false);
+
+  const r2 = engine.compile({ key: 'f', type: 3, api: 'csp_F' });
+  assert.ok(r2.rule);
+  const issues = engine.validate(r2.rule);
+  assert.ok(issues.some((i) => i.level === 'info' && i.path === 'ext'));
+  assert.ok(issues.some((i) => i.level === 'warn'));
+});
