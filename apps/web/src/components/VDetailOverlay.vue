@@ -370,6 +370,8 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
               <br /><span class="sub">
                 该源走网盘（夸克/百度/UC）：去「设置 → 播放 → 网盘扫码登录」扫一次码即可（也可以手动填 Cookie），
                 保存后回到这里重开本片，不用重启。
+                <br /><span class="sub">如果已经登录仍提示失效：spider 转存要占用你网盘自己的空间，
+                夸克报的是 `capacity limit` —— 清一下网盘里的 `TV/` 目录再试。</span>
               </span>
             </template>
           </div>
