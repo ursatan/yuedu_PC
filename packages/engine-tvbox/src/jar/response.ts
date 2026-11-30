@@ -35,9 +35,28 @@ export interface CatvodClass {
   type_name: string;
 }
 
+/** spider 的二级筛选项（年份/地区/排序…）：`{n: 显示名, v: 提交值}` */
+export interface CatvodFilterValue {
+  n: string;
+  v: string;
+}
+
+/** 某个分类（type_id）下的筛选组：`{key: 提交键, name: 组名, value: [...]}` */
+export interface CatvodFilterGroup {
+  key: string;
+  name: string;
+  value: CatvodFilterValue[];
+}
+
 export interface CatvodList {
   items: CatvodVod[];
   classes: CatvodClass[];
+  /**
+   * `#892` spider 的**二级筛选**：`{"1": [{key,name,value:[{n,v}]}]}`（键是 type_id）。
+   * TVBox 的分类是**一级平铺**（`class`），年份/地区这类筛选走 `filters` + `categoryContent`
+   * 的第 4 参数（extend HashMap）回传 —— 我们此前完全没消费它。
+   */
+  filters: Record<string, CatvodFilterGroup[]>;
   page: number;
   pageCount: number;
   total: number;
@@ -73,7 +92,7 @@ export function pickVod(v: CatvodVod): { id: string; title: string; pic?: string
 export function parseCatvodList(raw: string): CatvodList {
   const text = String(raw ?? '').trim();
   const empty = (reason?: string): CatvodList => ({
-    items: [], classes: [], page: 1, pageCount: 0, total: 0, ...(reason ? { reason } : {}),
+    items: [], classes: [], filters: {}, page: 1, pageCount: 0, total: 0, ...(reason ? { reason } : {}),
   });
   if (!text || text === 'null') return empty('spider 返回空结果（方法未实现或站点无数据）');
 
@@ -99,8 +118,34 @@ export function parseCatvodList(raw: string): CatvodList {
   const pageCount = num(o['pagecount'], 0);
   const total = num(o['total'], 0);
 
-  if (!items.length && !classes.length) return empty('spider 返回的列表为空（站点结构可能变了）');
-  return { items, classes, page, pageCount, total };
+  // `#892` 解析二级筛选：值元素是 {n,v}（兼容 {name,value} 写法）
+  const filters: Record<string, CatvodFilterGroup[]> = {};
+  const fRaw = o['filters'];
+  if (fRaw && typeof fRaw === 'object' && !Array.isArray(fRaw)) {
+    for (const [tid, groups] of Object.entries(fRaw as Record<string, unknown>)) {
+      if (!Array.isArray(groups)) continue;
+      const gs: CatvodFilterGroup[] = [];
+      for (const g of groups) {
+        if (!g || typeof g !== 'object') continue;
+        const go = g as Record<string, unknown>;
+        const vals = Array.isArray(go['value']) ? (go['value'] as unknown[]) : [];
+        const options = vals
+          .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+          .map((x) => ({ n: str(x['n']) || str(x['name']), v: str(x['v']) || str(x['value']) }))
+          // ★ v 为空是合法选项（「全部」）；只要 n 或 v 至少有一个非空
+          .filter((x) => x.v || x.n);
+        if (str(go['key']) && options.length) {
+          gs.push({ key: str(go['key']), name: str(go['name']) || str(go['key']), value: options });
+        }
+      }
+      if (gs.length) filters[tid] = gs;
+    }
+  }
+
+  if (!items.length && !classes.length && !Object.keys(filters).length) {
+    return empty('spider 返回的列表为空（站点结构可能变了）');
+  }
+  return { items, classes, filters, page, pageCount, total };
 }
 
 /** 列表项 → 统一条目（`payload` 带 vod_id，供后续 detail/play 使用） */

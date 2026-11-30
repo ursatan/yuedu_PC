@@ -30,13 +30,14 @@ import type {
   UnifiedItem,
   UnifiedPlay,
   UnifiedDetail,
+  FilterGroup,
 } from '@yuedu/core';
 import { EngineError, curlSyncFetch } from '@yuedu/core';
 import { isTvBoxSite, normalizeSite, type TvBoxSite } from './config/model';
 import { triageSite, type Triage } from './config/triage';
 import { categoryList, expandTemplate, parseClass, parseDrpyRule } from './drpy/rule';
 import { isLazyScript, normalizeLazyOutput, runLazy } from './drpy/lazy';
-import { parseCatvodList, toUnifiedItems } from './jar/response';
+import { parseCatvodList, toUnifiedItems, type CatvodFilterGroup } from './jar/response';
 import { parseCatvodDetail, parseCatvodPlay, toUnifiedDetail } from './jar/detail';
 
 /** 编译产物：站点本体 + 分诊结论（分诊随规则一起缓存，避免每次请求重算） */
@@ -179,8 +180,13 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
 
   /** drpy 分类页：`tid` 来自 `req.extra.tid` 或 `req.filters.class` */
   async category(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    /**
+     * `#892` tid 取值顺序：`filters['tid']`（影院页的分类条，home 返回 class 转成筛选条后
+     * 用户点选的值）→ `filters['class']`（legado 约定）→ `extra['tid']`（浏览对话框）。
+     * 此前 extra 优先 —— 影院页的分类点选会拿到空 tid，表现为「分类下没有内容」。
+     */
     const tid = String(
-      req.extra?.['tid'] ?? req.filters?.['class'] ?? req.filters?.['tid'] ?? '',
+      req.filters?.['tid'] ?? req.filters?.['class'] ?? req.extra?.['tid'] ?? '',
     );
     if (rule.triage.runtime === 'jar') return this.jarList(rule, req, ctx, 'category', tid);
     return this.drpyList(rule, req, ctx, tid);
@@ -395,37 +401,71 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     try {
       const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
       className = prepared.className || className;
-      const raw = mode === 'home'
-        ? await rt.call(className, 'homeContent', [true])
-        : await rt.call(className, 'categoryContent', [tid, String(page), false]);
-      const parsed = parseCatvodList(raw);
-      const items = toUnifiedItems(parsed);
-      if (!items.length) {
-        // 分类为空但 spider 给了分类表：至少把分类回给用户（首页常见）
-        if (parsed.classes.length) {
-          return {
-            items: parsed.classes.map((c) => ({
-              id: c.type_id, kind: 'video' as const, title: c.type_name, layout: 'grid-card' as const,
-              payload: { tid: c.type_id, kind: 'category' }, raw: c,
-            })),
-            page: { page: 1, pageCount: 0, total: 0, hasMore: false },
-            hint: parsed.reason ?? '该分类没有条目，以下为分类',
-          };
+
+      if (mode === 'category') {
+        /**
+         * `#892` **categoryContent 是 4 参数**：`(tid, pg, filter, extend)`。
+         * 上游 ABI 见 FongMi `catvod/.../Spider.java`；extend 是用户选的筛选值
+         * （`{年份: 2024, 地区: 大陆}`）。此前只传 3 个 ⇒ 反射找不到 4 参方法时
+         * 抛 NoSuchMethod（「有分类但分类下没内容」的一类根因），找到 3 参重载的
+         * spider 又拿不到筛选值。
+         */
+        const extend: Record<string, string> = {};
+        for (const [k, v] of Object.entries(req.filters ?? {})) {
+          if (k === 'tid' || k === 'class' || k.startsWith('$')) continue; // $input/$action 是本仓约定
+          extend[k] = v;
         }
-        return empty(parsed.reason ?? 'spider 没有返回条目');
+        const raw = await rt.call(className, 'categoryContent', [
+          tid, String(page), Object.keys(extend).length > 0, extend,
+        ]);
+        return this.jarListResult(parseCatvodList(raw), page, undefined);
       }
-      return {
-        items,
-        page: {
-          page: parsed.page || page,
-          pageCount: parsed.pageCount,
-          total: parsed.total,
-          hasMore: parsed.pageCount > 0 && (parsed.page || page) < parsed.pageCount,
-        },
-      };
+
+      const raw = await rt.call(className, 'homeContent', [true]);
+      const parsed = parseCatvodList(raw);
+      /**
+       * `#892` **分类（class）转成筛选条**，与内容列表一起返回。
+       *
+       * TVBox 的分类是**一级平铺**（不是多级树）——App 端「点源→分类→内容卡片」
+       * 的交互里，分类就是筛选条的一种（key=tid）。此前 list 非空时 class 被直接丢掉，
+       * 用户看到「有内容卡片但没分类」；list 为空时才把分类当卡片渲染，
+       * 点卡片会走详情 —— 完全不对。
+       *
+       * spider 的 `filters`（年份/地区等二级筛选）随后追加；影院页已有
+       * autoPickFirst（自动选第一个分类并立即加载），与 TV 端体验一致。
+       */
+      const groups: FilterGroup[] = [];
+      if (parsed.classes.length) {
+        groups.push({
+          name: '分类',
+          key: 'tid',
+          options: parsed.classes.map((c) => ({ name: c.type_name, value: c.type_id })),
+        });
+      }
+      const spiderFilters = tidFilters(parsed, tid);
+      for (const g of spiderFilters) {
+        groups.push({ name: g.name, key: g.key, options: g.value.map((v) => ({ name: v.n, value: v.v })) });
+      }
+      return this.jarListResult(parsed, page, groups.length ? groups : undefined);
     } catch (e) {
       return empty(`jar 源执行失败：${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+
+  /** 把解析结果映射成统一列表（分页 + 可选筛选条） */
+  private jarListResult(parsed: ReturnType<typeof parseCatvodList>, page: number, filters?: FilterGroup[]): UnifiedListResult {
+    const items = toUnifiedItems(parsed);
+    return {
+      items,
+      ...(filters ? { filters } : {}),
+      page: {
+        page: parsed.page || page,
+        pageCount: parsed.pageCount,
+        total: parsed.total,
+        hasMore: parsed.pageCount > 0 && (parsed.page || page) < parsed.pageCount,
+      },
+      ...(parsed.reason && !items.length && !filters ? { hint: parsed.reason } : {}),
+    };
   }
 
   private async drpyList(
@@ -542,6 +582,20 @@ function resolvePayloadId(req: UnifiedRequest): string {
   const fromPayload = String(p['vodId'] ?? p['id'] ?? '').trim();
   if (fromPayload) return fromPayload;
   return String(req.id ?? '').trim();
+}
+
+/**
+ * `#892` 取当前分类下的 spider 二级筛选定义。
+ *
+ * TVBox 的 `filters` 以 type_id 为键（`{"1": [{key,name,value}]}`）：
+ * 首页时分类未定，取**第一个有筛选的分类**（与 TV 端行为一致——进入源先看第一个分类的筛选）。
+ */
+function tidFilters(parsed: ReturnType<typeof parseCatvodList>, tid: string): CatvodFilterGroup[] {
+  if (tid && parsed.filters[tid]) return parsed.filters[tid]!;
+  for (const groups of Object.values(parsed.filters)) {
+    if (groups.length) return groups;
+  }
+  return [];
 }
 
 /**

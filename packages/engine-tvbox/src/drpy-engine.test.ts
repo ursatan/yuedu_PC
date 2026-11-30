@@ -245,7 +245,7 @@ test('jar 首页：走 homeContent(true)，映射成统一条目', async () => {
   assert.equal(rt.calls[0]?.className, 'com.github.catvod.spider.Demo');
 });
 
-test('jar 分类：走 categoryContent(tid, page, false)，带出分页信息', async () => {
+test('jar 分类：走 4 参 categoryContent（tid, pg, filter, extend），带出分页信息', async () => {
   const rt = fakeRuntime({
     category: JSON.stringify({ page: 2, pagecount: 5, total: 150, list: [{ vod_id: 'x', vod_name: '乙' }] }),
   });
@@ -254,7 +254,7 @@ test('jar 分类：走 categoryContent(tid, page, false)，带出分页信息', 
   assert.ok(compiled.rule);
   const res = await e.category(compiled.rule, { action: 'category', page: 2, extra: { tid: '7' } }, makeCtx(''));
   assert.equal(res.items.length, 1);
-  assert.deepEqual(rt.calls[0]?.args, ['7', '2', false]);
+  assert.deepEqual(rt.calls[0]?.args, ['7', '2', false, {}]);
   assert.equal(res.page.page, 2);
   assert.equal(res.page.pageCount, 5);
   assert.equal(res.page.hasMore, true);
@@ -290,14 +290,15 @@ test('jar 运行时抛错：把原因带给用户（不是 500、不是空列表
   assert.match(res.hint ?? '', /md5 不匹配/);
 });
 
-test('spider 只给分类不给列表：把分类回给用户而不是白屏', async () => {
+test('spider 只给分类不给列表：分类转筛选条（前端 autoPickFirst 接手）', async () => {
   const rt = fakeRuntime({ home: JSON.stringify({ class: [{ type_id: '1', type_name: '电影' }], list: [] }) });
   const e = new TvBoxEngine({ jarRuntime: rt });
   const compiled = e.compile(jarSource());
   assert.ok(compiled.rule);
   const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
-  assert.equal(res.items.length, 1);
-  assert.equal(res.items[0]?.title, '电影');
+  assert.equal(res.items.length, 0);
+  assert.equal(res.filters?.[0]?.key, 'tid');
+  assert.equal(res.filters?.[0]?.options[0]?.name, '电影');
 });
 
 test('jar 详情：detailContent([id]) → 展开成 chapters', async () => {
@@ -408,4 +409,77 @@ test('parse>0 且没配解析 → 报错里指向设置页（不是一句"不支
     e.play(compiled.rule, { action: 'play', id: 'u', extra: { url: 'http://cdn/page' } }, makeCtx('')),
     (err: unknown) => String((err as { detail?: { input?: unknown } }).detail?.input ?? '').includes('外部解析'),
   );
+});
+
+/* ---------------- TVBox 分类/筛选协议（#892，对齐上游 Spider ABI） ---------------- */
+
+test('home 同时返回 class 与 list：分类转筛选条 + 内容照常（此前 class 被丢）', async () => {
+  const rt = fakeRuntime({
+    home: JSON.stringify({
+      class: [{ type_id: '1', type_name: '电影' }, { type_id: '2', type_name: '剧集' }],
+      list: [{ vod_id: 'v1', vod_name: '片子' }],
+    }),
+  });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
+  assert.equal(res.items.length, 1, '内容卡片照常');
+  assert.equal(res.filters?.length, 1);
+  assert.equal(res.filters?.[0]?.key, 'tid');
+  assert.equal(res.filters?.[0]?.options.length, 2);
+  assert.equal(res.filters?.[0]?.options[0]?.name, '电影');
+});
+
+test('home 返回 spider 二级筛选（filters）→ 追加成筛选组', async () => {
+  const rt = fakeRuntime({
+    home: JSON.stringify({
+      class: [{ type_id: '1', type_name: '电影' }],
+      filters: { '1': [{ key: 'year', name: '年份', value: [{ n: '全部', v: '' }, { n: '2024', v: '2024' }] }] },
+      list: [{ vod_id: 'v1', vod_name: '片子' }],
+    }),
+  });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
+  assert.equal(res.filters?.length, 2, '分类组 + 年份组');
+  assert.equal(res.filters?.[1]?.key, 'year');
+  assert.equal(res.filters?.[1]?.options[1]?.value, '2024');
+});
+
+test('★ category 走 4 参数（tid, pg, filter, extend），extend 含筛选值', async () => {
+  const rt = fakeRuntime({ category: JSON.stringify({ list: [{ vod_id: 'x', vod_name: '乙' }] }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.category(
+    compiled.rule,
+    { action: 'category', page: 1, filters: { tid: '7', year: '2024' } },
+    makeCtx(''),
+  );
+  assert.equal(res.items.length, 1);
+  assert.equal(rt.calls[0]?.method, 'categoryContent');
+  assert.deepEqual(rt.calls[0]?.args, ['7', '1', true, { year: '2024' }]);
+});
+
+test('category 无筛选值时 filter=false、extend 为空对象（签名仍是 4 参）', async () => {
+  const rt = fakeRuntime({ category: JSON.stringify({ list: [] }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  await e.category(compiled.rule, { action: 'category', page: 1, filters: { tid: '3' } }, makeCtx(''));
+  assert.deepEqual(rt.calls[0]?.args, ['3', '1', false, {}]);
+});
+
+test('list 为空但 filters 有分类：影院页 autoPickFirst 可直接接手（不再发分类卡片）', async () => {
+  const rt = fakeRuntime({
+    home: JSON.stringify({ class: [{ type_id: '1', type_name: '电影' }], list: [] }),
+  });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
+  assert.equal(res.items.length, 0);
+  assert.equal(res.filters?.[0]?.key, 'tid', '分类走筛选条，由前端自动选第一个并拉取');
 });
