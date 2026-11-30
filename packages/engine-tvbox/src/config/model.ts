@@ -179,7 +179,10 @@ export function normalizeSite(raw: unknown, warehouse?: string): TvBoxSite | und
     for (const [k, v] of Object.entries(header)) h[k] = String(v);
     if (Object.keys(h).length) site.header = h;
   }
-  if (warehouse) site.warehouse = warehouse;
+  // `#892` warehouse 是**派生字段**（多仓展开时打的线路名），但导入链路会对合并后的
+  // 配置**再次** normalize —— 不从 raw 里读回来就会丢，按线路分组随之失效。
+  const warehouseName = warehouse ?? str(o['warehouse']);
+  if (warehouseName) site.warehouse = warehouseName;
 
   return site;
 }
