@@ -134,10 +134,20 @@ export function toUnifiedDetail(d: JarDetail, id: string): UnifiedDetail {
   const chapters: UnifiedChapter[] = [];
   const multi = d.groups.length > 1;
   for (const g of d.groups) {
+    /**
+     * `#893e` **多线路按「卷」分节**，不再摊平。
+     *
+     * 用户实测（懂片等）：30 条线路 × 每条 30 集，摊平成 900 个
+     * 「线路名 · 第N集」——UI 实际上只有一张平铺列表，线路维度丢失。
+     * 契约里现成的 `isVolume`（卷标题行，分节展示、不可点击）正好承载线路：
+     * 每条线路前插一行卷标题，集名保持干净（不再重复线路前缀）。
+     */
+    if (multi) {
+      chapters.push({ title: g.flag, payload: null, isVolume: true, order: chapters.length });
+    }
     for (const ep of g.episodes) {
       chapters.push({
-        // 多线路时把线路名带进标题，单线路保持干净
-        title: multi ? `${g.flag} · ${ep.name}` : ep.name,
+        title: ep.name,
         payload: { flag: g.flag, url: ep.url },
         order: chapters.length,
       });
