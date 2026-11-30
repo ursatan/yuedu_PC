@@ -920,7 +920,7 @@ function onColorInput(k: string, e: Event): void {
       >
         <span
           class="rsp-label"
-          title="漫画向下滚到章末时预读下一章并拼接，交接处无缝。若遇「交界处回跳」，可先关掉它。"
+          title="默认关闭：拼接目前仍偶发「交界处向后跳页」（已多次实测），开启前请留意。开启后滚到章末会自动接下一章。"
         >漫画拼接邻章</span>
         <button
           type="button" class="rsp-toggle" :class="{ on: reader.comicMerge }"

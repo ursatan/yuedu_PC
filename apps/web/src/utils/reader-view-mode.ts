@@ -158,9 +158,16 @@ export const COMIC_MERGE_KEY = 'yuedu-reader-comic-merge:v1';
 export function loadComicMerge(): boolean {
   try {
     const v = localStorage.getItem(COMIC_MERGE_KEY);
-    return v === null ? true : v === '1';
+    /**
+     * `#862` **默认改为关**（2026-11-30 用户三次实测仍回跳：滚到交界后向后跳多页到下一章中部）。
+     *
+     * 拼接是体验加分项，回跳是可用性缺陷 —— 在根治前，默认关是止损：
+     * 章末即停（点下一章继续），不会跳。想用拼接的用户可在阅读设置里手动开
+     * （开关保留并把风险写在那里）。
+     */
+    return v === null ? false : v === '1';
   } catch {
-    return true;
+    return false;
   }
 }
 
