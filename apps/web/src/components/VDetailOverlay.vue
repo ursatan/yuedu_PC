@@ -333,9 +333,12 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
 .vd-head strong { font-size: 15px; }
 .vd-kind { font-size: 12px; color: var(--muted); }
 .vd-body { padding: 14px 18px; overflow: auto; }
-.vd-hero { display: flex; gap: 18px; }
+.vd-hero { display: flex; gap: 18px; align-items: flex-start; }
 .vd-poster {
   width: 170px; aspect-ratio: 2 / 3; flex-shrink: 0;
+  /* #893f flex 子项默认 stretch：右栏简介长时封面被拉成细长条（截图实测）。 */
+  align-self: flex-start;
+  max-height: 255px;
   border-radius: 10px; overflow: hidden; background: var(--bg-3);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
 }

@@ -414,6 +414,16 @@ function mount(): void {
     },
   });
   // artplayer 的错误事件（非 HLS 路径：mp4 403/404、编码不支持等）
+  // `#893g` 网页全屏（fullscreenWeb）esc 退出后黑屏且界面残留全屏——
+  // ArtPlayer 的 fullscreenWeb 是 CSS 全屏，浏览器原生 fullscreenchange / resize
+  // 与它的内部状态可能不同步。退出时强制归位 + resize 一把。
+  art.on('fullscreenWeb', (state: boolean) => {
+    if (!state) {
+      requestAnimationFrame(() => (art as unknown as { resize(): void })?.resize());
+    }
+  });
+  document.addEventListener('fullscreenchange', onFsChange);
+
   art.on('error', () => fail('播放失败：地址无法加载或格式不支持'));
   art.on('ready', () => {
     /**
@@ -456,6 +466,16 @@ function mount(): void {
 }
 
 onMounted(() => void mount());
+/** 原生全屏被 esc 退出时，把 ArtPlayer 的内部状态拉回一致（见 fullscreenWeb 注释） */
+function onFsChange(): void {
+  if (!document.fullscreenElement) {
+    const a = art as unknown as { isFullscreen?: boolean; fullscreen: boolean; resize(): void } | null;
+    if (a?.isFullscreen) a.fullscreen = false;
+    requestAnimationFrame(() => a?.resize());
+  }
+}
+
+document.removeEventListener('fullscreenchange', onFsChange);
 onBeforeUnmount(destroy);
 // 换集/换章：候选与阶梯都从头开始（否则会「继承」上一集试到一半的状态）
 watch(

@@ -310,6 +310,7 @@ onBeforeUnmount(() => {
        「这张卡本该加载哪张图」，否则就没法把断言限定在受控的那批 demo 卡上。 -->
   <img
     v-if="real" class="cv-img" :src="real" alt="" loading="lazy" decoding="async"
+    referrerpolicy="no-referrer"
     :data-want="wantReal" :data-title="name" :data-author="author"
     @error="state = 'error'; shown = ''"
   />
