@@ -9657,6 +9657,16 @@ const endBootListen = trackStart('boot:listen');
 app.listen({ port: PORT, host: '127.0.0.1' })
   .then(() => {
     endBootListen();
+    /**
+     * `#893w` **自报构建时间**：今天反复出现「服务端改了但用户重启的仍是旧 bundle」
+     * （懂片 990 集、三站分类空都撞过）。启动时把脚本文件 mtime 打出来，
+     * 一眼就能判断跑到是不是最新构建，不用靠猜。
+     */
+    try {
+      const self = process.argv[1] ?? '';
+      const st = fs.statSync(self);
+      console.log(`[yuedu] 服务端构建于 ${st.mtime.toLocaleString('zh-CN')}（${path.basename(self)}）`);
+    } catch { /* 拿不到就算了，不阻断启动 */ }
     console.log(`[yuedu] server listening on http://127.0.0.1:${PORT}`);
     writePidFile();
     /**
