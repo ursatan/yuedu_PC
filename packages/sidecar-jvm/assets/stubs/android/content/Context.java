@@ -6,7 +6,7 @@ public class Context {
     public String getPackageName() { return "com.example.tvbox"; }
     public Object getSystemService(String name) { return null; }
     public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
-        return new android.content.SharedPreferences();
+        return new android.content.SharedPreferencesImpl();
     }
     // `#893a` 真实签名返回 java.io.File——返回 String 的桩一被调用就是 NoSuchMethodError
     //（被 spider 内部 catch 吞掉 ⇒ 配置缓存永远失败，表现为「无分类无内容」）。

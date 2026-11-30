@@ -1,34 +1,46 @@
 package android.content;
-import java.util.HashMap;
-import java.util.Map;
+
 import java.util.Set;
-/** 内存版 SharedPreferences（不做落盘；S3 再接 KV 持久化）。 */
-public class SharedPreferences {
-    public interface Editor {
-        Editor putString(String k, String v);
-        Editor putInt(String k, int v);
-        Editor putBoolean(String k, boolean v);
-        Editor putStringSet(String k, Set<String> v);
-        Editor remove(String k);
+
+/**
+ * `#893s` SharedPreferences 桩 —— **必须是 interface**（真实 Android 是接口）。
+ *
+ * 实测（苹果/橘子/大鹅三站 init 全挂）：
+ * `IncompatibleClassChangeError: Found class android.content.SharedPreferences,
+ * but interface was expected` —— spider 按接口调用（invokeinterface），
+ * 桩写成 class 就类型不匹配，init 直接炸并被吞 ⇒「无分类无内容」。
+ * 实现见 `SharedPreferencesImpl`（内存版，不做落盘）。
+ */
+public interface SharedPreferences {
+    String getString(String key, String defValue);
+
+    int getInt(String key, int defValue);
+
+    boolean getBoolean(String key, boolean defValue);
+
+    Set<String> getStringSet(String key, Set<String> defValues);
+
+    boolean contains(String key);
+
+    java.util.Map<String, ?> getAll();
+
+    Editor edit();
+
+    interface Editor {
+        Editor putString(String key, String value);
+
+        Editor putInt(String key, int value);
+
+        Editor putBoolean(String key, boolean value);
+
+        Editor putStringSet(String key, Set<String> values);
+
+        Editor remove(String key);
+
         Editor clear();
+
         void apply();
+
         boolean commit();
     }
-    private final Map<String,Object> data = new HashMap<String,Object>();
-    public String getString(String k, String def) { Object v=data.get(k); return v instanceof String?(String)v:def; }
-    public int getInt(String k, int def) { Object v=data.get(k); return v instanceof Integer?(Integer)v:def; }
-    public boolean getBoolean(String k, boolean def) { Object v=data.get(k); return v instanceof Boolean?(Boolean)v:def; }
-    public Set<String> getStringSet(String k, Set<String> def) { Object v=data.get(k); return v instanceof Set?(Set<String>)v:def; }
-    public boolean contains(String k) { return data.containsKey(k); }
-    public Map<String,?> getAll() { return new HashMap<String,Object>(data); }
-    public Editor edit() { return new Editor() {
-        public Editor putString(String k,String v){data.put(k,v);return this;}
-        public Editor putInt(String k,int v){data.put(k,v);return this;}
-        public Editor putBoolean(String k,boolean v){data.put(k,v);return this;}
-        public Editor putStringSet(String k,Set<String> v){data.put(k,v);return this;}
-        public Editor remove(String k){data.remove(k);return this;}
-        public Editor clear(){data.clear();return this;}
-        public void apply(){}
-        public boolean commit(){return true;}
-    }; }
 }

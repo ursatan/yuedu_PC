@@ -138,6 +138,10 @@ const lines = computed<EpLine[]>(() => {
 /** `#893r` spider 的原因是否指向「网盘 cookie」——据此给可行动指引 */
 const needsNetDiskCookie = computed(() => /网盘|cookie|夸克|百度|UC|登录/i.test(detail.value?.tocError ?? ''));
 
+/** `#893t` 简介是否超长（>180 字才给展开按钮，短简介不占位置） */
+const introExpanded = ref(false);
+const introLong = computed(() => String(detail.value?.summary ?? '').length > 180);
+
 const activeLine = ref(0);
 const curLine = computed(() => lines.value[activeLine.value] ?? null);
 
@@ -264,7 +268,17 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
               <div class="tag-row" v-if="detail?.tags?.length">
                 <span v-for="t in detail.tags" :key="t" class="tag">{{ t }}</span>
               </div>
-              <RichIntro :text="detail?.summary" fallback="暂无简介。" />
+              <!--
+                `#893t` 简介限高（用户实测：音乐/MV 源简介很长，全展开把封面和按钮挤走）。
+                默认 3 行左右，点「展开」看全文；`introExpanded` 只影响这一个浮层。
+              -->
+              <div class="vd-intro" :class="{ open: introExpanded }">
+                <RichIntro :text="detail?.summary" fallback="暂无简介。" />
+              </div>
+              <button
+                v-if="introLong" type="button" class="vd-intro-toggle"
+                @click="introExpanded = !introExpanded"
+              >{{ introExpanded ? '收起简介' : '展开简介' }}</button>
               <div class="vd-act">
                 <button class="btn primary" :disabled="!lines.length" @click="playAt(activeLine, 0)">
                   ▶ 播放{{ curLine ? `（${curLine.name}）` : '' }}
@@ -405,7 +419,20 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
 }
 .vd-chip .n { color: var(--faint); font-size: 11px; }
 .vd-chip.on { background: var(--brand-soft); border-color: var(--brand); color: #fff; }
-.vd-eps { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+/* `#893t` 影视详情目录固定 **5 列**（用户要求；此前 auto-fill 110px 在宽浮层下成了 7 列） */
+.vd-eps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 760px) { .vd-eps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+/* 简介限高：默认约 4 行，超出截断渐隐 + 展开按钮 */
+.vd-intro { position: relative; max-height: 92px; overflow: hidden; }
+.vd-intro.open { max-height: none; }
+.vd-intro:not(.open)::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 28px;
+  background: linear-gradient(to bottom, transparent, var(--bg-1, #141414));
+}
+.vd-intro-toggle {
+  margin-top: 4px; padding: 0; border: 0; background: none; cursor: pointer;
+  font-size: 12px; color: var(--acc);
+}
 /* 「没有匹配」提示要占满整行（否则会被当成一个网格单元挤在角落） */
 .vd-eps .empty { grid-column: 1 / -1; }
 .vd-ep {
