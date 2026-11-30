@@ -204,11 +204,12 @@ function jarSource(api = 'csp_Demo', jar = 'https://cdn.test/spider.jar') {
 
 /** 假运行时：记录调用、按方法返回真实形状的 JSON */
 function fakeRuntime(opts: {
-  home?: string; category?: string; detail?: string; play?: string; throwOnPrepare?: string;
+  home?: string; category?: string; detail?: string; play?: string; search?: string; throwOnPrepare?: string;
 }): JarRuntime & { calls: Array<{ method: string; args: unknown[]; className: string }> } {
   const calls: Array<{ method: string; args: unknown[]; className: string }> = [];
   const byMethod: Record<string, string | undefined> = {
-    homeContent: opts.home, categoryContent: opts.category, detailContent: opts.detail, playerContent: opts.play,
+    homeContent: opts.home, categoryContent: opts.category, detailContent: opts.detail,
+    playerContent: opts.play, searchContent: opts.search,
   };
   return {
     calls,
@@ -482,4 +483,51 @@ test('list 为空但 filters 有分类：影院页 autoPickFirst 可直接接手
   const res = await e.home(compiled.rule, HOME_REQ, makeCtx(''));
   assert.equal(res.items.length, 0);
   assert.equal(res.filters?.[0]?.key, 'tid', '分类走筛选条，由前端自动选第一个并拉取');
+});
+
+/* ---------------- jar 搜索（#892 收尾：门控放行后引擎必须真的能搜） ---------------- */
+
+test('jar 搜索：第 1 页走 2 参 searchContent(key, quick)', async () => {
+  const rt = fakeRuntime({ search: JSON.stringify({ list: [{ vod_id: 's1', vod_name: '搜索结果' }] }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.search(compiled.rule, { action: 'search', keyword: '关键词', page: 1 }, makeCtx(''));
+  assert.equal(res.items.length, 1);
+  assert.equal(rt.calls[0]?.method, 'searchContent');
+  assert.deepEqual(rt.calls[0]?.args, ['关键词', false]);
+});
+
+test('jar 搜索：翻页先试 3 参（pg），NoSuchMethod 回落 2 参', async () => {
+  const calls: Array<{ method: string; args: unknown[] }> = [];
+  const base = fakeRuntime({ category: JSON.stringify({ list: [{ vod_id: 's1', vod_name: 'R' }] }) });
+  const rt: JarRuntime & { calls: typeof calls } = {
+    calls,
+    async prepare(site) { return { jarPath: '/tmp/j', className: classNameOf(site.api) }; },
+    async call(className, method, args) {
+      calls.push({ method, args });
+      if (method === 'searchContent' && args.length === 3) throw new Error('NoSuchMethodException: searchContent');
+      return JSON.stringify({ list: [{ vod_id: 's1', vod_name: 'R' }] });
+    },
+  };
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const res = await e.search(compiled.rule, { action: 'search', keyword: 'kw', page: 2 }, makeCtx(''));
+  assert.equal(res.items.length, 1);
+  assert.equal(calls[0]?.args.length, 3, '先试 3 参');
+  assert.equal(calls[1]?.args.length, 2, '回落 2 参');
+});
+
+test('jar 搜索：空关键词 / 缺 jar / 缺运行时都给明确 hint', async () => {
+  const e = new TvBoxEngine({ jarRuntime: fakeRuntime({}) });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const r1 = await e.search(compiled.rule, { action: 'search', keyword: '', page: 1 }, makeCtx(''));
+  assert.match(r1.hint ?? '', /关键词/);
+  const noJar = new TvBoxEngine();
+  const c2 = noJar.compile(jarSource());
+  assert.ok(c2.rule);
+  const r2 = await noJar.search(c2.rule, { action: 'search', keyword: 'x', page: 1 }, makeCtx(''));
+  assert.match(r2.hint ?? '', /JVM 侧车/);
 });

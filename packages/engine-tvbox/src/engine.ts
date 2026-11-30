@@ -336,6 +336,9 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       page: { page: 1, pageCount: 0, total: 0, hasMore: false },
       hint,
     });
+    // `#892` jar 源搜索：`searchContent(key, quick)` 2 参为主流；
+    // ABI 还有可选 3 参重载 `(key, quick, pg)`（翻页）。翻页先试 3 参，签名不匹配回落 2 参。
+    if (rule.triage.runtime === 'jar') return this.jarSearch(rule, req, ctx, empty);
     if (rule.triage.flavor !== 'drpy' && rule.triage.flavor !== 'js-local') {
       return empty(`该源归 ${rule.triage.runtime} 运行时，搜索尚未接通（${rule.triage.reason}）`);
     }
@@ -466,6 +469,46 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       },
       ...(parsed.reason && !items.length && !filters ? { hint: parsed.reason } : {}),
     };
+  }
+
+  /**
+   * `#892` jar 源搜索。
+   *
+   * ABI：`searchContent(key, quick)` 2 参为主流；可选 3 参重载带 `pg`。
+   * 第 1 页用 2 参（兼容面最广）；翻页先试 3 参，`NoSuchMethod` 回落 2 参
+   * —— 不支持分页的 spider 第 2 页起会重复第 1 页结果，如实交给 UI 的 hasMore=false。
+   */
+  private async jarSearch(
+    rule: CompiledTvBoxSite,
+    req: UnifiedRequest,
+    _ctx: EngineContext,
+    empty: (hint: string) => UnifiedListResult,
+  ): Promise<UnifiedListResult> {
+    const rt = this.opts.jarRuntime;
+    if (!rt) return empty('jar 源需要 JVM 侧车（D 阶段运行时未启用）');
+    const jar = String(rule.site.jar ?? '').trim();
+    if (!jar) return empty('该源没有 jar 字段，无法加载 spider');
+    const kw = String(req.keyword ?? '').trim();
+    if (!kw) return empty('缺少搜索关键词');
+    const page = Math.max(1, Number(req.page) || 1);
+
+    try {
+      const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
+      const className = prepared.className || classNameOf(rule.site.api);
+      let raw: string;
+      if (page > 1) {
+        try {
+          raw = await rt.call(className, 'searchContent', [kw, false, String(page)]);
+        } catch {
+          raw = await rt.call(className, 'searchContent', [kw, false]);
+        }
+      } else {
+        raw = await rt.call(className, 'searchContent', [kw, false]);
+      }
+      return this.jarListResult(parseCatvodList(raw), page);
+    } catch (e) {
+      return empty(`jar 搜索失败：${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   private async drpyList(
