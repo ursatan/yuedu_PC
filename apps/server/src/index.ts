@@ -3407,7 +3407,7 @@ async function fetchImportOnce(
  * 拿不到配置再退回浏览器 UA（少数站点反过来歧视 okhttp）；
  * 两次都是网页 ⇒ 当导航页处理，抽出里面的配置地址让用户选，而不是丢一句「无法识别外壳」。
  */
-async function fetchImportText(url: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+async function fetchImportText(url: string): Promise<{ ok: true; text: string } | { ok: false; error: string; navCandidates?: string[] }> {
   if (!/^https?:\/\//i.test(url)) return { ok: false, error: '只支持 http(s) 地址' };
 
   let got = await fetchImportOnce(url, importUa());
@@ -3425,9 +3425,9 @@ async function fetchImportText(url: string): Promise<{ ok: true; text: string } 
   if (candidates.length) {
     return {
       ok: false,
-      error:
-        `该地址是「线路导航页」而不是配置本身（${explainNonConfig(final.text) ?? '返回网页'}）。`
-        + `请改用下面其中一条：\n${candidates.map((c) => `· ${c}`).join('\n')}`,
+      error: `该地址是「线路导航页」而不是配置本身（${explainNonConfig(final.text) ?? '返回网页'}）。请改用下面其中一条`,
+      /** `#891` 结构化候选：前端渲染成可点击的线路卡片 */
+      navCandidates: candidates,
     };
   }
   return { ok: false, error: explainNonConfig(final.text) ?? '返回内容不是配置' };
@@ -3543,7 +3543,7 @@ async function expandTvBoxRepo(
 async function resolveImportInput(
   body: { text?: string; url?: string } | undefined,
   onProgress?: RepoProgress,
-): Promise<{ ok: true; text: string; note?: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; text: string; note?: string } | { ok: false; error: string; navCandidates?: string[] }> {
   const text = typeof body?.text === 'string' ? body.text : '';
   if (text.trim()) {
     // 粘贴进来的多仓清单：子地址只能是绝对 http(s)，相对的无法补全
@@ -3610,7 +3610,10 @@ app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: 
   '/api/sources/import-preview',
   async (req, reply) => {
     const got = await resolveImportInput(req.body);
-    if (!got.ok) return reply.code(400).send({ error: got.error });
+    if (!got.ok) {
+      // `#891` 导航页候选：前端渲染成可点击的线路卡片
+      return reply.code(400).send({ error: got.error, ...(got.navCandidates ? { navCandidates: got.navCandidates } : {}) });
+    }
     // previewImport 内部只解析一次（含采样编译），preview 已带 rowCount；rows 不下发以控体积
     const preview = hub.previewImport(got.text, {
       format: (req.body?.format ?? 'auto') as ImportFormatHint,

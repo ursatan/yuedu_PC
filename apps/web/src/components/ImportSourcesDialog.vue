@@ -60,6 +60,11 @@ const busy = ref(false);
 const fetching = ref(false);
 /** 抓取阶段文案（多仓展开会显示「已抓 n/m」） */
 const fetchStage = ref('');
+/**
+ * `#891` **线路导航页候选**：地址是分发页时，服务端把页面里嵌的配置地址抽出来，
+ * 这里渲染成可点击的小卡（点一下填入并直接抓取），而不是让用户从一大段错误文本里抄。
+ */
+const navCandidates = ref<string[]>([]);
 const committing = ref(false);
 /** `D5` 导入 job 进度（提交后轮询填充；失败行留着供二次提交重试） */
 const progress = ref<ImportJobProgress | null>(null);
@@ -175,6 +180,7 @@ async function fetchUrl(): Promise<void> {
     return;
   }
   err.value = '';
+  navCandidates.value = [];
   fetching.value = true;
   preview.value = null;
   fetchStage.value = '正在抓取…';
@@ -193,7 +199,9 @@ async function fetchUrl(): Promise<void> {
     fileName.value = `URL 抓取（${(job.preview.bytes / 1024).toFixed(1)} KB）`;
     fileBytes.value = job.preview.bytes;
   } catch (e) {
-    err.value = '抓取失败：' + (e instanceof Error ? e.message : String(e));
+    const ex = e as Error & { navCandidates?: string[] };
+    err.value = ex.message;
+    navCandidates.value = Array.isArray(ex.navCandidates) ? ex.navCandidates : [];
   } finally {
     fetching.value = false;
     fetchStage.value = '';
@@ -498,6 +506,15 @@ onBeforeUnmount(() => {
         <div v-if="busy || fetching" class="hint" style="padding: 4px 2px">⟳ 解析中…</div>
         <div v-if="err" class="err">{{ err }}</div>
 
+      <!-- `#891` 线路导航页候选：点一下直接抓取（服务端已抽好地址） -->
+      <div v-if="navCandidates.length" class="nav-cands">
+        <div class="hint" style="margin-bottom: 6px">这是「线路导航页」，请点击其中一条直接导入：</div>
+        <button
+          v-for="c in navCandidates" :key="c" class="nav-cand"
+          :title="c" @click="url = c; void fetchUrl()"
+        >{{ c }}</button>
+      </div>
+
         <!-- `D5` 异步导入进度 + 失败行二次提交 -->
         <div v-if="committing || failedRows.length" class="job">
           <div class="job-top">
@@ -556,6 +573,14 @@ onBeforeUnmount(() => {
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .lab { font-size: 12px; color: var(--muted); min-width: 58px; }
 .hint { font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+/* `#891` 线路导航页候选卡片 */
+.nav-cands { margin-top: 10px; }
+.nav-cand {
+  display: block; width: 100%; text-align: left; margin-bottom: 6px;
+  padding: 6px 10px; font-size: 12px; border-radius: 8px; word-break: break-all;
+  background: var(--bg-2); border: 1px solid var(--border); color: var(--text-1); cursor: pointer;
+}
+.nav-cand:hover { border-color: var(--acc); color: var(--acc); }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip {
   padding: 4px 10px; font-size: 12px; border-radius: 999px;

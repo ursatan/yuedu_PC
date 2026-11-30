@@ -122,3 +122,37 @@ test('空 api 的站点也不会变成一条空源', () => {
   assert.equal(r.rows.length, 0);
   assert.ok(r.errors.length >= 1);
 });
+
+/* ---------------- 按线路分组（#892） ---------------- */
+
+test('TVBox 站点分组 = 配置名（单仓）/ 线路名（多仓展开已带 warehouse）', () => {
+  const r = parseImportText(
+    JSON.stringify({
+      name: '唐门安卓接口',
+      sites: [{ key: 'a', name: '站点A', type: 3, api: 'csp_A' }],
+    }),
+    { format: 'tvbox' },
+  );
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.rows[0]?.kind, 'tvbox');
+  assert.equal(r.rows[0]?.group, '唐门安卓接口', '单仓导入按配置名分组');
+});
+
+test('多仓展开的站点：warehouse（线路名）优先于配置名', () => {
+  const r = parseImportText(
+    JSON.stringify({
+      name: '根配置',
+      sites: [{ key: 'a', name: '站点A', type: 3, api: 'csp_A', warehouse: 'Noimank · 多仓' }],
+    }),
+    { format: 'tvbox' },
+  );
+  assert.equal(r.rows[0]?.group, 'Noimank · 多仓');
+});
+
+test('用户显式 defaultGroup 会让位给线路分组（用户口径：按线路分）', () => {
+  const r = parseImportText(
+    JSON.stringify({ name: '某线路', sites: [{ key: 'a', name: 'A', type: 3, api: 'csp_A' }] }),
+    { format: 'tvbox', defaultGroup: '手动分组' },
+  );
+  assert.equal(r.rows[0]?.group, '某线路', 'warehouse/配置名优先于 defaultGroup');
+});

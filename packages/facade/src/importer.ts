@@ -563,7 +563,14 @@ export function parseImportText(
     const id = deriveId(withGroup, kind);
     const name =
       str(withGroup['bookSourceName']) || str(withGroup['sourceName']) || str(withGroup['name']) || str(withGroup['apiUrl']) || str(withGroup['api']) || id;
-    rows.push({ id, kind, name, group: groupOf(withGroup) || undefined, raw: withGroup });
+    // `#891` **TVBox 按线路分组**：`warehouse` 在多仓展开时是**线路名**、单仓导入时是配置名
+    // （`expandTvBox` 的兜底），TVBox 站点本身没有 group 字段。
+    // 用户口径（2026-11-30）：导入后自动按线路生成分组，线路下的网站都进该分组。
+    const group =
+      kind === 'tvbox'
+        ? str(withGroup['warehouse']) || groupOf(withGroup) || undefined
+        : groupOf(withGroup) || undefined;
+    rows.push({ id, kind, name, group, raw: withGroup });
   };
 
   const rows: ImportRow[] = [];

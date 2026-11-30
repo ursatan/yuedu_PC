@@ -49,6 +49,11 @@ public class SpiderRunner {
                 Object[] argv = req.get("args") instanceof List
                         ? ((List<?>) req.get("args")).toArray() : new Object[0];
 
+                // `#891` **全局 Init 必须先于蜘蛛类加载**：TVBox 在 App 启动时就
+                // Init.init(context)，蜘蛛的 <clinit>（静态块）会读 Init 的全局状态；
+                // 我们此前在方法调用阶段才做全局初始化 ⇒ 静态块读到空值
+                // （实测 AppDrama：<clinit> 里 Charset.forName("") 抛 IllegalCharsetNameException）。
+                if (!globalInited) initGlobal();
                 Class<?> c = Class.forName(cls, true, loader);
                 Object inst = c.getDeclaredConstructor().newInstance();
                 // ★ 真实 TVBox 是 `init(context)` 之后再调 home/category 等方法；
@@ -66,7 +71,7 @@ public class SpiderRunner {
                 // 用于定位「桩返回 null 导致 Gson NPE」这类只看 message 看不出的故障。
                 if (System.getenv("SPIDER_DEBUG") != null) cause.printStackTrace();
                 out.println("{\"id\":" + Json.quote(id) + ",\"ok\":false,\"data\":"
-                        + Json.quote(String.valueOf(cause)) + "}");
+                        + Json.quote(exceptionChainOf(cause)) + "}");
             }
         }
     }
@@ -84,12 +89,32 @@ public class SpiderRunner {
                 } catch (Throwable ignore) { /* 没有 instance 字段就走构造 */ }
                 try {
                     return c.getDeclaredConstructor().newInstance();
-                } catch (Throwable ignore) { /* 再看下一个候选 */ }
+                } catch (Throwable t2) {
+                    // `#891` 静默吞掉会让「静态初始化炸了」这类故障变成 NoClassDefFound 猜谜
+                    if (System.getenv("SPIDER_DEBUG") != null) t2.printStackTrace();
+                }
             } catch (Throwable ignore) { /* 桩不存在就跳过 */ }
         }
         return null;
     }
 
+
+    /**
+     * `#891` 展开异常因果链。
+     *
+     * ExceptionInInitializerError / InvocationTargetException 的 toString() 不含根因：
+     * 只回它的话，「蜘蛛静态初始化炸了」这类故障就变成猜谜（实测 AppDrama 就是这样定位的）。
+     * 逐层展开 cause，最内层的类名 + 消息才是答案。
+     */
+    private static String exceptionChainOf(Throwable t) {
+        StringBuilder sb = new StringBuilder(String.valueOf(t));
+        Throwable seen = t;
+        for (Throwable c = t.getCause(); c != null && c != seen; c = c.getCause()) {
+            sb.append(" <- caused by ").append(c);
+            seen = c;
+        }
+        return sb.toString();
+    }
     private static boolean globalInited;
 
     /**

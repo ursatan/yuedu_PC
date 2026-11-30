@@ -1281,7 +1281,15 @@ export async function importPreview(body: ImportInput): Promise<ImportPreview> {
     body: JSON.stringify(body),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) {
+    // `#891` 「线路导航页」：错误里带结构化候选，供导入对话框渲染成可点击的线路卡片
+    const cands = Array.isArray((j as { navCandidates?: unknown }).navCandidates)
+      ? ((j as { navCandidates: string[] }).navCandidates as string[])
+      : undefined;
+    const err = new Error(String(j.error ?? r.status)) as Error & { navCandidates?: string[] };
+    if (cands?.length) err.navCandidates = cands;
+    throw err;
+  }
   return j as ImportPreview;
 }
 
