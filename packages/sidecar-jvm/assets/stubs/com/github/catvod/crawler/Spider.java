@@ -1,7 +1,6 @@
 package com.github.catvod.crawler;
 
 import java.util.List;
-import java.util.Map;
 import okhttp3.Dns;
 
 /**
@@ -15,17 +14,26 @@ public abstract class Spider {
     public Object context;
     public String extend;
 
-    public void init(Object context) { this.context = context; }
-    public void init(Object context, String extend) { this.context = context; this.extend = extend; }
+    /**
+     * `#893a` ★ JVM 方法解析按**完整描述符**匹配：子类 `invokespecial Spider.init`
+     * 的描述符是 `(Landroid/content/Context;Ljava/lang/String;)V`——
+     * 桩参数写 `Object` ⇒ NoSuchMethodError（被 spider 内部 catch 吞掉 ⇒
+     * 「无分类无内容」且日志干净）。桩签名必须与上游 ABI 字节级一致：
+     *   init(Context, String) · categoryContent(..., HashMap) · playerContent(..., List)
+     */
+    public void init(android.content.Context context) { this.context = context; }
+    public void init(android.content.Context context, String extend) { this.context = context; this.extend = extend; }
 
     public String homeContent(boolean filter) { return ""; }
     public String homeVideoContent() { return ""; }
     public String categoryContent(String tid, String pg, boolean filter) { return ""; }
-    public String categoryContent(String tid, String pg, boolean filter, Map<String, String> extend) { return ""; }
-    public String detailContent(List<String> ids) { return ""; }
+    public String categoryContent(String tid, String pg, boolean filter, java.util.HashMap<String, String> extend) { return ""; }
+    public String detailContent(java.util.ArrayList<String> ids) { return ""; }
     public String searchContent(String key, boolean quick) { return ""; }
-    public String searchContent(String key, boolean quick, String extend) { return ""; }
-    public String playerContent(String flag, String id, List<String> vipFlags) { return ""; }
+    public String searchContent(String key, boolean quick, String pg) { return ""; }
+    public String playerContent(String flag, String id, java.util.ArrayList<String> vipFlags) { return ""; }
+    public String liveContent(String url) { return ""; }
+    public Object[] proxy(java.util.HashMap<String, String> params) { return new Object[0]; }
     public boolean manualVideoCheck() { return false; }
     public boolean isVideoFormat(String url) { return false; }
     public String[] getVipFlags() { return new String[0]; }

@@ -157,8 +157,11 @@ public class SpiderRunner {
             try {
                 if (ps.length == 1) { im.invoke(inst, ctx); return; }
                 if (ps.length == 2) { im.invoke(inst, ctx, extend); return; }
-            } catch (Throwable ignore) {
-                // init 抛错时继续尝试其它重载；最终都不行也不阻断目标方法
+            } catch (Throwable t3) {
+                // `#893a` init 抛错时继续尝试其它重载；但 SPIDER_DEBUG 下必须打印——
+                // 实测 csp_Bili 的 init 抛异常被这里吞掉后 this.a 永远为 null，
+                // 表现是「无分类无内容」且日志一片干净，极难定位。
+                if (System.getenv("SPIDER_DEBUG") != null) System.err.println("[spider-init] " + exceptionChainOf(t3));
             }
         }
     }

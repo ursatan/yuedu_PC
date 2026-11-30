@@ -8,7 +8,12 @@ public class Context {
     public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
         return new android.content.SharedPreferences();
     }
-    public String getExternalFilesDir(String type) { return System.getProperty("java.io.tmpdir"); }
-    public String getFilesDir() { return System.getProperty("java.io.tmpdir"); }
+    // `#893a` 真实签名返回 java.io.File——返回 String 的桩一被调用就是 NoSuchMethodError
+    //（被 spider 内部 catch 吞掉 ⇒ 配置缓存永远失败，表现为「无分类无内容」）。
+    public java.io.File getCacheDir() { return new java.io.File(System.getProperty("java.io.tmpdir"), "tvbox-cache"); }
+    public java.io.File getFilesDir() { return new java.io.File(System.getProperty("java.io.tmpdir"), "tvbox-files"); }
+    public java.io.File getExternalFilesDir(String type) {
+        return new java.io.File(System.getProperty("java.io.tmpdir"), "tvbox-ext");
+    }
     public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
 }
