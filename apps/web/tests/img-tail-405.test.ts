@@ -175,3 +175,39 @@ test('#744 正文内联 `data:image` 内联图不吃这一跳（无源 id 时原
   const d = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==';
   assert.equal(imgSrc(d), d);
 });
+
+// ---------------------------------------------------------------------------
+// `#897` **TVBox 的 `url@Header=Value` 形态**（瓜子 `csp_Gz360` 实测）
+//   真实样本：`…/p2934935046.webp@User-Agent=Dalvik/2.1.0`
+//   整串当 `<img src>` ⇒ 请求不存在的路径（curl 直连 000 超时；去掉尾巴 200 / 39KB）
+//   ⇒ 卡片上一个封面都不显示。TVBox 客户端把 `@` 之后当**请求头**，这里照做。
+// ---------------------------------------------------------------------------
+
+const GZ_COVER = 'https://images.67c6c7a.com/upload/vod/2026-08/p2934935046.webp@User-Agent=Dalvik/2.1.0';
+
+test('#897 splitImageUrlTail：拆掉 `@User-Agent=…` 尾巴并取出 UA', () => {
+  const r = splitImageUrlTail(GZ_COVER);
+  assert.equal(r.url, 'https://images.67c6c7a.com/upload/vod/2026-08/p2934935046.webp');
+  assert.equal(r.ua, 'Dalvik/2.1.0');
+});
+
+test('#897 imgSrc：UA 走 `ua=` 参数（源站把 UA 当图片防盗链时才有救）', () => {
+  const out = imgSrc(GZ_COVER, { sourceId: 'tvbox:1xrrfe8', cover: true });
+  const q = new URLSearchParams(out.slice(out.indexOf('?') + 1));
+  assert.equal(q.get('u'), 'https://images.67c6c7a.com/upload/vod/2026-08/p2934935046.webp');
+  assert.equal(q.get('ua'), 'Dalvik/2.1.0');
+});
+
+test('#897 对偶：`@` 后不是 `K=V` ⇒ 一律不动（用户名/路径里的 @ 不受影响）', () => {
+  assert.deepEqual(splitImageUrlTail('https://x/y/@2x/img.png?w=1'), { url: 'https://x/y/@2x/img.png?w=1' });
+  const withUser = 'https://user@host/y.jpg';
+  assert.equal(splitImageUrlTail(withUser).url, withUser);
+});
+
+test('#897 两种尾巴叠加：先拆 `@` 头再拆 `,{...}` 选项', () => {
+  const both = 'https://a.com/x.jpg@User-Agent=Dalvik/2.1.0,{"headers":{"Referer":"https://r/"}}';
+  const r = splitImageUrlTail(both);
+  assert.equal(r.url, 'https://a.com/x.jpg');
+  assert.equal(r.ua, 'Dalvik/2.1.0');
+  assert.equal(r.referer, 'https://r/');
+});

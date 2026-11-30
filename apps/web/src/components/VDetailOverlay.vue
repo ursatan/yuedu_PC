@@ -346,7 +346,8 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
             {{ detail?.tocError || '没有解析到选集——该源可能未返回播放列表。' }}
             <template v-if="needsNetDiskCookie">
               <br /><span class="sub">
-                该源走网盘（夸克/百度/UC），需要在「规则工坊 → 该源 → 运行时 → ext」里按站点要求补充登录后的 Cookie。
+                该源走网盘（夸克/百度/UC）：去「设置 → 播放 → 网盘扫码登录」扫一次码即可（也可以手动填 Cookie），
+                保存后回到这里重开本片，不用重启。
               </span>
             </template>
           </div>

@@ -7404,7 +7404,7 @@ function queuedDecodeImage(
   return run;
 }
 
-app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; retry?: string; cs?: string; ty?: string; dnsIp?: string; h?: string } }>('/api/proxy', async (req, reply) => {
+app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; retry?: string; cs?: string; ty?: string; dnsIp?: string; h?: string; ua?: string } }>('/api/proxy', async (req, reply) => {
   // `#326` **本路由唯一的 CORS 例外：回显 `Origin: null`**（`/api/*` 白名单判据不动，见 `cors.ts`）。
   //
   // 为什么需要：RSS 正文里的 `<script>`（源作者写的播放器/加载器，如饭团动漫的
@@ -7543,6 +7543,13 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
     Accept: '*/*',
     ...srcHeaders,
   };
+  /**
+   * `#897` 图片地址自带的 `@User-Agent=…`（TVBox 形态，瓜子封面就是它）：
+   * 前端 `splitImageUrlTail` 拆出来当 `ua` 参数传进来，这里覆盖默认 UA。
+   * 限定 200 字防滥用（本路由本来就接受任意 `u`，UA 只是同一个信任级别）。
+   */
+  const uaOverride = typeof req.query.ua === 'string' ? req.query.ua.trim() : '';
+  if (uaOverride && uaOverride.length <= 200) headers['User-Agent'] = uaOverride;
   // 区段请求必须要求「不压缩」：一旦上游 gzip 了切片，字节偏移就不再对应文件偏移
   if (range) headers['Range'] = range;
   if (range) headers['Accept-Encoding'] = 'identity';

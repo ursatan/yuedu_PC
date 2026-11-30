@@ -31,20 +31,67 @@
  * 解析失败 ⇒ **原样返回**（不改未知形态）；解析成功 ⇒ 去掉尾巴、取出 Referer。
  * ⚠️ 只认 `,{`（Legado 选项形态）：图片 URL 里的 `,`（`x-oss-process=…,limit_0`）后面不是 `{`，不受影响。
  */
-export function splitImageUrlTail(url: string): { url: string; referer?: string; host?: string; dnsIp?: string } {
-  const m = /\s*,\s*(?=\{)/.exec(url);
-  if (!m) return { url };
-  const head = url.slice(0, m.index).trim();
-  let optStr = url.slice(m.index + m[0].length);
+export function splitImageUrlTail(url: string): {
+  url: string;
+  referer?: string;
+  host?: string;
+  dnsIp?: string;
+  /** 图片地址自带的请求头（`@K=V&K2=V2` 形态），目前只消费 User-Agent */
+  headers?: Record<string, string>;
+  /** `@User-Agent=…` 形态给的用户代理（交给代理发请求） */
+  ua?: string;
+} {
+  /**
+   * `#897` **TVBox 的 `url@Header=Value` 形态**（瓜子 `csp_Gz360` 实测）。
+   *
+   * 卡片封面长这样：
+   * ```
+   * https://images.67c6c7a.com/upload/vod/2026-08/p2934935046.webp@User-Agent=Dalvik/2.1.0
+   * ```
+   * 整串丢给浏览器 / `<img src>` ⇒ 请求的是一个**不存在的路径**（实测 curl 直接 000 超时，
+   * 去掉尾巴后 200 / 39KB）⇒ 卡片上一个封面都不显示，而源站明明有图。
+   * TVBox 客户端在图片加载器里把 `@` 之后当成**请求头**，我们照做：
+   * 尾巴拆出来 → 交给代理当 `ua`/`Referer`。
+   *
+   * 只认「`@` 之后全是 `K=V(&K=V)*`」这一种形态 —— 用户信息形态（`http://user@host/…`）
+   * 里没有 `=`，URL 里的 `@`（如路径带邮箱）也会被这条规则排除，不会误切。
+   * 顺序：先拆 `@` 头（它在最外层），再拆 Legado 的 `,{...}` 选项，两者可以叠加。
+   */
+  const atForm = /@([A-Za-z0-9-]+=[^@,]*)(?=,|$)/.exec(url);
+  let atHeaders: Record<string, string> | undefined;
+  let head = url;
+  if (atForm) {
+    // 只摘掉 `@K=V` 这一段，**保留它后面的 `,{...}`**（两种尾巴可以叠加）
+    const end = atForm.index + 1 + atForm[1]!.length;
+    head = (url.slice(0, atForm.index) + url.slice(end)).trim();
+    atHeaders = {};
+    for (const seg of atForm[1]!.split('&')) {
+      const i = seg.indexOf('=');
+      if (i > 0) atHeaders[seg.slice(0, i).trim()] = seg.slice(i + 1).trim();
+    }
+  }
+  const m = /\s*,\s*(?=\{)/.exec(head);
+  if (!m) {
+    const ref = headerValue(atHeaders, 'referer');
+    const ua = headerValue(atHeaders, 'user-agent');
+    return {
+      url: head,
+      ...(ref ? { referer: ref } : {}),
+      ...(ua ? { ua } : {}),
+      ...(atHeaders ? { headers: atHeaders } : {}),
+    };
+  }
+  const head2 = head.slice(0, m.index).trim();
+  let optStr = head.slice(m.index + m[0].length);
   // 尾巴可能被百分号编码（与引擎 `cutUrlOptionsTail` 同款粗还原）
   if (/%7B/i.test(optStr)) optStr = optStr.replace(/%7B/gi, '{').replace(/%7D/gi, '}').replace(/%22/g, '"');
   let opt: unknown;
   try {
     opt = JSON.parse(optStr);
   } catch {
-    return { url };
+    return { url: head };
   }
-  if (!opt || typeof opt !== 'object') return { url };
+  if (!opt || typeof opt !== 'object') return { url: head };
   const rawHeaders = (opt as { headers?: unknown }).headers;
   let headers: Record<string, unknown> | undefined;
   if (typeof rawHeaders === 'string') {
@@ -70,7 +117,28 @@ export function splitImageUrlTail(url: string): { url: string; referer?: string;
    */
   const optDnsIp = (opt as { dnsIp?: unknown }).dnsIp;
   const dnsIp = typeof optDnsIp === 'string' && optDnsIp.trim() ? optDnsIp.trim() : undefined;
-  return { url: head, ...(referer ? { referer } : {}), ...(host ? { host } : {}), ...(dnsIp ? { dnsIp } : {}) };
+  // `@` 形态里的 Referer 优先级低于 `,{...}` 里的显式值（后者是 Legado 明确写的）
+  const atRef = headerValue(atHeaders, 'referer');
+  const atUa = headerValue(atHeaders, 'user-agent');
+  const mergedHeaders = { ...(atHeaders ?? {}) };
+  return {
+    url: head2,
+    ...(referer || atRef ? { referer: referer ?? atRef } : {}),
+    ...(host ? { host } : {}),
+    ...(dnsIp ? { dnsIp } : {}),
+    ...(Object.keys(mergedHeaders).length ? { headers: mergedHeaders } : {}),
+    ...(atUa ? { ua: atUa } : {}),
+  };
+}
+
+/** 大小写不敏感地取一个头（`User-Agent` / `user-agent` 都算） */
+function headerValue(headers: Record<string, string> | undefined, name: string): string | undefined {
+  if (!headers) return undefined;
+  const want = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === want && v.trim()) return v.trim();
+  }
+  return undefined;
 }
 
 /**
@@ -141,6 +209,11 @@ export function imgSrc(
   // 显式 referer 优先；否则用选项尾巴里的 Referer（`#405①`：咚漫封面靠它过防盗链）
   const referer = opts.referer ?? split.referer;
   if (referer) p.set('r', referer);
+  /**
+   * `#897` `@User-Agent=…` 形态：把 UA 交给代理（源站用 UA 当图片防盗链时，
+   * 换掉 UA 就 404 —— 瓜子那张图用默认 UA 反而能拿到，但别的站未必）。
+   */
+  if (split.ua) p.set('ua', split.ua.slice(0, 200));
   /**
    * `#742` 源侧「**IP 进 URL + `Host` 头**」形态（哔咔封面
    * `http://<CF IP>/static/…,{"headers":{"Host":"storage-b.picacomic.com"}}`）：
