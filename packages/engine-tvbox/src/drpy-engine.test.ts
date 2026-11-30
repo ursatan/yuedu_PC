@@ -554,3 +554,21 @@ test('category 响应带该分类的筛选定义（不同分类筛选项不同�
   const res = await e.category(compiled.rule, { action: 'category', page: 1, filters: { tid: '3' } }, makeCtx(''));
   assert.equal(res.filters?.[0]?.key, 'year', 'category 也要带当前分类的筛选条');
 });
+
+test('B 站 CDN 直链自动补 Referer（反盗链 403 的兜底）', async () => {
+  const rt = fakeRuntime({ play: JSON.stringify({ parse: 0, url: 'https://upos-sz-mirrorcos.bilivideo.com/x/1.m4s' }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const p = await e.play(compiled.rule, { action: 'play', id: 'u', extra: { url: 'http://page' } }, makeCtx(''));
+  assert.equal(p.headers?.['Referer'], 'https://www.bilibili.com');
+});
+
+test('spider 自带 Referer 时不覆盖', async () => {
+  const rt = fakeRuntime({ play: JSON.stringify({ parse: 0, url: 'https://x.bilivideo.com/1.m4s', header: { Referer: 'https://www.bilibili.com/video/x' } }) });
+  const e = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = e.compile(jarSource());
+  assert.ok(compiled.rule);
+  const p = await e.play(compiled.rule, { action: 'play', id: 'u', extra: { url: 'http://page' } }, makeCtx(''));
+  assert.equal(p.headers?.['Referer'], 'https://www.bilibili.com/video/x');
+});

@@ -310,9 +310,19 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       );
     }
     if (!play.url) throw this.playError(ctx.sourceId, play.reason ?? '没有解析出播放地址');
+    /**
+     * `#893p` **B 站 CDN 反盗链**：`upos-sz-*.bilivideo.com` / `hdslb.com` 直链必须带
+     * `Referer: https://www.bilibili.com`，否则 403（用户实测：B 站系封面已恢复、
+     * 详情能出线路，但播放全失败）。spider 的 playerContent 常不返回 header，
+     * 这里按已知域名兜底补一条——与本仓「headers→referer→服务端代理」链路配套。
+     */
+    const headers: Record<string, string> = { ...(play.headers ?? {}) };
+    if (!headers['Referer'] && !headers['referer'] && /bilivideo|bilibili|hdslb|upos-sz/i.test(play.url)) {
+      headers['Referer'] = 'https://www.bilibili.com';
+    }
     return {
       url: play.url,
-      ...(play.headers ? { headers: play.headers } : {}),
+      ...(Object.keys(headers).length ? { headers } : {}),
       format: /\.m3u8(\?|$)/i.test(play.url) ? 'm3u8' : /\.mp4(\?|$)/i.test(play.url) ? 'mp4' : 'unknown',
     };
   }
