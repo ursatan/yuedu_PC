@@ -8524,6 +8524,10 @@ watch(
 .meta-item b { color: var(--faint); margin-right: 4px; font-weight: 500; }
 /* ── `#583+` 详情页顶部信息区（用户 2026-10-23：左右 1:2，封面 ×2，两边再收 10px）── */
 .det-wrap { padding: 0 10px; }
+/* `#893v` **详情页左右边距统一到书籍页的 26px**（用户三张截图对比：书籍 26 / 影视 18 / 漫画 10）。
+   漫画是「填充模式」：`.se-body.se-comic-fill` 把 se-body 的 16px 左右内距清零了（正文要满宽），
+   于是详情只剩 det-wrap 的 10px。这里只补**详情**视图，正文阅读保持满宽。 */
+.se-body.se-comic-fill .det-wrap { padding: 0 26px; }
 .det-top { display: flex; gap: 16px; margin-bottom: 12px; align-items: stretch; }
 /* `#593` 封面高度 = **右栏信息区的实高**（从书名到「开始阅读」按钮），不再钉死 260px：
    `align-items: stretch` + `height: auto` ⇒ 跟着信息区走（信息区内容多/少都对齐）；

@@ -385,7 +385,7 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
 .vd-head { display: flex; gap: 8px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); }
 .vd-head strong { font-size: 15px; }
 .vd-kind { font-size: 12px; color: var(--muted); }
-.vd-body { padding: 14px 18px; overflow: auto; }
+.vd-body { padding: 14px 26px; overflow: auto; } /* #893v 左右 26px，与书籍详情页对齐 */
 .vd-hero { display: flex; gap: 18px; align-items: flex-start; }
 .vd-poster {
   width: 170px; aspect-ratio: 2 / 3; flex-shrink: 0;
