@@ -16,7 +16,7 @@ import SiteCustomizeDialog from '../components/SiteCustomizeDialog.vue';
 // `#816` B5 六类缓存治理（分类占用 / 单类清理 / 配额可调）
 import CacheGovernancePanel from '../components/CacheGovernancePanel.vue';
 import TtsEnginePanel from '../components/TtsEnginePanel.vue';
-import { getTvboxParse, saveTvboxParse } from '../api';
+import { getTvboxCookies, getTvboxParse, saveTvboxCookies, saveTvboxParse } from '../api';
 import { listSiteCustomize, removeSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 // `#635` 启停（本机偏好）+ 列表展示用纯逻辑（源归属 / 更新时间 / 内容摘要）
 import { isSiteCustomizeEnabled, setSiteCustomizeEnabled } from '../site-customize';
@@ -241,6 +241,46 @@ async function doSaveTvboxParse(): Promise<void> {
     tvboxParseSaved.value = r.parseUrl;
   } catch (e) {
     tvboxParseErr.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+/**
+ * `#893` **网盘 Cookie**（夸克/百度/UC）。
+ *
+ * 用户在源里看到「该资源暂无可用网盘链接（需夸克/UC/百度）」时，到这里粘贴自己
+ * 登录后的 cookie 即可。**不内置任何账号**。
+ * `global` 一条通吃（多数人够用）；`bySite` 按站点名/key 覆盖（不同网盘各配一条时用）。
+ */
+const netdiskCookie = ref('');
+const netdiskCookieBySite = ref('');
+const netdiskCookieSaved = ref(false);
+const netdiskCookieErr = ref('');
+
+async function loadNetdiskCookie(): Promise<void> {
+  const r = await getTvboxCookies();
+  netdiskCookie.value = r.global;
+  netdiskCookieBySite.value = Object.entries(r.bySite).map(([k, v]) => `${k}=${v}`).join('\n');
+}
+
+async function doSaveNetdiskCookie(): Promise<void> {
+  netdiskCookieErr.value = '';
+  const bySite: Record<string, string> = {};
+  for (const line of netdiskCookieBySite.value.split('\n')) {
+    const i = line.indexOf('=');
+    if (i > 0) {
+      const k = line.slice(0, i).trim();
+      const v = line.slice(i + 1).trim();
+      if (k && v) bySite[k] = v;
+    }
+  }
+  try {
+    const r = await saveTvboxCookies({ global: netdiskCookie.value.trim(), bySite });
+    netdiskCookie.value = r.global;
+    netdiskCookieBySite.value = Object.entries(r.bySite).map(([k, v]) => `${k}=${v}`).join('\n');
+    netdiskCookieSaved.value = true;
+    setTimeout(() => { netdiskCookieSaved.value = false; }, 2000);
+  } catch (e) {
+    netdiskCookieErr.value = e instanceof Error ? e.message : String(e);
   }
 }
 
@@ -786,6 +826,7 @@ watch(section, (s) => {
 });
 onMounted(() => {
   void loadTvboxParse();
+  void loadNetdiskCookie();
   // 别处（阅读器/内置浏览器）改了配置 ⇒ 列表跟着刷新
   offSiteChange = onSiteCustomizeChange(() => {
     if (section.value === 'site') void refreshSiteList();
@@ -2077,6 +2118,32 @@ watch(section, (s) => {
           </div>
         </div>
         <div v-if="tvboxParseErr" class="hint err" style="margin: -4px 0 8px">{{ tvboxParseErr }}</div>
+        <!-- `#893` 网盘 Cookie：网盘源（夸克/百度/UC）显示「需网盘链接」时在这里补 -->
+        <div class="setting-row" style="align-items: flex-start">
+          <div class="setting-info">
+            <b>网盘 Cookie（夸克 / 百度 / UC）</b>
+            <span>
+              花卷/玩偶/木偶/至臻（夸克）、多多（百度）、快映/虎斑（UC）这类源，
+              详情会提示「该资源暂无可用网盘链接」——在这里粘贴你<b>登录网盘后</b>的 Cookie 即可。
+              本软件不提供任何账号。
+            </span>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 6px; min-width: 320px">
+            <textarea
+              v-model="netdiskCookie" class="inp" rows="3" spellcheck="false"
+              placeholder="通用 Cookie：在网盘网页登录后，从开发者工具复制整条 Cookie"
+            ></textarea>
+            <textarea
+              v-model="netdiskCookieBySite" class="inp" rows="2" spellcheck="false"
+              placeholder="按站点覆盖（可选，每行一条：站点名=该网盘的 Cookie）"
+            ></textarea>
+            <div style="display: flex; gap: 8px; align-items: center">
+              <button class="btn sm primary" @click="doSaveNetdiskCookie">保存</button>
+              <span v-if="netdiskCookieSaved" class="hint" style="color: var(--acc)">已保存（下次打开详情生效）</span>
+              <span v-if="netdiskCookieErr" class="hint err">{{ netdiskCookieErr }}</span>
+            </div>
+          </div>
+        </div>
       </template>
 
       <!-- `#822` 朗读（HTTP TTS） -->

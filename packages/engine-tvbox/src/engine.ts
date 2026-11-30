@@ -61,7 +61,7 @@ export interface CompiledTvBoxSite {
  */
 export interface JarRuntime {
   /** 确保该站点的 jar 可加载（下载 + 转换 + 缓存），返回实际类名 */
-  prepare(site: { jar?: string; api: string; ext?: unknown }): Promise<{ jarPath: string; className: string }>;
+  prepare(site: { jar?: string; api: string; ext?: unknown; key?: string; name?: string }): Promise<{ jarPath: string; className: string }>;
   /** 调用 spider 方法，返回它给的 JSON 字符串 */
   call(className: string, method: string, args: unknown[]): Promise<string>;
 }
@@ -226,7 +226,11 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     if (!jar) return { id, kind: 'video', title: id, chapters: [], tocError: '该源没有 jar 字段' };
 
     try {
-      const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
+      const prepared = await rt.prepare({
+        jar, api: String(rule.site.api ?? ''), ext: rule.site.ext,
+        // `#893` 网盘 cookie 按站点取（key/name 双查），由运行时决定是否注入 ext
+        key: String(rule.site.key ?? ''), name: String(rule.site.name ?? ''),
+      });
       const raw = await rt.call(prepared.className, 'detailContent', [[id]]);
       const parsed = parseCatvodDetail(raw);
       const unified = toUnifiedDetail(parsed, id);

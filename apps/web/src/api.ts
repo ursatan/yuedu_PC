@@ -1325,6 +1325,34 @@ export interface ImportJobProgress {
   error?: string;
 }
 
+/** TVBox 网盘 Cookie（`#893`）：用户自己粘贴；空串 = 未配置 */
+export interface TvboxCookies {
+  global: string;
+  bySite: Record<string, string>;
+}
+
+export async function getTvboxCookies(): Promise<TvboxCookies> {
+  try {
+    const r = await fetchOrExplain(`${BASE}/tvbox/cookies`, { method: 'GET' });
+    if (!r.ok) return { global: '', bySite: {} };
+    const j = (await r.json()) as Partial<TvboxCookies>;
+    return { global: String(j.global ?? ''), bySite: j.bySite ?? {} };
+  } catch {
+    return { global: '', bySite: {} };
+  }
+}
+
+export async function saveTvboxCookies(data: TvboxCookies): Promise<TvboxCookies> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/cookies`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  const j = (await r.json()) as TvboxCookies & { ok?: boolean };
+  if (!r.ok) throw new Error(String((j as { error?: string }).error ?? r.status));
+  return { global: String(j.global ?? ''), bySite: j.bySite ?? {} };
+}
+
 /** TVBox 外部解析接口（`#891`）：用户自备；空串 = 关闭 */
 export async function getTvboxParse(): Promise<{ parseUrl: string }> {
   try {

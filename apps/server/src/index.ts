@@ -30,6 +30,7 @@ import { createTvboxAssetsStore } from './tvbox-assets';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
 import { resolveSidecarAssets } from './sidecar-assets-path';
 import { buildParseUrl, loadTvboxParse, normalizeParseUrl, saveTvboxParse } from './tvbox-parse';
+import { loadTvboxCookies, saveTvboxCookies, type TvboxCookies } from './tvbox-cookies';
 import { findRepoRoot } from './repo-root';
 import { BROWSER_UA, describeFetchError, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
 import { createTvboxPackageStore } from './tvbox-package';
@@ -904,6 +905,8 @@ if (sidecarAssets.missing) {
 }
 const tvboxJarRuntime = createTvboxJarRuntime({
   cacheRoot: path.join(DATA_DIR, 'tvbox-assets'),
+  // `#893` 网盘 cookie：每次 prepare 现读配置（用户改完立即生效，不用重启）
+  cookies: () => loadTvboxCookies(DATA_DIR),
   sidecarAssets: sidecarAssets.dir,
   onLog: (m: string) => console.log(`[tvbox-jar] ${m}`),
 });
@@ -3878,6 +3881,25 @@ app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, 
  *
  * 只存用户自己填的模板；空串 = 关闭。**不内置、不预置任何解析服务**（见 NOTICE）。
  */
+/**
+ * `#893` 网盘 Cookie 配置（夸克/百度/UC）。
+ *
+ * 立场：**不内置任何账号**，只存用户自己粘贴的登录态；空串 = 未配置
+ * （网盘源的详情会如实报「该资源暂无可用网盘链接（需夸克/UC/百度）」）。
+ * bySite 的键可以是站点 key 或显示名——用户看到的是名称，必须能按名称配。
+ */
+app.get('/api/tvbox/cookies', async () => loadTvboxCookies(DATA_DIR));
+
+app.put<{ Body: { global?: string; bySite?: Record<string, string> } }>('/api/tvbox/cookies', async (req) => {
+  const bySite: Record<string, string> = {};
+  for (const [k, v] of Object.entries(req.body?.bySite ?? {})) {
+    if (String(k).trim() && String(v ?? '').trim()) bySite[String(k).trim()] = String(v).trim();
+  }
+  const data: TvboxCookies = { global: String(req.body?.global ?? '').trim(), bySite };
+  saveTvboxCookies(DATA_DIR, data);
+  return { ok: true, ...data };
+});
+
 app.get('/api/tvbox/parse', async () => loadTvboxParse(DATA_DIR));
 
 app.put<{ Body: { parseUrl?: string } }>('/api/tvbox/parse', async (req, reply) => {

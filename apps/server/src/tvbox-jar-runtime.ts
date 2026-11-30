@@ -20,6 +20,7 @@ import { join } from 'node:path';
 
 import { readZip } from '@yuedu/core';
 import { classNameOf, type JarRuntime } from '@yuedu/engine-tvbox';
+import { cookieForSite, injectCookieIntoExt } from './tvbox-cookies';
 import {
   createDexTool,
   createJarStore,
@@ -33,6 +34,11 @@ import {
 export interface JarRuntimeOptions {
   /** 缓存根（建议 `<DATA_DIR>/tvbox-assets`） */
   cacheRoot: string;
+  /**
+   * `#893` 网盘 cookie 读取器（每次 prepare 现读，配置改了不用重启）。
+   * 未配置时不注入，spider 会如实报「需网盘 cookie」。
+   */
+  cookies?: () => { global: string; bySite: Record<string, string> };
   /** sidecar 包 assets 目录（其下有 `stubs/` 与 `SpiderRunner.java`） */
   sidecarAssets: string;
   java?: string;
@@ -147,7 +153,16 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
     stats: () => ({ pools: pools.size, reused, created, jars: [...pools.keys()] }),
 
     async prepare(site) {
-      currentExtend = String((site as { ext?: unknown }).ext ?? '').trim();
+      let extVal: unknown = (site as { ext?: unknown }).ext;
+      // `#893` 注入网盘 cookie（仅当 ext 是 JSON 对象形态；其它形态保持原样）
+      const ck = opts.cookies?.() ?? { global: '', bySite: {} };
+      const siteCookie = cookieForSite(ck, { key: (site as { key?: string }).key ?? '', name: (site as { name?: string }).name ?? '' });
+      if (siteCookie) {
+        const r = injectCookieIntoExt(extVal, siteCookie);
+        if (r.injected) extVal = r.ext;
+        else log(`[cookie] 站点「${(site as { name?: string }).name ?? ''}」的 ext 不是 JSON 对象，cookie 未注入（spider 可能不认这种形态）`);
+      }
+      currentExtend = String(extVal ?? '').trim();
       const jarRef = String(site.jar ?? '').trim();
       if (!jarRef) throw new Error('该源没有 jar 字段');
       const className = classNameOf(String(site.api ?? ''));

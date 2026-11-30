@@ -141,6 +141,20 @@ const needsNetDiskCookie = computed(() => /网盘|cookie|夸克|百度|UC|登录
 /** `#893t` 简介是否超长（>180 字才给展开按钮，短简介不占位置） */
 const introExpanded = ref(false);
 const introLong = computed(() => String(detail.value?.summary ?? '').length > 180);
+/** 展开前的滚动位置：收起时回到这里（用户实测：收起后停在下方，看不见头部） */
+let introScrollAnchor = 0;
+function toggleIntro(): void {
+  const body = document.querySelector<HTMLElement>('.vd-body');
+  if (!introExpanded.value) {
+    introScrollAnchor = body?.scrollTop ?? 0;
+    introExpanded.value = true;
+    return;
+  }
+  introExpanded.value = false;
+  requestAnimationFrame(() => {
+    if (body) body.scrollTop = Math.min(introScrollAnchor, body.scrollHeight);
+  });
+}
 
 const activeLine = ref(0);
 const curLine = computed(() => lines.value[activeLine.value] ?? null);
@@ -277,7 +291,7 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
               </div>
               <button
                 v-if="introLong" type="button" class="vd-intro-toggle"
-                @click="introExpanded = !introExpanded"
+                @click="toggleIntro"
               >{{ introExpanded ? '收起简介' : '展开简介' }}</button>
               <div class="vd-act">
                 <button class="btn primary" :disabled="!lines.length" @click="playAt(activeLine, 0)">
