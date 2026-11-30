@@ -1,29 +1,55 @@
 /**
- * `#893` TVBox 网盘 Cookie 配置。
+ * `#893` TVBox 网盘 Cookie 配置 / `#896` 扫码登录后的按平台注入。
  *
- * 背景：花卷/玩偶/木偶/至臻（夸克）、多多（百度）、快映/虎斑（UC）等站点的
- * `detailContent` 需要网盘登录态，未配置时 spider 直接返回
- * 「该资源暂无可用网盘链接（需夸克/UC/百度）」。
+ * ## 背景（来自参考项目的实证）
+ * TVBox 的 Spider **只读自己的 `ext`**，没有「全局 cookie 存储」——
+ * （`tvbox-source-aggregator` 的《网盘扫码登录与 Cookie 统一管理》把这条写得最清楚：
+ *  「TVBox 没有全局 cookie 存储，每个 Spider 只读自己的 ext 参数，不同 Spider 的 ext
+ *   格式不统一（字段名、结构各异）」）。
+ * 所以 PC 端做扫码登录之后，cookie **必须按源写回 ext**，而且要写进**这个 spider 认识的字段名**。
  *
- * 为什么不做「自动登录」：这些 spider 依赖 jar 自带的 `CookieLoginDialog`，
- * 它的静态初始化需要 `android.graphics.Bitmap` 等**整个 Android UI 栈**
- * （实测 NoClassDefFoundError），sidecar 里补齐的成本远大于收益。
- * 所以这里只提供**用户手动粘贴 cookie** 的通道。
+ * ## 字段名是因 spider 而异的（实测本仓 33 个源）
+ * | 源 | api | ext 形态 | cookie 字段 |
+ * |---|---|---|---|
+ * | 玩偶 | `csp_WoggSite` | **base64(JSON)** | `quarkCookie` / `ucCookie` |
+ * | 花卷 | `csp_HjZhenCai` | JSON | `cookie`（默认） |
+ * | 木偶/多多/快映/虎斑 | `csp_PanCms` | JSON | `cookie`（默认） |
+ * | 至臻 | `csp_PanCms` | JSON | `cookie`（默认） |
  *
- * 注入方式：`prepare()` 时把 cookie 合进站点的 `ext`（JSON 对象形态时加 `cookie` 字段）——
- * 网盘类 spider 普遍在 `init(context, extend)` 里读它。
+ * ⇒ 注入不靠「猜站点属于哪个网盘」，而是**看 ext 里已经有哪些 cookie 键**：
+ *   · `quarkCookie` 只吃夸克 cookie，`ucCookie` 只吃 UC，`baiduCookie`/`bdCookie` 只吃百度；
+ *   · 键名里没有平台标识（就是 `cookie`）⇒ 写「该源适用的那一条」（站点覆盖 > 全局 > 任一平台）。
+ * 这样同一个源既能装夸克又能装 UC，且不会把百度的 cookie 塞进夸克的字段。
+ *
+ * ## ext 的四种形态都支持
+ * JSON 对象 / JSON 字符串 / **base64(JSON)**（玩偶就是这么写的，旧实现完全不认）/ 其它（URL、脚本）
+ * —— 前三种就地改写并**按原形态还原**（base64 出来的还是 base64，否则 spider 解析失败）。
  */
 import fs from 'node:fs';
 import path from 'node:path';
+
+/** 网盘平台标识（与 `tvbox-pan-login.ts` 的 PLATFORMS 对齐） */
+export type PanPlatform = 'quark' | 'uc' | 'baidu';
+
+export type PanCookies = Partial<Record<PanPlatform, string>>;
 
 export interface TvboxCookies {
   /** 全局 cookie（所有站点共用；多数人只需要配这一条） */
   global: string;
   /** 按站点 key 覆盖（键=站点 key 或名称，值=cookie） */
   bySite: Record<string, string>;
+  /** `#896` 按网盘平台保存（扫码登录写入；注入时按键名匹配平台） */
+  byPan?: PanCookies;
 }
 
 const FILE = 'tvbox-cookies.json';
+
+/** 平台关键词 → 平台（用于匹配 ext 里的键名） */
+const KEY_HINTS: Array<{ re: RegExp; pan: PanPlatform }> = [
+  { re: /quark|夸克/i, pan: 'quark' },
+  { re: /\buc\b|ucCookie|uc_cookie/i, pan: 'uc' },
+  { re: /baidu|bd|pan\.baidu|百度/i, pan: 'baidu' },
+];
 
 export function loadTvboxCookies(dataDir: string): TvboxCookies {
   try {
@@ -34,9 +60,17 @@ export function loadTvboxCookies(dataDir: string): TvboxCookies {
         if (typeof v === 'string' && v.trim()) bySite[k] = v.trim();
       }
     }
-    return { global: String(raw.global ?? '').trim(), bySite };
+    const byPan: PanCookies = {};
+    if (raw.byPan && typeof raw.byPan === 'object') {
+      for (const [k, v] of Object.entries(raw.byPan)) {
+        if (k === 'quark' || k === 'uc' || k === 'baidu') {
+          if (typeof v === 'string' && v.trim()) byPan[k] = v.trim();
+        }
+      }
+    }
+    return { global: String(raw.global ?? '').trim(), bySite, byPan };
   } catch {
-    return { global: '', bySite: {} };
+    return { global: '', bySite: {}, byPan: {} };
   }
 }
 
@@ -59,29 +93,127 @@ export function cookieForSite(cfg: TvboxCookies, site: { key?: string; name?: st
   return cfg.global;
 }
 
-/**
- * 把 cookie 合进 ext。
- *
- * ext 通常是 JSON（如花卷的 `{"site":"https://…"}`）⇒ 加/覆盖 `cookie` 字段；
- * 若 ext 不是 JSON 对象（空串、URL、脚本地址），**保持原样**并返回 `injected=false`
- * ——那种形态塞 cookie 只会让 spider 解析失败。
- */
-export function injectCookieIntoExt(ext: unknown, cookie: string): { ext: unknown; injected: boolean } {
-  const c = cookie.trim();
-  if (!c) return { ext, injected: false };
-  const raw = typeof ext === 'object' && ext !== null ? ext : String(ext ?? '').trim();
-  if (raw && typeof raw === 'object') {
-    return { ext: { ...(raw as Record<string, unknown>), cookie: c }, injected: true };
+/** 平台 cookike 里第一个非空的（用于「键名没有平台标识」的兜底） */
+function anyPanCookie(pan: PanCookies): { cookie: string; pan?: PanPlatform } {
+  for (const p of ['quark', 'uc', 'baidu'] as PanPlatform[]) {
+    const v = String(pan[p] ?? '').trim();
+    if (v) return { cookie: v, pan: p };
   }
-  const s = String(raw ?? '');
-  if (!s) return { ext: JSON.stringify({ cookie: c }), injected: true };
-  if (!s.startsWith('{')) return { ext, injected: false };
+  return { cookie: '' };
+}
+
+/** ext 解码后的中间态：对象 + 原形态（决定还原方式） */
+type DecodedExt =
+  | { ok: true; obj: Record<string, unknown>; form: 'object' | 'json' | 'base64' }
+  | { ok: false };
+
+function tryJson(s: string): Record<string, unknown> | undefined {
   try {
-    const o = JSON.parse(s) as Record<string, unknown>;
-    if (!o || typeof o !== 'object' || Array.isArray(o)) return { ext, injected: false };
-    o['cookie'] = c;
-    return { ext: JSON.stringify(o), injected: true };
+    const o = JSON.parse(s) as unknown;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return undefined;
+    return o as Record<string, unknown>;
   } catch {
-    return { ext, injected: false };
+    return undefined;
   }
+}
+
+/** 把 ext 解成对象（支持 JSON 对象 / JSON 字符串 / base64(JSON)） */
+export function decodeExt(ext: unknown): DecodedExt {
+  if (ext && typeof ext === 'object' && !Array.isArray(ext)) {
+    return { ok: true, obj: { ...(ext as Record<string, unknown>) }, form: 'object' };
+  }
+  const s = String(ext ?? '').trim();
+  if (!s) return { ok: true, obj: {}, form: 'json' };
+  if (s.startsWith('{')) {
+    const o = tryJson(s);
+    return o ? { ok: true, obj: o, form: 'json' } : { ok: false };
+  }
+  // base64(JSON)：玩偶（csp_WoggSite）的 ext 就是这个形态
+  if (/^[A-Za-z0-9+/=\r\n]+$/.test(s) && s.length > 16) {
+    try {
+      const text = Buffer.from(s, 'base64').toString('utf8').trim();
+      if (text.startsWith('{')) {
+        const o = tryJson(text);
+        if (o) return { ok: true, obj: o, form: 'base64' };
+      }
+    } catch {
+      /* 不是 base64 就按「不认识的形态」处理 */
+    }
+  }
+  return { ok: false };
+}
+
+/** 按原形态还原 */
+function encodeExt(obj: Record<string, unknown>, form: 'object' | 'json' | 'base64'): unknown {
+  const text = JSON.stringify(obj);
+  if (form === 'object') return obj;
+  if (form === 'base64') return Buffer.from(text, 'utf8').toString('base64');
+  return text;
+}
+
+export interface InjectResult {
+  ext: unknown;
+  injected: boolean;
+  /** 实际写进去的字段名（诊断/日志用） */
+  fields: string[];
+  /** 跳过的原因（给人话，不是错误） */
+  note?: string;
+}
+
+/**
+ * 把 cookie 合进 ext（`#896` 支持按平台字段名 + base64 形态）。
+ *
+ * @param ext 源配置里的 ext
+ * @param cookie 站点专属/全局的那一条（写进「无平台标识」的 cookie 键）
+ * @param pan 扫码登录得到的按平台 cookie（写进 `quarkCookie`/`ucCookie`/`baiduCookie` 这类键）
+ */
+export function injectCookieIntoExt(ext: unknown, cookie: string, pan: PanCookies = {}): InjectResult {
+  const primary = cookie.trim() || anyPanCookie(pan).cookie;
+  const panFilled = (['quark', 'uc', 'baidu'] as PanPlatform[]).filter((p) => String(pan[p] ?? '').trim());
+  if (!primary && !panFilled.length) return { ext, injected: false, fields: [] };
+
+  const dec = decodeExt(ext);
+  if (!dec.ok) {
+    return {
+      ext,
+      injected: false,
+      fields: [],
+      note: 'ext 不是 JSON/JSON 字符串/base64(JSON)，塞 cookie 会让 spider 解析失败，已保持原样',
+    };
+  }
+  const obj = dec.obj;
+  const fields: string[] = [];
+
+  /** 该键该写哪条 cookie：键名带平台标识就只写那一条，否则写 primary */
+  const valueFor = (key: string): string | undefined => {
+    const hit = KEY_HINTS.find((h) => h.re.test(key));
+    if (hit) {
+      const v = String(pan[hit.pan] ?? '').trim();
+      return v || undefined;
+    }
+    return primary || undefined;
+  };
+
+  let touched = false;
+  for (const key of Object.keys(obj)) {
+    if (!/cookie/i.test(key)) continue;
+    const v = valueFor(key);
+    if (!v) continue;
+    if (obj[key] !== v) {
+      obj[key] = v;
+      touched = true;
+    }
+    fields.push(key);
+  }
+  if (!fields.length) {
+    // ext 里压根没有 cookie 键 ⇒ 加一个通用的
+    const v = primary;
+    if (v) {
+      obj['cookie'] = v;
+      fields.push('cookie');
+      touched = true;
+    }
+  }
+  if (!touched) return { ext, injected: false, fields, note: 'ext 里没有与当前 cookie 匹配的字段（可能该源不用 cookie）' };
+  return { ext: encodeExt(obj, dec.form), injected: true, fields };
 }

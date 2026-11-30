@@ -37,3 +37,43 @@ test('cookieForSite：站点名优先于全局，key 也能命中', () => {
   assert.equal(cookieForSite(cfg, { key: 'other', name: '花卷┃4K💖' }), 'S1');
   assert.equal(cookieForSite(cfg, { key: 'none', name: '别的源' }), 'G');
 });
+
+/**
+ * `#896` 扫码登录之后的两条新约束（都是实测出来的形态）：
+ *  ① 玩偶（`csp_WoggSite`）的 ext 是 **base64(JSON)**，旧实现完全不认 ⇒ 从来没注入过；
+ *  ② 它的字段名是 `quarkCookie` / `ucCookie`，不是通用的 `cookie` ⇒
+ *    只存一条「全局 cookie」会把夸克的凭证塞进 UC 的字段。
+ */
+test('★ base64(JSON) 形态的 ext 也能注入，且还原成 base64', () => {
+  const plain = JSON.stringify({ site_urls: ['https://a'], token: '', ucCookie: '', quarkCookie: '' });
+  const b64 = Buffer.from(plain, 'utf8').toString('base64');
+  const r = injectCookieIntoExt(b64, '', { quark: 'Q=1', uc: 'U=2' });
+  assert.equal(r.injected, true);
+  const out = JSON.parse(Buffer.from(String(r.ext), 'base64').toString('utf8')) as Record<string, string>;
+  assert.equal(out['quarkCookie'], 'Q=1');
+  assert.equal(out['ucCookie'], 'U=2');
+  // 没有平台标识的字段不该被乱填
+  assert.equal(out['token'], '');
+});
+
+test('★ 按平台字段名匹配：quarkCookie 只吃夸克，不会被百度覆盖', () => {
+  const r = injectCookieIntoExt('{"quarkCookie":"","baiduCookie":""}', '', { quark: 'Q=1', baidu: 'B=2' });
+  assert.equal(r.injected, true);
+  const out = JSON.parse(String(r.ext)) as Record<string, string>;
+  assert.equal(out['quarkCookie'], 'Q=1');
+  assert.equal(out['baiduCookie'], 'B=2');
+});
+
+test('通用 cookie 字段吃「站点/全局」那一条；没有则退到任一平台 cookie', () => {
+  const withSite = injectCookieIntoExt('{"site":"x","cookie":""}', 'SITE=1', { quark: 'Q=1' });
+  assert.equal((JSON.parse(String(withSite.ext)) as Record<string, string>)['cookie'], 'SITE=1');
+
+  const fallback = injectCookieIntoExt('{"site":"x","cookie":""}', '', { quark: 'Q=1' });
+  assert.equal((JSON.parse(String(fallback.ext)) as Record<string, string>)['cookie'], 'Q=1');
+});
+
+test('ext 里没有 cookie 字段时补一个通用 cookie', () => {
+  const r = injectCookieIntoExt('{"site":["a"]}', '', { uc: 'U=2' });
+  assert.equal(r.injected, true);
+  assert.equal((JSON.parse(String(r.ext)) as Record<string, string>)['cookie'], 'U=2');
+});

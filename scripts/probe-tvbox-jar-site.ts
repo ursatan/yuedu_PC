@@ -44,6 +44,22 @@ async function main(): Promise<void> {
     cacheRoot: join(REPO, 'data', 'tvbox-assets'),
     sidecarAssets: join(REPO, 'packages', 'sidecar-jvm', 'assets'),
     onLog: (m) => console.log(m),
+    /**
+     * `COOKIE=…` 注入站点/全局 cookie；`PAN=quark:xxx,uc:yyy` 注入按平台 cookie
+     * （与 server 的 tvbox-cookies 同一条通道）。用来验证「字段名匹配」是否真的生效。
+     */
+    ...(process.env['COOKIE'] || process.env['PAN']
+      ? {
+          cookies: () => {
+            const byPan: Record<string, string> = {};
+            for (const seg of String(process.env['PAN'] ?? '').split(',')) {
+              const i = seg.indexOf(':');
+              if (i > 0) byPan[seg.slice(0, i).trim()] = seg.slice(i + 1).trim();
+            }
+            return { global: String(process.env['COOKIE'] ?? ''), bySite: {}, byPan };
+          },
+        }
+      : {}),
   });
 
   const t0 = Date.now();
@@ -79,6 +95,23 @@ async function main(): Promise<void> {
     const out = await rt.call(prepared.className, 'searchContent', [arg, false]);
     console.log(`searchContent(${arg}): ${Date.now() - t1}ms  ${String(out).length} 字节`);
     console.log(String(out).slice(0, 1200));
+  } else if (kind === 'play') {
+    // home → 首个分类 → 首条 → 详情 → 首集：直接打 playerContent，看 spider 的原始返回
+    const homeRaw = String(await rt.call(prepared.className, 'homeContent', [true]));
+    const tid = (JSON.parse(homeRaw) as { class?: { type_id?: string }[] }).class?.[0]?.type_id ?? '';
+    const catRaw = String(await rt.call(prepared.className, 'categoryContent', [tid, '1', false, {}]));
+    const vid = (JSON.parse(catRaw) as { list?: { vod_id?: string }[] }).list?.[0]?.vod_id ?? '';
+    const detRaw = String(await rt.call(prepared.className, 'detailContent', [[vid]]));
+    const d = (JSON.parse(detRaw) as {
+      list?: { vod_play_from?: string; vod_play_url?: string }[];
+    }).list?.[0];
+    const from = (d?.vod_play_from ?? '').split('$$$')[0] ?? '';
+    const firstEp = (d?.vod_play_url ?? '').split('#')[0] ?? '';
+    const epUrl = firstEp.includes('$') ? firstEp.slice(firstEp.indexOf('$') + 1) : firstEp;
+    console.log(`flag=${from}  ep=${firstEp.split('$')[0]}`);
+    const out = await rt.call(prepared.className, 'playerContent', [from, epUrl, [] as string[]]);
+    console.log(`playerContent: ${String(out).length} 字节`);
+    console.log(String(out).slice(0, 600));
   } else if (kind === 'chain') {
     // 首页 → 第一个分类 → 第一条 → 详情：一次跑完整条链，定位断在哪一层
     const homeRaw = String(await rt.call(prepared.className, 'homeContent', [true]));

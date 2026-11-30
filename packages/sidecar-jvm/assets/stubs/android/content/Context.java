@@ -6,7 +6,13 @@ public class Context {
     public String getPackageName() { return "com.example.tvbox"; }
     public Object getSystemService(String name) { return null; }
     public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
-        return new android.content.SharedPreferencesImpl();
+        /**
+         * `#895` **按文件名复用同一份**（对齐 Android 的按名缓存）。
+         * 上一版每次 new 一个空 map ⇒ 写 cookie 的地方与读 cookie 的地方不是同一个对象，
+         * 表现为网盘源「未找到相关Cookie」，用户以为 cookie 没配。
+         */
+        if (System.getenv("SPIDER_DEBUG") != null) System.err.println("[prefs] getSharedPreferences(" + name + ")");
+        return android.content.SharedPreferencesImpl.of(name);
     }
     // `#893a` 真实签名返回 java.io.File——返回 String 的桩一被调用就是 NoSuchMethodError
     //（被 spider 内部 catch 吞掉 ⇒ 配置缓存永远失败，表现为「无分类无内容」）。

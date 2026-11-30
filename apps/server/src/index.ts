@@ -31,6 +31,14 @@ import { createTvboxJarRuntime } from './tvbox-jar-runtime';
 import { resolveSidecarAssets } from './sidecar-assets-path';
 import { buildParseUrl, loadTvboxParse, normalizeParseUrl, saveTvboxParse } from './tvbox-parse';
 import { loadTvboxCookies, saveTvboxCookies, type TvboxCookies } from './tvbox-cookies';
+import {
+  PAN_PLATFORMS,
+  closePanLogin,
+  harvestPanLogin,
+  isPanPlatform,
+  panLoginStatus,
+  startPanLogin,
+} from './tvbox-pan-login';
 import { findRepoRoot } from './repo-root';
 import { BROWSER_UA, describeFetchError, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
 import { createTvboxPackageStore } from './tvbox-package';
@@ -3890,14 +3898,71 @@ app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, 
  */
 app.get('/api/tvbox/cookies', async () => loadTvboxCookies(DATA_DIR));
 
-app.put<{ Body: { global?: string; bySite?: Record<string, string> } }>('/api/tvbox/cookies', async (req) => {
-  const bySite: Record<string, string> = {};
-  for (const [k, v] of Object.entries(req.body?.bySite ?? {})) {
-    if (String(k).trim() && String(v ?? '').trim()) bySite[String(k).trim()] = String(v).trim();
-  }
-  const data: TvboxCookies = { global: String(req.body?.global ?? '').trim(), bySite };
-  saveTvboxCookies(DATA_DIR, data);
-  return { ok: true, ...data };
+app.put<{ Body: { global?: string; bySite?: Record<string, string>; byPan?: Record<string, string> } }>(
+  '/api/tvbox/cookies',
+  async (req) => {
+    const bySite: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.body?.bySite ?? {})) {
+      if (String(k).trim() && String(v ?? '').trim()) bySite[String(k).trim()] = String(v).trim();
+    }
+    /**
+     * `#896` `byPan` 是「扫码登录」写入的按平台 cookie —— **前端保存站点/全局 cookie 时不能把它冲掉**
+     * （表单里根本没有这三个字段，旧实现直接覆盖整个文件 ⇒ 用户手改一次全局 cookie，
+     *   扫码登录的成果全丢，还得重新扫）。
+     */
+    const prev = loadTvboxCookies(DATA_DIR);
+    const byPan = { ...(prev.byPan ?? {}) };
+    for (const [k, v] of Object.entries(req.body?.byPan ?? {})) {
+      if (isPanPlatform(k)) {
+        if (String(v ?? '').trim()) byPan[k] = String(v).trim();
+        else delete byPan[k];
+      }
+    }
+    const data: TvboxCookies = { global: String(req.body?.global ?? '').trim(), bySite, byPan };
+    saveTvboxCookies(DATA_DIR, data);
+    return { ok: true, ...data };
+  },
+);
+
+/**
+ * `#896` 网盘扫码登录（PC 端等效实现）。
+ *
+ * 三条路由对应一个交互循环，与「源登录」同一套浏览器基建：
+ *   start   → 弹出有头 Chromium 打开网盘官网（手机扫码在这只窗口里完成）
+ *   status  → 窗口还开着吗 / 该平台有没有存过 cookie
+ *   harvest → 从浏览器上下文读 cookie → 白名单校验登录态 → 写 `byPan`
+ *
+ * 为什么用真浏览器而不是自己调网盘登录 API：见 `tvbox-pan-login.ts` 头注
+ * （TVBX Win / FlyTV 两条路都有人走；接口方案随平台改版就失效）。
+ */
+app.post<{ Body: { platform?: string } }>('/api/tvbox/pan-login/start', async (req, reply) => {
+  const platform = req.body?.platform;
+  if (!isPanPlatform(platform)) return reply.code(400).send({ error: 'BAD_PLATFORM', platforms: Object.keys(PAN_PLATFORMS) });
+  const r = await startPanLogin(platform);
+  if (!r.ok) return reply.code(502).send(r);
+  return r;
+});
+
+app.get<{ Querystring: { platform?: string } }>('/api/tvbox/pan-login/status', async (req, reply) => {
+  const platform = req.query?.platform;
+  if (!isPanPlatform(platform)) return reply.code(400).send({ error: 'BAD_PLATFORM' });
+  return panLoginStatus(platform, DATA_DIR);
+});
+
+app.post<{ Body: { platform?: string } }>('/api/tvbox/pan-login/harvest', async (req, reply) => {
+  const platform = req.body?.platform;
+  if (!isPanPlatform(platform)) return reply.code(400).send({ error: 'BAD_PLATFORM' });
+  const r = await harvestPanLogin(platform, DATA_DIR);
+  if (!r.ok) return reply.code(502).send(r);
+  if (r.saved) app.log.info(`[pan-login] ${r.label} 已登录，cookie 已保存（${r.cookieLen} 字）`);
+  return r;
+});
+
+app.delete<{ Querystring: { platform?: string } }>('/api/tvbox/pan-login', async (req, reply) => {
+  const platform = req.query?.platform;
+  if (!isPanPlatform(platform)) return reply.code(400).send({ error: 'BAD_PLATFORM' });
+  await closePanLogin(platform);
+  return { ok: true };
 });
 
 app.get('/api/tvbox/parse', async () => loadTvboxParse(DATA_DIR));

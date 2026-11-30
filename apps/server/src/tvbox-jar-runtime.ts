@@ -20,7 +20,7 @@ import { join } from 'node:path';
 
 import { readZip } from '@yuedu/core';
 import { classNameOf, type JarRuntime } from '@yuedu/engine-tvbox';
-import { cookieForSite, injectCookieIntoExt } from './tvbox-cookies';
+import { cookieForSite, injectCookieIntoExt, type PanCookies } from './tvbox-cookies';
 import {
   createDexTool,
   createJarStore,
@@ -35,10 +35,11 @@ export interface JarRuntimeOptions {
   /** 缓存根（建议 `<DATA_DIR>/tvbox-assets`） */
   cacheRoot: string;
   /**
-   * `#893` 网盘 cookie 读取器（每次 prepare 现读，配置改了不用重启）。
+   * `#893`/`#896` 网盘 cookie 读取器（每次 prepare 现读，配置改了不用重启）。
+   * `global/bySite` 是用户手填的那一条；`byPan` 是扫码登录拿到的按平台 cookie。
    * 未配置时不注入，spider 会如实报「需网盘 cookie」。
    */
-  cookies?: () => { global: string; bySite: Record<string, string> };
+  cookies?: () => { global: string; bySite: Record<string, string>; byPan?: PanCookies };
   /** sidecar 包 assets 目录（其下有 `stubs/` 与 `SpiderRunner.java`） */
   sidecarAssets: string;
   java?: string;
@@ -171,13 +172,18 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
        */
       const rawExt = (site as { ext?: unknown }).ext;
       let extVal: unknown = normalizeExtForSpider(rawExt);
-      // `#893` 注入网盘 cookie（仅当 ext 是 JSON 对象形态；其它形态保持原样）
-      const ck = opts.cookies?.() ?? { global: '', bySite: {} };
+      // `#893`/`#896` 注入网盘 cookie：站点/全局那一条 + 扫码登录得到的按平台 cookie
+      const ck = opts.cookies?.() ?? { global: '', bySite: {}, byPan: {} };
       const siteCookie = cookieForSite(ck, { key: (site as { key?: string }).key ?? '', name: (site as { name?: string }).name ?? '' });
-      if (siteCookie) {
-        const r = injectCookieIntoExt(extVal, siteCookie);
-        if (r.injected) extVal = r.ext;
-        else log(`[cookie] 站点「${(site as { name?: string }).name ?? ''}」的 ext 不是 JSON 对象，cookie 未注入（spider 可能不认这种形态）`);
+      const panCookies = ck.byPan ?? {};
+      if (siteCookie || Object.keys(panCookies).length) {
+        const r = injectCookieIntoExt(extVal, siteCookie, panCookies);
+        if (r.injected) {
+          extVal = r.ext;
+          log(`[cookie] 站点「${(site as { name?: string }).name ?? ''}」已注入字段：${r.fields.join(', ')}`);
+        } else if (r.note) {
+          log(`[cookie] 站点「${(site as { name?: string }).name ?? ''}」未注入：${r.note}`);
+        }
       }
       currentExtend = String(extVal ?? '').trim();
       const jarRef = String(site.jar ?? '').trim();

@@ -1329,16 +1329,18 @@ export interface ImportJobProgress {
 export interface TvboxCookies {
   global: string;
   bySite: Record<string, string>;
+  /** `#896` 扫码登录写入的按平台 cookie（quark/uc/baidu），不显示明文 */
+  byPan?: Record<string, string>;
 }
 
 export async function getTvboxCookies(): Promise<TvboxCookies> {
   try {
     const r = await fetchOrExplain(`${BASE}/tvbox/cookies`, { method: 'GET' });
-    if (!r.ok) return { global: '', bySite: {} };
+    if (!r.ok) return { global: '', bySite: {}, byPan: {} };
     const j = (await r.json()) as Partial<TvboxCookies>;
-    return { global: String(j.global ?? ''), bySite: j.bySite ?? {} };
+    return { global: String(j.global ?? ''), bySite: j.bySite ?? {}, byPan: j.byPan ?? {} };
   } catch {
-    return { global: '', bySite: {} };
+    return { global: '', bySite: {}, byPan: {} };
   }
 }
 
@@ -1350,7 +1352,72 @@ export async function saveTvboxCookies(data: TvboxCookies): Promise<TvboxCookies
   });
   const j = (await r.json()) as TvboxCookies & { ok?: boolean };
   if (!r.ok) throw new Error(String((j as { error?: string }).error ?? r.status));
-  return { global: String(j.global ?? ''), bySite: j.bySite ?? {} };
+  return { global: String(j.global ?? ''), bySite: j.bySite ?? {}, byPan: j.byPan ?? {} };
+}
+
+/**
+ * `#896` 网盘扫码登录（PC 端等效实现）。
+ *
+ * 三步循环：`start` 弹浏览器 → 用户手机扫码 → `harvest` 读 cookie 存盘。
+ * 这里只做薄封装，语义全在服务端 `tvbox-pan-login.ts`。
+ */
+export type PanPlatform = 'quark' | 'uc' | 'baidu';
+
+export interface PanLoginState {
+  platform: PanPlatform;
+  label: string;
+  loginUrl: string;
+  open: boolean;
+  saved: boolean;
+  cookieLen: number;
+}
+
+export interface PanHarvestResult {
+  ok: boolean;
+  platform: PanPlatform;
+  label: string;
+  loggedIn: boolean;
+  count: number;
+  cookieLen?: number;
+  saved?: boolean;
+  missing?: string[];
+  error?: string;
+}
+
+export async function startPanLogin(platform: PanPlatform): Promise<{ ok: boolean; error?: string; label?: string }> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/pan-login/start`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ platform }),
+  });
+  const j = (await r.json()) as { ok?: boolean; error?: string; label?: string };
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return { ok: Boolean(j.ok), label: j.label };
+}
+
+export async function panLoginStatus(platform: PanPlatform): Promise<PanLoginState | null> {
+  try {
+    const r = await fetchOrExplain(`${BASE}/tvbox/pan-login/status?platform=${platform}`, { method: 'GET' });
+    if (!r.ok) return null;
+    return (await r.json()) as PanLoginState;
+  } catch {
+    return null;
+  }
+}
+
+export async function harvestPanLogin(platform: PanPlatform): Promise<PanHarvestResult> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/pan-login/harvest`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ platform }),
+  });
+  const j = (await r.json()) as PanHarvestResult;
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j;
+}
+
+export async function closePanLogin(platform: PanPlatform): Promise<void> {
+  await fetchOrExplain(`${BASE}/tvbox/pan-login?platform=${platform}`, { method: 'DELETE' });
 }
 
 /** TVBox 外部解析接口（`#891`）：用户自备；空串 = 关闭 */

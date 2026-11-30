@@ -17,6 +17,7 @@ import SiteCustomizeDialog from '../components/SiteCustomizeDialog.vue';
 import CacheGovernancePanel from '../components/CacheGovernancePanel.vue';
 import TtsEnginePanel from '../components/TtsEnginePanel.vue';
 import { getTvboxCookies, getTvboxParse, saveTvboxCookies, saveTvboxParse } from '../api';
+import { harvestPanLogin, panLoginStatus, startPanLogin, type PanPlatform } from '../api';
 import { listSiteCustomize, removeSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 // `#635` 启停（本机偏好）+ 列表展示用纯逻辑（源归属 / 更新时间 / 内容摘要）
 import { isSiteCustomizeEnabled, setSiteCustomizeEnabled } from '../site-customize';
@@ -74,7 +75,7 @@ import {
 import { PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
 // B8 屏幕常亮：与阅读界面「更多 → 样式 → 动画」共用 `utils/keep-awake.ts` 的同一个 ref
 import { keepAwakePref, keepAwakeSupported, setKeepAwakePref } from '../utils/keep-awake';
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
   isDesktop, getDesktopStatus, setDesktopPrefs, setFileAssoc, setProtocolAssoc, setAutoLaunch,
@@ -260,6 +261,80 @@ async function loadNetdiskCookie(): Promise<void> {
   const r = await getTvboxCookies();
   netdiskCookie.value = r.global;
   netdiskCookieBySite.value = Object.entries(r.bySite).map(([k, v]) => `${k}=${v}`).join('\n');
+  if (r.byPan) for (const row of panRows) row.saved = Boolean(r.byPan?.[row.platform]);
+}
+
+/**
+ * `#896` **网盘扫码登录（PC 端等效实现）**。
+ *
+ * App 端是「弹二维码 → 手机扫码 → cookie 写进 SharedPreferences」，PC 端没有那套
+ * Android UI 栈，等价做法是：**弹一只有头 Chromium 打开网盘官网**，用户手机扫码，
+ * 我们从浏览器上下文把 cookie 读回来（复用「源登录」同一套 CDP 基建）。
+ *
+ * 参考项目里两条路都有人走：TVBX Win / FlyTV 是「扫码或粘贴 Cookie」，
+ * 小雅 alist 系是自己调网盘 Web 登录接口出码。我们选浏览器方案，
+ * 因为不逆向任何接口 ⇒ 网盘改版也不会失效。
+ *
+ * ⚠️ 保存的是「按平台」的 cookie（`byPan`），注入时按 ext 里的字段名匹配：
+ * 玩偶的 ext 有 `quarkCookie`/`ucCookie`，花卷/木偶/至臻只有通用的 `cookie`，
+ * 所以不能只存一条全局的（会把百度的塞给夸克）。
+ */
+const panRows = reactive<Array<{ platform: PanPlatform; label: string; saved: boolean; busy: boolean }>>([
+  { platform: 'quark', label: '夸克网盘', saved: false, busy: false },
+  { platform: 'uc', label: 'UC 网盘', saved: false, busy: false },
+  { platform: 'baidu', label: '百度网盘', saved: false, busy: false },
+]);
+const panMsg = ref('');
+const panErr = ref('');
+
+async function refreshPanRows(): Promise<void> {
+  await Promise.all(
+    panRows.map(async (row) => {
+      const st = await panLoginStatus(row.platform);
+      if (st) row.saved = st.saved;
+    }),
+  );
+}
+
+/** 弹出登录窗（这一步会开一个有头浏览器窗口，扫码在那边完成） */
+async function doPanLogin(platform: PanPlatform): Promise<void> {
+  panErr.value = '';
+  panMsg.value = '';
+  const row = panRows.find((r) => r.platform === platform);
+  if (!row) return;
+  row.busy = true;
+  try {
+    await startPanLogin(platform);
+    panMsg.value = `已打开${row.label}登录页：在弹出的浏览器里用手机 App 扫码登录，完成后回到这里点「我已扫码」。`;
+  } catch (e) {
+    panErr.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    row.busy = false;
+  }
+}
+
+/** 从浏览器读 cookie 并落盘（关键 cookie 不齐时会如实说缺哪个） */
+async function doPanHarvest(platform: PanPlatform): Promise<void> {
+  panErr.value = '';
+  panMsg.value = '';
+  const row = panRows.find((r) => r.platform === platform);
+  if (!row) return;
+  row.busy = true;
+  try {
+    const r = await harvestPanLogin(platform);
+    if (r.loggedIn && r.saved) {
+      row.saved = true;
+      panMsg.value = `${r.label} 已登录，Cookie 已保存（${r.count} 条）。回到详情页重新打开该片即可，不用重启。`;
+    } else if (r.missing?.length) {
+      panErr.value = `还没登录完成：缺 ${r.missing.join(' / ')}。请在浏览器窗口里扫码并确认登录，再点一次「我已扫码」。`;
+    } else {
+      panErr.value = r.error ?? '没有读到登录态 Cookie。';
+    }
+  } catch (e) {
+    panErr.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    row.busy = false;
+  }
 }
 
 async function doSaveNetdiskCookie(): Promise<void> {
@@ -2118,6 +2193,29 @@ watch(section, (s) => {
           </div>
         </div>
         <div v-if="tvboxParseErr" class="hint err" style="margin: -4px 0 8px">{{ tvboxParseErr }}</div>
+        <!-- `#896` 网盘扫码登录（PC 端等效实现：弹浏览器扫码 → 读 cookie → 按源注入） -->
+        <div class="setting-row" style="align-items: flex-start">
+          <div class="setting-info">
+            <b>网盘扫码登录</b>
+            <span>
+              点「扫码登录」会弹出一个浏览器窗口打开网盘官网，用手机 App 扫码后回来点「我已扫码」——
+              Cookie 自动保存并按源注入，不用再手抄。本软件不提供任何账号。
+            </span>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 8px; min-width: 320px">
+            <div
+              v-for="p in panRows" :key="p.platform"
+              style="display: flex; gap: 8px; align-items: center"
+            >
+              <span style="width: 76px">{{ p.label }}</span>
+              <span class="tag" :class="p.saved ? 'green' : ''">{{ p.saved ? '已登录' : '未登录' }}</span>
+              <button class="btn sm" :disabled="p.busy" @click="doPanLogin(p.platform)">扫码登录</button>
+              <button class="btn sm" :disabled="p.busy" @click="doPanHarvest(p.platform)">我已扫码</button>
+            </div>
+            <div v-if="panMsg" class="hint" style="color: var(--acc)">{{ panMsg }}</div>
+            <div v-if="panErr" class="hint err">{{ panErr }}</div>
+          </div>
+        </div>
         <!-- `#893` 网盘 Cookie：网盘源（夸克/百度/UC）显示「需网盘链接」时在这里补 -->
         <div class="setting-row" style="align-items: flex-start">
           <div class="setting-info">
