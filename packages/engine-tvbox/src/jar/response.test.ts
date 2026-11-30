@@ -67,10 +67,26 @@ test('空列表但给了分类：保留分类（首页常见），不算完全�
   assert.equal(r.reason, undefined, '有分类就不该判成失败');
 });
 
-test('列表项缺 id 但有标题：仍产出条目（用标题兜底 id）', () => {
+/**
+ * `#898` **缺 vod_id 的条目不再用标题兜底**（旧行为：卡片 id = 标题 ⇒ 点进去必失败）。
+ *
+ * 实证（B站「影视解说」`csp_Bili` 分类第一页第一条）：
+ * `{"vod_id":"","vod_name":"一起看觀影团 古装经典","vod_pic":"…/live-key-frame/…"}`
+ * —— 这是直播/合集位，没有 id；同页其余 19 条都是 `BV…` 能正常出详情。
+ * 旧实现给它的 id 是标题 ⇒ `detailContent(["<标题>"])` 失败 ⇒ 用户以为整条源坏了。
+ */
+test('★ 缺 vod_id 的条目被丢弃（不再用标题当 id，避免「点进去详情获取失败」的死卡片）', () => {
   const items = toUnifiedItems(parseCatvodList(JSON.stringify({ list: [{ vod_name: '只有标题' }] })));
+  assert.equal(items.length, 0);
+});
+
+test('有 vod_id 才产出条目（B站正常条目）', () => {
+  const items = toUnifiedItems(
+    parseCatvodList(JSON.stringify({ list: [{ vod_id: 'BV1yw1XzDEwe', vod_name: '解说' }] })),
+  );
   assert.equal(items.length, 1);
-  assert.equal(items[0]?.id, '只有标题');
+  assert.equal(items[0]?.id, 'BV1yw1XzDEwe');
+  assert.deepEqual(items[0]?.payload, { vodId: 'BV1yw1XzDEwe' });
 });
 
 test('全空条目被丢掉，不会产出空标题卡片', () => {

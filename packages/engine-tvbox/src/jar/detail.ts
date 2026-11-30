@@ -129,11 +129,33 @@ export function parseCatvodDetail(raw: string): JarDetail {
   };
 }
 
+/**
+ * `#899` **「点击换线」这类占位线路排到最后**。
+ *
+ * 实测（热播 `csp_AppRJ`，片《主角》）：三条线路名分别是
+ *   `线路二 (点击换线)` / `线路三 (勿信广告)` / `线路四 (勿信广告)`
+ * 而 **第一条根本播不出来**（`{"msg":"播放链接解析失败"}`，178ms 本地即返回），
+ * 后两条都是正常 m3u8。默认选第一条 ⇒ 用户点开就说「该源播不了」，
+ * 其实换个线路就行 —— 站点自己都在名字里写了「点击换线」。
+ *
+ * 所以：名字里带「换线 / 失效 / 无效 / 不可用」的线路**稳定**排到末尾
+ * （其余保持原顺序，不做任何「哪个线路更好」的猜测）。
+ */
+const DUD_LINE_RE = /换线|失效|无效|不可用/;
+
+export function orderPlayGroups<T extends { flag: string }>(groups: T[]): T[] {
+  const ok: T[] = [];
+  const dud: T[] = [];
+  for (const g of groups) (DUD_LINE_RE.test(g.flag) ? dud : ok).push(g);
+  return [...ok, ...dud];
+}
+
 /** 映射成统一详情：每集一条 chapter，`payload` 带 flag+url 供 play 使用 */
 export function toUnifiedDetail(d: JarDetail, id: string): UnifiedDetail {
   const chapters: UnifiedChapter[] = [];
-  const multi = d.groups.length > 1;
-  for (const g of d.groups) {
+  const groups = orderPlayGroups(d.groups);
+  const multi = groups.length > 1;
+  for (const g of groups) {
     /**
      * `#893e` **多线路按「卷」分节**，不再摊平。
      *

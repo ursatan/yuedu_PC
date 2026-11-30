@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { parseCatvodDetail, parseCatvodPlay, parsePlayGroups, toUnifiedDetail } from './detail';
+import { orderPlayGroups, parseCatvodDetail, parseCatvodPlay, parsePlayGroups, toUnifiedDetail } from './detail';
 
 test('parsePlayGroups：两条线路 × 各 2 集', () => {
   const g = parsePlayGroups('线路A$$$线路B', '第1集$http://a/1.m3u8#第2集$http://a/2.m3u8$$$第1集$http://b/1.m3u8');
@@ -123,4 +123,23 @@ test('单线路保持干净（无卷行）', () => {
   })), 'y');
   assert.equal(d.chapters?.length, 1);
   assert.equal(d.chapters?.[0]?.isVolume, undefined);
+});
+
+/**
+ * `#899` 「点击换线」类占位线路排到最后（热播实测：第一条 178ms 本地失败，
+ * 后两条才是正常 m3u8 —— 默认选第一条会让用户以为整条源播不了）。
+ */
+test('#899 名字带「换线/失效」的线路排到末尾，其余保持原顺序', () => {
+  const groups = [
+    { flag: '线路二 (点击换线)', episodes: [] },
+    { flag: '线路三 (勿信广告)', episodes: [] },
+    { flag: '线路四 (勿信广告)', episodes: [] },
+  ];
+  const ordered = orderPlayGroups(groups).map((g) => g.flag);
+  assert.deepEqual(ordered, ['线路三 (勿信广告)', '线路四 (勿信广告)', '线路二 (点击换线)']);
+});
+
+test('#899 没有占位线路时顺序纹丝不动', () => {
+  const groups = [{ flag: 'A' }, { flag: 'B' }];
+  assert.deepEqual(orderPlayGroups(groups).map((g) => g.flag), ['A', 'B']);
 });

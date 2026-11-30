@@ -153,9 +153,20 @@ export function toUnifiedItems(list: CatvodList): UnifiedItem[] {
   const out: UnifiedItem[] = [];
   for (const v of list.items) {
     const p = pickVod(v);
-    if (!p.id && !p.title) continue;
+    /**
+     * `#898` **没有 vod_id 的卡片直接丢弃**。
+     *
+     * 实测（B站「影视解说」`csp_Bili`）：分类列表第一条是**直播/合集**位，
+     * `{"vod_id":"","vod_name":"一起看觀影團 古装经典",…}` —— 没有 id。
+     * 旧实现用 `p.id || p.title` 兜底 ⇒ 卡片上的 id 变成标题，
+     * 点进去 `detailContent(["<标题>"])` 必然失败，用户看到「详情获取失败」，
+     * **看起来像整条源坏了**（其实同页其余 19 条都能播）。
+     * TVBox 的 detail/play 全部以 `vod_id` 为主键，没有 id 的条目本来就没有可播放内容，
+     * 与其留一张点了就报错的卡片，不如不显示。
+     */
+    if (!p.id) continue;
     const item: UnifiedItem = {
-      id: p.id || p.title,
+      id: p.id,
       kind: 'video',
       title: p.title || p.id,
       layout: 'grid-card',

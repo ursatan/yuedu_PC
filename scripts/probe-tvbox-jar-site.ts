@@ -87,6 +87,7 @@ async function main(): Promise<void> {
     const parsed = JSON.parse(String(out)) as { list?: { vod_id?: string }[]; total?: number; pagecount?: number };
     console.log(`  list=${parsed.list?.length ?? 0} total=${parsed.total ?? '-'} pagecount=${parsed.pagecount ?? '-'}`);
     console.log(`  首条=${parsed.list?.[0]?.vod_id ?? '-'} 末条=${parsed.list?.[parsed.list.length - 1]?.vod_id ?? '-'}`);
+    if (process.env['RAW']) console.log(String(out).slice(0, 1500));
   } else if (kind === 'detail') {
     const out = await rt.call(prepared.className, 'detailContent', [[arg]]);
     console.log(`detailContent(${arg}): ${Date.now() - t1}ms  ${String(out).length} 字节`);
