@@ -157,7 +157,29 @@ function toggleIntro(): void {
 }
 
 const activeLine = ref(0);
-const curLine = computed(() => lines.value[activeLine.value] ?? null);
+/**
+ * `#901` **换片必须把线路焦点归零**（用户实测 2026-12-01：玩偶的详情页显示
+ * 「线路 夸克网盘 2集 / 百度网盘 1集」两张 chip，下面却是「没有解析到选集」）。
+ *
+ * 原因：`activeLine` 是组件级状态，浮层常驻、只换 `session` —— 上一部片有 5 条线路时
+ * 焦点停在 4，新片只有 2 条 ⇒ `curLine` 为 null ⇒ 选集区走「空」分支，
+ * 而 chip 用的是 `ln.episodes.length`（有值）⇒ 看起来「有线路却没选集」。
+ * 兜底也一起加：`curLine` 取不到就退回第一条，绝不让索引越界变成空视图。
+ */
+const curLine = computed(() => lines.value[activeLine.value] ?? lines.value[0] ?? null);
+watch(
+  () => lines.value.map((l) => l.name).join('|'),
+  () => {
+    if (activeLine.value >= lines.value.length) activeLine.value = 0;
+  },
+);
+watch(
+  () => [session.value?.sourceId, session.value?.payload] as const,
+  () => {
+    activeLine.value = 0;
+    epFilter.value = '';
+  },
+);
 
 /** 点选集 → 交给播放浮窗（不再跳整页） */
 function playAt(lineIdx: number, epIdx = 0): void {

@@ -114,11 +114,21 @@ function onProgress(sec: number, dur: number): void {
  * 「只关闭/退出当前」）。
  */
 let popEsc: (() => void) | null = null;
+/**
+ * `#900` **Esc 先退全屏，再关浮层**（用户 2026-12-01 两张截图：网页全屏按 Esc
+ * 浮层关掉了，播放器还铺满整屏且全黑、控件点了没反应）。
+ * 判据在 `MediaPlayer.exitFullscreen()` —— 它退掉了全屏就返回 true，这里就不再关浮层。
+ */
+const playerRef = ref<{ exitFullscreen?: () => boolean } | null>(null);
 watch(
   () => p.open && !!p.session,
   (on) => {
-    if (on && !popEsc) popEsc = pushEscLayer(() => p.close());
-    else if (!on && popEsc) { popEsc(); popEsc = null; }
+    if (on && !popEsc) {
+      popEsc = pushEscLayer(() => {
+        if (playerRef.value?.exitFullscreen?.()) return;
+        p.close();
+      });
+    } else if (!on && popEsc) { popEsc(); popEsc = null; }
   },
   { immediate: true },
 );
@@ -175,6 +185,7 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
         <div class="pl-stage">
           <MediaPlayer
             v-if="p.url"
+            ref="playerRef"
             :key="p.url"
             :src="p.url"
             :alternatives="p.alternatives"

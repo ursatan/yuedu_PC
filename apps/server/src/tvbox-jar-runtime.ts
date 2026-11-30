@@ -94,6 +94,8 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
   let lastJar: string | undefined;
   /** 当前源的 `ext`（spider 的 init 需要它当 API 地址/配置） */
   let currentExtend = '';
+  /** `#903` 当前网盘 cookie（按平台），随每次调用下发 —— 见 prepare 里的说明 */
+  let currentPanCookies: Record<string, string> = {};
 
   const libs = (): Promise<string[]> => {
     libsPromise ??= ensureLibs({ dir: join(opts.cacheRoot, 'libs'), onLog: log }).catch((e) => {
@@ -186,6 +188,15 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
         }
       }
       currentExtend = String(extVal ?? '').trim();
+      /**
+       * `#903` 网盘 cookie 还有**文件形态**：spider 从
+       * `<外部存储>/TVBox/quark_cookie.txt`（UC/百度同理）读登录态 —— 这是 App 端
+       * `CookieLoginDialog` 扫码后的落盘位置（反编译静态表核实）。
+       * 只塞 ext 对这类 spider 无效，所以每次调用都把当前配置带过去（侧车按内容去重落盘）。
+       */
+      currentPanCookies = Object.fromEntries(
+        Object.entries(panCookies).filter(([, v]) => String(v ?? '').trim()).map(([k, v]) => [k, String(v).trim()]),
+      );
       const jarRef = String(site.jar ?? '').trim();
       if (!jarRef) throw new Error('该源没有 jar 字段');
       const className = classNameOf(String(site.api ?? ''));
@@ -207,7 +218,13 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
     async call(className, method, args) {
       const sc = lastJar ? pools.get(lastJar)?.sc : undefined;
       if (!sc || !sc.running) throw new Error('JVM 侧车未启动（请先调用 prepare）');
-      const r = await sc.call({ className, method, args, extend: currentExtend });
+      const r = await sc.call({
+        className,
+        method,
+        args,
+        extend: currentExtend,
+        ...(Object.keys(currentPanCookies).length ? { panCookies: currentPanCookies } : {}),
+      });
       if (!r.ok) throw new Error(r.data || `${method} 调用失败`);
       return r.data;
     },

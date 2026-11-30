@@ -54,6 +54,12 @@ public class SpiderRunner {
                 // 我们此前在方法调用阶段才做全局初始化 ⇒ 静态块读到空值
                 // （实测 AppDrama：<clinit> 里 Charset.forName("") 抛 IllegalCharsetNameException）。
                 if (!globalInited) initGlobal();
+                // `#903` 网盘 cookie：spider 读的是**外部存储里的文件**（见 seedPanCookies 头注），
+                // 必须在 Class.forName/init 之前落盘，否则 init 里读到的还是旧的空文件。
+                Object panRaw = req.get("panCookies");
+                if (panRaw instanceof java.util.Map) {
+                    seedPanCookies((java.util.Map<?, ?>) panRaw);
+                }
                 Class<?> c = Class.forName(cls, true, loader);
                 Object inst = c.getDeclaredConstructor().newInstance();
                 // ★ 真实 TVBox 是 `init(context)` 之后再调 home/category 等方法；
@@ -73,6 +79,65 @@ public class SpiderRunner {
                 out.println("{\"id\":" + Json.quote(id) + ",\"ok\":false,\"data\":"
                         + Json.quote(exceptionChainOf(cause)) + "}");
             }
+        }
+    }
+
+    /**
+     * `#903` **把网盘 cookie 写成 spider 期待的文件**。
+     *
+     * 反编译 `CookieLoginDialog` 的静态表得到的真实存储位置：
+     * ```
+     * w = {baidu=TVBox/baidu.txt, quark=TVBox/quark_cookie.txt, uc=TVBox/uc_cookie.txt}
+     * ```
+     * App 端扫码登录后由对话框写这些文件，spider 再从文件读。
+     * 我们此前只把 cookie 塞进 `ext`（`quarkCookie` 字段）—— spider 不认，
+     * 于是「cookie 实测有效、播放却说 Cookie 已失效」。
+     *
+     * 目录用 `android.os.Environment.getExternalStorageDirectory()`（桩指向 JVM 临时目录，
+     * 读写双方看到的是同一个路径）。
+     */
+    private static final java.util.Map<String, String> PAN_FILES = new java.util.HashMap<String, String>();
+    static {
+        PAN_FILES.put("quark", "quark_cookie.txt");
+        PAN_FILES.put("uc", "uc_cookie.txt");
+        PAN_FILES.put("baidu", "baidu.txt");
+    }
+
+    private static void seedPanCookies(java.util.Map<?, ?> pan) {
+        try {
+            // ★ 不能直接 import android.os.Environment：SpiderRunner 是**脱离桩 jar 单独编译**的
+            //   （桩在运行时才挂上 classpath），编译期引用会 javac 报「找不到符号」。
+            //   反射调桩方法，顺便天然跟桩的路径实现保持一致。
+            java.io.File base;
+            try {
+                Class<?> env = Class.forName("android.os.Environment");
+                base = (java.io.File) env.getMethod("getExternalStorageDirectory").invoke(null);
+            } catch (Throwable ignore) {
+                base = new java.io.File(System.getProperty("java.io.tmpdir"), "tvbox-ext");
+            }
+            java.io.File dir = new java.io.File(base, "TVBox");
+            if (!dir.exists() && !dir.mkdirs()) return;
+            for (java.util.Map.Entry<?, ?> e : pan.entrySet()) {
+                String file = PAN_FILES.get(String.valueOf(e.getKey()));
+                if (file == null) continue;
+                String v = str(e.getValue()).trim();
+                if (v.isEmpty()) continue;
+                byte[] bytes = v.getBytes("UTF-8");
+                java.io.File f = new java.io.File(dir, file);
+                // 内容没变就不写（每个请求都落一次盘没必要）
+                if (f.exists() && f.length() == bytes.length) continue;
+                java.io.FileOutputStream fo = new java.io.FileOutputStream(f);
+                try {
+                    fo.write(bytes);
+                } finally {
+                    fo.close();
+                }
+                if (System.getenv("SPIDER_DEBUG") != null) {
+                    System.err.println("[pan-cookie] 写入 " + f.getAbsolutePath() + " （" + bytes.length + " 字节）");
+                }
+            }
+        } catch (Throwable t) {
+            if (System.getenv("SPIDER_DEBUG") != null) t.printStackTrace();
         }
     }
 

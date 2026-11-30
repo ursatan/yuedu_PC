@@ -49,7 +49,13 @@ export const PAN_PLATFORMS: Record<PanPlatform, PanPlatformSpec> = {
   },
   uc: {
     label: 'UC 网盘',
-    url: 'https://drive.uc.cn/',
+    /**
+     * ⚠️ **不能直接开 `https://drive.uc.cn/`**：那是**客户端下载落地页**
+     * （用户实测：扫码登录打开的是「下载 App」页面，根本没有二维码）。
+     * 网页版的登录入口在 `/account/wxlogin` —— 落地页里的「扫码登录」按钮就指向它，
+     * 打开后是 UC 的账号登录（二维码/微信扫码），登录完成再进网盘。
+     */
+    url: 'https://drive.uc.cn/account/wxlogin',
     hosts: ['uc.cn'],
     required: ['__puus', '__pus'],
   },

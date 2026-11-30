@@ -41,4 +41,6 @@ public final class TextUtils {
         }
         return sb.toString();
     }
+    /** `#902` TextView.setEllipsize 的参数类型（真实 Android 是 TextUtils 里的枚举） */
+    public enum TruncateAt { START, MIDDLE, END, MARQUEE }
 }

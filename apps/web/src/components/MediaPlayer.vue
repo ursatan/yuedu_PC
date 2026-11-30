@@ -239,6 +239,13 @@ function destroy(): void {
     hls = null;
   }
   revokePlaylistBlob();
+  /**
+   * `#900` 销毁前**必须先退出全屏**（`用户 2026-12-01 截图`）：只点「关闭」按钮时
+   * artplayer 的 CSS 全屏类还挂在容器上，容器又是 `position: fixed; inset: 0` ——
+   * 浮层没了，屏幕上却留着一块全黑的播放器（控件还在、点了没反应）。
+   * 原生全屏同理：不 exitFullscreen 的话浏览器会一直停在 F11 那样的状态。
+   */
+  exitFullscreen();
   if (art) {
     try {
       art.destroy();
@@ -248,6 +255,36 @@ function destroy(): void {
     art = null;
   }
 }
+
+/**
+ * `#900` 退出全屏（原生 / 网页全屏都算）。返回 **true 表示这次 Esc 被全屏吃掉了**，
+ * 调用方（播放浮层的 Esc 栈）据此**不关闭浮层**。
+ *
+ * 用户实测（2026-12-01）：网页全屏看片按 Esc ⇒ 浮层关掉了、播放器却还铺满屏且全黑、
+ * 控件点了没反应。原因是**两套 Esc 语义撞在一起**：
+ *   · 浏览器/artplayer 的语义：Esc = 退出全屏，回到浮层里的正常播放；
+ *   · 本仓 `utils/esc-layer` 的语义：Esc = 关掉栈顶浮层。
+ * 正确顺序是「先退全屏，再按一次才关浮层」—— 与所有播放器一致。
+ */
+function exitFullscreen(): boolean {
+  const a = art as unknown as { fullscreen?: boolean; fullscreenWeb?: boolean } | null;
+  if (typeof document !== 'undefined' && document.fullscreenElement) {
+    void document.exitFullscreen?.().catch(() => undefined);
+    return true;
+  }
+  if (a?.fullscreenWeb) {
+    a.fullscreenWeb = false;
+    requestAnimationFrame(() => (art as unknown as { resize?: () => void } | null)?.resize?.());
+    return true;
+  }
+  if (a?.fullscreen) {
+    a.fullscreen = false;
+    return true;
+  }
+  return false;
+}
+
+defineExpose({ exitFullscreen });
 
 /**
  * 失败处理：**先升级取址阶梯，再换候选线路**，都试完才把错误交给上层。

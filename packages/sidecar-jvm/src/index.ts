@@ -38,6 +38,17 @@ export interface SpiderCall {
    * 不传就等于「不知道要访问哪个站」——实测 `AppYs` 系分类页会直接返回空。
    */
   extend?: string;
+  /**
+   * `#903` **网盘 cookie 的文件形态**（`{quark:'__pus=…; __puus=…'}``）。
+   *
+   * 实测（反编译 `CookieLoginDialog` 的静态表）：
+   * ```
+   * w = {baidu=TVBox/baidu.txt, quark=TVBox/quark_cookie.txt, uc=TVBox/uc_cookie.txt}
+   * ```
+   * 也就是 App 端扫码后，cookie 被**写进外部存储的文本文件**，spider 再从文件读。
+   * 光把它塞进 ext 没用（spider 只认文件）—— 这就是「cookie 明明有效、播放却说失效」的真因。
+   */
+  panCookies?: Record<string, string>;
 }
 
 export interface SpiderReply {
@@ -210,6 +221,7 @@ export function createJvmSidecar(opts: JvmSidecarOptions = {}): JvmSidecar {
       const id = String(++seq);
       const line = JSON.stringify({
         id, className: req.className, method: req.method, args: req.args ?? [], extend: req.extend ?? '',
+        ...(req.panCookies && Object.keys(req.panCookies).length ? { panCookies: req.panCookies } : {}),
       });
       return new Promise<SpiderReply>((ok, bad) => {
         const timer = setTimeout(() => {
