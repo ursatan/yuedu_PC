@@ -68,6 +68,16 @@ export function isDexJar(path: string): boolean {
   }
 }
 
+/**
+ * ext 规范化：对象 → JSON 字符串（见 prepare 里的注释）。
+ * 导出供用例锁住这条事故：String(obj) 会得到 [object Object]。
+ */
+export function normalizeExtForSpider(ext: unknown): string {
+  if (ext === undefined || ext === null) return '';
+  if (typeof ext === 'object') return JSON.stringify(ext);
+  return String(ext).trim();
+}
+
 export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime {
   const log = (m: string): void => opts.onLog?.(m);
   const jars = createJarStore({ dir: join(opts.cacheRoot, 'jars') });
@@ -153,7 +163,14 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
     stats: () => ({ pools: pools.size, reused, created, jars: [...pools.keys()] }),
 
     async prepare(site) {
-      let extVal: unknown = (site as { ext?: unknown }).ext;
+      /**
+       * ★ `ext` 在配置里**常是 JSON 对象**（花卷 `{"site":"…"}`、多站 `{"site":[…]}`）。
+       * 直接 `String(obj)` 会得到 `"[object Object]"` —— spider 的 init 解析失败后
+       * 站点列表为空，表现为 **home 有分类但 categoryContent 全空**
+       * （苹果/橘子/大鹅实测）。必须先序列化。
+       */
+      const rawExt = (site as { ext?: unknown }).ext;
+      let extVal: unknown = normalizeExtForSpider(rawExt);
       // `#893` 注入网盘 cookie（仅当 ext 是 JSON 对象形态；其它形态保持原样）
       const ck = opts.cookies?.() ?? { global: '', bySite: {} };
       const siteCookie = cookieForSite(ck, { key: (site as { key?: string }).key ?? '', name: (site as { name?: string }).name ?? '' });
