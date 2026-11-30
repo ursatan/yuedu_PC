@@ -2827,6 +2827,7 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
   if (!chunk) return;
   const ch = (r.detail?.chapters ?? [])[chunk.chIdx];
   if (!ch) return;
+  const newIdx = chunk.chIdx;
   const oldChunk: ComicChunk = {
     chIdx: r.chapterIdx,
     title: r.displayTitle,
@@ -2839,7 +2840,18 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
   comicAdoptTarget.value = { idx: chunk.chIdx };
   try {
     await r.openChapter(ch, { cache: 'read' });
-    const userDelta = (pageBodyEl.value?.scrollTop ?? stAtTrigger) - stAtTrigger;
+    /**
+     * `#862` 落位锚 = **新章自己的分隔条**（`[data-ccch=newIdx]`），不再用 imgwrap。
+     *
+     * 为什么换：adopt(1) 会把旧的 prev（如第2话）从 DOM 丢弃——上方内容塌掉 span；
+     * 旧锚点（imgwrap）可能恰好就在**被丢弃的章里** ⇒ 元素找不到，回落到「第一个 wrap」
+     * ⇒ 落位错到第2话中部（用户报的现象）。新章分隔条永远存在，替换前后它的
+     * `topRel` 差 = 被丢弃块的高度，补偿一次即稳（视口相对量，用户间隙滚动不影响）。
+     *
+     * 时机：必须在**替换 prev/next 之前**量（此刻新章分隔条还在原位），
+     * 替换 + nextTick 之后量第二次，差值即需要补的量。
+     */
+    const beforeTop = comicChTopRel(newIdx);
     if (dir === 1) {
       comicPrevCh.value = oldChunk;
       comicNextCh.value = null;
@@ -2849,21 +2861,10 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
     }
     await nextTick();
     const b2 = pageBodyEl.value;
-    if (b2) {
-      let target: HTMLElement | null = null;
-      if (anchor) {
-        target = b2.querySelector<HTMLElement>(
-          `.rd-comic .rd-imgwrap[data-cch="${anchor.ch}"][data-ci="${anchor.i}"]`,
-        );
-      }
-      if (!target) target = b2.querySelector<HTMLElement>('.rd-comic .rd-imgwrap[data-cch]');
-      if (target) {
-        const brect = b2.getBoundingClientRect();
-        const topRel = target.getBoundingClientRect().top - brect.top;
-        const want = anchor ? anchor.topRel - userDelta : 0;
-        const dy = topRel - want;
-        if (Math.abs(dy) >= 2) b2.scrollTop += dy;
-      }
+    const afterTop = b2 ? comicChTopRel(newIdx) : null;
+    if (b2 && beforeTop !== null && afterTop !== null) {
+      const dy = afterTop - beforeTop;
+      if (Math.abs(dy) >= 1) b2.scrollTop += dy;
     }
   } catch {
     /* 取章失败 ⇒ 留在原章（下次滚动重试） */
@@ -7262,7 +7263,8 @@ watch(
                    DOM `<img>` 只在 `ok` 时挂载 ⇒ 预取已完成、命中 HTTP 缓存，入画不改变版面。 -->
               <template v-for="cv in comicChunks" :key="'cc' + cv.chIdx">
                 <h3
-                  v-if="cv.title" class="rd-chapter rd-book-title rd-comic-divider" :data-ccch="cv.chIdx"
+                  v-if="cv.title && (comicMergeOn || cv.chIdx !== r.chapterIdx)"
+                  class="rd-chapter rd-book-title rd-comic-divider" :data-ccch="cv.chIdx"
                   :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)"
                 >{{ cv.title }}</h3>
                 <div
