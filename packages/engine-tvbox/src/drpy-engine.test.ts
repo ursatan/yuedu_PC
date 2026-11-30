@@ -500,11 +500,10 @@ test('jar 搜索：第 1 页走 2 参 searchContent(key, quick)', async () => {
 
 test('jar 搜索：翻页先试 3 参（pg），NoSuchMethod 回落 2 参', async () => {
   const calls: Array<{ method: string; args: unknown[] }> = [];
-  const base = fakeRuntime({ category: JSON.stringify({ list: [{ vod_id: 's1', vod_name: 'R' }] }) });
   const rt: JarRuntime & { calls: typeof calls } = {
     calls,
     async prepare(site) { return { jarPath: '/tmp/j', className: classNameOf(site.api) }; },
-    async call(className, method, args) {
+    async call(_className, method, args) {
       calls.push({ method, args });
       if (method === 'searchContent' && args.length === 3) throw new Error('NoSuchMethodException: searchContent');
       return JSON.stringify({ list: [{ vod_id: 's1', vod_name: 'R' }] });
