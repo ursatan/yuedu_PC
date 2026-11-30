@@ -435,7 +435,9 @@ function expandTvBox(
 
       const cms = toCmsSource(site);
       if (cms) {
-        push({ ...cms, name: site.name }, 'maccms');
+        // `#892` warehouse 要跟着走：CMS 投影行也按线路分组（丢了会进「未分组」）
+        // 单仓导入时 site.warehouse 不存在 ⇒ 用配置名兜底（与 tvbox 分支同一语义）
+        push({ ...cms, name: site.name, warehouse: site.warehouse || cfg.name }, 'maccms');
       } else {
         // warehouse 记到派生源上：多仓展开后按仓库分组/折叠要用
         push(cfg.name && !site.warehouse ? { ...site, warehouse: cfg.name } : { ...site }, 'tvbox');
@@ -566,10 +568,8 @@ export function parseImportText(
     // `#891` **TVBox 按线路分组**：`warehouse` 在多仓展开时是**线路名**、单仓导入时是配置名
     // （`expandTvBox` 的兜底），TVBox 站点本身没有 group 字段。
     // 用户口径（2026-11-30）：导入后自动按线路生成分组，线路下的网站都进该分组。
-    const group =
-      kind === 'tvbox'
-        ? str(withGroup['warehouse']) || groupOf(withGroup) || undefined
-        : groupOf(withGroup) || undefined;
+    // warehouse 只存在于 tvbox 派生行（含投影成 maccms 的），所以不需要按 kind 分支
+    const group = str(withGroup['warehouse']) || groupOf(withGroup) || undefined;
     rows.push({ id, kind, name, group, raw: withGroup });
   };
 

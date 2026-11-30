@@ -156,3 +156,16 @@ test('用户显式 defaultGroup 会让位给线路分组（用户口径：按线
   );
   assert.equal(r.rows[0]?.group, '某线路', 'warehouse/配置名优先于 defaultGroup');
 });
+
+test('CMS 投影行也按线路分组（warehouse 不丢）', () => {
+  const r = parseImportText(
+    JSON.stringify({
+      name: '唐门安卓接口',
+      sites: [{ key: 'ff', name: '🍀┃非凡┃资源', type: 1, api: 'http://ffzy5.tv/api.php/provide/vod' }],
+    }),
+    { format: 'tvbox' },
+  );
+  const row = r.rows[0];
+  assert.equal(row?.kind, 'maccms', 'type=1 应投影成 maccms');
+  assert.equal(row?.group, '唐门安卓接口', '投影行不能掉进「未分组」');
+});
