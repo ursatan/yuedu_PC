@@ -125,6 +125,20 @@ public class SpiderRunner {
     private static void initGlobal() {
         if (globalInited) return;
         globalInited = true;
+        /**
+         * ★ 注册 BouncyCastle（**排在末位**：默认算法仍走 SunJCE，只有它不认识的
+         * 变换名才落到 BC）。实测瓜子 `Cipher.getInstance("RSA/None/PKCS1Padding")`
+         * 直接抛「Cannot find any provider supporting RSA/None/PKCS1Padding」——
+         * 这个变换是 Android 自带 BC 的专有写法，标准 JDK 没有 ⇒ token 初始化失败
+         * ⇒ home 有分类、categoryContent 全空。
+         */
+        try {
+            Class<?> bc = Class.forName("org.bouncycastle.jce.provider.BouncyCastleProvider", true, loader);
+            java.security.Security.addProvider((java.security.Provider) bc.getDeclaredConstructor().newInstance());
+        } catch (Throwable ignore) {
+            // 没带 BC 就继续（其它源不依赖它）
+            if (System.getenv("SPIDER_DEBUG") != null) System.err.println("[spider-bc] 未注册 BouncyCastle：" + ignore);
+        }
         Object ctx = makeContext();
         try {
             Class<?> init = Class.forName("com.github.catvod.spider.Init", true, loader);
@@ -161,7 +175,15 @@ public class SpiderRunner {
                 // `#893a` init 抛错时继续尝试其它重载；但 SPIDER_DEBUG 下必须打印——
                 // 实测 csp_Bili 的 init 抛异常被这里吞掉后 this.a 永远为 null，
                 // 表现是「无分类无内容」且日志一片干净，极难定位。
-                if (System.getenv("SPIDER_DEBUG") != null) System.err.println("[spider-init] " + exceptionChainOf(t3));
+                // ★ 光打因果链不够：`NoClassDefFoundError: android/graphics/Bitmap`
+                //   这种只能看到「缺哪个类」，看不到「谁在要它」——必须打完整栈
+                //   （抛出点的帧就是缺桩的调用方），否则补桩只能靠猜。
+                if (System.getenv("SPIDER_DEBUG") != null) {
+                    System.err.println("[spider-init] " + exceptionChainOf(t3));
+                    Throwable root = (t3 instanceof InvocationTargetException && t3.getCause() != null)
+                            ? t3.getCause() : t3;
+                    root.printStackTrace();
+                }
             }
         }
     }

@@ -159,9 +159,15 @@ export function createJvmSidecar(opts: JvmSidecarOptions = {}): JvmSidecar {
         for (const l of lines) handleLine(l);
       });
       proc.stderr?.on('data', (chunk: Buffer) => {
+        /**
+         * `SPIDER_DEBUG=1` 时**不过滤堆栈帧**：过滤是为了不让批量跑刷屏，
+         * 但调试「缺哪个桩」时恰恰只有 ` at xxx.yyy(...)` 这些帧能定位抛出点
+         * （实测 AppDrama 的 NoClassDefFoundError: android/graphics/Bitmap 栈全被吃掉）。
+         */
+        const keepStack = Boolean(process.env['SPIDER_DEBUG']);
         for (const raw of chunk.toString('utf8').split('\n')) {
           const line = raw.trimEnd();
-          if (!line || isStackNoise(line)) continue;
+          if (!line || (!keepStack && isStackNoise(line))) continue;
           lastErr = line.slice(0, 500);
           opts.onStderr?.(lastErr);
         }

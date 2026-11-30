@@ -32,6 +32,18 @@ export const DEFAULT_LIBS: LibSpec[] = [
   { name: 'okhttp-3.14.9.jar', url: 'https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/3.14.9/okhttp-3.14.9.jar', minBytes: 300_000 },
   { name: 'okio-1.17.2.jar', url: 'https://repo1.maven.org/maven2/com/squareup/okio/okio/1.17.2/okio-1.17.2.jar', minBytes: 60_000 },
   { name: 'nanohttpd-2.3.1.jar', url: 'https://repo1.maven.org/maven2/org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar', minBytes: 30_000 },
+  /**
+   * ★ 瓜子（`csp_Gz360`）实测：`init token error: Cannot find any provider supporting
+   * RSA/None/PKCS1Padding`。这个变换名是 **Android 的 BouncyCastle 专有**（标准 SunJCE
+   * 只有 PKCS1Padding 但没有 NONE 模式）⇒ token 拿不到 ⇒ home 出分类、**category 全空**。
+   * 补 BC 并在侧车里注册（排在末位，不影响默认算法选择）即可。
+   * 8MB 的 jar 只在首次用到 jar 源时下载一次，之后走缓存。
+   */
+  {
+    name: 'bcprov-jdk18on-1.78.1.jar',
+    url: 'https://repo1.maven.org/maven2/org/bouncycastle/bcprov-jdk18on/1.78.1/bcprov-jdk18on-1.78.1.jar',
+    minBytes: 5_000_000,
+  },
 ];
 
 export interface LibsOptions {
