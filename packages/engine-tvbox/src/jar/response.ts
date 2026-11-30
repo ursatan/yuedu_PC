@@ -48,6 +48,31 @@ export interface CatvodFilterGroup {
   value: CatvodFilterValue[];
 }
 
+/**
+ * `#905` 分页信息：**spider 不给 `pagecount` 时不要判死**（荐片实测）。
+ *
+ * 荐片的 `categoryContent` 只回 `{"list":[…15 条…]}`，没有 `page`/`pagecount`/`total`。
+ * 旧口径 `hasMore = pageCount > 0 && page < pageCount` ⇒ `pageCount=0` 恒 false
+ * ⇒ 发现页「加载更多」永远点不动，而 spider 第 2 页明明是另外 15 条。
+ *
+ * 新口径：拿得到 pagecount 按它算；拿不到但本页有内容 ⇒ hasMore=true，
+ * 由 UI 既有的「翻回来没有新增就收手」护栏兜底（多发一次请求，换「能翻的源真能翻」）。
+ */
+export function catvodPageInfo(
+  parsed: { page: number; pageCount: number; total: number },
+  requestedPage: number,
+  itemCount: number,
+): { page: number; pageCount: number; total: number; hasMore: boolean } {
+  const known = parsed.pageCount > 0;
+  const cur = known ? parsed.page || requestedPage : requestedPage;
+  return {
+    page: cur,
+    pageCount: parsed.pageCount,
+    total: parsed.total,
+    hasMore: itemCount > 0 && (known ? cur < parsed.pageCount : true),
+  };
+}
+
 export interface CatvodList {
   items: CatvodVod[];
   classes: CatvodClass[];

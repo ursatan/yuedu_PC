@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { parseCatvodList, pickVod, toUnifiedItems } from './response';
+import {catvodPageInfo, parseCatvodList, pickVod, toUnifiedItems} from './response';
 
 test('homeContent 样本：class + list 都能解出来', () => {
   const raw = JSON.stringify({
@@ -92,4 +92,24 @@ test('有 vod_id 才产出条目（B站正常条目）', () => {
 test('全空条目被丢掉，不会产出空标题卡片', () => {
   const items = toUnifiedItems(parseCatvodList(JSON.stringify({ list: [{}, { vod_id: '' }] })));
   assert.equal(items.length, 0);
+});
+
+/**
+ * `#905` 荐片（`#893j`）：spider 不返回 `pagecount` 时**不能判死没有下一页**。
+ * 实测：`{"list":[…15 条…]}`（无 page/pagecount/total），第 2 页是另外 15 条，
+ * 但旧口径 hasMore=false ⇒ 发现页「加载更多」点不动。
+ */
+test('★ 无 pagecount ⇒ 有内容就 hasMore=true（荐片可翻页）', () => {
+  const p = catvodPageInfo({ page: 1, pageCount: 0, total: 0 }, 2, 15);
+  assert.equal(p.page, 2, '回显请求页，别回 1');
+  assert.equal(p.hasMore, true);
+});
+
+test('有 pagecount ⇒ 按它算（原逻辑不变）', () => {
+  assert.equal(catvodPageInfo({ page: 1, pageCount: 12, total: 360 }, 1, 30).hasMore, true);
+  assert.equal(catvodPageInfo({ page: 12, pageCount: 12, total: 360 }, 12, 30).hasMore, false);
+});
+
+test('对偶：本页空 ⇒ hasMore=false（没有内容就没有下一页）', () => {
+  assert.equal(catvodPageInfo({ page: 1, pageCount: 0, total: 0 }, 1, 0).hasMore, false);
 });

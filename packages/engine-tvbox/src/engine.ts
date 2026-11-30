@@ -37,7 +37,7 @@ import { isTvBoxSite, normalizeSite, type TvBoxSite } from './config/model';
 import { triageSite, type Triage } from './config/triage';
 import { categoryList, expandTemplate, parseClass, parseDrpyRule } from './drpy/rule';
 import { isLazyScript, normalizeLazyOutput, runLazy } from './drpy/lazy';
-import { parseCatvodList, toUnifiedItems, type CatvodFilterGroup } from './jar/response';
+import { catvodPageInfo, parseCatvodList, toUnifiedItems, type CatvodFilterGroup } from './jar/response';
 import { parseCatvodDetail, parseCatvodPlay, toUnifiedDetail } from './jar/detail';
 
 /** 编译产物：站点本体 + 分诊结论（分诊随规则一起缓存，避免每次请求重算） */
@@ -486,12 +486,8 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     return {
       items,
       ...(filters ? { filters } : {}),
-      page: {
-        page: parsed.page || page,
-        pageCount: parsed.pageCount,
-        total: parsed.total,
-        hasMore: parsed.pageCount > 0 && (parsed.page || page) < parsed.pageCount,
-      },
+      // `#905` 分页判定收在 `catvodPageInfo`（spider 不给 pagecount 时不能判死，见该函数头注）
+      page: catvodPageInfo(parsed, page, items.length),
       ...(parsed.reason && !items.length && !filters ? { hint: parsed.reason } : {}),
     };
   }
