@@ -2694,41 +2694,38 @@ function comicChTopRel(ch: number): number | null {
  */
 async function loadComicNeighbor(dir: -1 | 1): Promise<void> {
   if (!comicMergeOn.value) return;
-  const loading = dir === -1 ? comicPrevLoading : comicNextLoading;
-  if (loading.value) return;
-  const idx = readableNeighborIdx(dir);
+  /**
+   * `#862` **禁止前插上一章**（对齐 Legado 上游实现）。
+   *
+   * Legado 的漫画阅读是 `ui/book/manga/recyclerview/` 里的 **RecyclerView 列表**：
+   * 跨章只往**尾部追加**，从不向上前插。原因正是我们踩的坑——
+   * 前插会让当前章整体下移，而图片的真实高度要等 `<img>` 载入才知道，
+   * 占位高度一旦被替换，视口必然被顶走（用户三次实测「向后跳多页」）。
+   *
+   * 上翻到章首改为**整章切换**（`comicChainTo(-1)`，停在新章章尾），不做插入。
+   */
+  if (dir === -1) return; // 见上：前插禁用（Legado 只追加）
+  if (comicNextLoading.value) return;
+  const idx = readableNeighborIdx(1);
   if (idx === null) return;
-  const have = dir === -1 ? comicPrevCh.value : comicNextCh.value;
+  const have = comicNextCh.value;
   if (have && have.chIdx === idx) return;
   const curAtStart = r.chapterIdx;
-  const beforeTop = dir === -1 ? comicChTopRel(curAtStart) : null;
-  loading.value = true;
+  comicNextLoading.value = true;
   try {
     const sec = await r.loadNeighborChapter(idx);
     if (!comicMergeOn.value || r.chapterIdx !== curAtStart) return;
     const images = (sec.paragraphs ?? []).filter((p) => typeof p === 'string' && p && !p.includes('/pdf-page?'));
     if (!images.length) return;
-    const chunk: ComicChunk = { chIdx: sec.idx, title: sec.title, images };
-    if (dir === -1) comicPrevCh.value = chunk;
-    else comicNextCh.value = chunk;
+    // `#862` **只追加尾部**：不新增上方内容 ⇒ 不必也不需要做 scrollTop 补偿
+    comicNextCh.value = { chIdx: sec.idx, title: sec.title, images };
     releaseComicFarChapters();
     await nextTick();
-    if (dir === -1 && beforeTop !== null) {
-      comicAnchorBusy.value = true; // `#862` 前插补偿期间同样关原生锚定
-      const body = pageBodyEl.value;
-      const afterTop = comicChTopRel(curAtStart);
-      if (body && afterTop !== null) {
-        const delta = afterTop - beforeTop;
-        if (Math.abs(delta) >= 1) body.scrollTop += delta;
-        comicLastSt = body.scrollTop;
-      }
-      comicAnchorBusy.value = false;
-    }
     setupComicObserver();
   } catch {
     /* 邻章取不到 ⇒ 不阻断当前章；下次滚动会再试（有单飞去重） */
   } finally {
-    loading.value = false;
+    comicNextLoading.value = false;
   }
 }
 
@@ -2895,12 +2892,8 @@ function comicMaybeAdopt(): void {
       return;
     }
   }
-  if (comicLastDir <= 0 && comicPrevCh.value) {
-    // 上拉的边界 = **当前章自己的分隔条**（它的 bottom 就是「上一章内容占到视口多少」）。
-    // ⚠️ 别用上一章的分隔条：那是上一章的**开头**，永远在文档最上面，滚到顶都判不出来。
-    const el = body.querySelector<HTMLElement>(`[data-ccch="${r.chapterIdx}"]`);
-    if (el && el.getBoundingClientRect().bottom >= rect.top + rect.height * 0.4) void comicAdopt(-1);
-  }
+  // `#862` 上翻：不再 adopt(-1)（那依赖前插，已禁用）——滚到顶继续上滑就整章回切。
+  if (comicLastDir <= 0 && body.scrollTop <= 2) void comicChainTo(-1);
 }
 
 /**
