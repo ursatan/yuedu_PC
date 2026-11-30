@@ -2903,9 +2903,45 @@ function comicMaybeAdopt(): void {
   }
 }
 
+/**
+ * `#862` **Legado 式章节连滚**（关闭拼接时的默认行为）。
+ *
+ * 参照 Legado `ReadView` 的滚动阅读：**不做跨章拼接**，滚到章末再切下一章，
+ * 切完视口停在**新章顶部**。这正是 App 端「顺滑、不跳页」的机制——
+ * 拼接虽有无缝感，但预读插入/前方高度变化会让视口被顶走（用户三次实测回跳多页）。
+ *
+ * 规则：
+ *  · 距底 < 视口 1.2 倍 且当前章有下一章 ⇒ 预切下一章（提前一点点，滚到底时已就绪）
+ *  · 切完后 `scrollTop = 0`（章首），不恢复旧进度
+ *  · 反向：滚到顶继续上滑 ⇒ 切上一章并停在**章尾**
+ *  · 切章进行中加锁，防同一手势触发多次
+ */
+let comicChainBusy = false;
+
+async function comicChainTo(dir: 1 | -1): Promise<void> {
+  if (comicChainBusy) return;
+  const body = pageBodyEl.value;
+  if (!body) return;
+  const chs = r.detail?.chapters ?? [];
+  const nextIdx = r.chapterIdx + dir;
+  if (!chs[nextIdx]) return;
+  comicChainBusy = true;
+  try {
+    await r.openChapter(chs[nextIdx]!, { cache: 'read' });
+    await nextTick();
+    const b = pageBodyEl.value;
+    if (b) {
+      // 往下切：停在章首；往上切：停在章尾（用户是从顶部继续往上翻过来的）
+      b.scrollTop = dir === 1 ? 0 : b.scrollHeight;
+      comicLastSt = b.scrollTop;
+    }
+  } finally {
+    comicChainBusy = false;
+  }
+}
+
 /** 与 `infOnScroll` 同一拍（`onPageScroll` 的 rAF 里调用） */
 function comicOnScroll(): void {
-  if (!comicMergeOn.value) return;
   const body = pageBodyEl.value;
   if (!body) return;
   const st = body.scrollTop;
@@ -2913,6 +2949,18 @@ function comicOnScroll(): void {
   if (d > 1) comicLastDir = 1;
   else if (d < -1) comicLastDir = -1;
   comicLastSt = st;
+
+  // `#862` 不拼接时走 Legado 式连滚（见 comicChainTo）
+  if (!comicMergeOn.value) {
+    if (!comicVisible.value) return;
+    const vh = body.clientHeight || 1;
+    const nearBottom = body.scrollHeight - (st + vh) < vh * 1.2;
+    if (nearBottom && comicLastDir === 1) void comicChainTo(1);
+    // 到顶且仍在向上滑：2px 容差，避免回弹误触
+    else if (st <= 2 && comicLastDir === -1) void comicChainTo(-1);
+    return;
+  }
+
   comicMaybeAdopt();
 }
 
