@@ -64,6 +64,39 @@ test('toUnifiedDetail：多线路时标题带线路名，单线路保持干净',
   assert.deepEqual(single.chapters?.[0]?.payload, { flag: 'L1', url: 'http://a/1.m3u8' });
 });
 
+/**
+ * `#915` 央视 `detail()` 只回 `{vod_id, vod_play_from, vod_play_url}`：
+ * 解析层**不能**把 32 位 guid 回填成标题；空标题留给 `toUnifiedDetail` 用列表提示补。
+ */
+test('★ parseCatvodDetail：详情缺 vod_name 时不把 vod_id 当标题', () => {
+  const d = parseCatvodDetail(JSON.stringify({
+    list: [{ vod_id: 'd7153e48b87c4f78b94599ac1d398b16', vod_play_from: '视聚场',
+      vod_play_url: '点击播放$https://hls/x.m3u8' }],
+  }));
+  assert.equal(d.title, '');
+  assert.equal(d.cover, undefined);
+});
+
+test('★ toUnifiedDetail：用列表项提示补齐标题/封面', () => {
+  const d = parseCatvodDetail(JSON.stringify({
+    list: [{ vod_id: 'd7153e48b87c4f78b94599ac1d398b16', vod_play_from: '视聚场',
+      vod_play_url: '点击播放$https://hls/x.m3u8' }],
+  }));
+  const u = toUnifiedDetail(d, 'd7153e48b87c4f78b94599ac1d398b16', {
+    title: '《CCTV空中剧院》 20261023 黄梅戏《五月的鲜花》选场',
+    cover: 'https://p5.img.cctvpic.com/fmspic/2026/10/23/x-1.jpg',
+  });
+  assert.equal(u.title, '《CCTV空中剧院》 20261023 黄梅戏《五月的鲜花》选场');
+  assert.equal(u.cover, 'https://p5.img.cctvpic.com/fmspic/2026/10/23/x-1.jpg');
+});
+
+test('toUnifiedDetail：没有列表提示时仍退回 id（不返回空标题）', () => {
+  const u = toUnifiedDetail(parseCatvodDetail(JSON.stringify({
+    list: [{ vod_id: 'only-id', vod_play_from: 'L', vod_play_url: '第1集$http://a/1.m3u8' }],
+  })), 'only-id');
+  assert.equal(u.title, 'only-id');
+});
+
 test('toUnifiedDetail：没有线路 → tocError 说明原因（不让 UI 空着）', () => {
   const d = toUnifiedDetail(parseCatvodDetail(JSON.stringify({ list: [{ vod_name: 'C' }] })), 'id3');
   assert.equal(d.chapters?.length, 0);

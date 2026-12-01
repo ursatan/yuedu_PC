@@ -118,6 +118,18 @@ export interface TvBoxEngineOptions {
   catvodModuleLoader?: CatvodModuleLoader;
 }
 
+/** 列表项兜底详情的存活时间：详情一定是点列表后紧跟着发生，30 分钟足够 */
+const CATVOD_HINT_TTL_MS = 30 * 60_000;
+/** 上限兜底（每条只是名称 + 封面 URL，很小；防止长时间浏览无限增长） */
+const CATVOD_HINT_MAX = 4000;
+
+/** `#915` 列表项展示信息（详情缺 `vod_name`/`vod_pic` 时补齐） */
+interface CatvodItemHint {
+  title?: string;
+  cover?: string;
+  at: number;
+}
+
 export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
   constructor(private readonly opts: TvBoxEngineOptions = {}) {}
 
@@ -126,6 +138,15 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
 
   /** catvod 依赖模块正文缓存（跨请求复用；`lib/cat.js` 有 486KB，不该每页重取） */
   private readonly catvodModuleCache = new Map<string, string>();
+
+  /**
+   * `#915` **列表项展示信息缓存**（`sourceId + vod_id` → 名称/封面）。
+   *
+   * 央视 `cntv`/`dxawi` 的 spider `detail(id)` 只回 `{vod_id, vod_play_from, vod_play_url}`，
+   * 片名与封面只在 `homeVod`/`category` 的列表项里。详情缺字段时从这里补，
+   * 避免「片名位置显示 32 位 hash、详情无图」。
+   */
+  private readonly catvodItemHints = new Map<string, CatvodItemHint>();
 
   /**
    * 阶段 A：还没有可用的取数能力。
@@ -895,7 +916,9 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     for (const g of tidFilters(parsed, tid)) {
       groups.push({ name: g.name, key: g.key, options: g.value.map((v) => ({ name: v.n, value: v.v })) });
     }
-    return this.jarListResult(parsed, page, groups.length ? groups : undefined);
+    const result = this.jarListResult(parsed, page, groups.length ? groups : undefined);
+    this.rememberCatvodHints(ctx, result.items);
+    return result;
   }
 
   /** `#891` C4：catvod 搜索（`search(key, quick, page)`） */
@@ -942,7 +965,45 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const parsed = parseCatvodList(raw);
     const items = toUnifiedItems(parsed);
     if (!items.length) return empty(parsed.reason ?? '搜索没有结果');
+    this.rememberCatvodHints(ctx, items);
     return { items, page: catvodPageInfo(parsed, page, items.length) };
+  }
+
+  /**
+   * `#915` 记住列表项的展示信息（名称/封面），供随后的详情补齐。
+   *
+   * 只记「名称确实不同于 id」的项：`toUnifiedItems` 对无名条目会用 id 当标题，
+   * 若把这种也记下来，详情仍会显示 hash —— 等于没修。
+   */
+  private rememberCatvodHints(ctx: EngineContext, items: UnifiedItem[]): void {
+    if (!items.length) return;
+    const now = Date.now();
+    for (const it of items) {
+      const title = it.title && it.title !== it.id ? String(it.title) : '';
+      const cover = it.cover ? String(it.cover) : '';
+      if (!title && !cover) continue;
+      if (this.catvodItemHints.size >= CATVOD_HINT_MAX) {
+        const oldest = this.catvodItemHints.keys().next().value;
+        if (oldest) this.catvodItemHints.delete(oldest);
+      }
+      this.catvodItemHints.set(`${ctx.sourceId}\u0000${it.id}`, {
+        ...(title ? { title } : {}),
+        ...(cover ? { cover } : {}),
+        at: now,
+      });
+    }
+  }
+
+  /** 取列表项兜底信息（过期即删） */
+  private catvodHint(ctx: EngineContext, id: string): { title?: string; cover?: string } | undefined {
+    const key = `${ctx.sourceId}\u0000${id}`;
+    const hit = this.catvodItemHints.get(key);
+    if (!hit) return undefined;
+    if (Date.now() - hit.at > CATVOD_HINT_TTL_MS) {
+      this.catvodItemHints.delete(key);
+      return undefined;
+    }
+    return { ...(hit.title ? { title: hit.title } : {}), ...(hit.cover ? { cover: hit.cover } : {}) };
   }
 
   /** `#891` C4：catvod 详情（`detail(id)`） */
@@ -977,7 +1038,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
         rpc: this.catvodRpc(ctx),
       });
       const parsed = parseCatvodDetail(raw);
-      const unified = toUnifiedDetail(parsed, id);
+      const unified = toUnifiedDetail(parsed, id, this.catvodHint(ctx, id));
       if (parsed.reason) unified.tocError = parsed.reason;
       return unified;
     } catch (e) {

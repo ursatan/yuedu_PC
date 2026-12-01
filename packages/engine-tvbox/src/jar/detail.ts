@@ -119,7 +119,15 @@ export function parseCatvodDetail(raw: string): JarDetail {
 
   return {
     vod: first,
-    title: p.title || p.id,
+    /**
+     * `#915` **不要用 id 兜底标题**。
+     *
+     * 央视类 spider（`cntv` / `dxawi` 同一份脚本）的 `detail(id)` 只回
+     * `{vod_id, vod_play_from, vod_play_url}` —— 片名/封面只存在于**列表项**。
+     * 旧实现 `p.title || p.id` 把 32 位 hash（guid）当标题，详情页片名位置就是它；
+     * 空标题应留给 `toUnifiedDetail` 用列表提示补，最后才退回 id。
+     */
+    title: p.title,
     ...(p.pic ? { cover: p.pic } : {}),
     ...(summary ? { summary } : {}),
     ...(p.remarks ? { remarks: p.remarks } : {}),
@@ -150,8 +158,21 @@ export function orderPlayGroups<T extends { flag: string }>(groups: T[]): T[] {
   return [...ok, ...dud];
 }
 
+/**
+ * `#915` **列表项给详情的兜底展示信息**。
+ *
+ * 有些 spider 的 `detailContent` 只回主键与播放串（央视 `cntv`/`dxawi` 实测：
+ * `detail(id)` 只拼一条 m3u8），片名/封面只存在于 `homeContent`/`categoryContent` 的
+ * 列表项。调用方把最近一次列表项的名称/封面传进来，详情缺字段时用它补齐，
+ * 避免把 32 位 `vod_id`（hash）当标题、以及详情页无封面。
+ */
+export interface DetailHint {
+  title?: string;
+  cover?: string;
+}
+
 /** 映射成统一详情：每集一条 chapter，`payload` 带 flag+url 供 play 使用 */
-export function toUnifiedDetail(d: JarDetail, id: string): UnifiedDetail {
+export function toUnifiedDetail(d: JarDetail, id: string, hint?: DetailHint): UnifiedDetail {
   const chapters: UnifiedChapter[] = [];
   const groups = orderPlayGroups(d.groups);
   const multi = groups.length > 1;
@@ -178,12 +199,13 @@ export function toUnifiedDetail(d: JarDetail, id: string): UnifiedDetail {
   const detail: UnifiedDetail = {
     id,
     kind: 'video',
-    title: d.title || id,
+    title: d.title || hint?.title || id,
     meta: d.meta,
     chapters,
     raw: d.vod,
   };
-  if (d.cover) detail.cover = d.cover;
+  const cover = d.cover || hint?.cover;
+  if (cover) detail.cover = cover;
   if (d.summary) detail.summary = d.summary;
   if (d.remarks) detail.subtitle = d.remarks;
   if (!chapters.length) detail.tocError = d.reason ?? '没有解析到剧集';
