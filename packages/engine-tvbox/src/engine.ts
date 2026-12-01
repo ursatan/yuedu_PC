@@ -36,6 +36,7 @@ import { EngineError, curlSyncFetch } from '@yuedu/core';
 import { isTvBoxSite, normalizeSite, type TvBoxSite } from './config/model';
 import { triageSite, type Triage } from './config/triage';
 import { categoryList, expandTemplate, parseClass, parseDrpyRule } from './drpy/rule';
+import { parseDrpyDetail, planDrpyDetail } from './drpy/detail';
 import { isLazyScript, normalizeLazyOutput, runLazy } from './drpy/lazy';
 import { catvodPageInfo, parseCatvodList, toUnifiedItems, type CatvodFilterGroup } from './jar/response';
 import { parseCatvodDetail, parseCatvodPlay, toUnifiedDetail } from './jar/detail';
@@ -208,32 +209,34 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
   }
 
   /**
-   * drpy 播放：执行规则的 `lazy:'js:…'` 把播放页地址变成直链。
+   * 详情：catvod / jar / drpy 三条路径。
    *
-   * 合规边界：输出里 `jx>0` / `parse:true` 表示「需要外部解析接口」——
-   * 本仓**不内置、不预置**任何解析接口（NOTICE 立场），这里如实报错让用户自备。
-   */
-  /**
-   * jar 源的详情：`detailContent([id])` → 统一详情（剧集按线路展开成 chapters）。
+   * - catvod：`detail(id)` → 统一详情；
+   * - jar：`detailContent([id])` → 统一详情（剧集按线路展开成 chapters）；
+   * - drpy（`#891` C5）：按 `二级` 模板取详情页，多线路同样展开成 chapters。
    *
-   * drpy 源暂未实现详情（多数规则把详情藏在 lazy 里，属另一件事），
-   * 这里只对 jar 生效，其余给明确 hint。
+   * 其余运行时给明确 hint，不返回「空详情但看起来像成功」。
    */
-  async detail(rule: CompiledTvBoxSite, req: UnifiedRequest, _ctx: EngineContext): Promise<UnifiedDetail> {
+  async detail(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedDetail> {
     /**
      * ★ 客户端的 `detail` 传的是 **`JSON.stringify(payload)`**（见 `VDetailOverlay`：
      * `const id = JSON.stringify(s.payload ?? {})`），不是裸 id。
      * 直接把这段 JSON 当 vod_id 传给 spider ⇒ 详情必然为空，且看起来像「源没数据」。
      */
     const id = resolvePayloadId(req);
-    if (this.isCatvod(rule)) return this.catvodDetail(rule, id, _ctx);
+    if (this.isCatvod(rule)) return this.catvodDetail(rule, id, ctx);
+
     if (rule.triage.runtime !== 'jar') {
+      if ((rule.triage.flavor === 'drpy' || rule.triage.flavor === 'js-local') && rule.ruleText) {
+        return this.drpyDetail(rule, id, ctx);
+      }
       return {
         id, kind: 'video', title: id,
         chapters: [],
         tocError: '该源不是 jar 运行时，详情未接通',
       };
     }
+
     const rt = this.opts.jarRuntime;
     if (!rt) {
       return { id, kind: 'video', title: id, chapters: [], tocError: 'jar 源需要 JVM 侧车（未启用）' };
@@ -260,6 +263,51 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     }
   }
 
+  /**
+   * `#891` C5：drpy 详情（`detail()` + `二级` 模板）。
+   *
+   * 取页失败、规则形态不支持、模板没取到线路，都用 `tocError` 如实带出原因；
+   * 绝不返回「空详情但看起来像成功」。
+   */
+  private async drpyDetail(rule: CompiledTvBoxSite, id: string, ctx: EngineContext): Promise<UnifiedDetail> {
+    const fail = (reason: string): UnifiedDetail => ({
+      id, kind: 'video', title: id, chapters: [], tocError: reason,
+    });
+    const parsed = parseDrpyRule(rule.ruleText!);
+    if (!parsed.ok) return fail(`规则解析失败：${parsed.reason}`);
+
+    const plan = planDrpyDetail(parsed.parsed.rule, id);
+    if (plan.mode === 'unsupported') return fail(plan.reason ?? '该规则的详情形态暂未接通');
+    if (plan.mode === 'star') {
+      return toUnifiedDetail(parseDrpyDetail(parsed.parsed, plan, ''), id);
+    }
+    if (!plan.url) return fail('无法确定详情页地址');
+
+    let html: string;
+    try {
+      const res = await ctx.http.request(plan.url, {
+        headers: drpyHeaders(parsed.parsed.rule),
+        signal: ctx.signal,
+      });
+      html = typeof res.body === 'string' ? res.body : String(res.body ?? '');
+    } catch (e) {
+      return fail(`取详情页失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (!html.trim()) return fail('详情页返回空内容');
+
+    const d = parseDrpyDetail(parsed.parsed, plan, html);
+    const unified = toUnifiedDetail(d, id);
+    if (d.reason) unified.tocError = d.reason;
+    return unified;
+  }
+
+  /**
+   * drpy 播放：执行规则的 `lazy:'js:…'` 把播放页地址变成直链；
+   * 没有 lazy 但地址本身是媒体直链时直接起播。
+   *
+   * 合规边界：输出里 `jx>0` / `parse:true` 表示「需要外部解析接口」——
+   * 本仓**不内置、不预置**任何解析接口（NOTICE 立场），这里如实报错让用户自备。
+   */
   async play(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay> {
     if (rule.triage.runtime === 'jar') return this.jarPlay(rule, req, ctx);
     if (this.isCatvod(rule)) return this.catvodPlay(rule, req, ctx);
@@ -269,6 +317,14 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
 
     const lazy = String(parsed.parsed.rule['lazy'] ?? '');
     if (!isLazyScript(lazy)) {
+      /**
+       * `#891` C5：`二级:'*'` 与 `lazy:''` 的源把**播放页地址**直接当播放地址。
+       * 只有它本身就是媒体直链时才放行；否则维持「需要解析/未接通」的诚实报错。
+       */
+      const payload = payloadOf(req);
+      const input = String(req.extra?.['url'] ?? payload['url'] ?? req.id ?? '').trim();
+      const href = absoluteUrl(input, String(parsed.parsed.rule.host ?? ''));
+      if (isDirectMediaUrl(href)) return { url: href, format: mediaFormat(href) };
       throw this.playError(ctx.sourceId, '该规则没有 js: 形态的 lazy 播放脚本，播放未接通');
     }
 
@@ -421,12 +477,12 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
 
     let html: string;
     try {
-      const res = await ctx.http.request(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: ctx.signal });
+      const res = await ctx.http.request(url, { headers: drpyHeaders(parsed.parsed.rule), signal: ctx.signal });
       html = typeof res.body === 'string' ? res.body : String(res.body ?? '');
     } catch (e) {
       return empty(`搜索请求失败：${e instanceof Error ? e.message : String(e)}`);
     }
-    const items = categoryList(parsed.parsed, html);
+    const items = categoryList(parsed.parsed, html, url);
     if (!items.length) return empty('搜索页没有取到条目（可能无结果，或搜索模板未配置）');
     return {
       items: items.map((it) => ({
@@ -884,7 +940,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
 
     let html: string;
     try {
-      const res = await ctx.http.request(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: ctx.signal });
+      const res = await ctx.http.request(url, { headers: drpyHeaders(parsed.parsed.rule), signal: ctx.signal });
       html = typeof res.body === 'string' ? res.body : String(res.body ?? '');
     } catch (e) {
       return empty(`取页失败：${e instanceof Error ? e.message : String(e)}`);
@@ -895,6 +951,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const classes = parseClass(parsed.parsed.rule, html);
     const effectiveTid = tid || classes[0]?.tid || '';
     let listUrl = url;
+    let htmlUrl = url;
     if (!tid && effectiveTid) {
       const again = expandTemplate(String(parsed.parsed.rule.url ?? ''), {
         fyclass: effectiveTid, fypage: page, ...(req.filters ?? {}),
@@ -902,13 +959,14 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       listUrl = absoluteUrl(again, String(parsed.parsed.rule.host ?? ''));
       if (listUrl !== url) {
         try {
-          const res2 = await ctx.http.request(listUrl, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: ctx.signal });
+          const res2 = await ctx.http.request(listUrl, { headers: drpyHeaders(parsed.parsed.rule), signal: ctx.signal });
           html = typeof res2.body === 'string' ? res2.body : String(res2.body ?? '');
+          htmlUrl = listUrl;
         } catch { /* 保留首页 HTML，下面照常尝试解析 */ }
       }
     }
 
-    const items = categoryList(parsed.parsed, html);
+    const items = categoryList(parsed.parsed, html, htmlUrl);
     const out: UnifiedItem[] = items.map((it) => ({
       id: it.id,
       kind: 'video',
@@ -1013,6 +1071,45 @@ function absoluteUrl(href: string, host: string): string {
     return m ? `${m[1]}${href}` : `${host.replace(/\/$/, '')}${href}`;
   }
   return `${host.replace(/\/$/, '')}/${href.replace(/^\.\//, '')}`;
+}
+
+/** drpy 规则里常见的 UA 占位符（与上游常量同值） */
+const DRPY_UA: Record<string, string> = {
+  UA: 'Mozilla/5.0',
+  MOBILE_UA: 'Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.91 Mobile Safari/537.36',
+  PC_UA: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/95.0.4638.54 Safari/537.36',
+  UC_UA: 'Mozilla/5.0 (Linux; U; Android 9; zh-CN; MI 9 Build/PKQ1.181121.001) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/57.0.2987.108 UCBrowser/12.5.5.1035 Mobile Safari/537.36',
+  IOS_UA: 'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1',
+};
+
+/**
+ * drpy 规则的请求头：把它写的 `User-Agent: 'MOBILE_UA'` 这类占位换成真实 UA，
+ * 其余原样透传。真实站点大量按 UA 分移动/桌面版，统一 `Mozilla/5.0` 会拿到空列表。
+ */
+export function drpyHeaders(rule: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = { 'User-Agent': 'Mozilla/5.0' };
+  const h = rule['headers'];
+  if (!h || typeof h !== 'object' || Array.isArray(h)) return out;
+  for (const [k, v] of Object.entries(h as Record<string, unknown>)) {
+    if (typeof v !== 'string') continue;
+    if (k.toLowerCase() === 'user-agent' && DRPY_UA[v]) out['User-Agent'] = DRPY_UA[v]!;
+    else out[k] = v;
+  }
+  return out;
+}
+
+/** 媒体直链判断（`二级:'*'` / `lazy:''` 的源直接起播用） */
+export function isDirectMediaUrl(url: string): boolean {
+  return /\.(m3u8|mp4|m4v|flv|ts|mp3|m4a|aac|flac|wav|ogg|opus|m3u)(\?|#|$)/i.test(String(url ?? ''));
+}
+
+/** 直链 → 播放格式（与 `UnifiedPlay.format` 对齐） */
+export function mediaFormat(url: string): 'm3u8' | 'mp4' | 'audio' | 'unknown' {
+  const s = String(url ?? '');
+  if (/\.m3u8(\?|#|$)/i.test(s)) return 'm3u8';
+  if (/\.mp4(\?|#|$)/i.test(s)) return 'mp4';
+  if (/\.(mp3|m4a|aac|flac|wav|ogg|opus)(\?|#|$)/i.test(s)) return 'audio';
+  return 'unknown';
 }
 
 /**

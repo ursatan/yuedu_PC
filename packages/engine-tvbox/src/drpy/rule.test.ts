@@ -20,7 +20,6 @@ import {
 } from './rule';
 
 const REAL_RULE = 'F:/yuedu_PC/data/TVBox/TVBox/JS/js/007影视.js';
-
 test('真实规则文件：能捕获 var rule 与 muban 模板赋值', () => {
   const text = readFileSync(REAL_RULE, 'utf8');
   const r = parseDrpyRule(text);
@@ -119,4 +118,56 @@ test('没有模板 / 没有 desc 时返回空列表而不是抛错', () => {
   assert.equal(parsed.ok, true);
   if (!parsed.ok) return;
   assert.deepEqual(categoryList(parsed.parsed, '<ul></ul>'), []);
+});
+
+/* ---------------- #891 C5：选择器链 / 一级列表 / JSON 列表 ---------------- */
+
+test('pdfh：&& 选择器链（容器 && 子容器 && 元素），不是把 li 当属性名', () => {
+  const html = '<div class="a"><ul class="l"><li><a href="/x/1">甲</a></li><li><a href="/x/2">乙</a></li></ul></div>';
+  assert.equal(pdfh(html, '.a&&.l&&li'), '甲');
+  assert.deepEqual(pdfa(html, '.l&&li'), ['甲', '乙']);
+  assert.equal(pdfh(html, '.l&&li:eq(1)&&a&&href'), '/x/2');
+});
+
+test('categoryList：真实规则的 一级（HTML 定位串）取到条目与真实 id', () => {
+  const parsed = parseDrpyRule(`
+    var rule = {
+      title:'t', host:'https://x.test', url:'/list/fyclass/fypage.html',
+      一级: '.list li;a&&title;img&&src;.d&&Text;a&&href'
+    };
+  `);
+  assert.equal(parsed.ok, true, !parsed.ok ? parsed.reason : '');
+  if (!parsed.ok) return;
+  const html = `<ul class="list">
+    <li><a title="甲" href="/detail/1.html"><img src="/img/a.jpg"><span class="d">更新中</span></a></li>
+    <li><a title="乙" href="/detail/2.html"><img src="/img/b.jpg"><span class="d">完结</span></a></li>
+  </ul>`;
+  const items = categoryList(parsed.parsed, html, 'https://x.test/list/1-1.html');
+  assert.equal(items.length, 2);
+  assert.equal(items[0]?.title, '甲');
+  assert.equal(items[0]?.id, '/detail/1.html');
+  assert.equal(items[0]?.pic, 'https://x.test/img/a.jpg', '相对封面要按列表页地址补全');
+  assert.equal(items[1]?.title, '乙');
+});
+
+test('categoryList：json: 列表（B站影视一类站点的 一级 写法）', () => {
+  const parsed = parseDrpyRule(`
+    var rule = {
+      title:'B站', host:'https://bzhanyy.com',
+      url:'/api.php/xiao/vod?type=fyclass&page=fypage&limit=24',
+      一级: 'json:list;vod_name;vod_pic;vod_score;vod_id'
+    };
+  `);
+  assert.equal(parsed.ok, true, !parsed.ok ? parsed.reason : '');
+  if (!parsed.ok) return;
+  const body = JSON.stringify({ list: [
+    { vod_name: '片一', vod_pic: 'https://i/a.jpg', vod_score: '8.1', vod_id: '101' },
+    { vod_name: '片二', vod_pic: '/i/b.jpg', vod_score: '7.0', vod_id: '102' },
+  ] });
+  const items = categoryList(parsed.parsed, body, 'https://bzhanyy.com/api.php');
+  assert.equal(items.length, 2);
+  assert.equal(items[0]?.title, '片一');
+  assert.equal(items[0]?.id, '101');
+  assert.equal(items[1]?.id, '102');
+  assert.equal(items[1]?.pic, 'https://bzhanyy.com/i/b.jpg');
 });

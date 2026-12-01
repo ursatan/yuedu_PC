@@ -111,23 +111,79 @@ export function parseDrpyRule(text: string): { ok: true; parsed: DrpyParsed } | 
   return { ok: true, parsed: { rule, muban: mubanPlain, raw: src } };
 }
 
-/** 定位串的一段：`选择器 [&& 取值方式]`。空串表示「这个字段本来就空」。 */
-interface Segment { selector: string; modifier: string }
+type JsoupEl = ReturnType<typeof jsoupSelect>[number];
 
-function parseSegment(seg: string): Segment | undefined {
-  const s = seg.trim();
-  if (!s) return undefined;
-  const at = s.indexOf('&&');
-  if (at < 0) return { selector: s, modifier: 'Text' };
-  return { selector: s.slice(0, at).trim(), modifier: s.slice(at + 2).trim() || 'Text' };
+/**
+ * 定位串的一段：`选择器[&&选择器…][&&取值方式]`。
+ *
+ * drpy 的 `&&` 既可接取值方式（`Text` / 属性名），也可继续下钻选择器
+ * （`'.content_playlist:eq(#id)&&li'`、`'.stui-vodlist__head h4'`）。
+ * 旧实现只按**第一个** `&&` 切，把 `&&li` 当成属性名 —— 列表与详情都会取空。
+ */
+interface Segment { selectors: string[]; modifier?: string }
+
+const TEXT_MODS = /^(Text|text|Html|InnerHtml|HTML|OuterHtml|outerHtml|html|ownText|OwnText)$/;
+const TAG_NAMES = /^(a|abbr|article|aside|audio|b|blockquote|body|br|button|dd|div|dl|dt|em|figcaption|figure|footer|form|h[1-6]|head|header|hr|html|i|iframe|img|input|li|main|nav|ol|option|p|pre|section|select|small|source|span|strong|table|tbody|td|textarea|tfoot|th|thead|tr|u|ul|video|wbr)$/i;
+
+/** 最后一段是「继续选元素」还是「取值」 */
+function isSelectorPart(part: string): boolean {
+  if (!part) return false;
+  return /^[.#\[:]/.test(part) || /[\s>~+]/.test(part) || TAG_NAMES.test(part);
 }
 
-function valueOf(el: { text: string; innerHTML: string; attrs: Record<string, string> }, mod: string): string {
-  if (mod === 'Text' || mod === 'text') return el.text;
-  if (mod === 'Html' || mod === 'InnerHtml' || mod === 'HTML') return el.innerHTML;
-  if (mod === 'OuterHtml' || mod === 'html') return el.innerHTML;
+function parseSegment(seg: string): Segment | undefined {
+  const parts = String(seg ?? '').split('&&').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return undefined;
+  // 单段：纯选择器，取值默认 Text（`pdfa('.list li')` 取所有 li 文本）
+  if (parts.length === 1) return { selectors: parts, modifier: 'Text' };
+  const last = parts[parts.length - 1]!;
+  if (isSelectorPart(last) && !TEXT_MODS.test(last)) return { selectors: parts };
+  return { selectors: parts.slice(0, -1), modifier: last };
+}
+
+function valueOf(el: JsoupEl, mod: string): string {
+  if (mod === 'Text' || mod === 'text' || mod === 'ownText' || mod === 'OwnText') return el.text;
+  if (mod === 'Html' || mod === 'InnerHtml' || mod === 'HTML' || mod === 'html') return el.innerHTML;
+  if (mod === 'OuterHtml' || mod === 'outerHtml') return el.outerHTML;
   const attr = el.attrs[mod];
-  return attr !== undefined ? attr : el.text;
+  return attr !== undefined ? attr : '';
+}
+
+/**
+ * 选择器链求值：返回**元素本身**（不是 outerHTML 字符串），供 tabs/lists 逐项取值。
+ *
+ * 逐级把「元素」传给下一级（下一级用它的 outerHTML 重新解析，语义等价于
+ * jsoup 的 `Element.select`）。
+ */
+export function queryElements(html: string, seg: string): JsoupEl[] {
+  const p = parseSegment(seg);
+  if (!p) return [];
+  let scopes: JsoupEl[] = [{ outerHTML: String(html ?? ''), innerHTML: '', text: '', attrs: {} }];
+  for (const sel of p.selectors) {
+    const next: JsoupEl[] = [];
+    for (const sc of scopes) {
+      try {
+        next.push(...jsoupSelect(sc.outerHTML, sel));
+      } catch {
+        /* 非法选择器当作没命中 */
+      }
+    }
+    if (!next.length) return [];
+    scopes = next;
+  }
+  return scopes;
+}
+
+// 正则兜底：class_parse 第三段常写「.*/(.*?).html」从 id 里抠数字
+function regexPick(html: string, seg: string): string | undefined {
+  const s = String(seg ?? '').trim();
+  if (!s.includes('/') && !s.includes('\\')) return undefined;
+  try {
+    const m = new RegExp(s).exec(String(html ?? ''));
+    return m ? (m[1] ?? m[0] ?? '') : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -138,35 +194,37 @@ function valueOf(el: { text: string; innerHTML: string; attrs: Record<string, st
  * 单段 `'a&&Text'` ⇒ 所有 `a` 的文本。
  */
 export function pdfa(html: string, rule: string): string[] {
-  const segs = String(rule ?? '').split(';').map(parseSegment).filter((s): s is Segment => !!s);
+  const raw = String(rule ?? '').trim();
+  const segs = raw.split(';').map((s) => s.trim()).filter(Boolean);
   if (!segs.length) return [];
+
+  if (segs.length === 1) {
+    const p = parseSegment(segs[0]!);
+    const els = queryElements(html, segs[0]!);
+    if (!els.length) {
+      const re = regexPick(html, segs[0]!);
+      return re === undefined ? [] : [re];
+    }
+    const mod = p?.modifier ?? 'Text';
+    return els.map((el) => valueOf(el, mod));
+  }
 
   let scopes: string[] = [String(html ?? '')];
   for (let i = 0; i < segs.length; i += 1) {
     const seg = segs[i]!;
     const last = i === segs.length - 1;
+    const p = parseSegment(seg);
     const found: string[] = [];
     for (const scope of scopes) {
-      let els: ReturnType<typeof jsoupSelect>;
-      try {
-        els = jsoupSelect(scope, seg.selector);
-      } catch {
-        els = [];
-      }
+      const els = queryElements(scope, seg);
       for (const el of els) {
-        found.push(last ? valueOf(el, seg.modifier) : el.innerHTML || el.text);
+        found.push(last ? valueOf(el, p?.modifier ?? 'Text') : el.outerHTML);
       }
     }
     if (!found.length) {
-      // 正则兜底：class_parse 第三段常写 `.*/(.*?).html` 从 id 里抠数字
       if (last) {
-        const single = segs.length === 1 ? String(rule ?? '').trim() : '';
-        if (single && /[()*?\\]/.test(single)) {
-          try {
-            const m = new RegExp(single).exec(scopes[0] ?? '');
-            if (m) return [m[1] ?? m[0] ?? ''];
-          } catch { /* 非法正则当作没匹配 */ }
-        }
+        const re = regexPick(scopes[0] ?? '', seg);
+        if (re !== undefined) return [re];
       }
       return [];
     }
@@ -244,24 +302,94 @@ export interface DrpyItem {
   fields: string[];
 }
 
+/** 相对地址补全（列表页地址作 base；`//x` 协议相对也接上） */
+export function toAbsolute(href: string, base: string): string {
+  const h = String(href ?? '').trim();
+  if (!h) return '';
+  if (/^(https?:)?\/\//i.test(h)) return h.startsWith('//') ? `https:${h}` : h;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return h; // magnet:/ed2k:/push: 等保持原样
+  if (!base) return h;
+  const m = /^(https?:\/\/[^/]+)/i.exec(base);
+  const origin = m ? m[1] : base.replace(/\/$/, '');
+  if (h.startsWith('/')) return `${origin}${h}`;
+  return `${origin}/${h.replace(/^\.\//, '')}`;
+}
+
+/* ---------------- JSON 形态（`json:` 列表 / `is_json` 详情） ---------------- */
+
+/** 从 JSON 里按 `a.b[0].c`（`||` 分隔备选）取值；取不到返回 undefined。 */
+export function jsonGet(root: unknown, expr: string): unknown {
+  for (const alt of String(expr ?? '').split('||')) {
+    const path = alt.trim().replace(/^\$\.?/, '');
+    if (!path) continue;
+    const tokens = path.match(/[^.[\]]+|\[\d+\]/g) ?? [];
+    let cur: unknown = root;
+    let ok = true;
+    for (const tok of tokens) {
+      if (/^\[\d+\]$/.test(tok)) {
+        if (!Array.isArray(cur)) { ok = false; break; }
+        cur = cur[Number(tok.slice(1, -1))];
+      } else if (cur && typeof cur === 'object') {
+        cur = (cur as Record<string, unknown>)[tok];
+      } else {
+        ok = false;
+        break;
+      }
+      if (cur === undefined || cur === null) { ok = false; break; }
+    }
+    if (ok && cur !== undefined && cur !== null && cur !== '') return cur;
+  }
+  return undefined;
+}
+
+/** JSON 值转字符串（数组取首项；对象不猜） */
+export function jsonText(v: unknown): string {
+  if (v === undefined || v === null) return '';
+  if (Array.isArray(v)) return jsonText(v[0]);
+  if (typeof v === 'object') return '';
+  return String(v);
+}
+
+/** JSON 容器路径 → 数组（`list` / `data.list` / `data[0].list`） */
+export function jsonList(root: unknown, expr: string): unknown[] {
+  const v = jsonGet(root, expr);
+  return Array.isArray(v) ? v : [];
+}
+
 /**
- * 列表页取数：用规则的 `模板` 找到 `muban[模板].二级.tabs / .desc`。
+ * 列表页取数。
  *
- * 字段映射采用 drpy 模板的通用约定：第 0 段 = 标题，其后第一个非空值 = id，
- * 形如 http(s) 的值 = 封面。**不同模板的字段顺序不完全一致**，
- * 所以原始 fields 一并回传，界面/调试面板可以据此修正映射（C2 再按模板细化）。
+ * 真实 drpy 规则的列表模板在 `一级`（HTML 定位串或 `json:`），**不是** `muban[...]['二级']`
+ * （那是详情页模板）。旧实现拿详情模板当列表模板 ⇒ 真实源几乎全部取空。
+ * 现在的顺序：
+ *   1. `一级` 是 `json:` → JSON 列表；
+ *   2. `一级` 是定位串 → 容器 + 标题/封面/备注/链接字段（上游 p0..p5 同序）；
+ *   3. 都没有时，退回旧的 `muban[模板].二级.tabs/desc`（保留早先本地规则的兼容）。
  */
 export function categoryList(
   parsed: DrpyParsed,
   html: string,
+  baseUrl = '',
 ): DrpyItem[] {
-  const tplName = String(parsed.rule.模板 ?? '').trim();
+  const rule = parsed.rule;
+  const primary = String(rule['一级'] ?? '').trim();
+  if (primary) {
+    const fromPrimary = primary.startsWith('js:')
+      ? []
+      : primary.startsWith('json:')
+        ? jsonCategoryList(primary, html, baseUrl)
+        : htmlCategoryList(primary, html, baseUrl);
+    if (fromPrimary.length) return fromPrimary;
+  }
+
+  // —— 兼容：老规则把列表模板写在 muban[...]['二级'] ——
+  const tplName = String(rule.模板 ?? '').trim();
   // 规则里没写「模板」但只定义了一个模板时用它兜底（drpy 老规则偶有这种写法）
   const keys = Object.keys(parsed.muban);
   const chosen = tplName || (keys.length === 1 ? keys[0] : '');
   const tpl = chosen ? parsed.muban[chosen] : undefined;
   const level = tpl?.['二级'] ?? tpl?.['首页'] ?? tpl?.['一级'];
-  if (!level) return [];
+  if (!level || typeof level !== 'object') return [];
   const tabsSel = String(level['tabs'] ?? '').trim();
   const descRule = String(level['desc'] ?? '').trim();
   if (!tabsSel || !descRule) return [];
@@ -282,6 +410,54 @@ export function categoryList(
     const pic = nonEmpty.find((f) => /^https?:\/\//i.test(f));
     const id = nonEmpty.find((f) => f !== title && f !== pic) ?? title;
     items.push({ title, id, ...(pic ? { pic } : {}), fields });
+  }
+  return items;
+}
+
+/**
+ * HTML 列表：`容器;标题;封面;备注;链接[;内容]`。
+ * 与上游 `categoryParse` 的 p0..p5 下标一致；链接取不到时用标题兜底。
+ */
+function htmlCategoryList(ruleStr: string, html: string, baseUrl: string): DrpyItem[] {
+  const parts = ruleStr.split(';');
+  const container = (parts[0] ?? '').trim();
+  if (!container) return [];
+  const els = queryElements(html, container);
+  const items: DrpyItem[] = [];
+  for (const el of els) {
+    const fields: string[] = [];
+    for (let i = 1; i < parts.length; i += 1) {
+      const seg = parts[i]!.trim();
+      fields.push(seg ? pdfh(el.outerHTML, seg) : '');
+    }
+    const title = (fields[0] ?? '').trim();
+    const pic = toAbsolute((fields[1] ?? '').trim(), baseUrl);
+    const link = (fields[3] ?? '').trim() || (fields[fields.length - 1] ?? '').trim();
+    if (!title && !link) continue;
+    items.push({ title, id: link || title, ...(pic ? { pic } : {}), fields });
+  }
+  return items;
+}
+
+/** `json:容器;标题;封面;备注;id[;内容]`（drpy 的 `搜索` / `一级` JSON 写法） */
+function jsonCategoryList(ruleStr: string, html: string, baseUrl: string): DrpyItem[] {
+  let root: unknown;
+  try {
+    root = JSON.parse(html);
+  } catch {
+    return [];
+  }
+  const parts = ruleStr.replace(/^json:/, '').split(';');
+  const container = (parts[0] ?? '').trim();
+  const list = jsonList(root, container);
+  const items: DrpyItem[] = [];
+  for (const row of list) {
+    const fields = parts.slice(1).map((seg) => (seg.trim() ? jsonText(jsonGet(row, seg)) : ''));
+    const title = (fields[0] ?? '').trim();
+    const pic = toAbsolute((fields[1] ?? '').trim(), baseUrl);
+    const link = (fields[3] ?? '').trim() || (fields[fields.length - 1] ?? '').trim();
+    if (!title && !link) continue;
+    items.push({ title, id: link || title, ...(pic ? { pic } : {}), fields });
   }
   return items;
 }

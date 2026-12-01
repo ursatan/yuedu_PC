@@ -572,3 +572,56 @@ test('spider 自带 Referer 时不覆盖', async () => {
   const p = await e.play(compiled.rule, { action: 'play', id: 'u', extra: { url: 'http://page' } }, makeCtx(''));
   assert.equal(p.headers?.['Referer'], 'https://www.bilibili.com/video/x');
 });
+
+/* ---------------- #891 C5：drpy detail / 直链播放 ---------------- */
+
+const DRPY_DETAIL_RULE = `
+var rule = {
+  title:'测试详情', host:'https://x.test',
+  detailUrl:'/detail/fyid.html',
+  二级: {
+    title:'h1&&Text', content:'.intro&&Text',
+    tabs:'.tabs li', lists:'.play#id li'
+  }
+};
+`;
+
+const DRPY_DETAIL_HTML = `
+  <h1>片名</h1><div class="intro">简介</div>
+  <ul class="tabs"><li>线路A</li><li>线路B</li></ul>
+  <ul class="play0"><li><a href="/p/1.html">第1集</a></li></ul>
+  <ul class="play1"><li><a href="/q/1.html">第1集</a></li></ul>
+`;
+
+test('本地 drpy 源：detail 走真实取页 → 多线路 chapters', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({
+    key: 'k', name: '本地规则', type: 3, api: 'localjs://abc/rule.js', ext: 'localjs://abc/rule.js',
+    _ruleText: DRPY_DETAIL_RULE,
+  });
+  assert.equal(compiled.ok, true, JSON.stringify(compiled.issues));
+  assert.ok(compiled.rule);
+
+  const calls: string[] = [];
+  const d = await e.detail(compiled.rule, { action: 'detail', id: '123' }, makeCtx(DRPY_DETAIL_HTML, calls));
+  assert.deepEqual(calls, ['https://x.test/detail/123.html'], 'detailUrl 的 fyid 要展开');
+  assert.equal(d.title, '片名');
+  assert.equal(d.summary, '简介');
+  assert.equal(d.tocError, undefined);
+  const chapters = d.chapters ?? [];
+  assert.equal(chapters.filter((c) => c.isVolume).length, 2, '两条线路各一个卷标题');
+  assert.equal(chapters.filter((c) => !c.isVolume).length, 2);
+  assert.deepEqual(chapters[1]?.payload, { flag: '线路A', url: 'https://x.test/p/1.html' });
+});
+
+test('本地 drpy 源：没有 lazy 但地址是媒体直链时直接起播', async () => {
+  const e = new TvBoxEngine();
+  const compiled = e.compile({
+    key: 'k', name: '本地规则', type: 3, api: 'localjs://abc/rule.js', ext: 'localjs://abc/rule.js',
+    _ruleText: `var rule = { title:'直链', host:'https://x.test' };`,
+  });
+  assert.ok(compiled.rule);
+  const p = await e.play(compiled.rule, { action: 'play', id: '/v/1.m3u8', extra: { url: '/v/1.m3u8' } }, makeCtx(''));
+  assert.equal(p.url, 'https://x.test/v/1.m3u8');
+  assert.equal(p.format, 'm3u8');
+});
