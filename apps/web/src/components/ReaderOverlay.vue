@@ -226,7 +226,12 @@ void hr.refresh();
 import { imgSrc } from '../utils/img';
 // `#834` 漫画图片客户端队列（预取窗口 / 在飞 ≤3 / 退避重试；服务端 per-host 配额不动）
 import { ComicImageQueue, type ComicImgDim, type ComicImgStatus } from '../utils/comic-image-queue';
-import { comicAdoptDelta } from '../utils/comic-scroll-anchor';
+import {
+  comicAdoptDelta,
+  comicNearBottom,
+  comicSeamReached,
+  COMIC_BOTTOM_SCREENS,
+} from '../utils/comic-scroll-anchor';
 // `#224` 翻页动画档位归一（`PageAnim.kt:9-17`；坏值回落「不动画」）
 import { normalizePageAnim } from '../utils/reader-view-mode';
 // `#825` 分页：测量切页 + 只渲染当前页（及前后各一页）
@@ -2926,10 +2931,10 @@ function comicMaybeAdopt(): void {
   const body = pageBodyEl.value;
   if (!body) return;
   const rect = body.getBoundingClientRect();
-  const band = Math.min(120, rect.height * 0.25);
   if (comicLastDir >= 0 && comicNextCh.value) {
     const el = body.querySelector<HTMLElement>(`[data-ccch="${comicNextCh.value.chIdx}"]`);
-    if (el && el.getBoundingClientRect().top <= rect.top + band) {
+    // `#909` 分隔条进入视口顶部交接带才算读到交界（真正的底部），不再提前。
+    if (el && comicSeamReached(el.getBoundingClientRect().top - rect.top, rect.height)) {
       void comicAdopt(1);
       return;
     }
@@ -2946,7 +2951,7 @@ function comicMaybeAdopt(): void {
  * 拼接虽有无缝感，但预读插入/前方高度变化会让视口被顶走（用户三次实测回跳多页）。
  *
  * 规则：
- *  · 距底 < 视口 1.2 倍 且当前章有下一章 ⇒ 预切下一章（提前一点点，滚到底时已就绪）
+ *  · 距底不足 2px（真·触底）且当前章有下一章 ⇒ 切下一章（`#909`：不再 1.2 屏提前）
  *  · 切完后 `scrollTop = 0`（章首），不恢复旧进度
  *  · 反向：滚到顶继续上滑 ⇒ 切上一章并停在**章尾**
  *  · 切章进行中加锁，防同一手势触发多次
@@ -2989,13 +2994,22 @@ function comicOnScroll(): void {
   if (!comicMergeOn.value) {
     if (!comicVisible.value) return;
     const vh = body.clientHeight || 1;
-    const nearBottom = body.scrollHeight - (st + vh) < vh * 1.2;
-    if (nearBottom && comicLastDir === 1) void comicChainTo(1);
+    /**
+     * `#909` **真·触底**才切章。
+     * 旧判据是「距底不足 1.2 屏」，对 3~3.6 屏高的长图等价于正文刚过 2/3 就切章
+     * —— 正是用户报的「2/3 就进入下一章」。
+     */
+    if (comicLastDir === 1 && comicNearBottom(st, body.scrollHeight, vh)) void comicChainTo(1);
     // 到顶且仍在向上滑：2px 容差，避免回弹误触
     else if (st <= 2 && comicLastDir === -1) void comicChainTo(-1);
     return;
   }
 
+  // `#909` 接近底部（距底不足 1 屏）才补拉下一章拼接段：与书籍无限滚动同一预取口径。
+  if (!comicNextCh.value && !comicNextLoading.value && comicLastDir === 1
+    && comicNearBottom(st, body.scrollHeight, body.clientHeight || 1, COMIC_BOTTOM_SCREENS)) {
+    void loadComicNeighbor(1);
+  }
   comicMaybeAdopt();
 }
 

@@ -27,3 +27,41 @@ export function comicAdoptDelta(
   if (Math.abs(delta) < 1) return null;
   return delta;
 }
+
+/** 预取邻章时「距底不足 N 屏」的提前量（与书籍 `INF_BOTTOM_SCREENS` 同口径）。 */
+export const COMIC_BOTTOM_SCREENS = 1;
+
+/**
+ * `#909` 是否已到达「接续窗口」。
+ *
+ * - `screens = 0`（默认）⇒ **真·触底**（±2px 容差）：整章连滚（硬切）只许在这里发生。
+ *   旧实现用「距底 1.2 屏」，对 3~3.6 屏高的长图等价于正文刚过 2/3 就切章
+ *   ⇒ 用户实测「2/3 就进下一章」。
+ * - `screens = 1` ⇒ 「距底不足 1 屏」：只用于**预取**下一章（拼接段追加），不切当前章，
+ *   与书籍无限滚动一致。
+ */
+export function comicNearBottom(
+  scrollTop: number,
+  scrollHeight: number,
+  viewport: number,
+  screens = 0,
+): boolean {
+  if (![scrollTop, scrollHeight, viewport, screens].every(Number.isFinite)) return false;
+  if (viewport <= 0) return false;
+  const remaining = scrollHeight - (scrollTop + viewport);
+  return remaining <= Math.max(2, viewport * screens);
+}
+
+/** 交接判定带：下一章分隔条需进入视口顶部 120px（且不超过 1/4 视口）。 */
+export const COMIC_SEAM_BAND_PX = 120;
+
+/**
+ * `#909` 下一章分隔条是否已进入视口顶部交接带。
+ *
+ * `nextTopRel` = 分隔条相对正文视口顶部的偏移（负数表示已被滚过）。
+ * 只有它真正到达顶部附近才算「读到交界」——而不是正文滚到 2/3 就交接。
+ */
+export function comicSeamReached(nextTopRel: number, viewportHeight: number): boolean {
+  if (![nextTopRel, viewportHeight].every(Number.isFinite)) return false;
+  return nextTopRel <= Math.min(COMIC_SEAM_BAND_PX, viewportHeight * 0.25);
+}

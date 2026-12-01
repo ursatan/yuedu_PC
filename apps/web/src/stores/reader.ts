@@ -3649,9 +3649,10 @@ export const useReaderStore = defineStore('reader', () => {
   }
 
   /**
-   * `#862` **漫画三章拼接开关**（默认开）。
+   * `#862` **漫画三章拼接开关**（`#909` 起默认开）。
    *
-   * 关掉后：漫画滚到章末即停，不再预读拼接邻章 —— 用户遇到「交界处回跳」时可以先用它止损。
+   * 开：接近底部把下一章接上来、触底交接并按锚点补偿（与书籍无限滚动同一手感）。
+   * 关：回退到「真·触底整章切换」的连滚（不再顺滑拼接）。
    * 真正干活的是 `ReaderOverlay` 的 `comicMergeOn`（这里只持有开关状态）。
    */
   const comicMerge = ref<boolean>(loadComicMerge());
