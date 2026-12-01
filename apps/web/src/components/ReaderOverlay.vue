@@ -2616,10 +2616,22 @@ const comicMergeOn = computed(() => !!r.comicMerge && !isPaged.value && comicVis
 const comicFill = computed(() => comicVisible.value);
 const comicChunks = computed<ComicChunk[]>(() => {
   if (!comicVisible.value) return [];
+  /**
+   * `#907` **按章号去重**：`openChapter()` 落地到 `comicAdopt` 撤 next 之间有一拍，
+   * `r.chapterIdx` 已经是新章、而 `comicNextCh` 还指着同一章 ⇒ 同号两份、`v-for` key 重复。
+   * Vue 的 keyed diff 遇到重复 key 会做无意义的节点搬移，`[data-ccch=N]` 也可能命中两份。
+   * 这里保留先出现的（prev → 当前 → next），保证 key 与锚点都唯一。
+   */
   const out: ComicChunk[] = [];
-  if (comicMergeOn.value && comicPrevCh.value) out.push(comicPrevCh.value);
-  out.push({ chIdx: r.chapterIdx, title: r.displayTitle, images: r.chapter?.paragraphs ?? [] });
-  if (comicMergeOn.value && comicNextCh.value) out.push(comicNextCh.value);
+  const seen = new Set<number>();
+  const push = (c: ComicChunk): void => {
+    if (seen.has(c.chIdx)) return;
+    seen.add(c.chIdx);
+    out.push(c);
+  };
+  if (comicMergeOn.value && comicPrevCh.value) push(comicPrevCh.value);
+  push({ chIdx: r.chapterIdx, title: r.displayTitle, images: r.chapter?.paragraphs ?? [] });
+  if (comicMergeOn.value && comicNextCh.value) push(comicNextCh.value);
   return out;
 });
 
@@ -2687,12 +2699,19 @@ function releaseComicFarChapters(): void {
   }
 }
 
-/** 章节分隔条相对视口顶部的偏移（用于「前插上一章」后一次性补偿） */
+/**
+ * 章节分隔条相对视口顶部的偏移（交接落位补偿的锚点）。
+ *
+ * `#907` **锚点必须唯一**：同一章在交接瞬态可能出现两份（见 `comicChunks` 去重注释）。
+ * 命中多份时 `querySelector` 拿到的可能是错误的那份（相对顶部 ~0）⇒ 补偿整章量级。
+ * 这种测量宁可返回 `null` 不动，也不要把视口甩进新章中部。
+ */
 function comicChTopRel(ch: number): number | null {
   const body = pageBodyEl.value;
-  const el = body?.querySelector<HTMLElement>(`[data-ccch="${ch}"]`);
-  if (!body || !el) return null;
-  return el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+  if (!body) return null;
+  const els = body.querySelectorAll<HTMLElement>(`[data-ccch="${ch}"]`);
+  if (els.length !== 1) return null;
+  return els[0]!.getBoundingClientRect().top - body.getBoundingClientRect().top;
 }
 /**
  * 取相邻章做无缝拼接（**单飞**，与文本无限滚动的 `infLoad` 同语义：不切当前章）。
@@ -2843,8 +2862,11 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
    *
    * 旧实现放在 `await r.openChapter()` 之后：那一刻 Vue 可能已经把新章渲染成「当前章」，
    * 而拼接段还没撤 ⇒ 同一章在 DOM 里出现两份，`querySelector('[data-ccch=N]')` 命中
-   * 刚渲染的那份（相对顶部 ~0），`beforeTop ≈ 0` ⇒ 补偿补出一整章高度，
-   * 视口直接跳进第 5 章中部 —— 正是用户 2026-12-01 报的现象。
+   * 刚渲染的那份（相对顶部 ~0），`beforeTop ≈ 0` ⇒ 补偿补出一整章高度。
+   *
+   * ⚠️ 只把锚点前移还不够（`ea5a8fb` 仍被真机复测打回）：交接还要**丢弃最上面的旧 prev 章**，
+   * 合法补偿是 `-height(prev)`（远超 1.5 屏）。上一版的上限把这种补偿当错锚点丢掉，
+   * 于是「第 2 章滚到第 3 章时突然跳进第 4 章」。见 `docs/rounds/2026-12-01-03-907-comic-jump-anchor.md`。
    */
   const beforeTop = comicChTopRel(newIdx);
   comicAdopting.value = true;
@@ -2876,8 +2898,11 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
     if (b2 && beforeTop !== null && afterTop !== null) {
       // 用户等 openChapter 期间自己滚过的距离：锚点相对视口也跟着上移同样的量
       const userDelta = b2.scrollTop - stAtTrigger;
-      // `#907` 荒谬的补偿宁可不做（>1.5 屏视为量到重复章的错误锚点）
-      const dy = comicAdoptDelta(beforeTop, afterTop, userDelta, b2.clientHeight);
+      /**
+       * `#907` **不再按屏数砍补偿**：adopt(1) 会丢弃 DOM 顶部的旧 prev 章（一整章高），
+       * 合法补偿就是很大的负数。错锚点改由 `comicChTopRel` 的「锚点必须唯一」兜住。
+       */
+      const dy = comicAdoptDelta(beforeTop, afterTop, userDelta);
       if (dy !== null) b2.scrollTop += dy;
     }
   } catch {
