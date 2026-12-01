@@ -502,7 +502,6 @@ watch(() => a.viewMode, () => {
       class="mp-float"
       :class="[a.viewMode, { dragging, 'dock-left': a.edgeDock === 'left', 'dock-right': a.edgeDock === 'right' }]"
       :style="{ ...posStyle, ...layerStyle }"
-      title="拖动可移动位置；拖到左右边缘会自动贴边隐藏"
       @pointerdown="dragStart"
       @pointermove="dragMove"
       @pointerup="dragEnd"
