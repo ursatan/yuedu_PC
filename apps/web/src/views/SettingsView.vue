@@ -3218,7 +3218,7 @@ watch(section, (s) => {
               阅读 YueDu
               <span class="about-ver" data-about-version>v{{ APP_VERSION }}</span>
             </div>
-            <div class="about-slogan">插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / RSS 订阅</div>
+            <div class="about-slogan">插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / TVBox 站点源 / RSS 订阅</div>
             <div class="about-meta">
               <span>{{ st.engines.length }} 个解析引擎</span>
               <i>·</i>

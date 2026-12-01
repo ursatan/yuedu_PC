@@ -54,7 +54,7 @@ function whenLabel(ts?: number): string {
     <div class="hero">
       <div class="in">
         <h2>阅读 YueDu</h2>
-        <p>插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / RSS 订阅</p>
+        <p>插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / TVBox 站点源 / RSS 订阅</p>
         <div class="hstats">
           <div class="hstat"><b>{{ st.sources.length }}</b><i>已导入源</i></div>
           <div class="hstat"><b>{{ enabledCount }}</b><i>已启用</i></div>
