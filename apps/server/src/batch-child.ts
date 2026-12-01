@@ -41,6 +41,9 @@ import { LegadoEngine } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
 import { RssEngine } from '@yuedu/engine-rss';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
+import { createTvboxAssetsStore } from './tvbox-assets';
+import { createTvboxPackageStore } from './tvbox-package';
+import { createCatvodModuleLoader } from './tvbox-catvod-modules';
 import { resolveSidecarAssets } from './sidecar-assets-path';
 import { findRepoRoot } from './repo-root';
 import { TvBoxEngine } from '@yuedu/engine-tvbox';
@@ -169,7 +172,14 @@ function buildHub(): EngineHub {
     sidecarAssets: batchSidecarAssets.dir,
     onLog: (m: string) => console.log(`[tvbox-jar] ${m}`),
   });
-  hub.registerEngine(new TvBoxEngine({ jarRuntime: batchJarRuntime }));
+  hub.registerEngine(new TvBoxEngine({
+    jarRuntime: batchJarRuntime,
+    // 与主进程同构：catvod 相对依赖（本地资产 / 本地包）
+    catvodModuleLoader: createCatvodModuleLoader({
+      assets: createTvboxAssetsStore(DATA_DIR),
+      packages: createTvboxPackageStore(DATA_DIR),
+    }),
+  }));
   // 与主进程同构：演示源是**内存内置**的一条（不在源库里），少注册它会让巡检少 1 源
   hub.registerEngine(new DemoEngine());
   hub.importSource(

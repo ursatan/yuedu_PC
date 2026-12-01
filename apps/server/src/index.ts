@@ -27,6 +27,7 @@ import { runImportInChunks, type ImportRowsBatch } from './import-job';
 // `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
 import { createSourceSubsStore } from './source-subscriptions';
 import { createTvboxAssetsStore } from './tvbox-assets';
+import { createCatvodModuleLoader } from './tvbox-catvod-modules';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
 import { resolveSidecarAssets } from './sidecar-assets-path';
 import { buildParseUrl, loadTvboxParse, normalizeParseUrl, saveTvboxParse } from './tvbox-parse';
@@ -922,6 +923,8 @@ const tvboxJarRuntime = createTvboxJarRuntime({
     jarRuntime: tvboxJarRuntime,
     // 用户自备解析接口：每次播放读一次配置（文件很小，省掉失效缓存的问题）
     resolveParse: (target: string) => buildParseUrl(loadTvboxParse(DATA_DIR).parseUrl, target),
+    // `#891` C4：catvod 的相对依赖（`./lib/cat.js`）——本地资产按文件名、本地包按包内路径
+    catvodModuleLoader: createCatvodModuleLoader({ assets: tvboxAssets, packages: tvboxPackages }),
   }));
 hub.registerEngine(new DemoEngine());
 // 演示源：仅供本地 UI 验证完整链路（不参与真实解析）
