@@ -2411,6 +2411,14 @@ async function desktopStatus() {
 
 ipcMain.handle('yuedu:desktop-status', () => desktopStatus());
 
+/**
+ * 设置页「快捷方式修复」（`#908`）：把桌面上缺的两个入口补回来。
+ * 与首次运行的 `ensureGreenShortcuts()` 不同 —— 这里**不看** `prefs.shortcutsCreated`，
+ * 每次点击都按实际文件判断：已存在的 `.lnk` 原样忽略，缺哪个补哪个。
+ * 开发态 / 非 Windows 明确回报「不支持」，不静默失败。
+ */
+ipcMain.handle('yuedu:repair-shortcuts', () => repairGreenShortcuts());
+
 ipcMain.handle('yuedu:desktop-prefs-get', () => {
   resolveLyricsGate();
   refreshGateWarning();
@@ -3256,6 +3264,59 @@ function ensureGreenShortcuts() {
   } else {
     log(`[shortcuts] 仅成功 ${ok}/${plan.length}，未置标记，下次启动重试`);
   }
+}
+
+/**
+ * `#908` 设置页「快捷方式修复」：只补桌面上**不存在**的入口，已存在的忽略。
+ * 返回值给界面如实展示（重建了几个 / 忽略几个 / 失败原因），不静默吞错。
+ */
+function repairGreenShortcuts() {
+  if (process.platform !== 'win32' || !app.isPackaged) {
+    return { ok: false, supported: false, error: '仅 Windows 打包版支持创建桌面快捷方式（开发态不写桌面）' };
+  }
+  let desktopDir;
+  try { desktopDir = app.getPath('desktop'); } catch (e) {
+    return { ok: false, supported: false, error: `取桌面目录失败：${msg(e)}` };
+  }
+  const iconPath = path.join(process.resourcesPath, 'icon-server.ico');
+  let plan;
+  try {
+    plan = lib.planGreenShortcuts({
+      exePath: process.execPath,
+      desktopDir,
+      iconPath: fs.existsSync(iconPath) ? iconPath : '',
+    });
+  } catch (e) {
+    return { ok: false, supported: false, error: `生成计划失败：${msg(e)}` };
+  }
+  const created = [];
+  const skipped = [];
+  const failed = [];
+  for (const s of plan) {
+    if (fs.existsSync(s.path)) { skipped.push(s.path); continue; }
+    try {
+      const written = shell.writeShortcutLink(s.path, 'create', {
+        target: s.target,
+        args: s.args,
+        cwd: s.cwd,
+        description: s.description,
+        icon: s.icon,
+        iconIndex: s.iconIndex,
+      });
+      if (written) { created.push(s.path); log('[shortcuts] 修复：已重建', s.path); }
+      else failed.push({ path: s.path, error: 'writeShortcutLink 返回 false' });
+    } catch (e) {
+      failed.push({ path: s.path, error: msg(e) });
+    }
+  }
+  // 修复动作顺带把「首次运行已建过」标记落上，避免下次启动再跑一遍首次逻辑
+  if (!prefs.shortcutsCreated && failed.length === 0) {
+    prefs.shortcutsCreated = true;
+    const r = savePrefs();
+    if (!r || !r.ok) log('[shortcuts] 修复后标记未落盘：', r && r.error);
+  }
+  if (failed.length) log('[shortcuts] 修复失败', JSON.stringify(failed));
+  return { ok: failed.length === 0, supported: true, desktopDir, created, skipped, failed };
 }
 
 /**

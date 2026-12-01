@@ -201,12 +201,25 @@ export interface AutoLaunchOpResult extends DesktopOpResult {
   reason?: string;
 }
 
+/** `#908` 快捷方式修复的回报（主进程只补缺失项，已存在的 ignore） */
+export interface ShortcutRepairResult {
+  ok: boolean;
+  supported: boolean;
+  desktopDir?: string;
+  created?: string[];
+  skipped?: string[];
+  failed?: { path: string; error: string }[];
+  error?: string;
+}
+
 interface YueduBridge {
   isDesktop: true;
   login(sourceId: string, url: string, bookSourceUrl?: string): Promise<{ ok: boolean; cookie?: string; error?: string }>;
   ensureServer(): Promise<{ ok: boolean }>;
   rendererReady(): void;
   desktopStatus(): Promise<DesktopStatus>;
+  /** `#908` 快捷方式修复：只补桌面缺失的「悦读」「悦读服务」，已存在的忽略 */
+  repairShortcuts?(): Promise<ShortcutRepairResult>;
   getDesktopPrefs(): Promise<{ prefs: DesktopPrefs; warnings: string[]; file: string }>;
   setDesktopPrefs(patch: Partial<DesktopPrefs>): Promise<{ ok: boolean; error?: string; prefs: DesktopPrefs; warnings: string[]; shortcut: DesktopShortcutState }>;
   /** 选择数据目录（只返回路径；切换由设置页确认后走 setDesktopPrefs） */
@@ -270,6 +283,8 @@ function bridge(): YueduBridge | null {
 }
 
 export const getDesktopStatus = (): Promise<DesktopStatus> | null => bridge()?.desktopStatus() ?? null;
+/** `#908` 快捷方式修复（旧外壳没有这个方法 ⇒ 返回 null，界面按「不支持」处理） */
+export const repairDesktopShortcuts = (): Promise<ShortcutRepairResult> | null => bridge()?.repairShortcuts?.() ?? null;
 export const getDesktopPrefs = () => bridge()?.getDesktopPrefs() ?? null;
 export const setDesktopPrefs = (patch: Partial<DesktopPrefs>) => bridge()?.setDesktopPrefs(patch) ?? null;
 export const pickDataDir = () => bridge()?.pickDataDir?.() ?? Promise.resolve(null);

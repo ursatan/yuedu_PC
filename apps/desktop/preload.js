@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('yuedu', {
 
   /** 一次性取回桌面端真实状态：托盘 / 快捷键（含独立复核）/ 开机自启 / 文件关联 / 路径版本 */
   desktopStatus: () => ipcRenderer.invoke('yuedu:desktop-status'),
+  /** `#908` 快捷方式修复：只补桌面缺失的「悦读」「悦读服务」，已存在的忽略 */
+  repairShortcuts: () => ipcRenderer.invoke('yuedu:repair-shortcuts'),
   getDesktopPrefs: () => ipcRenderer.invoke('yuedu:desktop-prefs-get'),
   /** 只传要改的项；非法值由主进程归一后**如实回报**告警，不会静默吞掉 */
   setDesktopPrefs: (patch) => ipcRenderer.invoke('yuedu:desktop-prefs-set', patch),
