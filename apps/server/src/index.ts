@@ -31,7 +31,8 @@ import { createCatvodModuleLoader } from './tvbox-catvod-modules';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
 import { resolveSidecarAssets } from './sidecar-assets-path';
 import { buildParseUrl, loadTvboxParse, normalizeParseUrl, saveTvboxParse } from './tvbox-parse';
-import { loadTvboxCookies, saveTvboxCookies, type TvboxCookies } from './tvbox-cookies';
+import { loadTvboxCookies, saveTvboxCookies, type PanPlatform, type TvboxCookies } from './tvbox-cookies';
+import { cleanupPanWorkspaces, DEFAULT_MIN_AGE_MS } from './tvbox-pan-cleanup';
 import {
   PAN_PLATFORMS,
   closePanLogin,
@@ -3969,6 +3970,43 @@ app.delete<{ Querystring: { platform?: string } }>('/api/tvbox/pan-login', async
   await closePanLogin(platform);
   return { ok: true };
 });
+
+/**
+ * `#912` 播放结束/失败后的网盘转存临时文件清理（两盘一致）。
+ *
+ * 网盘源把分享转存进自己网盘的 `/TV` 目录；spider jar 的播放路径不清理
+ * （详见 `tvbox-pan-cleanup.ts` 头注与 `docs/rounds/2026-12-01-12-pan-transfer-cleanup.md`）。
+ * 这里按**平台 + 时间窗**删：只碰 `/TV` 顶层视频、只删早于窗口的、保留最新一个。
+ * 默认 30 分钟窗口 = 失败重试 / 换集续播留给用户的时间。
+ */
+app.post<{ Body: { platform?: string; minAgeMinutes?: number; dryRun?: boolean } }>(
+  '/api/tvbox/pan-cleanup',
+  async (req, reply) => {
+    let platforms: PanPlatform[] | 'all' = 'all';
+    const asked = req.body?.platform;
+    if (asked != null && asked !== 'all') {
+      if (!isPanPlatform(asked)) {
+        return reply.code(400).send({ error: 'BAD_PLATFORM', platforms: [...Object.keys(PAN_PLATFORMS), 'all'] });
+      }
+      platforms = [asked];
+    }
+    const minAgeMinutes = Number(req.body?.minAgeMinutes ?? DEFAULT_MIN_AGE_MS / 60_000);
+    if (!Number.isFinite(minAgeMinutes) || minAgeMinutes < 5 || minAgeMinutes > 7 * 24 * 60) {
+      return reply.code(400).send({ error: 'BAD_MIN_AGE', detail: 'minAgeMinutes 取 5~10080' });
+    }
+    const results = await cleanupPanWorkspaces(platforms, {
+      dataDir: DATA_DIR,
+      minAgeMs: Math.round(minAgeMinutes * 60_000),
+      dryRun: Boolean(req.body?.dryRun),
+    });
+    const deleted = results.reduce((n, r) => n + r.deleted.length, 0);
+    if (deleted) {
+      const detail = results.filter((r) => r.deleted.length).map((r) => `${r.platform}=${r.deleted.length}`).join(' ');
+      app.log.info(`[pan-cleanup] 已删 ${deleted} 个转存临时文件（${detail}）`);
+    }
+    return { ok: results.every((r) => r.ok), results };
+  },
+);
 
 app.get('/api/tvbox/parse', async () => loadTvboxParse(DATA_DIR));
 

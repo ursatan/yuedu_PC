@@ -14,6 +14,7 @@ import { usePlayerStore } from '../stores/player';
 import { useReaderStore } from '../stores/reader';
 import { useSourcesStore } from '../stores/sources';
 import MediaPlayer from './MediaPlayer.vue';
+import { cleanupPanTemp, type PanPlatform } from '../api';
 import { imgSrc } from '../utils/img';
 import { pushEscLayer } from '../utils/esc-layer';
 
@@ -90,8 +91,67 @@ watch(
  * 关掉开关时**什么都不做**（停在最后一帧，用户自己点选集），也不弹提示 —— 开关状态本身就是答案。
  */
 function onEnded(): void {
+  cleanupTransferredTemp(p.url);
   if (!p.autoNext) return;
   if (p.hasNext) p.next();
+}
+
+/**
+ * `#912` **网盘转存临时文件清理**（播放结束 / 失败 / 关闭时触发）。
+ *
+ * 背景：网盘类源（`csp_PanCms`）会在自己网盘的 `/TV` 里转存一份再取直链；
+ * 实测 jar 的播放路径两盘不一致（夸克完全不删，百度这个版本也不删 `/TV`），
+ * 于是夸克越攒越多。服务端 `cleanupPanTemp` 只删 `/TV` 里**早于 30 分钟**的视频
+ * 并保留最新一个 ⇒ 刚转存的这一集不受影响（失败重试 / 换集续播窗口）。
+ *
+ * 平台从媒体直链域名反推；无平台特征（普通 m3u8/direct）直接不动。
+ */
+function panOfMediaUrl(raw: string): PanPlatform | null {
+  if (!raw) return null;
+  let u: URL;
+  try {
+    u = new URL(raw, window.location.href);
+  } catch {
+    return null;
+  }
+  const inner = u.searchParams.get('url');
+  if (inner && /proxy$/i.test(u.pathname) && /^https?:/i.test(inner)) {
+    try {
+      u = new URL(inner);
+    } catch {
+      return null;
+    }
+  }
+  const h = u.hostname.toLowerCase();
+  if (h === 'quark.cn' || h.endsWith('.quark.cn')) return 'quark';
+  if (h === 'uc.cn' || h.endsWith('.uc.cn')) return 'uc';
+  if (h === 'baidu.com' || h.endsWith('.baidu.com') || h.endsWith('.bcebos.com')) return 'baidu';
+  return null;
+}
+
+/** 10 分钟节流：自动连播时每集都会结束，但没必要每次都打清理接口 */
+let lastPanCleanupAt = 0;
+function cleanupTransferredTemp(raw: string | undefined): void {
+  const platform = panOfMediaUrl(String(raw ?? ''));
+  if (!platform) return;
+  const now = Date.now();
+  if (now - lastPanCleanupAt < 10 * 60_000) return;
+  lastPanCleanupAt = now;
+  void cleanupPanTemp(platform).catch(() => {
+    /* 后台清理，失败不影响播放 */
+  });
+}
+
+/** 播放器报错：先记错误，再清理（失败同样要清，否则失败分支会一直留文件） */
+function onPlayerError(msg: string): void {
+  p.setError(msg);
+  cleanupTransferredTemp(p.url);
+}
+
+/** 关闭浮层同样算一次「播放结束」 */
+function closePlayer(): void {
+  cleanupTransferredTemp(p.url);
+  p.close();
 }
 
 /**
@@ -126,7 +186,7 @@ watch(
     if (on && !popEsc) {
       popEsc = pushEscLayer(() => {
         if (playerRef.value?.exitFullscreen?.()) return;
-        p.close();
+        closePlayer();
       });
     } else if (!on && popEsc) { popEsc(); popEsc = null; }
   },
@@ -178,7 +238,7 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
             title="重新解析当前这一集的播放地址（不动选集与线路）" @click="p.playAt(p.session.index)"
           >{{ p.loading ? '⟳ 解析中…' : '↻ 刷新' }}</button>
         </template>
-        <button class="btn mini" @click="p.close()">关闭</button>
+        <button class="btn mini" @click="closePlayer()">关闭</button>
       </div>
 
       <div class="pl-body">
@@ -192,7 +252,7 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
             :format="p.format"
             :source-id="p.session.sourceId"
             :referer="p.referer"
-            @error="p.setError($event)"
+            @error="onPlayerError($event)"
             @progress="onProgress"
             @ended="onEnded"
           />

@@ -1420,6 +1420,33 @@ export async function closePanLogin(platform: PanPlatform): Promise<void> {
   await fetchOrExplain(`${BASE}/tvbox/pan-login?platform=${platform}`, { method: 'DELETE' });
 }
 
+/**
+ * `#912` 网盘转存临时文件清理（播放结束/失败后调用）。
+ *
+ * 服务端只删网盘 `/TV` 里**早于时间窗**的视频，并保留最新一个 ⇒
+ * 刚转存的这一集（30 分钟内）不会被删，失败重试/续播不受影响。
+ * 这里只做薄封装，判据全在 `apps/server/src/tvbox-pan-cleanup.ts`。
+ */
+export interface PanCleanupResult {
+  platform: PanPlatform;
+  ok: boolean;
+  scanned: number;
+  deleted: string[];
+  skipped: number;
+  noCookie?: boolean;
+  error?: string;
+}
+
+export async function cleanupPanTemp(platform: PanPlatform, minAgeMinutes = 30): Promise<PanCleanupResult[]> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/pan-cleanup`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ platform, minAgeMinutes }),
+  });
+  const j = (await r.json()) as { ok?: boolean; results?: PanCleanupResult[] };
+  return j.results ?? [];
+}
+
 /** TVBox 外部解析接口（`#891`）：用户自备；空串 = 关闭 */
 export async function getTvboxParse(): Promise<{ parseUrl: string }> {
   try {
