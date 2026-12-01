@@ -74,7 +74,7 @@ export {
 } from './drpy/rule';
 
 export { absolutizeSite, absolutizeSites, looksLikeRelativePath } from './config/paths';
-export { classNameOf, repairCntvPlayUrl, type JarRuntime, type TvBoxEngineOptions } from './engine';
+export { classNameOf, repairCntvPlayUrl, type JarRuntime, type PyRuntime, type PyPrepared, type TvBoxEngineOptions } from './engine';
 export {
   loadCatvodGraph,
   type CatvodModuleLoader,

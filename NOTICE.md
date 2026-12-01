@@ -23,6 +23,7 @@
 | [legado-lyrics-overlay](https://github.com/byl669/legado-lyrics-overlay) | 桌面歌词窗交互设计参考（独立重实现） | GPL-3.0 |
 | AppleCMS 采集接口生态 | 影视源接口的事实标准 | 各站点/项目各自条款 |
 | jsoup | HTML 解析与选择器兼容层的语义基准 | MIT |
+| [Win-box](https://github.com/yagami-hue/Win-box) | CPython 侧车 `runner.py` 的进程/行协议结构参考（按本仓协议重写） | MIT（Copyright (c) 2026 yagami-hue） |
 | Electron / Vue 3 / Element Plus / Fastify / jsdom / undici | 运行框架与基础库 | MIT |
 
 上游源码不随本仓库分发；各组件的完整许可文本随对应依赖分发，也可从各自仓库获取。

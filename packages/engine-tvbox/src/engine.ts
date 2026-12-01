@@ -70,9 +70,32 @@ export interface JarRuntime {
   call(className: string, method: string, args: unknown[]): Promise<string>;
 }
 
+/** `#891` E：py 侧车的准备结果（脚本绝对路径 + 类名） */
+export interface PyPrepared {
+  scriptPath: string;
+  className: string;
+}
+
+/**
+ * Python 蜘蛛运行时（server 侧装配：本地资产 / 在线 `.py` / 本地包 → CPython 侧车）。
+ *
+ * 必须带 `prepared`：py 源可以并存多个脚本，不能像 jar 那样用「最后一个 jar」隐式路由。
+ */
+export interface PyRuntime {
+  prepare(site: { api: string; ext?: unknown; key?: string; name?: string }): Promise<PyPrepared>;
+  call(prepared: PyPrepared, method: string, args: unknown[]): Promise<string>;
+}
+
 export interface TvBoxEngineOptions {
   /** jar 站点运行时；缺省时 jar 源如实返回「需 JVM 侧车」而不是假装空列表 */
   jarRuntime?: JarRuntime;
+  /**
+   * `#891` E 阶段：Python（`.py`）站点运行时。
+   *
+   * 与 jar 同一契约（prepare → call），区别只在进程侧：jar 走 JVM、py 走 CPython。
+   * 缺省时 py 源如实返回「需 CPython 侧车」。
+   */
+  pyRuntime?: PyRuntime;
   /**
    * 用户自备的「外部解析接口」（`#891`）。
    *
@@ -189,6 +212,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
    */
   async home(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
     if (rule.triage.runtime === 'jar') return this.jarList(rule, req, ctx, 'home', '');
+    if (rule.triage.runtime === 'py') return this.pyList(rule, req, ctx, 'home', '');
     if (this.isCatvod(rule)) return this.catvodList(rule, req, ctx, 'home', '');
     return this.drpyList(rule, req, ctx, '');
   }
@@ -204,6 +228,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       req.filters?.['tid'] ?? req.filters?.['class'] ?? req.extra?.['tid'] ?? '',
     );
     if (rule.triage.runtime === 'jar') return this.jarList(rule, req, ctx, 'category', tid);
+    if (rule.triage.runtime === 'py') return this.pyList(rule, req, ctx, 'category', tid);
     if (this.isCatvod(rule)) return this.catvodList(rule, req, ctx, 'category', tid);
     return this.drpyList(rule, req, ctx, tid);
   }
@@ -225,6 +250,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
      */
     const id = resolvePayloadId(req);
     if (this.isCatvod(rule)) return this.catvodDetail(rule, id, ctx);
+    if (rule.triage.runtime === 'py') return this.pyDetail(rule, id, ctx);
 
     if (rule.triage.runtime !== 'jar') {
       if ((rule.triage.flavor === 'drpy' || rule.triage.flavor === 'js-local') && rule.ruleText) {
@@ -310,6 +336,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
    */
   async play(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay> {
     if (rule.triage.runtime === 'jar') return this.jarPlay(rule, req, ctx);
+    if (rule.triage.runtime === 'py') return this.pyPlay(rule, req, ctx);
     if (this.isCatvod(rule)) return this.catvodPlay(rule, req, ctx);
     if (!rule.ruleText) throw this.playError(ctx.sourceId, '缺少规则原文（_ruleText），无法执行 lazy 播放脚本');
     const parsed = parseDrpyRule(rule.ruleText);
@@ -454,6 +481,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     // `#892` jar 源搜索：`searchContent(key, quick)` 2 参为主流；
     // ABI 还有可选 3 参重载 `(key, quick, pg)`（翻页）。翻页先试 3 参，签名不匹配回落 2 参。
     if (rule.triage.runtime === 'jar') return this.jarSearch(rule, req, ctx, empty);
+    if (rule.triage.runtime === 'py') return this.pySearch(rule, req, ctx, empty);
     if (this.isCatvod(rule)) return this.catvodSearch(rule, req, ctx,
       (hint: string): UnifiedListResult => ({
         items: [], page: { page: 1, pageCount: 0, total: 0, hasMore: false }, hint,
@@ -598,6 +626,137 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       page: catvodPageInfo(parsed, page, items.length),
       ...(parsed.reason && !items.length && !filters ? { hint: parsed.reason } : {}),
     };
+  }
+
+  /**
+   * `#891` E：Python 蜘蛛取数（`home` / `category`）。
+   *
+   * 与 jar 共用响应解析与「分类转筛选条」投影；区别只在取数通道（CPython 侧车）。
+   * 运行时缺失 / 脚本加载失败 / 调用失败都如实带出原因。
+   */
+  private async pyList(
+    rule: CompiledTvBoxSite,
+    req: UnifiedRequest,
+    _ctx: EngineContext,
+    mode: 'home' | 'category',
+    tid: string,
+  ): Promise<UnifiedListResult> {
+    const empty = (hint: string): UnifiedListResult => ({
+      items: [], page: { page: 1, pageCount: 0, total: 0, hasMore: false }, hint,
+    });
+    const rt = this.opts.pyRuntime;
+    if (!rt) return empty('Python 源需要 CPython 侧车（E 阶段运行时未启用）');
+
+    const page = Math.max(1, Number(req.page) || 1);
+    try {
+      const prepared = await rt.prepare({
+        api: String(rule.site.api ?? ''), ext: rule.site.ext,
+        key: String(rule.site.key ?? ''), name: String(rule.site.name ?? ''),
+      });
+
+      if (mode === 'category') {
+        const extend: Record<string, string> = {};
+        for (const [k, v] of Object.entries(req.filters ?? {})) {
+          if (k === 'tid' || k === 'class' || k.startsWith('$')) continue;
+          extend[k] = v;
+        }
+        const raw = await rt.call(prepared, 'categoryContent', [
+          tid, String(page), Object.keys(extend).length > 0, extend,
+        ]);
+        const parsed = parseCatvodList(raw);
+        const groups: FilterGroup[] = tidFilters(parsed, tid).map((g) => ({
+          name: g.name, key: g.key, options: g.value.map((v) => ({ name: v.n, value: v.v })),
+        }));
+        return this.jarListResult(parsed, page, groups.length ? groups : undefined);
+      }
+
+      const raw = await rt.call(prepared, 'homeContent', [true]);
+      const parsed = parseCatvodList(raw);
+      const groups: FilterGroup[] = [];
+      if (parsed.classes.length) {
+        groups.push({
+          name: '分类',
+          key: 'tid',
+          options: parsed.classes.map((c) => ({ name: c.type_name, value: c.type_id })),
+        });
+      }
+      for (const g of tidFilters(parsed, tid)) {
+        groups.push({ name: g.name, key: g.key, options: g.value.map((v) => ({ name: v.n, value: v.v })) });
+      }
+      return this.jarListResult(parsed, page, groups.length ? groups : undefined);
+    } catch (e) {
+      return empty(`Python 源执行失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** `#891` E：Python 详情（`detailContent([id])` → 统一详情） */
+  private async pyDetail(rule: CompiledTvBoxSite, id: string, _ctx: EngineContext): Promise<UnifiedDetail> {
+    const fail = (reason: string): UnifiedDetail => ({
+      id, kind: 'video', title: id, chapters: [], tocError: reason,
+    });
+    const rt = this.opts.pyRuntime;
+    if (!rt) return fail('Python 源需要 CPython 侧车（E 阶段运行时未启用）');
+    try {
+      const prepared = await rt.prepare({
+        api: String(rule.site.api ?? ''), ext: rule.site.ext,
+        key: String(rule.site.key ?? ''), name: String(rule.site.name ?? ''),
+      });
+      const raw = await rt.call(prepared, 'detailContent', [[id]]);
+      const parsed = parseCatvodDetail(raw);
+      const unified = toUnifiedDetail(parsed, id);
+      if (parsed.reason) unified.tocError = parsed.reason;
+      return unified;
+    } catch (e) {
+      return fail(`Python 详情失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** `#891` E：Python 播放（`playerContent(flag, url, [])`） */
+  private async pyPlay(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay> {
+    const rt = this.opts.pyRuntime;
+    if (!rt) throw this.playError(ctx.sourceId, 'Python 源需要 CPython 侧车（E 阶段运行时未启用）');
+    const payload = payloadOf(req);
+    const flag = String(req.extra?.['flag'] ?? payload['flag'] ?? '').trim();
+    const url = String(req.extra?.['url'] ?? payload['url'] ?? req.id ?? '').trim();
+    if (!url) throw this.playError(ctx.sourceId, '缺少播放地址（extra.url）');
+    let raw: string;
+    try {
+      const prepared = await rt.prepare({
+        api: String(rule.site.api ?? ''), ext: rule.site.ext,
+        key: String(rule.site.key ?? ''), name: String(rule.site.name ?? ''),
+      });
+      raw = await rt.call(prepared, 'playerContent', [flag, url, []]);
+    } catch (e) {
+      throw this.playError(ctx.sourceId, `Python 播放失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+    return this.finishPlay(parseCatvodPlay(raw), ctx);
+  }
+
+  /** `#891` E：Python 搜索（`searchContent(key, quick, pg)`） */
+  private async pySearch(
+    rule: CompiledTvBoxSite,
+    req: UnifiedRequest,
+    _ctx: EngineContext,
+    empty: (hint: string) => UnifiedListResult,
+  ): Promise<UnifiedListResult> {
+    const rt = this.opts.pyRuntime;
+    if (!rt) return empty('Python 源需要 CPython 侧车（E 阶段运行时未启用）');
+    const kw = String(req.keyword ?? '').trim();
+    if (!kw) return empty('缺少搜索关键词');
+    const page = Math.max(1, Number(req.page) || 1);
+    try {
+      const prepared = await rt.prepare({
+        api: String(rule.site.api ?? ''), ext: rule.site.ext,
+        key: String(rule.site.key ?? ''), name: String(rule.site.name ?? ''),
+      });
+      const raw = await rt.call(prepared, 'searchContent', [kw, false, String(page)]);
+      const parsed = parseCatvodList(raw);
+      const items = toUnifiedItems(parsed);
+      if (!items.length) return empty(parsed.reason ?? '搜索没有结果');
+      return { items, page: catvodPageInfo(parsed, page, items.length) };
+    } catch (e) {
+      return empty(`Python 搜索失败：${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /** catvod 求值预算：网络等待由 worker 同步 rpc 让出，这里只管纯计算 */
