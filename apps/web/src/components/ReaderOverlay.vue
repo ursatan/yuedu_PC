@@ -226,6 +226,7 @@ void hr.refresh();
 import { imgSrc } from '../utils/img';
 // `#834` 漫画图片客户端队列（预取窗口 / 在飞 ≤3 / 退避重试；服务端 per-host 配额不动）
 import { ComicImageQueue, type ComicImgDim, type ComicImgStatus } from '../utils/comic-image-queue';
+import { comicAdoptDelta } from '../utils/comic-scroll-anchor';
 // `#224` 翻页动画档位归一（`PageAnim.kt:9-17`；坏值回落「不动画」）
 import { normalizePageAnim } from '../utils/reader-view-mode';
 // `#825` 分页：测量切页 + 只渲染当前页（及前后各一页）
@@ -2549,7 +2550,13 @@ const refreshContentHint = computed(() => '重新加载当前章正文（不动�
  *   （那是正文/封面共享配额，见 `docs/ref/2026-11-07-reader-pagination-scroll-comic-research.md` Q4）。
  * ⚠️ 这里不触碰分页测量：漫画/PDF 本就 `pagedActive` 恒假（`kind=image`）。
  */
-const COMIC_PREFETCH_MARGIN = '200% 0px 200% 0px';
+/**
+ * `#907` 预取窗口**上下不对称**：向下仍留 2 屏（保证滚下去不断图），
+ * 向上只留 20%。旧值上下各 200% ⇒ 视口上方几屏的图一加载完就按真实宽高比改占位高度，
+ * 上方版面一变就把视口顶走（用户实测「滚着滚着向后跳」）。
+ * 上翻章节已走整章切换（`comicChainTo(-1)`），不需要向上预取整屏。
+ */
+const COMIC_PREFETCH_MARGIN = '20% 0px 200% 0px';
 /**
  * `#841` 相邻三章无缝列表：**只保留 ±1 章**（当前 + 前 + 后）。
  * 超出这个窗口的章，DOM、状态表、已解码位图全部释放（见 `releaseComicFarChapters`），
@@ -2830,8 +2837,16 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
     title: r.displayTitle,
     images: [...(r.chapter?.paragraphs ?? [])],
   };
-  const anchor = comicAnchor();
   const stAtTrigger = body.scrollTop;
+  /**
+   * ★ `#907` **锚点必须在 `openChapter` 之前量**（与文本版 `infAdopt.measureAnchor` 同型）。
+   *
+   * 旧实现放在 `await r.openChapter()` 之后：那一刻 Vue 可能已经把新章渲染成「当前章」，
+   * 而拼接段还没撤 ⇒ 同一章在 DOM 里出现两份，`querySelector('[data-ccch=N]')` 命中
+   * 刚渲染的那份（相对顶部 ~0），`beforeTop ≈ 0` ⇒ 补偿补出一整章高度，
+   * 视口直接跳进第 5 章中部 —— 正是用户 2026-12-01 报的现象。
+   */
+  const beforeTop = comicChTopRel(newIdx);
   comicAdopting.value = true;
   comicAnchorBusy.value = true; // `#862` 手动落位期间关原生锚定，避免过冲
   comicAdoptTarget.value = { idx: chunk.chIdx };
@@ -2848,7 +2863,6 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
      * 时机：必须在**替换 prev/next 之前**量（此刻新章分隔条还在原位），
      * 替换 + nextTick 之后量第二次，差值即需要补的量。
      */
-    const beforeTop = comicChTopRel(newIdx);
     if (dir === 1) {
       comicPrevCh.value = oldChunk;
       comicNextCh.value = null;
@@ -2860,8 +2874,11 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
     const b2 = pageBodyEl.value;
     const afterTop = b2 ? comicChTopRel(newIdx) : null;
     if (b2 && beforeTop !== null && afterTop !== null) {
-      const dy = afterTop - beforeTop;
-      if (Math.abs(dy) >= 1) b2.scrollTop += dy;
+      // 用户等 openChapter 期间自己滚过的距离：锚点相对视口也跟着上移同样的量
+      const userDelta = b2.scrollTop - stAtTrigger;
+      // `#907` 荒谬的补偿宁可不做（>1.5 屏视为量到重复章的错误锚点）
+      const dy = comicAdoptDelta(beforeTop, afterTop, userDelta, b2.clientHeight);
+      if (dy !== null) b2.scrollTop += dy;
     }
   } catch {
     /* 取章失败 ⇒ 留在原章（下次滚动重试） */
