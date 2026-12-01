@@ -160,6 +160,8 @@ import { createSiteCustomizeStore } from './site-customize-store';
 // `#914` 直播源存储 + m3u/txt 频道清单解析（TVBox 配置的 `lives` 段）
 import { createLiveStore } from './live-store';
 import { parseLivePlaylist, type LivePlaylist } from './live-playlist';
+// `#914` EPG 节目单：XMLTV（含 .gz）抓取/解析/匹配，失败一律静默降级
+import { createEpgService } from './live-epg';
 // `#820` B2 第一批：HTTP TTS（引擎配置存储 / `@js:` 沙箱 / 合成服务 / 路由；UI 留给后续会话）
 import { createTtsStore } from './tts-store';
 import { createTtsService } from './tts-service';
@@ -425,6 +427,8 @@ const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 const sourceSubsStore = createSourceSubsStore(DATA_DIR);
 /** `#914` 直播源（TVBox 配置 `lives` 段导入后的落盘位置，独立 JSON） */
 const liveStore = createLiveStore(DATA_DIR);
+/** `#914` EPG：按源缓存解析后的 XMLTV（30 分钟），坏地址短期负缓存 */
+const liveEpg = createEpgService();
 // `#891` B2：TVBox 本地资产（用户导入的 .py/.js 蜘蛛文件）
 const tvboxAssets = createTvboxAssetsStore(DATA_DIR);
 const tvboxPackages = createTvboxPackageStore(DATA_DIR);
@@ -3931,6 +3935,7 @@ app.get('/api/live/sources', async () => ({ items: liveStore.list() }));
 app.delete<{ Params: { id: string } }>('/api/live/sources/:id', async (req, reply) => {
   if (!liveStore.remove(req.params.id)) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
   livePlaylistCache.delete(req.params.id);
+  liveEpg.invalidate(req.params.id);
   return { ok: true };
 });
 
@@ -3981,6 +3986,30 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
     } finally {
       clearTimeout(timer);
     }
+  },
+);
+
+/**
+ * `#914` 直播 EPG：按源抓取 XMLTV（含 `.xml.gz`），与传入频道按 tvg-id / 频道名匹配，
+ * 返回与 `channels` **同下标**的「当前 / 下一档」。
+ *
+ * 为什么用 POST：一次换台可能涉及整屏频道，GET 查询串装不下几百个名字；
+ * 服务端匹配后只回节目，不必把整份节目单（动辄几千频道）推给前端。
+ * 节目单缺失/超时/解析失败都回 200 + `available:false`——前端静默忽略，播放不受影响。
+ */
+app.post<{ Params: { id: string }; Body: { channels?: unknown } }>(
+  '/api/live/epg/:id',
+  async (req, reply) => {
+    const source = liveStore.list().find((s) => s.id === req.params.id);
+    if (!source) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
+    const raw = Array.isArray(req.body?.channels) ? req.body.channels : [];
+    const channels = raw.slice(0, 5000).map((x) => {
+      const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+      const name = typeof o['name'] === 'string' ? o['name'].trim() : '';
+      const tvgId = typeof o['tvgId'] === 'string' ? o['tvgId'].trim() : '';
+      return { ...(name ? { name } : {}), ...(tvgId ? { tvgId } : {}) };
+    });
+    return liveEpg.lookup(source.id, source.epg ?? '', channels);
   },
 );
 

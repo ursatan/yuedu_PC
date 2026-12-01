@@ -12,9 +12,11 @@ import { useRouter } from 'vue-router';
 import MediaPlayer from '../components/MediaPlayer.vue';
 import {
   deleteLiveSource,
+  getLiveEpg,
   getLivePlaylist,
   getLiveSources,
   type LiveChannelItem,
+  type LiveEpgSlot,
   type LiveGroupItem,
   type LivePlaylistResult,
   type LiveSourceItem,
@@ -30,6 +32,26 @@ const refreshing = ref(false);
 const err = ref('');
 const filter = ref('');
 const current = ref<LiveChannelItem | null>(null);
+/** 频道 key → 当前/下一档；EPG 不可用时保持为空，界面不显示任何节目 */
+const epg = ref<Record<string, LiveEpgSlot>>({});
+/** 换源/刷新时递增，丢弃迟到的旧 EPG 响应 */
+let epgSeq = 0;
+
+function chKey(c: LiveChannelItem): string {
+  return `${c.name}\u0000${c.url}`;
+}
+
+function epgOf(c: LiveChannelItem): LiveEpgSlot | undefined {
+  return epg.value[chKey(c)];
+}
+
+function hhmm(ts?: number): string {
+  if (!ts) return '--:--';
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+const currentEpg = computed(() => (current.value ? epgOf(current.value) : undefined));
 
 const source = computed(() => sources.value.find((s) => s.id === sourceId.value) ?? null);
 const playFormat = computed(() => {
@@ -64,6 +86,8 @@ async function loadSources(): Promise<void> {
       sourceId.value = '';
       playlist.value = null;
       current.value = null;
+      epgSeq += 1;
+      epg.value = {};
       return;
     }
     const keep = sources.value.some((s) => s.id === sourceId.value);
@@ -71,6 +95,36 @@ async function loadSources(): Promise<void> {
     await loadPlaylist(false);
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+/**
+ * 拉当前/下一档节目。节目单是**附加信息**：地址缺失、抓取超时、解析失败都静默忽略，
+ * 既不写入 `err`、也不影响播放（服务端同样以 `available:false` 回 200）。
+ */
+async function loadEpg(): Promise<void> {
+  const p = playlist.value;
+  const id = sourceId.value;
+  const seq = (epgSeq += 1);
+  epg.value = {};
+  if (!p || !id) return;
+  const channels = p.groups.flatMap((g) => g.channels);
+  if (!channels.length) return;
+  try {
+    const r = await getLiveEpg(
+      id,
+      channels.map((c) => ({ name: c.name, ...(c.tvgId ? { tvgId: c.tvgId } : {}) })),
+    );
+    // 请求期间换源/刷新过：旧响应直接丢掉
+    if (seq !== epgSeq || !r.available || !r.items) return;
+    const next: Record<string, LiveEpgSlot> = {};
+    r.items.forEach((slot, i) => {
+      const c = channels[i];
+      if (c && slot) next[chKey(c)] = slot;
+    });
+    epg.value = next;
+  } catch {
+    // 静默降级：节目单拿不到就不显示
   }
 }
 
@@ -89,9 +143,12 @@ async function loadPlaylist(force: boolean): Promise<void> {
       const found = r.groups.flatMap((g) => g.channels).find((c) => c.url === old.url && c.name === old.name);
       current.value = found ?? null;
     }
+    void loadEpg();
   } catch (e) {
     playlist.value = null;
     current.value = null;
+    epgSeq += 1;
+    epg.value = {};
     err.value = e instanceof Error ? e.message : String(e);
   } finally {
     loading.value = false;
@@ -184,7 +241,12 @@ onMounted(() => void loadSources());
               :title="c.name"
               @click="play(c)"
             >
-              <span class="ch-name">{{ c.name }}</span>
+              <span class="ch-body">
+                <span class="ch-name">{{ c.name }}</span>
+                <span v-if="epgOf(c)?.now" class="ch-now" :title="epgOf(c)?.now?.title">
+                  {{ epgOf(c)?.now?.title }}
+                </span>
+              </span>
               <span v-if="current && current.url === c.url && current.name === c.name" class="ch-playing">播放中</span>
             </button>
           </div>
@@ -225,9 +287,23 @@ onMounted(() => void loadSources());
             :ua="source?.ua || undefined"
           />
         </div>
+        <div v-if="currentEpg && (currentEpg.now || currentEpg.next)" class="epg-strip">
+          <template v-if="currentEpg.now">
+            <span class="epg-badge">正在播</span>
+            <span class="epg-title" :title="currentEpg.now.desc || currentEpg.now.title">
+              {{ currentEpg.now.title }}
+            </span>
+            <span class="epg-time">{{ hhmm(currentEpg.now.start) }}–{{ hhmm(currentEpg.now.stop) }}</span>
+          </template>
+          <span v-if="currentEpg.next" class="epg-next">
+            <span class="epg-badge ghost">下一档</span>
+            <span class="epg-next-text" :title="currentEpg.next.title">
+              {{ hhmm(currentEpg.next.start) }} {{ currentEpg.next.title }}
+            </span>
+          </span>
+        </div>
         <div class="player-foot">
           <span class="url" :title="current.url">{{ current.url }}</span>
-          <span v-if="source?.epg" class="epg" :title="source.epg">EPG：{{ source.epg }}</span>
         </div>
       </template>
 
@@ -307,7 +383,13 @@ onMounted(() => void loadSources());
 }
 .channel:hover { background: var(--bg-3); }
 .channel.on { background: var(--brand-soft); border-color: var(--acc-dim); color: var(--brand); font-weight: 600; }
+.ch-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .ch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-now {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10.5px; font-weight: 400; color: var(--faint);
+}
+.channel.on .ch-now { color: var(--brand); opacity: 0.75; }
 .ch-playing { margin-left: auto; flex: none; font-size: 10px; opacity: 0.8; }
 
 .side-err { padding: 12px 6px; color: var(--red); font-size: 12px; line-height: 1.6; }
@@ -345,7 +427,21 @@ onMounted(() => void loadSources());
   font-size: 11px; color: var(--faint); min-width: 0;
 }
 .player-foot .url { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.player-foot .epg { margin-left: auto; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* EPG 当前/下一档：没有节目单时整块不渲染（静默降级） */
+.epg-strip {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 9px 2px 0; min-width: 0; font-size: 12px; color: var(--text-1);
+}
+.epg-badge {
+  flex: none; font-size: 10px; padding: 1px 7px; border-radius: 999px;
+  background: var(--brand-soft); color: var(--brand); border: 1px solid var(--acc-dim);
+}
+.epg-badge.ghost { background: var(--bg-3); color: var(--muted); border-color: var(--line2); }
+.epg-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.epg-time { flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+.epg-next { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: auto; color: var(--muted); }
+.epg-next-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
 
 .main-empty {
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;

@@ -13,6 +13,8 @@ export interface LiveChannel {
   name: string;
   url: string;
   logo?: string;
+  /** m3u 的 `tvg-id`：EPG 匹配的首选键（txt 清单没有） */
+  tvgId?: string;
 }
 
 export interface LiveGroup {
@@ -96,7 +98,7 @@ function attrOf(line: string, name: string): string {
 function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: number } {
   const bag = new GroupBag();
   let group = DEFAULT_GROUP;
-  let pending: { name: string; logo?: string; group: string } | null = null;
+  let pending: { name: string; logo?: string; tvgId?: string; group: string } | null = null;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -105,8 +107,9 @@ function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: nu
       const g = attrOf(line, 'group-title');
       group = g || group;
       const logo = attrOf(line, 'tvg-logo');
+      const tvgId = attrOf(line, 'tvg-id');
       const name = channelNameOf(line);
-      pending = { name, ...(logo ? { logo } : {}), group };
+      pending = { name, ...(logo ? { logo } : {}), ...(tvgId ? { tvgId } : {}), group };
       continue;
     }
     if (/^#EXTGRP:/i.test(line)) {
@@ -122,6 +125,7 @@ function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: nu
       name,
       url,
       ...(pending?.logo ? { logo: pending.logo } : {}),
+      ...(pending?.tvgId ? { tvgId: pending.tvgId } : {}),
     });
     pending = null;
   }

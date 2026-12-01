@@ -1617,6 +1617,8 @@ export interface LiveChannelItem {
   name: string;
   url: string;
   logo?: string;
+  /** m3u 的 `tvg-id`：EPG 匹配首选键 */
+  tvgId?: string;
 }
 
 export interface LiveGroupItem {
@@ -1657,6 +1659,47 @@ export async function deleteLiveSource(id: string): Promise<void> {
     const j = await r.json().catch(() => ({}));
     throw new Error(String((j as { error?: string }).error ?? r.status));
   }
+}
+
+/** `#914` EPG 节目：时间均为 epoch ms */
+export interface LiveEpgProgram {
+  title: string;
+  start: number;
+  stop: number;
+  desc?: string;
+  category?: string;
+}
+
+export interface LiveEpgSlot {
+  now?: LiveEpgProgram;
+  next?: LiveEpgProgram;
+}
+
+export interface LiveEpgResult {
+  available: boolean;
+  reason?: string;
+  /** 与请求里的 `channels` 同下标；匹配不到为 null */
+  items?: Array<LiveEpgSlot | null>;
+  fetchedAt?: number;
+  cached?: boolean;
+}
+
+/**
+ * 取某直播源当前/下一档节目。节目单缺失或解析失败时服务端返回 `available:false`，
+ * 前端静默忽略即可（**不影响播放**）。
+ */
+export async function getLiveEpg(
+  sourceId: string,
+  channels: Array<{ name?: string; tvgId?: string }>,
+): Promise<LiveEpgResult> {
+  const r = await fetchOrExplain(`${BASE}/live/epg/${encodeURIComponent(sourceId)}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ channels }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as LiveEpgResult;
 }
 
 /** `#266` 净化规则导入预览（服务端只负责「text 直传 / URL 抓取」+ 调 core 的解析纯函数） */

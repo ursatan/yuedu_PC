@@ -9,10 +9,10 @@ import { test } from 'node:test';
 
 import { parseLivePlaylist } from '../live-playlist';
 
-test('m3u：按 group-title 分组、保留 tvg-logo、相对地址补全', () => {
+test('m3u：按 group-title 分组、保留 tvg-logo / tvg-id、相对地址补全', () => {
   const text = [
     '#EXTM3U',
-    '#EXTINF:-1 tvg-logo="https://img.test/cctv1.png" group-title="央视",CCTV-1',
+    '#EXTINF:-1 tvg-id="cctv1" tvg-logo="https://img.test/cctv1.png" group-title="央视",CCTV-1',
     'https://cdn.test/cctv1.m3u8',
     '#EXTINF:-1 group-title="央视",CCTV-2',
     'https://cdn.test/cctv2.m3u8',
@@ -26,6 +26,8 @@ test('m3u：按 group-title 分组、保留 tvg-logo、相对地址补全', () =
   assert.equal(r.groups[0]?.channels.length, 2);
   assert.equal(r.groups[0]?.channels[0]?.name, 'CCTV-1');
   assert.equal(r.groups[0]?.channels[0]?.logo, 'https://img.test/cctv1.png');
+  assert.equal(r.groups[0]?.channels[0]?.tvgId, 'cctv1', 'tvg-id 是 EPG 匹配的首选键');
+  assert.equal(r.groups[0]?.channels[1]?.tvgId, undefined);
   assert.equal(r.groups[1]?.channels[0]?.url, 'https://cdn.test/list/seg/hn.m3u8');
 });
 
