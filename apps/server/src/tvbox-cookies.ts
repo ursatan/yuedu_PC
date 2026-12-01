@@ -168,7 +168,10 @@ export interface InjectResult {
  * @param pan 扫码登录得到的按平台 cookie（写进 `quarkCookie`/`ucCookie`/`baiduCookie` 这类键）
  */
 export function injectCookieIntoExt(ext: unknown, cookie: string, pan: PanCookies = {}): InjectResult {
-  const primary = cookie.trim() || anyPanCookie(pan).cookie;
+  // `#891` 平台 cookie **只**属于网盘源：不能再拿来当通用 `cookie` 的兜底。
+  // 曾经的写法（`cookie || anyPanCookie(pan)`）会把夸克 cookie 塞进每个 ext 为空的
+  // jar 站点（如音乐源「库库」），spider 可能把它当自己的配置/登录态用，行为被污染。
+  const primary = cookie.trim();
   const panFilled = (['quark', 'uc', 'baidu'] as PanPlatform[]).filter((p) => String(pan[p] ?? '').trim());
   if (!primary && !panFilled.length) return { ext, injected: false, fields: [] };
 
@@ -182,6 +185,9 @@ export function injectCookieIntoExt(ext: unknown, cookie: string, pan: PanCookie
     };
   }
   const obj = dec.obj;
+  // ext 为空/缺省、又没有站点/全局 cookie ⇒ 平台 cookie 无处安放，静默跳过
+  // （这正是「站点「」已注入字段：cookie」+ 音乐源被污染的来源）。
+  if (!primary && !Object.keys(obj).length) return { ext, injected: false, fields: [] };
   const fields: string[] = [];
 
   /** 该键该写哪条 cookie：键名带平台标识就只写那一条，否则写 primary */
@@ -206,8 +212,10 @@ export function injectCookieIntoExt(ext: unknown, cookie: string, pan: PanCookie
     fields.push(key);
   }
   if (!fields.length) {
-    // ext 里压根没有 cookie 键 ⇒ 加一个通用的
-    const v = primary;
+    // ext 里压根没有 cookie 键 ⇒ 加一个通用的。
+    // 对象本身带配置（如 PanCms 的 `{"site":[…]}`）时仍允许用平台 cookie 兜底（网盘源靠它起播）；
+    // ext 为空的情况已在上面拦掉，避免把网盘 cookie 注入无关站点。
+    const v = primary || anyPanCookie(pan).cookie;
     if (v) {
       obj['cookie'] = v;
       fields.push('cookie');

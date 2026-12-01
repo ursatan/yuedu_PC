@@ -312,7 +312,12 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const url = String(req.extra?.['url'] ?? parsed['url'] ?? req.id ?? '').trim();
     if (!url) throw this.playError(ctx.sourceId, '缺少播放地址（extra.url）');
 
-    const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
+    const prepared = await rt.prepare({
+      jar, api: String(rule.site.api ?? ''), ext: rule.site.ext,
+      // `#891` 必须带站点身份：日志要能报出站点名，网盘 cookie 也要按站点匹配，
+      // 否则会退化成「站点「」已注入 cookie」并把无关 cookie 塞进 ext
+      key: String(rule.site.key ?? ''), name: String(rule.site.name ?? ''),
+    });
     const raw = await rt.call(prepared.className, 'playerContent', [flag, url, []]);
     return this.finishPlay(parseCatvodPlay(raw), ctx);
   }
@@ -443,7 +448,10 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const page = Math.max(1, Number(req.page) || 1);
     let className = classNameOf(rule.site.api);
     try {
-      const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
+      const prepared = await rt.prepare({
+        jar, api: String(rule.site.api ?? ''), ext: rule.site.ext,
+        key: String(rule.site.key ?? ''), name: String(rule.site.name ?? ''),
+      });
       className = prepared.className || className;
 
       if (mode === 'category') {
@@ -796,7 +804,10 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const page = Math.max(1, Number(req.page) || 1);
 
     try {
-      const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
+      const prepared = await rt.prepare({
+        jar, api: String(rule.site.api ?? ''), ext: rule.site.ext,
+        key: String(rule.site.key ?? ''), name: String(rule.site.name ?? ''),
+      });
       const className = prepared.className || classNameOf(rule.site.api);
       let raw: string;
       if (page > 1) {

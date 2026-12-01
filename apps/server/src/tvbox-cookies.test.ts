@@ -77,3 +77,25 @@ test('ext 里没有 cookie 字段时补一个通用 cookie', () => {
   assert.equal(r.injected, true);
   assert.equal((JSON.parse(String(r.ext)) as Record<string, string>)['cookie'], 'U=2');
 });
+
+/**
+ * `#891` 回归锁：ext 为空/缺省 + **只有**扫码平台 cookie 时不许注入。
+ *
+ * 真实症状：日志 `[tvbox-jar] [cookie] 站点「」已注入字段：cookie` —— 站点名是空的
+ * （`jarList/jarSearch/jarPlay` 调 prepare 时没带 key/name），而夸克 cookie 被当成通用
+ * `cookie` 塞进了每个 ext 为空的 jar 站点。音乐源「🎵┃库库┃音乐」正是 ext 为空的
+ * `csp_KuKuMusic`，被塞进去后 spider 的 ext 语义被污染。平台 cookie 只属于网盘源。
+ */
+test('★ 空 ext + 只有平台 cookie ⇒ 不注入（库库音乐源回归锁）', () => {
+  for (const ext of ['', undefined]) {
+    const r = injectCookieIntoExt(ext, '', { quark: 'Q=1', uc: 'U=2' });
+    assert.equal(r.injected, false, `ext=${String(ext)} 不该被注入`);
+    assert.equal(r.ext, ext);
+  }
+});
+
+test('空 ext + 站点/全局 cookie（用户明确配置）仍然注入', () => {
+  const r = injectCookieIntoExt('', 'SITE=1', { quark: 'Q=1' });
+  assert.equal(r.injected, true);
+  assert.deepEqual(JSON.parse(String(r.ext)), { cookie: 'SITE=1' });
+});
