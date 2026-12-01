@@ -44,6 +44,19 @@ export interface ImportRow {
   raw: unknown;
 }
 
+/** 解析出的单条直播源（`#914`：TVBox 配置 `lives` 段，随源保留） */
+export interface ImportLiveRow {
+  name: string;
+  url: string;
+  /** 上游 `type`（0=txt 等，原样保留） */
+  type: number | string;
+  ua?: string;
+  epg?: string;
+  logo?: string;
+  /** 来源仓库/配置名（直播源分组用） */
+  group?: string;
+}
+
 /** 预览里的单条源（不含 raw，体积可控） */
 export interface ImportPreviewItem {
   /**
@@ -92,6 +105,11 @@ export interface ImportPreview {
    * 「值不值得导入」的唯一依据 —— 不给这个数字，导进来一片 planned 源只会让人困惑。
    */
   triage?: TriageCount;
+  /**
+   * `#914` 本次解析到的**直播源**（TVBox 配置的 `lives` 段）。
+   * 预览里只给客户端展示数量/名称，真正落库在导入提交时由服务端做。
+   */
+  lives?: ImportLiveRow[];
 }
 
 export interface ImportParseResult {
@@ -109,6 +127,8 @@ export interface ImportParseResult {
   hint?: string;
   /** `#891` 同 `ImportPreview.triage`（仅 tvbox 有） */
   triage?: TriageCount;
+  /** `#914` 同 `ImportPreview.lives`（仅 tvbox 有） */
+  lives?: ImportLiveRow[];
 }
 
 /**
@@ -411,7 +431,13 @@ function tryCmsLines(text: string): Array<Record<string, unknown>> | null {
 function expandTvBox(
   input: unknown,
   push: (raw: Record<string, unknown>, kind: string) => void,
-): { parsedTotal: number; errors: Array<{ index: number; reason: string }>; triage?: TriageCount; hint?: string } {
+): {
+  parsedTotal: number;
+  errors: Array<{ index: number; reason: string }>;
+  triage?: TriageCount;
+  lives?: ImportLiveRow[];
+  hint?: string;
+} {
   const errors: Array<{ index: number; reason: string }> = [];
 
   if (isTvBoxConfig(input)) {
@@ -444,11 +470,29 @@ function expandTvBox(
       }
     }
 
-    const out: { parsedTotal: number; errors: Array<{ index: number; reason: string }>; triage?: TriageCount; hint?: string } = {
+    const out: {
+      parsedTotal: number;
+      errors: Array<{ index: number; reason: string }>;
+      triage?: TriageCount;
+      lives?: ImportLiveRow[];
+      hint?: string;
+    } = {
       parsedTotal: cfg.sites.length,
       errors,
       triage,
     };
+    // `#914` `lives` 段不再舍弃：单仓按配置名、多仓按 warehouse（线路名）分组
+    if (cfg.lives.length) {
+      out.lives = cfg.lives.map((l) => ({
+        name: l.name,
+        url: l.url,
+        type: l.type,
+        ...(l.ua ? { ua: l.ua } : {}),
+        ...(l.epg ? { epg: l.epg } : {}),
+        ...(l.logo ? { logo: l.logo } : {}),
+        ...(l.warehouse || cfg.name ? { group: l.warehouse || cfg.name } : {}),
+      }));
+    }
     if (blocked) out.hint = `${blocked} 条不支持，未导入（原因见下方）`;
     return out;
   }
@@ -578,6 +622,8 @@ export function parseImportText(
   let parsedTotal = 0;
   /** `#891` TVBox 分诊计数（只有 tvbox 格式才填） */
   let triageOut: TriageCount | undefined;
+  /** `#914` TVBox 直播源（只有配置形态才有；单条站点/数组没有） */
+  let livesOut: ImportLiveRow[] | undefined;
   const mergeHint = (h: string | undefined): void => {
     if (!h) return;
     hint = hint ? `${hint}；${h}` : h;
@@ -589,6 +635,7 @@ export function parseImportText(
       parsedTotal = r.parsedTotal;
       errors.push(...r.errors);
       triageOut = r.triage;
+      livesOut = r.lives;
       mergeHint(r.hint);
     } else {
       parsedTotal = parsed.length;
@@ -628,6 +675,7 @@ export function parseImportText(
       parsedTotal = r.parsedTotal;
       errors.push(...r.errors);
       triageOut = r.triage;
+      livesOut = r.lives;
       mergeHint(r.hint);
     } else if (format === 'legado') {
       if (!str(o['bookSourceUrl'])) errors.push({ index: 1, reason: mismatchReason(o, 'legado', 1) });
@@ -652,5 +700,6 @@ export function parseImportText(
     preview,
     ...(hint ? { hint } : {}),
     ...(triageOut ? { triage: triageOut } : {}),
+    ...(livesOut?.length ? { lives: livesOut } : {}),
   };
 }

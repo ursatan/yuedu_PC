@@ -258,7 +258,8 @@ function onDrop(e: DragEvent): void {
 }
 
 async function doImport(): Promise<void> {
-  if (!preview.value || checkedCount.value === 0) return;
+  // `#914` lives-only 配置（0 条影视/书源、只有直播源）也要能提交
+  if (!preview.value || (checkedCount.value === 0 && !preview.value.lives?.length)) return;
   committing.value = true;
   err.value = '';
   progress.value = null;
@@ -456,6 +457,9 @@ onBeforeUnmount(() => {
               · 不支持 {{ preview.triage.local + preview.triage.unknown }}
             </template>
           </div>
+          <div v-if="preview.lives?.length" class="hint" style="margin-top: 8px">
+            另有 <b>{{ preview.lives.length }}</b> 条直播源会随配置一并导入（导入后到「直播」页查看）
+          </div>
           <div v-if="preview.note" class="hint" style="margin-top: 8px">{{ preview.note }}</div>
 
           <div v-if="allRows.length" class="tbl-wrap">
@@ -537,8 +541,12 @@ onBeforeUnmount(() => {
 
       <div class="dlg-foot">
         <button class="btn sm ghost" @click="emit('close')">取消</button>
-        <button class="btn sm primary" :disabled="!preview || checkedCount === 0 || committing" @click="doImport">
-          {{ committing ? '⟳ 导入中…' : `导入已选 ${checkedCount} 条` }}
+        <button
+          class="btn sm primary"
+          :disabled="!preview || (checkedCount === 0 && !preview.lives?.length) || committing"
+          @click="doImport"
+        >
+          {{ committing ? '⟳ 导入中…' : checkedCount ? `导入已选 ${checkedCount} 条` : `导入 ${preview?.lives?.length ?? 0} 条直播源` }}
         </button>
       </div>
     </div>

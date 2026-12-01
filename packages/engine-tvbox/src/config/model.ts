@@ -43,7 +43,14 @@ export interface TvBoxLive {
   /** 直播源类型（0=txt 等，上游原样） */
   type: number | string;
   url: string;
+  /** 直播源要求的 User-Agent（`#914`：随源存储，取流时透传） */
+  ua?: string;
+  /** 节目单地址（EPG） */
   epg?: string;
+  /** 频道台标 */
+  logo?: string;
+  /** 来源仓库名（派生字段；多仓展开时打上，单仓导入缺省用配置名） */
+  warehouse?: string;
 }
 
 export interface TvBoxParse {
@@ -117,7 +124,9 @@ export function isTvBoxConfig(raw: unknown): boolean {
   if (!o) return false;
   if (o['bookSourceUrl'] !== undefined || o['feedUrl'] !== undefined) return false;
   if (o['apiUrl'] !== undefined) return false;
-  return Array.isArray(o['sites']) || Array.isArray(o['urls']);
+  // `#914` lives-only 配置（只带直播源、没有 sites）也要能被认领 ——
+  // 用户从别人那里拿到的直播配置经常就是这种形态。
+  return Array.isArray(o['sites']) || Array.isArray(o['urls']) || Array.isArray(o['lives']);
 }
 
 /**
@@ -202,8 +211,15 @@ function normalizeLives(v: unknown): TvBoxLive[] {
     const url = str(o['url']);
     if (!url) continue;
     const live: TvBoxLive = { name: str(o['name']) || '直播源', type: int(o['type'], 0), url };
+    const ua = str(o['ua']);
+    if (ua) live.ua = ua;
     const epg = str(o['epg']);
     if (epg) live.epg = epg;
+    const logo = str(o['logo']);
+    if (logo) live.logo = logo;
+    // `#914` 与站点同理：合并后的配置再归一化时，warehouse 要从 raw 读回来
+    const warehouse = str(o['warehouse']);
+    if (warehouse) live.warehouse = warehouse;
     out.push(live);
   }
   return out;

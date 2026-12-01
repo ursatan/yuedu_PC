@@ -14,6 +14,7 @@ import { isTvBoxConfig, isTvBoxSite, normalizeConfig, normalizeSite } from './mo
 test('isTvBoxConfig：sites 或 urls 都算，且要排除别家方言', () => {
   assert.equal(isTvBoxConfig({ sites: [] }), true);
   assert.equal(isTvBoxConfig({ urls: [{ url: 'a', name: 'A' }] }), true);
+  assert.equal(isTvBoxConfig({ lives: [{ name: '直播', url: 'https://x/live.m3u' }] }), true, '`#914` lives-only 配置也算');
   assert.equal(isTvBoxConfig({ bookSourceUrl: 'x', sites: [] }), false, '含 Legado 主键不算');
   assert.equal(isTvBoxConfig({ feedUrl: 'x', sites: [] }), false, '含 RSS 主键不算');
   assert.equal(isTvBoxConfig({ apiUrl: 'x', sites: [] }), false, '含 CMS 主键不算');
@@ -86,10 +87,30 @@ test('normalizeConfig：重复 key 以先出现者为准，且计数正确', () 
   assert.equal(cfg.sites[0]?.name, 'A1');
   assert.equal(cfg.lives.length, 2);
   assert.equal(cfg.lives[0]?.name, '直播源', '纯字符串要补默认名');
-  assert.equal(cfg.lives[1]?.epg, 'http://x/epg');
-  assert.equal(cfg.parses[0]?.type, 1);
+  assert.equal(cfg.lives[1]?.epg, 'http://x/epg');  assert.equal(cfg.parses[0]?.type, 1);
   assert.deepEqual(cfg.flags, ['qq', 'youku']);
   assert.equal(cfg.headers[0]?.header['Referer'], 'https://a.com/');
+});
+
+test('normalizeConfig：lives 保留 ua / logo / epg（`#914` 不再只留 url）', () => {
+  const cfg = normalizeConfig({
+    lives: [
+      {
+        name: '央视',
+        type: '0',
+        url: 'https://x/live.m3u',
+        ua: 'okhttp/3.12.0',
+        epg: 'https://x/epg.xml',
+        logo: 'https://x/logo.png',
+        warehouse: '某线路',
+      },
+    ],
+  });
+  assert.equal(cfg.lives.length, 1);
+  assert.equal(cfg.lives[0]?.ua, 'okhttp/3.12.0');
+  assert.equal(cfg.lives[0]?.logo, 'https://x/logo.png');
+  assert.equal(cfg.lives[0]?.epg, 'https://x/epg.xml');
+  assert.equal(cfg.lives[0]?.warehouse, '某线路', '合并后的配置再归一化时 warehouse 不能丢');
 });
 
 test('normalizeConfig：sites 缺失时不炸，返回空站点的配置', () => {

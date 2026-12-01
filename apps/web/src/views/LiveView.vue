@@ -1,0 +1,367 @@
+<script setup lang="ts">
+/**
+ * `#914` 直播 / IPTV（第一个切片）—— 左右两栏：
+ *  · 左栏：直播源切换 + 频道分组/频道列表（可搜索）；
+ *  · 右栏：播放区（m3u8/mp4 统一交给 MediaPlayer，失败自动升级代理）。
+ *
+ * 数据来自 TVBox 配置的 `lives` 段：导入时服务端落盘（`/api/live/sources`），
+ * 页面再按源抓取并解析 m3u/txt 清单（`/api/live/playlist/:id`）。
+ */
+import { computed, onMounted, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import MediaPlayer from '../components/MediaPlayer.vue';
+import {
+  deleteLiveSource,
+  getLivePlaylist,
+  getLiveSources,
+  type LiveChannelItem,
+  type LiveGroupItem,
+  type LivePlaylistResult,
+  type LiveSourceItem,
+} from '../api';
+
+const router = useRouter();
+
+const sources = ref<LiveSourceItem[]>([]);
+const sourceId = ref('');
+const playlist = ref<LivePlaylistResult | null>(null);
+const loading = ref(false);
+const refreshing = ref(false);
+const err = ref('');
+const filter = ref('');
+const current = ref<LiveChannelItem | null>(null);
+
+const source = computed(() => sources.value.find((s) => s.id === sourceId.value) ?? null);
+const playFormat = computed(() => {
+  const u = current.value?.url ?? '';
+  return /\.mp4(\?|#|$)/i.test(u) ? 'mp4' : 'm3u8';
+});
+/** 过滤后仍按原分组结构展示；搜索命中「分组名」时保留整组 */
+const shownGroups = computed(() => {
+  const groups = playlist.value?.groups ?? [];
+  const kw = filter.value.trim().toLowerCase();
+  if (!kw) return groups;
+  const out: LiveGroupItem[] = [];
+  for (const g of groups) {
+    if (g.name.toLowerCase().includes(kw)) {
+      out.push(g);
+      continue;
+    }
+    const channels = g.channels.filter(
+      (c) => c.name.toLowerCase().includes(kw) || c.url.toLowerCase().includes(kw),
+    );
+    if (channels.length) out.push({ name: g.name, channels });
+  }
+  return out;
+});
+const shownCount = computed(() => shownGroups.value.reduce((n, g) => n + g.channels.length, 0));
+const groupCount = computed(() => playlist.value?.groups.length ?? 0);
+
+async function loadSources(): Promise<void> {
+  try {
+    sources.value = await getLiveSources();
+    if (!sources.value.length) {
+      sourceId.value = '';
+      playlist.value = null;
+      current.value = null;
+      return;
+    }
+    const keep = sources.value.some((s) => s.id === sourceId.value);
+    if (!keep) sourceId.value = sources.value[0]!.id;
+    await loadPlaylist(false);
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+async function loadPlaylist(force: boolean): Promise<void> {
+  const id = sourceId.value;
+  if (!id) return;
+  loading.value = true;
+  refreshing.value = force;
+  err.value = '';
+  try {
+    const r = await getLivePlaylist(id, force);
+    playlist.value = r;
+    // 换源/刷新后旧频道可能已不存在：仍按名字+地址重新定位，定位不到就清空
+    const old = current.value;
+    if (old) {
+      const found = r.groups.flatMap((g) => g.channels).find((c) => c.url === old.url && c.name === old.name);
+      current.value = found ?? null;
+    }
+  } catch (e) {
+    playlist.value = null;
+    current.value = null;
+    err.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    loading.value = false;
+    refreshing.value = false;
+  }
+}
+
+function selectSource(id: string): void {
+  if (!id || id === sourceId.value) return;
+  sourceId.value = id;
+  current.value = null;
+  filter.value = '';
+  void loadPlaylist(false);
+}
+
+function play(channel: LiveChannelItem): void {
+  current.value = channel;
+}
+
+async function removeSource(): Promise<void> {
+  const s = source.value;
+  if (!s) return;
+  if (!window.confirm(`删除直播源「${s.name}」？\n\n只会移除本地的这份清单地址，不影响源文件。`)) return;
+  try {
+    await deleteLiveSource(s.id);
+    await loadSources();
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+onMounted(() => void loadSources());
+</script>
+
+<template>
+  <div class="live-wrap">
+    <!-- 左栏：源 + 频道/分组 -->
+    <aside class="live-side card">
+      <div class="side-head">
+        <div class="side-title">
+          <b>直播</b>
+          <span v-if="sources.length" class="side-count">{{ sources.length }} 个源</span>
+        </div>
+        <div class="side-actions">
+          <button class="icon-btn" title="重新读取源列表" @click="loadSources">⟳</button>
+          <button v-if="source" class="icon-btn danger" title="删除当前直播源" @click="removeSource">✕</button>
+        </div>
+      </div>
+
+      <el-select
+        v-if="sources.length"
+        :model-value="sourceId"
+        class="source-select"
+        placeholder="选择直播源"
+        @change="selectSource"
+      >
+        <el-option v-for="s in sources" :key="s.id" :label="s.name" :value="s.id" />
+      </el-select>
+
+      <div class="side-tools">
+        <el-input v-model="filter" placeholder="搜索频道 / 分组" clearable size="small" />
+        <button class="refresh-btn" :disabled="!sourceId || loading" @click="loadPlaylist(true)">
+          {{ refreshing ? '刷新中…' : '刷新清单' }}
+        </button>
+      </div>
+
+      <div class="side-meta">
+        <span v-if="playlist">{{ groupCount }} 个分组 · {{ playlist.total }} 个频道</span>
+        <span v-else-if="loading">读取频道清单…</span>
+        <span v-else-if="source">等待读取</span>
+      </div>
+
+      <div class="group-list">
+        <div v-if="err" class="side-err">
+          <div>{{ err }}</div>
+          <button class="link-btn" :disabled="loading" @click="loadPlaylist(true)">重试</button>
+        </div>
+        <template v-else-if="shownGroups.length">
+          <div v-for="g in shownGroups" :key="g.name" class="group">
+            <div class="group-head">
+              <span class="group-name" :title="g.name">{{ g.name }}</span>
+              <span class="group-n">{{ g.channels.length }}</span>
+            </div>
+            <button
+              v-for="c in g.channels"
+              :key="g.name + '|' + c.url"
+              type="button"
+              class="channel"
+              :class="{ on: current && current.url === c.url && current.name === c.name }"
+              :title="c.name"
+              @click="play(c)"
+            >
+              <span class="ch-name">{{ c.name }}</span>
+              <span v-if="current && current.url === c.url && current.name === c.name" class="ch-playing">播放中</span>
+            </button>
+          </div>
+        </template>
+        <div v-else-if="!loading && !sources.length" class="side-empty">
+          <p>还没有直播源。</p>
+          <p class="sub">导入含 <code>lives</code> 的 TVBox 配置后，这里会出现频道。</p>
+          <button class="link-btn" @click="router.push('/source-mgr')">去源管理导入 →</button>
+        </div>
+        <div v-else-if="!loading && filter && !shownCount" class="side-empty">
+          <p>没有匹配「{{ filter }}」的频道。</p>
+        </div>
+        <div v-else-if="!loading" class="side-empty">
+          <p>这个源没有解析出频道。</p>
+          <p class="sub">可能是清单地址失效，或内容不是 m3u / txt 格式。</p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 右栏：播放区 -->
+    <main class="live-main card">
+      <template v-if="current">
+        <div class="player-head">
+          <div class="ph-title">
+            <span class="ph-name" :title="current.name">{{ current.name }}</span>
+            <span v-if="source" class="ph-source">{{ source.name }}</span>
+          </div>
+          <div class="ph-actions">
+            <span class="ph-tag">{{ playFormat.toUpperCase() }}</span>
+            <span v-if="source?.group" class="ph-tag ghost">{{ source.group }}</span>
+          </div>
+        </div>
+        <div class="player-stage">
+          <MediaPlayer
+            :key="current.url"
+            :src="current.url"
+            :format="playFormat"
+            :ua="source?.ua || undefined"
+          />
+        </div>
+        <div class="player-foot">
+          <span class="url" :title="current.url">{{ current.url }}</span>
+          <span v-if="source?.epg" class="epg" :title="source.epg">EPG：{{ source.epg }}</span>
+        </div>
+      </template>
+
+      <div v-else class="main-empty">
+        <div class="main-empty-icon">▷</div>
+        <h2>{{ source ? '选择一个频道开始播放' : '直播' }}</h2>
+        <p v-if="source">
+          左栏列出「{{ source.name }}」的频道；点击频道即可在右侧播放。
+        </p>
+        <p v-else>
+          直播源来自 TVBox 配置的 <code>lives</code> 段。导入配置后，这里会按 m3u / txt 清单列出频道。
+        </p>
+        <button class="main-empty-btn" @click="router.push('/source-mgr')">去源管理导入 →</button>
+      </div>
+    </main>
+  </div>
+</template>
+
+<style scoped>
+/* 两栏锁一屏：只有左栏频道列表滚动，播放区不跟着动 */
+.live-wrap {
+  display: flex; gap: 14px;
+  height: min(92vh, calc(100vh - 92px)); overflow: hidden;
+}
+.live-side {
+  width: 320px; flex: none; min-width: 0;
+  display: flex; flex-direction: column;
+  padding: 12px; overflow: hidden;
+}
+.side-head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 10px; }
+.side-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.side-title b { font-size: 16px; }
+.side-count { font-size: 11px; color: var(--muted); }
+.side-actions { margin-left: auto; display: flex; gap: 4px; }
+.icon-btn {
+  width: 26px; height: 26px; border-radius: 7px; cursor: pointer;
+  border: 1px solid var(--line2); background: var(--bg-3); color: var(--muted);
+  font-size: 13px; line-height: 1;
+}
+.icon-btn:hover { color: var(--text-0); border-color: var(--brand); }
+.icon-btn.danger:hover { color: var(--red); border-color: var(--red); }
+
+.source-select { width: 100%; margin-bottom: 8px; }
+.side-tools { display: flex; gap: 6px; }
+.side-tools :deep(.el-input) { flex: 1; }
+.refresh-btn {
+  flex: none; padding: 0 10px; border-radius: 7px; cursor: pointer;
+  border: 1px solid var(--line2); background: var(--bg-3); color: var(--text-1);
+  font-size: 12px; font-family: var(--font);
+}
+.refresh-btn:hover:not(:disabled) { color: var(--brand); border-color: var(--brand); }
+.refresh-btn:disabled { opacity: 0.55; cursor: default; }
+.side-meta { padding: 7px 2px; font-size: 11px; color: var(--faint); }
+
+.group-list {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding-right: 2px;
+}
+.group { margin-bottom: 6px; }
+.group-head {
+  position: sticky; top: 0; z-index: 1;
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 4px; background: var(--nav-bg);
+  font-size: 11.5px; color: var(--muted); letter-spacing: 0.5px;
+}
+.group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-n {
+  margin-left: auto; font-family: var(--mono); font-size: 10px;
+  padding: 0 6px; border-radius: 999px; background: var(--bg-3); color: var(--faint);
+}
+.channel {
+  width: 100%; display: flex; align-items: center; gap: 6px;
+  padding: 7px 9px; margin: 1px 0; border-radius: 7px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--text-1); font-size: 12.5px; font-family: var(--font);
+  cursor: pointer; text-align: left;
+}
+.channel:hover { background: var(--bg-3); }
+.channel.on { background: var(--brand-soft); border-color: var(--acc-dim); color: var(--brand); font-weight: 600; }
+.ch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-playing { margin-left: auto; flex: none; font-size: 10px; opacity: 0.8; }
+
+.side-err { padding: 12px 6px; color: var(--red); font-size: 12px; line-height: 1.6; }
+.side-empty { padding: 22px 8px; color: var(--muted); font-size: 12.5px; line-height: 1.7; text-align: center; }
+.side-empty p { margin: 0 0 6px; }
+.side-empty .sub { color: var(--faint); font-size: 11.5px; }
+.side-empty code { font-family: var(--mono); font-size: 11px; }
+.link-btn {
+  border: none; background: none; color: var(--brand); cursor: pointer;
+  font-size: 12px; font-family: var(--font); padding: 4px 2px;
+}
+.link-btn:hover { text-decoration: underline; }
+
+.live-main {
+  flex: 1; min-width: 0; display: flex; flex-direction: column;
+  padding: 14px; overflow: hidden;
+}
+.player-head { display: flex; align-items: center; gap: 10px; padding: 0 2px 10px; }
+.ph-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.ph-name { font-size: 16px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ph-source { font-size: 11.5px; color: var(--muted); flex: none; }
+.ph-actions { margin-left: auto; display: flex; gap: 6px; flex: none; }
+.ph-tag {
+  font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
+  background: var(--brand-soft); color: var(--brand); border: 1px solid var(--acc-dim);
+}
+.ph-tag.ghost { background: var(--bg-3); color: var(--muted); border-color: var(--line2); }
+.player-stage {
+  flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+  background: #000; border-radius: 10px; overflow: hidden;
+}
+.player-stage :deep(.mp-shell) { max-width: 100%; max-height: 100%; }
+.player-foot {
+  display: flex; align-items: center; gap: 12px; padding: 9px 2px 0;
+  font-size: 11px; color: var(--faint); min-width: 0;
+}
+.player-foot .url { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-foot .epg { margin-left: auto; flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.main-empty {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; padding: 30px; color: var(--muted);
+}
+.main-empty-icon { font-size: 44px; color: var(--faint); margin-bottom: 8px; }
+.main-empty h2 { margin: 0 0 8px; font-size: 17px; color: var(--text-0); }
+.main-empty p { max-width: 520px; margin: 0 0 16px; font-size: 13px; line-height: 1.7; }
+.main-empty code { font-family: var(--mono); font-size: 12px; }
+.main-empty-btn {
+  padding: 8px 16px; border-radius: 9px; border: 1px solid var(--line2);
+  background: var(--bg-3); color: var(--text-1); font-size: 12.5px; cursor: pointer;
+}
+.main-empty-btn:hover { color: var(--brand); border-color: var(--brand); }
+
+@media (max-width: 900px) {
+  .live-side { width: 260px; }
+}
+</style>

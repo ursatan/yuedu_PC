@@ -99,7 +99,7 @@ export function mergeRepoConfigs(
     for (const s of cfg.sites) {
       sites.push(s.warehouse ? s : { ...s, warehouse: child.name });
     }
-    lives.push(...cfg.lives);
+    lives.push(...cfg.lives.map((l) => (l.warehouse ? l : { ...l, warehouse: child.name })));
     parses.push(...cfg.parses);
     flags.push(...cfg.flags);
     headers.push(...cfg.headers);

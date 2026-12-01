@@ -6,6 +6,7 @@ import SearchView from '../views/SearchView.vue';
 import ShelfView from '../views/ShelfView.vue';
 import VideoLibView from '../views/VideoLibView.vue';
 import DiscoverView from '../views/DiscoverView.vue';
+import LiveView from '../views/LiveView.vue';
 import SourceManagerView from '../views/SourceManagerView.vue';
 import WorkshopView from '../views/WorkshopView.vue';
 import SettingsView from '../views/SettingsView.vue';
@@ -15,10 +16,10 @@ import StatsView from '../views/StatsView.vue';
 // `#207`：整本下载任务中心（缓存/离线）
 import DownloadsView from '../views/DownloadsView.vue';
 
-/** 路由表（对齐 OmniFlow，无直播/IPTV）：
+/** 路由表（对齐 OmniFlow，含 `#914` 直播）：
  *  01 首页 / 02 跨源搜索 / 03 书架 / 04 影视库
- *  05 书院(书/漫发现) / 06 影院(影视发现) / 07 RSS 发现
- *  08 规则工坊 / 09 源管理 / 10 设置 */
+ *  05 书院(书/漫发现) / 06 影院(影视发现) / 07 RSS 发现 / 08 直播
+ *  09 规则工坊 / 10 源管理 / 11 设置 */
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
@@ -35,6 +36,8 @@ const routes: RouteRecordRaw[] = [
         kinds: ['maccms', 'tvbox'],
       } },
       { path: 'discovery/rss', name: 'discovery-rss', component: DiscoverView, meta: { title: 'RSS 订阅发现', kinds: ['rss'] } },
+      // `#914` 直播 / IPTV：左右两栏（左频道/分组，右播放）
+      { path: 'live', name: 'live', component: LiveView, meta: { title: '直播' } },
       { path: 'workshop', name: 'workshop', component: WorkshopView, meta: { title: '规则工坊' } },
       { path: 'source-mgr', name: 'source-mgr', component: SourceManagerView, meta: { title: '源管理' } },
       { path: 'dict', name: 'dict', component: DictView, meta: { title: '字典' } },

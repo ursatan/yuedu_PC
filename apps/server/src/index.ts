@@ -74,6 +74,7 @@ import {
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
 import {
   createHttpClient,
+  decodeText,
   importSnapshot,
   importLocalBook,
   listArchiveBooks,
@@ -156,6 +157,9 @@ import { createLayeredRenderer } from './renderer';
 import { normalizeNavUrl } from './nav-url';
 // `#568` P3 站点定制：本地配置存储（per-site CSS/JS · 阅读模式开关）
 import { createSiteCustomizeStore } from './site-customize-store';
+// `#914` 直播源存储 + m3u/txt 频道清单解析（TVBox 配置的 `lives` 段）
+import { createLiveStore } from './live-store';
+import { parseLivePlaylist, type LivePlaylist } from './live-playlist';
 // `#820` B2 第一批：HTTP TTS（引擎配置存储 / `@js:` 沙箱 / 合成服务 / 路由；UI 留给后续会话）
 import { createTtsStore } from './tts-store';
 import { createTtsService } from './tts-service';
@@ -419,6 +423,8 @@ function legacySourceDirs(): string[] {
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 /** `B21` 源订阅地址簿（独立 JSON；内容不缓存） */
 const sourceSubsStore = createSourceSubsStore(DATA_DIR);
+/** `#914` 直播源（TVBox 配置 `lives` 段导入后的落盘位置，独立 JSON） */
+const liveStore = createLiveStore(DATA_DIR);
 // `#891` B2：TVBox 本地资产（用户导入的 .py/.js 蜘蛛文件）
 const tvboxAssets = createTvboxAssetsStore(DATA_DIR);
 const tvboxPackages = createTvboxPackageStore(DATA_DIR);
@@ -3626,6 +3632,8 @@ interface ImportJobRecord {
     skipped: number;
     failed: number;
     results: ImportRowsBatch['results'];
+    /** `#914` 随配置导入的直播源（没有 lives 段时不出现） */
+    lives?: { added: number; updated: number; total: number };
   };
 }
 let importJobSeq = 0;
@@ -3818,6 +3826,7 @@ app.post<{
         sourceLayer.persist();
         await sourceLayer.whenIdle();
         markSourcesChanged('导入源');
+        const lives = parsed.lives?.length ? liveStore.applyImported(parsed.lives) : undefined;
         job.result = {
           format: parsed.format,
           parsedTotal: parsed.parsedTotal,
@@ -3827,6 +3836,7 @@ app.post<{
           skipped: out.skipped,
           failed: out.failedCount,
           results: out.results,
+          ...(lives ? { lives } : {}),
         };
         job.stage = 'done';
         job.state = 'done';
@@ -3859,10 +3869,12 @@ app.post<{
   // 等落盘完成再响应：否则「导入成功」的提示与磁盘状态不一致（用户重启即丢）
   await sourceLayer.whenIdle();
   markSourcesChanged('导入源');
+  const lives = parsed.lives?.length ? liveStore.applyImported(parsed.lives) : undefined;
   return {
     format: parsed.format,
     parsedTotal: parsed.parsedTotal,
     parseErrors: parsed.errors,
+    ...(lives ? { lives } : {}),
     ...res,
   };
 });
@@ -3900,6 +3912,78 @@ app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, 
     return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
   }
 });
+
+/* ---------------------------------------------------------------------------
+ * `#914` 直播 / IPTV（第一个切片）
+ *
+ * 数据来源：TVBox 配置的 `lives` 段（导入时由 `parseImportText.lives` 带出并落盘）。
+ * 播放列表在服务端抓取 + 解析成「分组 → 频道」：跨域与 UA 都由服务端控制，
+ * 前端只拿结构化数据；用户地址里的 UA 随源存储（`lives[].ua`）。
+ * ------------------------------------------------------------------------- */
+/** 播放列表缓存：同一源 5 分钟内复用（换台/切回不必反复抓清单） */
+const LIVE_PLAYLIST_TTL_MS = 5 * 60 * 1000;
+const livePlaylistCache = new Map<string, { at: number; url: string; playlist: LivePlaylist }>();
+/** 单份清单字节上限（txt 通常几十 KB；超限视为异常，不把内存拖死） */
+const LIVE_PLAYLIST_MAX_BYTES = 8 * 1024 * 1024;
+
+app.get('/api/live/sources', async () => ({ items: liveStore.list() }));
+
+app.delete<{ Params: { id: string } }>('/api/live/sources/:id', async (req, reply) => {
+  if (!liveStore.remove(req.params.id)) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
+  livePlaylistCache.delete(req.params.id);
+  return { ok: true };
+});
+
+app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
+  '/api/live/playlist/:id',
+  async (req, reply) => {
+    const source = liveStore.list().find((s) => s.id === req.params.id);
+    if (!source) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
+
+    const now = Date.now();
+    const hit = livePlaylistCache.get(source.id);
+    if (hit && hit.url === source.url && req.query.refresh !== '1' && now - hit.at < LIVE_PLAYLIST_TTL_MS) {
+      return { source, ...hit.playlist, fetchedAt: hit.at, cached: true };
+    }
+
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 15_000);
+    const started = Date.now();
+    try {
+      const res = await fetch(source.url, {
+        headers: {
+          // TVBox 客户端默认 okhttp；源配置里写了 ua 就用源的
+          'user-agent': source.ua || 'okhttp/3.12.0',
+          accept: '*/*',
+        },
+        redirect: 'follow',
+        signal: ac.signal,
+      });
+      if (!res.ok) return reply.code(502).send({ error: `直播清单抓取失败：HTTP ${res.status}`, source });
+      const len = Number(res.headers.get('content-length') ?? 0);
+      if (len > LIVE_PLAYLIST_MAX_BYTES) {
+        return reply.code(413).send({ error: `直播清单过大（${(len / 1024 / 1024).toFixed(1)} MB）`, source });
+      }
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.byteLength > LIVE_PLAYLIST_MAX_BYTES) {
+        return reply.code(413).send({ error: '直播清单过大（超过 8MB）', source });
+      }
+      // 中文老清单不少是 GBK：按 Content-Type → meta → UTF-8 的既有口径解码
+      const text = decodeText(buf, res.headers.get('content-type') ?? '');
+      const playlist = parseLivePlaylist(text, res.url || source.url);
+      livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
+      return { source, ...playlist, fetchedAt: now, cached: false, elapsedMs: Date.now() - started };
+    } catch (e) {
+      const msg = e instanceof Error && e.name === 'AbortError'
+        ? '直播清单抓取超时（15s）'
+        : `直播清单抓取失败：${e instanceof Error ? e.message : String(e)}`;
+      return reply.code(502).send({ error: msg, source });
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+);
+
 
 /**
  * `#891` B2：导入本地蜘蛛文件（`.py` / `.js`，可多选）。

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * MainLayout —— 复用 OmniFlow 布局骨架（el-container 四态导航 + crumb 顶栏）
- * 保留 YueDu 自己的：品牌区（顶部）、服务状态（底部）、全局搜索顶栏、导航项（无直播/IPTV）
+ * 保留 YueDu 自己的：品牌区（顶部）、服务状态（底部）、全局搜索顶栏、导航项（含 `#914` 直播）
  */
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -79,6 +79,8 @@ const groups: Array<{ title: string; items: NavItem[] }> = [
       { path: '/discovery/books', label: '书院 · 书源', shortLabel: '书院', icon: 'book-open' },
       { path: '/discovery/video', label: '影院 · 影视源', shortLabel: '影院', icon: 'clapper' },
       { path: '/discovery/rss', label: 'RSS 订阅', shortLabel: 'RSS', icon: 'rss' },
+      // `#914` 直播 / IPTV：数据来自 TVBox 配置的 `lives` 段
+      { path: '/live', label: '直播', shortLabel: '直播', icon: 'live' },
     ],
   },
   {

@@ -30,6 +30,7 @@ export {
   type ImportFormat,
   type ImportFormatHint,
   type ImportRow,
+  type ImportLiveRow,
   type ImportParseResult,
   type ImportPreview,
   type ImportPreviewItem,

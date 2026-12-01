@@ -40,6 +40,8 @@ const props = defineProps<{
   sourceId?: string;
   /** 显式 Referer（走代理时透传） */
   referer?: string;
+  /** `#914` 显式 User-Agent（直播源 `lives[].ua`；走代理时透传） */
+  ua?: string;
 }>();
 
 const emit = defineEmits<{
@@ -174,7 +176,11 @@ const proxyChildren = computed(() => attempt.value >= 2 || !!props.referer);
 /** 交给播放器的地址 */
 const playSrc = computed(() => {
   if (!needProxyList.value) return current.value;
-  return imgSrc(current.value, { sourceId: props.sourceId, ...(props.referer ? { referer: props.referer } : {}) });
+  return imgSrc(current.value, {
+    sourceId: props.sourceId,
+    ...(props.referer ? { referer: props.referer } : {}),
+    ...(props.ua ? { ua: props.ua } : {}),
+  });
 });
 
 function isHls(u: string): boolean {
@@ -410,7 +416,11 @@ function mount(): void {
                   if (!/^https?:\/\//i.test(url)) return;
                   xhr.open(
                     'GET',
-                    imgSrc(url, { sourceId: props.sourceId, ...(props.referer ? { referer: props.referer } : {}) }),
+                    imgSrc(url, {
+                      sourceId: props.sourceId,
+                      ...(props.referer ? { referer: props.referer } : {}),
+                      ...(props.ua ? { ua: props.ua } : {}),
+                    }),
                     true,
                   );
                 },

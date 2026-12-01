@@ -1166,6 +1166,20 @@ export interface ImportPreview {
   note?: string;
   /** `#891` TVBox 分诊计数（仅 format='tvbox' 有）：告诉用户这批源「现在能跑几条」 */
   triage?: ImportTriageCount;
+  /** `#914` TVBox 配置附带的直播源（会随配置一并导入） */
+  lives?: ImportLiveItem[];
+}
+
+/** `#914` 预览里的直播源（服务端 `ImportLiveRow` 的展示子集） */
+export interface ImportLiveItem {
+  name: string;
+  url: string;
+  type: number | string;
+  ua?: string;
+  epg?: string;
+  logo?: string;
+  /** 来源仓库/配置名 */
+  group?: string;
 }
 
 /**
@@ -1302,6 +1316,8 @@ export interface ImportResult {
   skipped: number;
   failed: number;
   results: Array<{ id: string; ok: boolean; name?: string; error?: string; action?: 'inserted' | 'updated' | 'skipped' }>;
+  /** `#914` 随配置导入的直播源统计（没有 lives 段时不出现） */
+  lives?: { added: number; updated: number; total: number };
 }
 
 /** `D5` 导入进度：失败行带**原始行下标**（前端「重试失败行」按它二次提交） */
@@ -1581,6 +1597,66 @@ export async function putSourceSubscriptions(items: SourceSubscription[]): Promi
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
   return (j.items ?? []) as SourceSubscription[];
+}
+
+// ---- `#914` 直播 / IPTV：TVBox `lives` 导入后的清单与频道播放列表 ----
+export interface LiveSourceItem {
+  id: string;
+  name: string;
+  url: string;
+  type: number | string;
+  group?: string;
+  ua?: string;
+  epg?: string;
+  logo?: string;
+  addedAt: number;
+  updatedAt: number;
+}
+
+export interface LiveChannelItem {
+  name: string;
+  url: string;
+  logo?: string;
+}
+
+export interface LiveGroupItem {
+  name: string;
+  channels: LiveChannelItem[];
+}
+
+export interface LivePlaylistResult {
+  source: LiveSourceItem;
+  format: 'm3u' | 'txt';
+  groups: LiveGroupItem[];
+  total: number;
+  fetchedAt: number;
+  cached?: boolean;
+  elapsedMs?: number;
+}
+
+export async function getLiveSources(): Promise<LiveSourceItem[]> {
+  const r = await fetchOrExplain(`${BASE}/live/sources`, { method: 'GET' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return (j.items ?? []) as LiveSourceItem[];
+}
+
+export async function getLivePlaylist(id: string, refresh = false): Promise<LivePlaylistResult> {
+  const r = await fetchOrExplain(
+    `${BASE}/live/playlist/${encodeURIComponent(id)}${refresh ? '?refresh=1' : ''}`,
+    { method: 'GET' },
+  );
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as LivePlaylistResult;
+}
+
+export async function deleteLiveSource(id: string): Promise<void> {
+  const r = await fetchOrExplain(`${BASE}/live/sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!r.ok) {
+    const j = await r.json().catch(() => ({}));
+    throw new Error(String((j as { error?: string }).error ?? r.status));
+  }
 }
 
 /** `#266` 净化规则导入预览（服务端只负责「text 直传 / URL 抓取」+ 调 core 的解析纯函数） */

@@ -660,6 +660,8 @@ export class EngineHub {
       note,
       // `#891` TVBox：分诊计数要原样上屏（「这批源现在能跑几条」是用户决定导不导的依据）
       ...(parsed.triage ? { triage: parsed.triage } : {}),
+      // `#914` 直播源随配置导入：预览里给数量，UI 才能提示「另有 N 条直播源」
+      ...(parsed.lives?.length ? { lives: parsed.lives } : {}),
     };
   }
 

@@ -24,6 +24,6 @@ export default defineConfig({
     host: true,
     port: 5173,
     strictPort: true,   // 5173 被占就直接报错，别静默换端口（换了你开错页面还以为没生效）
-    proxy: { '/api': 'http://127.0.0.1:3000' },
+    proxy: { '/api': process.env.YUEDU_API_PROXY || 'http://127.0.0.1:3000' },
   },
 });

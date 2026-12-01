@@ -182,7 +182,7 @@ export function coverSwapMode(prevOwner: string, nextOwner: string, prevShown: s
 
 export function imgSrc(
   url: unknown,
-  opts: { sourceId?: string; referer?: string; cover?: boolean } = {},
+  opts: { sourceId?: string; referer?: string; cover?: boolean; ua?: string } = {},
 ): string {
   const split = splitImageUrlTail(String(url ?? '').trim());
   const u = split.url;
@@ -212,8 +212,10 @@ export function imgSrc(
   /**
    * `#897` `@User-Agent=…` 形态：把 UA 交给代理（源站用 UA 当图片防盗链时，
    * 换掉 UA 就 404 —— 瓜子那张图用默认 UA 反而能拿到，但别的站未必）。
+   * `#914` 直播源也用它透传 `lives[].ua`（m3u8 分片同样可能校验 UA）。
    */
-  if (split.ua) p.set('ua', split.ua.slice(0, 200));
+  const ua = opts.ua?.trim() || split.ua;
+  if (ua) p.set('ua', ua.slice(0, 200));
   /**
    * `#742` 源侧「**IP 进 URL + `Host` 头**」形态（哔咔封面
    * `http://<CF IP>/static/…,{"headers":{"Host":"storage-b.picacomic.com"}}`）：

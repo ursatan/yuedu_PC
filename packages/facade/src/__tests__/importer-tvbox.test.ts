@@ -169,3 +169,55 @@ test('CMS 投影行也按线路分组（warehouse 不丢）', () => {
   assert.equal(row?.kind, 'maccms', 'type=1 应投影成 maccms');
   assert.equal(row?.group, '唐门安卓接口', '投影行不能掉进「未分组」');
 });
+
+/* ---------------- 直播源（#914） ---------------- */
+
+test('TVBox 配置的 lives 段保留并带出（不再舍弃）', () => {
+  const r = parseImportText(
+    JSON.stringify({
+      name: '某线路',
+      sites: [{ key: 'a', name: 'A', type: 3, api: 'csp_A' }],
+      lives: [
+        {
+          name: '央视',
+          type: 0,
+          url: 'https://example.test/live.m3u',
+          ua: 'okhttp/3.12.0',
+          epg: 'https://example.test/epg.xml',
+          logo: 'https://example.test/logo.png',
+        },
+        'https://example.test/backup.txt',
+      ],
+    }),
+    { format: 'tvbox' },
+  );
+  assert.equal(r.rows.length, 1, '站点仍只展开为源，不混入直播');
+  assert.ok(r.lives, 'lives 必须出现在解析结果里');
+  assert.equal(r.lives?.length, 2);
+  const first = r.lives?.[0];
+  assert.equal(first?.name, '央视');
+  assert.equal(first?.ua, 'okhttp/3.12.0');
+  assert.equal(first?.epg, 'https://example.test/epg.xml');
+  assert.equal(first?.logo, 'https://example.test/logo.png');
+  assert.equal(first?.group, '某线路', '直播源按配置名/线路名分组');
+  assert.equal(r.lives?.[1]?.name, '直播源', '纯字符串写法补默认名');
+});
+
+test('lives-only 配置能识别、能解析（0 条站点 + N 条直播）', () => {
+  const r = parseImportText(JSON.stringify({ lives: [{ name: '频道', url: 'https://example.test/live.txt' }] }));
+  assert.equal(r.format, 'tvbox');
+  assert.equal(r.rows.length, 0);
+  assert.equal(r.lives?.length, 1);
+});
+
+test('多仓合并后的 lives 带 warehouse（按线路名分组）', () => {
+  const r = parseImportText(
+    JSON.stringify({
+      name: '多仓合并',
+      sites: [],
+      lives: [{ name: '频道', url: 'https://example.test/live.txt', warehouse: '甲仓' }],
+    }),
+    { format: 'tvbox' },
+  );
+  assert.equal(r.lives?.[0]?.group, '甲仓');
+});

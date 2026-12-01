@@ -88,6 +88,14 @@ defineProps<{ name: string }>();
       <path d="M5.2 3.4a15.4 15.4 0 0 1 15.4 15.4" />
     </template>
 
+    <!-- `#914` 直播：信号塔（塔尖圆点 + 两侧弧 + 塔杆/底座），与「影视」的播放框区分 -->
+    <template v-else-if="name === 'live'">
+      <circle cx="12" cy="5.6" r="1.5" />
+      <path d="M9.3 8.8a4.7 4.7 0 0 0 0 6.4M14.7 8.8a4.7 4.7 0 0 1 0 6.4" />
+      <path d="M6.5 6.6a8.4 8.4 0 0 0 0 10.8M17.5 6.6a8.4 8.4 0 0 1 0 10.8" />
+      <path d="M12 7.4V20.4M8.7 20.4h6.6" />
+    </template>
+
     <!-- 规则工坊：扳手 -->
     <template v-else-if="name === 'wrench'">
       <path
