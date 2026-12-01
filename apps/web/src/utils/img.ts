@@ -182,7 +182,7 @@ export function coverSwapMode(prevOwner: string, nextOwner: string, prevShown: s
 
 export function imgSrc(
   url: unknown,
-  opts: { sourceId?: string; referer?: string; cover?: boolean; ua?: string } = {},
+  opts: { sourceId?: string; referer?: string; cover?: boolean; ua?: string; sameOrigin?: boolean } = {},
 ): string {
   const split = splitImageUrlTail(String(url ?? '').trim());
   const u = split.url;
@@ -245,6 +245,13 @@ export function imgSrc(
   // 兜底：非「IP 进 URL」形态时，源显式给的 Host 仍原样带给代理（不影响 CF 以外站点）
   else if (split.host) p.set('h', split.host);
   if (opts.cover) p.set('cover', '1');
-  // `#702`：`imageProxyOrigin` 非空时给出**绝对地址**（换 origin，独占另一组连接）
+  /**
+   * `#702`：`imageProxyOrigin` 非空时给出**绝对地址**（换 origin，独占另一组连接）。
+   * ⚠️ `#914` **只适用于 `<img>`**：它靠浏览器不给图片套 CORS 才能跨源。
+   * HLS 清单/分片走的是 hls.js 的 **XHR/fetch**，跨源一律要 `ACAO` —— 本服务只对
+   * 白名单 origin 回该头，所以媒体/XHR 必须传 `sameOrigin: true`（相对路径 = 同源）。
+   * 否则直播代理请求会被自家 CORS 拦掉（表现为「点频道一直转圈」）。
+   */
+  if (opts.sameOrigin) return `/api/proxy?${p.toString()}`;
   return `${imageProxyOrigin}/api/proxy?${p.toString()}`;
 }

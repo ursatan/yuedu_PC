@@ -42,6 +42,16 @@ const props = defineProps<{
   referer?: string;
   /** `#914` 显式 User-Agent（直播源 `lives[].ua`；走代理时透传） */
   ua?: string;
+  /**
+   * `#914` **从「全部经代理」档起步**（直播频道用）。
+   *
+   * 直连档对多数 IPTV/migu 频道是**必然失败**的：最终 CDN 响应不带
+   * `Access-Control-Allow-Origin` ⇒ 浏览器 XHR 被 CORS 拦（实测 200 但 `ACAO` 为空）。
+   * 若仍从直连档开始，hls.js 要跑完两轮「清单/子清单」重试（manifest 4 次 + level 4 次，
+   * 累计常超 30s）才轮到全代理档 —— 用户看到的就是「点频道 30s+ 不起播」。
+   * 直播页传 true 后直接从第 2 档开始；点播保持「能直连就直连」的旧阶梯。
+   */
+  preferProxy?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -169,7 +179,7 @@ const current = computed(() => candidates.value[tryIdx.value] ?? '');
  *
  * 每一级失败都只是**升级到下一级再试**，用户看到的是「自己好了」而不是一排英文错误。
  */
-const attempt = ref(0);
+const attempt = ref(props.preferProxy === true ? 2 : 0);
 /** 需要走代理的地址（`attempt >= 1` 时列表过代理；`props.referer` 时也必须过——浏览器设不了 Referer） */
 const needProxyList = computed(() => attempt.value >= 1 || !!props.referer);
 const proxyChildren = computed(() => attempt.value >= 2 || !!props.referer);
@@ -180,6 +190,8 @@ const playSrc = computed(() => {
     sourceId: props.sourceId,
     ...(props.referer ? { referer: props.referer } : {}),
     ...(props.ua ? { ua: props.ua } : {}),
+    // `#914` 媒体走 XHR/fetch，必须同源（`imageProxyOrigin` 只给 <img>，跨源会被 CORS 拦）
+    sameOrigin: true,
   });
 });
 
@@ -306,7 +318,7 @@ function fail(msg: string): void {
   }
   if (tryIdx.value < candidates.value.length - 1) {
     tryIdx.value += 1;
-    attempt.value = 0;
+    attempt.value = props.preferProxy === true ? 2 : 0;
     errMsg.value = `该线路无法播放，已自动切换（${tryIdx.value + 1}/${candidates.value.length}）…`;
     void mount();
     return;
@@ -420,6 +432,8 @@ function mount(): void {
                       sourceId: props.sourceId,
                       ...(props.referer ? { referer: props.referer } : {}),
                       ...(props.ua ? { ua: props.ua } : {}),
+                      // `#914` 同上：hls.js 的 XHR 只能打同源 /api/proxy
+                      sameOrigin: true,
                     }),
                     true,
                   );
@@ -529,7 +543,7 @@ watch(
   () => [props.src, props.format] as const,
   () => {
     tryIdx.value = 0;
-    attempt.value = 0;
+    attempt.value = props.preferProxy === true ? 2 : 0;
     void mount();
   },
 );

@@ -37,6 +37,24 @@ export function looksLikeHlsBody(text: string): boolean {
 }
 
 /**
+ * 播放列表重写的**基址**：必须用「跟随重定向后的最终 URL」，而不是我们最初请求的 URL。
+ *
+ * 缺陷背景（2026-12-01 `#914` 直播起播失败，用户实测）：migu 直播频道
+ * `http://gslbmgsplive.miguvideo.com/…/index.m3u8?…` 会 **302** 到
+ * `http://hlsztemgsplive.miguvideo.com:8080/…/index.m3u8?…`，而响应体里的子清单是
+ * **相对地址**（`01.m3u8?…`）。若按原始 URL 补基址，子清单会指回 gslb 主机 ——
+ * 那台机器对这类请求回**非标准状态码 `661` + 空 body**（curl 实测 `HTTP/1.1 661`），
+ * hls.js 判为清单加载失败 ⇒ 两条代理档都拿不到子清单 ⇒ 直播永远起不来。
+ * 按最终 URL 补基址后，子清单/分片都落在真实 CDN 主机上（实测 200 + 正常分片）。
+ *
+ * `finalUrl` 缺失或不是 http(s)（core 的旧实现）⇒ 退回请求 URL，保持原行为。
+ */
+export function hlsPlaylistBase(finalUrl: string | undefined, requestedUrl: string): string {
+  const f = String(finalUrl ?? '').trim();
+  return /^https?:\/\//i.test(f) ? f : requestedUrl;
+}
+
+/**
  * 把播放列表里的**相对地址改写成绝对地址**（基于上游 URL）。
  *
  * 为什么必须做（2026-09-25，播放器改造的一部分）：

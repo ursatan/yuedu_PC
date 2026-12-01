@@ -179,7 +179,7 @@ import { migrateLegacySources } from './source-migrate';
 import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage, sourceTypeOf } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist, staticCacheControl } from './web-dist';
-import { isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from './hls';
+import { hlsPlaylistBase, isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from './hls';
 /** `#435`：代理回传 HTML 文档时的两道修补（`<base>` + 还原 `location.search`）—— 见该文件头注 */
 import { injectProxiedDocPatches } from './proxy-doc';
 // `#394` 解析云二级解析（jx 播放页 → 可播直链）—— 可测模块，index 只做接线
@@ -8146,7 +8146,13 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
       const text = buf.toString('utf8');
       if (looksLikeHlsBody(text)) {
         try {
-          buf = Buffer.from(rewriteHlsPlaylist(text, raw), 'utf8');
+          /**
+           * `#914` **基址必须用 `res.url`（跟随重定向后的最终 URL）**，不能用 `raw`。
+           * 直播源（migu 等）常见「gslb 302 → 真实 CDN」：相对子清单按原始 gslb 主机补基址
+           * 会得到 `HTTP 661 + 空 body` ⇒ hls.js 永远拿不到子清单，频道 30s+ 不起播。
+           * 判据唯一实现见 `hls.ts`（`hlsPlaylistBase`，带回归锁）。
+           */
+          buf = Buffer.from(rewriteHlsPlaylist(text, hlsPlaylistBase(res.url, raw)), 'utf8');
         } catch {
           /* 重写失败 → 回传原列表（相对地址能不能用取决于 hls.js，但至少不阻断） */
         }

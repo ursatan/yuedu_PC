@@ -285,6 +285,7 @@ onMounted(() => void loadSources());
             :src="current.url"
             :format="playFormat"
             :ua="source?.ua || undefined"
+            prefer-proxy
           />
         </div>
         <div v-if="currentEpg && (currentEpg.now || currentEpg.next)" class="epg-strip">

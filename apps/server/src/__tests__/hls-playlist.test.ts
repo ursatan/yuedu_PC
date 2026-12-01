@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from '../hls';
+import { hlsPlaylistBase, isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from '../hls';
 
 const BASE = 'https://mdcmai4.test/api/v1/m3u8/proxy?path=jpg%2F2026%2Fx.m3u8';
 
@@ -75,4 +75,29 @@ test('实体判据：真清单通过（含 BOM/前导空行），HTML 播放器�
   assert.equal(looksLikeHlsBody('<!doctype html><html><head><title>t2player</title>'), false);
   assert.equal(looksLikeHlsBody('  \n<html>'), false);
   assert.equal(looksLikeHlsBody(''), false);
+});
+
+/**
+ * `#914` **直播重定向的基址缺陷锁**（2026-12-01 用户实测「点频道 30s+ 未播放」）。
+ *
+ * migu 直播频道：`gslbmgsplive…/index.m3u8` **302** → `hlsztemgsplive…:8080/…/index.m3u8`，
+ * 响应体里子清单是相对地址 `01.m3u8?…`。旧接线用**请求 URL** 当基址 ⇒ 子清单指回 gslb 主机，
+ * 那台机器回非标准 `HTTP 661` + 空 body（实测）⇒ hls.js 永远拿不到子清单。
+ * 修法：基址必须用 `res.url`（跟随重定向后的最终 URL）。
+ */
+test('#914 直播重定向：基址用最终 URL，相对子清单不得指回 302 前的 gslb 主机', () => {
+  const requested = 'http://gslbmgsplive.miguvideo.com/wd_r2/cctv/cctv1hd/1200/index.m3u8?x=1';
+  const finalUrl = 'http://hlsztemgsplive.miguvideo.com:8080/wd_r2/cctv/cctv1hd/1200/index.m3u8?x=1';
+  const body = '#EXTM3U\n#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=2084544\n01.m3u8?x=1&encrypt=a\n';
+
+  assert.equal(hlsPlaylistBase(finalUrl, requested), finalUrl, '有最终 URL 时必须用它');
+  assert.equal(hlsPlaylistBase(undefined, requested), requested, '缺最终 URL（旧 core）回退请求 URL');
+  assert.equal(hlsPlaylistBase('not-a-url', requested), requested, '非法最终 URL 同样回退');
+
+  const out = rewriteHlsPlaylist(body, hlsPlaylistBase(finalUrl, requested));
+  assert.ok(
+    out.includes('http://hlsztemgsplive.miguvideo.com:8080/wd_r2/cctv/cctv1hd/1200/01.m3u8?x=1&encrypt=a'),
+    '相对子清单必须补成最终 CDN 主机上的绝对地址',
+  );
+  assert.ok(!out.includes('gslbmgsplive'), '不得指回 302 前的 gslb 主机（该主机对子清单回 661 空响应）');
 });
