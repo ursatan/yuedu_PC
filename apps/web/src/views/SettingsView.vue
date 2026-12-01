@@ -79,9 +79,13 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
   isDesktop, getDesktopStatus, setDesktopPrefs, setFileAssoc, setProtocolAssoc, setAutoLaunch,
-  toggleMainWindow, pickAndOpenLocalBook, pickDataDir,
+  toggleMainWindow, pickAndOpenLocalBook, pickDataDir, repairDesktopShortcuts,
   type DesktopStatus, type DesktopPrefs,
 } from '../desktop';
+// `#908` 关于页自动检测更新（只检测版本；下载页由用户点按钮打开）
+import {
+  RELEASE_API_URL, RELEASES_PAGE_URL, isUpdateAvailable, parseLatestRelease, type ReleaseInfo,
+} from '../utils/app-update';
 
 const st = useSourcesStore();
 const reader = useReaderStore();
@@ -513,6 +517,11 @@ const APP_VERSION = __APP_VERSION__;
  * 逐轮过程记录（含实测结论与踩坑）在仓库 `docs/rounds/`，这里不搬。
  */
 const CHANGELOG: Array<{ date: string; text: string }> = [
+  { date: '2026-12-01', text: '网盘扫码登录与 Cookie 文件落盘；荐片「加载更多」修复；漫画章节交界跳章修复；网页全屏 Esc 不再黑屏' },
+  { date: '2026-11-30', text: 'TVBox / JAR 源接入：分类筛选、搜索分页、线路聚合；34 个站点端到端校验' },
+  { date: '2026-11-29', text: 'TVBox 源合并进影院；播放解析设置；漫画长图加载稳定性' },
+  { date: '2026-11-28', text: 'TVBox 引擎与 JVM 侧车；远程订阅源导入与线路预览' },
+  { date: '2026-11-27', text: 'RSS 跳转门控、图片解码预热与空库引导' },
   { date: '2026-11-26', text: '侧栏导航图标统一为线性风格；备份恢复后无需重启即生效；RSS 订阅去除「新」标记' },
   { date: '2026-11-25', text: '发布形态收敛为绿色 zip，首次运行自建「悦读」「悦读服务」快捷方式；音频离线预取稳定性修复' },
   { date: '2026-11-24', text: 'Legado 备份互通与整库备份 / 恢复；新增 YueDu-Server 独立服务形态' },
@@ -532,10 +541,63 @@ const LICENSES: Array<{ name: string; license: string }> = [
   { name: 'js-beautify', license: 'MIT' },
   { name: 'Fastify', license: 'MIT' },
   { name: 'Electron', license: 'MIT' },
+  { name: 'jsdom / jsonpath-plus / undici', license: 'MIT' },
+  { name: 'jpeg-js', license: 'Apache-2.0' },
+  { name: 'PNG.js（pngjs）', license: 'MIT' },
+  { name: 'iconv-lite', license: 'MIT' },
   { name: 'hls.js', license: 'Apache-2.0' },
   { name: 'PDF.js（pdfjs-dist）', license: 'Apache-2.0' },
   { name: 'OpenCC（opencc-js）', license: 'MIT AND Apache-2.0' },
 ];
+
+/* ------------------------------------------------------------------ *
+ * `#908` 关于页 · 自动检测更新
+ * ------------------------------------------------------------------ */
+
+type UpdateState =
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'latest'; release: ReleaseInfo }
+  | { kind: 'available'; release: ReleaseInfo }
+  | { kind: 'error'; text: string };
+const updateState = ref<UpdateState>({ kind: 'idle' });
+let updateChecked = false;
+
+/**
+ * 检测 GitHub release 的最新版本。
+ * 只在「进入关于页」时自动跑一次（不轮询、不后台定时）；失败不打扰，只显示可重试。
+ */
+async function checkUpdate(force = false): Promise<void> {
+  if (updateState.value.kind === 'checking') return;
+  if (!force && updateChecked) return;
+  updateChecked = true;
+  updateState.value = { kind: 'checking' };
+  try {
+    const r = await fetch(RELEASE_API_URL, {
+      headers: { accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const rel = parseLatestRelease(await r.json());
+    if (!rel) throw new Error('返回内容里没有版本号');
+    updateState.value = isUpdateAvailable(APP_VERSION, rel.version)
+      ? { kind: 'available', release: rel }
+      : { kind: 'latest', release: rel };
+  } catch (e) {
+    updateState.value = { kind: 'error', text: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** 打开 release 下载页（Electron 走系统浏览器新标签；浏览器直接开新标签） */
+function openReleasePage(): void {
+  const url = updateState.value.kind === 'available' ? updateState.value.release.url : RELEASES_PAGE_URL;
+  window.open(url, '_blank', 'noopener');
+}
+
+// 进入「关于」页才检测一次（设置页初始停在外观，所以用 watch 而不是 onMounted）
+watch(section, (s) => {
+  if (s === 'about') void checkUpdate();
+});
 
 /* ------------------------------------------------------------------ *
  * `#209` 桌面端（托盘 / 全局快捷键 / 文件关联 / 开机自启）
@@ -547,7 +609,7 @@ const LICENSES: Array<{ name: string; license: string }> = [
  * 界面**不自己推断**（按「是不是打包版」推出来的口径迟早和真实情况不一致）。
  */
 const desk = ref<DesktopStatus | null>(null);
-const deskBusy = ref<'' | 'refresh' | 'shortcut' | 'assoc' | 'protocol' | 'autolaunch' | 'server'>('');
+const deskBusy = ref<'' | 'refresh' | 'shortcut' | 'assoc' | 'protocol' | 'autolaunch' | 'server' | 'repair'>('');
 const deskMsg = ref<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
 /**
  * 快捷键输入框。
@@ -711,6 +773,31 @@ async function toggleAutoLaunch(on: boolean): Promise<void> {
       ? { kind: 'ok', text: on ? '已设置开机自启（下次登录 Windows 时自动打开）' : '已取消开机自启' }
       : { kind: 'err', text: `系统未接受该设置：${r.error || '未知原因'}` };
     await refreshDesktop();
+  } finally {
+    deskBusy.value = '';
+  }
+}
+
+/**
+ * `#908` 快捷方式修复：桌面上首次运行建过的「悦读」「悦读服务」丢了就补回来。
+ * 只补缺失项 —— 已存在的 `.lnk` 原样忽略（不覆盖用户自己改过的参数）。
+ */
+async function repairShortcuts(): Promise<void> {
+  deskBusy.value = 'repair';
+  try {
+    const p = repairDesktopShortcuts();
+    if (!p) { deskMsg.value = { kind: 'warn', text: '当前桌面端外壳版本较旧，不包含快捷方式修复；请更新桌面端后再试' }; return; }
+    const r = await p;
+    if (!r.supported) { deskMsg.value = { kind: 'warn', text: r.error || '当前环境不支持创建桌面快捷方式' }; return; }
+    const made = r.created?.length ?? 0;
+    const kept = r.skipped?.length ?? 0;
+    if (r.failed?.length) {
+      deskMsg.value = { kind: 'err', text: `重建失败：${r.failed.map((x) => `${x.path}（${x.error}）`).join('；')}` };
+    } else if (made) {
+      deskMsg.value = { kind: 'ok', text: `已重建 ${made} 个快捷方式${kept ? `，${kept} 个已存在已忽略` : ''}（桌面：${r.desktopDir || '—'}）` };
+    } else {
+      deskMsg.value = { kind: 'ok', text: `桌面上的「悦读」「悦读服务」都已存在，无需重建${kept ? `（${kept} 个）` : ''}` };
+    }
   } finally {
     deskBusy.value = '';
   }
@@ -2818,7 +2905,7 @@ watch(section, (s) => {
       <template v-else-if="section === 'desktop'">
         <h3>桌面端</h3>
         <div class="sh-sub">
-          Electron 外壳提供的系统能力：托盘 / 全局快捷键 / 文件关联 / 开机自启。
+          Electron 外壳提供的系统能力：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 桌面快捷方式修复。
           这些能力浏览器做不到，所以浏览器访问时整个分区都不出现。
         </div>
 
@@ -3024,6 +3111,22 @@ watch(section, (s) => {
             </div>
           </div>
 
+          <!-- `#908` 快捷方式修复：首次运行自建的两个桌面入口丢了就补回来 -->
+          <div class="setting-row">
+            <div class="setting-info">
+              <b>桌面快捷方式</b>
+              <span>
+                首次运行时会在桌面创建「悦读」与「悦读服务」两个入口。若被误删或移动，点右侧按钮按当前程序路径重建；
+                <b>已存在的快捷方式会原样保留</b>，只补缺失的那个。
+              </span>
+            </div>
+            <div class="setting-input">
+              <button class="btn sm" data-desk-repair-shortcuts :disabled="deskBusy === 'repair'" @click="repairShortcuts">
+                {{ deskBusy === 'repair' ? '重建中…' : '修复桌面快捷方式' }}
+              </button>
+            </div>
+          </div>
+
           <div v-if="deskMsg" class="wd-msg" :class="deskMsg.kind" data-desk-msg>{{ deskMsg.text }}</div>
           <div v-if="desk.prefsWarnings.length" class="wd-msg warn" data-desk-warnings>
             设置文件里有 {{ desk.prefsWarnings.length }} 处被忽略/回落：{{ desk.prefsWarnings.join('；') }}
@@ -3126,6 +3229,31 @@ watch(section, (s) => {
           </div>
         </div>
 
+        <!-- `#908` 自动检测更新：只检测版本；下载页由用户点击后在浏览器打开 -->
+        <div class="about-update" data-about-update>
+          <div class="about-update-main">
+            <span v-if="updateState.kind === 'idle'">版本更新检查：进入本页时自动检测一次</span>
+            <span v-else-if="updateState.kind === 'checking'">正在检测最新版本…</span>
+            <span v-else-if="updateState.kind === 'available'" class="up-new">
+              发现新版本 <b>v{{ updateState.release.version }}</b>
+              <template v-if="updateState.release.publishedAt">（{{ updateState.release.publishedAt.slice(0, 10) }} 发布）</template>
+              —— 点击右侧按钮到 release 页面自行下载（不会自动替换当前程序）。
+            </span>
+            <span v-else-if="updateState.kind === 'latest'">已是最新版本（最新 release v{{ updateState.release.version }}）</span>
+            <span v-else class="up-err">检测失败：{{ updateState.text }}（可点「重新检测」）</span>
+          </div>
+          <div class="about-update-acts">
+            <button
+              v-if="updateState.kind === 'available'" class="btn sm" data-about-download
+              @click="openReleasePage"
+            >打开下载页 ↗</button>
+            <button
+              class="btn sm" data-about-check :disabled="updateState.kind === 'checking'"
+              @click="checkUpdate(true)"
+            >{{ updateState.kind === 'checking' ? '检测中…' : '重新检测' }}</button>
+          </div>
+        </div>
+
         <!-- 开发人员 -->
         <h4 class="about-h">开发人员</h4>
         <div class="about-rows">
@@ -3142,7 +3270,7 @@ watch(section, (s) => {
           </div>
           <div class="about-row">
             <span class="k">技术栈</span>
-            <span class="v">Vue 3 + Element Plus · Fastify + Node.js · Electron（桌面壳与浮窗）</span>
+            <span class="v">Vue 3 + Element Plus · Fastify + Node.js · Electron（桌面壳与浮窗）· JVM 侧车（TVBox / JAR 源）</span>
           </div>
         </div>
 
@@ -3180,7 +3308,14 @@ watch(section, (s) => {
           </li>
           <li>
             所有书刊、影视、订阅内容均来自用户自行导入的第三方源，版权归原作者与源站所有；
-            本软件不存储、不上传、不代理这些内容。
+            本软件只在本机加载与缓存这些内容，<b>不对外上传、不提供内容分发服务</b>。
+          </li>
+          <li>
+            网盘播放 / 转存使用的是用户<b>自己的网盘账号与 Cookie</b>（仅存本机）；
+            本软件不提供账号、不共享 Cookie，也不附带任何资源链接。
+          </li>
+          <li>
+            为提升加载速度，封面、章节、图片等会缓存在本机数据目录，可在「设置 · 缓存治理」随时清理。
           </li>
           <li>
             使用前请自行确认所在地区的法律法规与目标站点的服务条款；
@@ -3279,6 +3414,19 @@ watch(section, (s) => {
 .about-slogan { font-size: 12px; color: var(--muted); margin-top: 6px; }
 .about-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 11px; color: var(--faint); }
 .about-meta i { font-style: normal; opacity: 0.6; }
+
+/* `#908` 自动检测更新 */
+.about-update {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  margin: -8px 0 4px; padding: 10px 14px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg-0);
+  font-size: 12px; color: var(--text-1); line-height: 1.6;
+}
+.about-update-main { min-width: 0; }
+.about-update .up-new { color: var(--orange); }
+.about-update .up-new b { color: var(--text-0); }
+.about-update .up-err { color: var(--red); }
+.about-update-acts { display: flex; gap: 8px; flex-shrink: 0; }
 
 .about-h {
   display: flex; align-items: center; gap: 8px;
