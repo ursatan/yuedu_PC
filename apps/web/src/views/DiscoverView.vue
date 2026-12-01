@@ -433,6 +433,22 @@ const activeCatLabel = computed(() => {
 });
 const restGroups = computed(() => b.value.filters.slice(1));
 /**
+ * 次级筛选组（TVBox 的年份/地区等）：**默认收起**。
+ *
+ * 用户 2026-12-01 实测（🍂┃苹果┃1080P）：这类源有 13 个筛选组、几十个 chip，
+ * 展开时能把右栏上方占满、把内容卡片挤到几乎看不见。
+ * ⇒ 收敛成分类条右端下拉按钮后面的一枚「筛选」开关：**有筛选项才出现**，
+ * 点开才铺开面板、再点收回（默认不占高度）。
+ */
+const hasRestFilters = computed(() => restGroups.value.some((g) => g.options.length > 0));
+const filtersOpen = ref(false);
+/** 已生效的次级筛选数（收起时也要让人知道「筛选正生效」→ 开关上挂角标） */
+const activeFilterCount = computed(
+  () => restGroups.value.filter((g) => (b.value.inputs[g.key] ?? '') !== '').length,
+);
+// 换源/换引擎后筛选组完全不同 ⇒ 收起，避免拿上一批的展开态压新页
+watch(() => b.value.sourceId, () => { filtersOpen.value = false; });
+/**
  * 分类条区域是否真有东西（分隔线只在真渲染了分类区时画，避免空分区留一条悬空线）：
  * `CategoryScroller`、它的空态占位、以及其余筛选 chips（`restGroups`）任一存在即算。
  */
@@ -1185,36 +1201,59 @@ watch(
 
       <!-- ② 分类条：只显示当前分组的 url 型子分类（分组见 catGroups 注释）。
            `#307`：只有一个**无名**分类（= RSS 源没配 sortUrl 的整源场景）时不渲染 —— 对齐上游
-           `upFragmentsView` 的 `tabsContainer.gone()`，避免一枚空白 chip。 -->
-      <CategoryScroller
-        v-if="scrollerCats.length && !soleUnnamedCat"
-        :categories="scrollerCats"
-        :model-value="scrollerValue"
-        :scope-key="b.sourceId + '@' + activeGroupIdx"
-        :empty-hint="'该分组暂无分类'"
-        :pop-title="hasGroups ? (groupTabs[activeGroupIdx]?.title || '全部') : ''"
-        @update:model-value="onPickCat"
-      />
-      <!-- 仅在「确实没有任何分类」时提示（此前条件写错，会在有分类时渲染出一个空卡片条） -->
-      <div v-if="!b.loading && b.sourceId && hasToolbar && !scrollerCats.length" class="cat-scroller-placeholder card">
-        <span>该源分组下暂无分类——点组件区「↻ 重算分类」重试或换一个源</span>
+           `upFragmentsView` 的 `tabsContainer.gone()`，避免一枚空白 chip。
+           ★ 2026-12-01：次级筛选开关与分类条**同一行**，紧跟在分类条右端下拉按钮后方
+           （`restGroups` 有筛选项时才出现；点开/收回筛选面板，见下方 `.rest-filter-panel`）。 -->
+      <div class="cat-row">
+        <CategoryScroller
+          v-if="scrollerCats.length && !soleUnnamedCat"
+          :categories="scrollerCats"
+          :model-value="scrollerValue"
+          :scope-key="b.sourceId + '@' + activeGroupIdx"
+          :empty-hint="'该分组暂无分类'"
+          :pop-title="hasGroups ? (groupTabs[activeGroupIdx]?.title || '全部') : ''"
+          @update:model-value="onPickCat"
+        />
+        <!-- 仅在「确实没有任何分类」时提示（此前条件写错，会在有分类时渲染出一个空卡片条） -->
+        <div v-if="!b.loading && b.sourceId && hasToolbar && !scrollerCats.length" class="cat-scroller-placeholder card">
+          <span>该源分组下暂无分类——点组件区「↻ 重算分类」重试或换一个源</span>
+        </div>
+        <button
+          v-if="hasRestFilters"
+          type="button"
+          class="filter-toggle"
+          :class="{ on: filtersOpen }"
+          :aria-expanded="filtersOpen"
+          :title="filtersOpen ? '收起筛选' : '展开筛选（' + restGroups.length + ' 组）'"
+          data-disc-filter-toggle
+          @click="filtersOpen = !filtersOpen"
+        >
+          <span>筛选</span>
+          <em v-if="activeFilterCount" class="n">{{ activeFilterCount }}</em>
+          <i class="caret">▾</i>
+        </button>
       </div>
 
-      <!-- 其余筛选组（普通 chips） -->
       <!--
         `#893h` **次级筛选组**（TVBox 的年份/地区等）：必须
         ① 走 `setInput`（inputs 是 map，**可叠加**）；② 不覆盖已选分类（active）。
         此前走 `selectExplore`（单值 active）⇒ 点筛选后分类失焦、且只能点一个。
+        ★ 2026-12-01：默认收起（`filtersOpen`）。chip 去边框、行距/标签间距收紧 ——
+        全展开时 13 组也不再顶掉内容卡片；面板自身限高可滚。
       -->
-      <div v-for="g in restGroups" :key="g.key" class="catbar rest-cats">
-        <span class="cat-label">{{ g.key }}</span>
-        <div
-          v-for="o in g.options"
-          :key="o.value || o.name"
-          class="cat-chip"
-          :class="{ on: (b.inputs[g.key] ?? '') === o.value && o.value !== '', 'hd': o.header }"
-          @click="o.header || onFilterPick(g.key, o.value ?? '')"
-        >{{ o.name }}</div>
+      <div v-if="filtersOpen && hasRestFilters" class="rest-filter-panel" data-disc-filters>
+        <div v-for="g in restGroups" v-show="g.options.length" :key="g.key" class="rest-row">
+          <span class="cat-label">{{ g.key }}</span>
+          <div class="rest-chips">
+            <div
+              v-for="o in g.options"
+              :key="o.value || o.name"
+              class="cat-chip flat"
+              :class="{ on: (b.inputs[g.key] ?? '') === o.value && o.value !== '', 'hd': o.header }"
+              @click="o.header || onFilterPick(g.key, o.value ?? '')"
+            >{{ o.name }}</div>
+          </div>
+        </div>
       </div>
       <!-- 分区线：分类条 → 内容区（工具条视作内容区的表头，跟着内容区一起固定） -->
       <div v-if="showCatZone" class="right-sep"></div>
@@ -1514,7 +1553,57 @@ watch(
   display: flex; align-items: center; gap: 10px;
   margin: 8px 0 0; font-size: 11.5px; color: var(--muted);
 }
-.rest-cats { margin: 10px 0 0; }
+/* 分类条 + 筛选开关同一行：开关紧跟在分类条右端「全量下拉」按钮之后（用户 2026-12-01） */
+.cat-row { display: flex; align-items: center; gap: 8px; min-width: 0; flex: none; }
+.cat-row > :deep(.cat-scroller) { flex: 1 1 auto; min-width: 0; }
+.cat-row .cat-scroller-placeholder { flex: 1 1 auto; min-width: 0; margin-bottom: 0; }
+
+/* 筛选开关：与分类条下拉按钮同高（36px），有筛选项才渲染 */
+.filter-toggle {
+  flex: none; height: 36px; padding: 0 12px;
+  display: inline-flex; align-items: center; gap: 6px;
+  border-radius: 10px; border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, var(--bg-3), var(--bg-2));
+  color: var(--text-1); font-size: 12.5px; font-family: var(--font); cursor: pointer;
+  transition: all 0.15s;
+}
+.filter-toggle:hover { color: var(--text-0); border-color: rgba(79, 140, 255, 0.5); }
+.filter-toggle.on {
+  color: #fff; border-color: rgba(79, 140, 255, 0.5);
+  background: linear-gradient(135deg, rgba(79, 140, 255, 0.22), rgba(160, 112, 255, 0.22));
+}
+.filter-toggle .caret { font-style: normal; font-size: 10px; opacity: 0.75; transition: transform 0.16s; }
+.filter-toggle.on .caret { transform: rotate(180deg); }
+/* 收起时也能看出「筛选正生效」：已选条件数角标 */
+.filter-toggle .n {
+  font-style: normal; font-size: 10px; font-weight: 700; line-height: 1;
+  padding: 2px 6px; border-radius: 999px; background: var(--brand); color: #fff;
+}
+
+/*
+ * 次级筛选面板（用户 2026-12-01）：
+ * ① chip **去边框**、行距/标签间距收紧（此前 cat-chip 的边框 + 14px 行距把卡片挤没）；
+ * ② 面板自身限高可滚 —— 即便全展开（十几个组）也只占半屏，内容卡片始终露得出来。
+ */
+.rest-filter-panel {
+  flex: none; margin-top: 8px; padding: 6px 8px; border-radius: 10px;
+  background: var(--bg-1); border: 1px solid var(--border);
+  max-height: 36vh; overflow: auto;
+}
+.rest-row { display: flex; align-items: flex-start; gap: 6px; padding: 1px 0; }
+.rest-row .cat-label {
+  flex: none; min-width: 46px; padding-top: 3px;
+  font-size: 10.5px; letter-spacing: 0; line-height: 1.4;
+}
+.rest-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 1px 2px; }
+.rest-chips .cat-chip {
+  font-size: 12px; padding: 2px 7px; border-radius: 6px;
+  border: 0; background: transparent; color: var(--text-1);
+}
+.rest-chips .cat-chip:hover { background: var(--bg-3); color: var(--text-0); }
+.rest-chips .cat-chip.on { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.rest-chips .cat-chip.hd { color: var(--muted); cursor: default; padding-left: 2px; }
+
 .meta-bar { margin: 12px 0 14px; }
 .m-cnt { font-size: 12px; color: var(--muted); }
 /* ⚠️ `.seg-disabled` 已随「瀑布」占位按钮一起删除（`#184`）——
@@ -1615,7 +1704,7 @@ watch(
   /* `#873` 窄窗把间距收紧一档：分组多/控件多的源在窄窗里，部分区线+工具条外距
      能吃掉半屏，收紧后同样高度下内容区多出约 30px。 */
   .right-sep { margin: 6px 0; }
-  .rest-cats { margin: 6px 0 0; }
+  .rest-filter-panel { margin-top: 6px; max-height: 30vh; }
   .meta-bar { margin: 8px 0 10px; }
   :deep(.cat-toolbar) { margin-bottom: 6px; }
 }
