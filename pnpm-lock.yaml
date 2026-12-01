@@ -60,6 +60,9 @@ importers:
       '@yuedu/sidecar-jvm':
         specifier: workspace:*
         version: link:../../packages/sidecar-jvm
+      '@yuedu/sidecar-py':
+        specifier: workspace:*
+        version: link:../../packages/sidecar-py
       fastify:
         specifier: ^5.0.0
         version: 5.12.3
@@ -224,6 +227,12 @@ importers:
         version: link:../engine-tvbox
 
   packages/sidecar-jvm:
+    dependencies:
+      '@yuedu/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/sidecar-py:
     dependencies:
       '@yuedu/core':
         specifier: workspace:*

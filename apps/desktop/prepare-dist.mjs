@@ -50,6 +50,10 @@ copyDir(webDist, path.join(here, 'web-dist'));
 const sidecarAssets = path.join(root, 'packages', 'sidecar-jvm', 'assets');
 copyDir(sidecarAssets, path.join(here, 'sidecar-assets'));
 
+// `#891` E：CPython 侧车资产（runner.py + base/ + requests/）同样不能进 asar。
+const pySidecarAssets = path.join(root, 'packages', 'sidecar-py', 'assets');
+copyDir(pySidecarAssets, path.join(here, 'sidecar-py-assets'));
+
 const bookDest = path.join(here, 'book-482');
 const cmsDest = path.join(here, 'cms');
 

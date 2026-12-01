@@ -29,7 +29,8 @@ import { createSourceSubsStore } from './source-subscriptions';
 import { createTvboxAssetsStore } from './tvbox-assets';
 import { createCatvodModuleLoader } from './tvbox-catvod-modules';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
-import { resolveSidecarAssets } from './sidecar-assets-path';
+import { createTvboxPyRuntime } from './tvbox-py-runtime';
+import { resolvePySidecarAssets, resolveSidecarAssets } from './sidecar-assets-path';
 import { buildParseUrl, loadTvboxParse, normalizeParseUrl, saveTvboxParse } from './tvbox-parse';
 import { loadTvboxCookies, saveTvboxCookies, type PanPlatform, type TvboxCookies } from './tvbox-cookies';
 import { cleanupPanWorkspaces, DEFAULT_MIN_AGE_MS } from './tvbox-pan-cleanup';
@@ -920,8 +921,25 @@ const tvboxJarRuntime = createTvboxJarRuntime({
   sidecarAssets: sidecarAssets.dir,
   onLog: (m: string) => console.log(`[tvbox-jar] ${m}`),
 });
+// `#891` E：py 源需要 CPython 侧车（本地资产 / 在线 .py / 本地包 → 子进程）
+const pySidecarAssets = resolvePySidecarAssets({ repoRoot: REPO_ROOT });
+if (pySidecarAssets.missing) {
+  console.log(
+    `[tvbox-py] ⚠️ 未找到 CPython 侧车资产（py 源将报「缺少 runner」）。找过：\n  ${pySidecarAssets.tried.join('\n  ')}`,
+  );
+} else {
+  console.log(`[tvbox-py] 侧车资产：${pySidecarAssets.dir}`);
+}
+const tvboxPyRuntime = createTvboxPyRuntime({
+  cacheRoot: path.join(DATA_DIR, 'tvbox-assets'),
+  assetsDir: pySidecarAssets.dir,
+  assets: tvboxAssets,
+  packages: tvboxPackages,
+  onLog: (m: string) => console.log(`[tvbox-py] ${m}`),
+});
   hub.registerEngine(new TvBoxEngine({
     jarRuntime: tvboxJarRuntime,
+    pyRuntime: tvboxPyRuntime,
     // 用户自备解析接口：每次播放读一次配置（文件很小，省掉失效缓存的问题）
     resolveParse: (target: string) => buildParseUrl(loadTvboxParse(DATA_DIR).parseUrl, target),
     // `#891` C4：catvod 的相对依赖（`./lib/cat.js`）——本地资产按文件名、本地包按包内路径

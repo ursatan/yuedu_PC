@@ -45,7 +45,8 @@
       "batch-child.mjs",
       "xhr-sync-worker.js",
       "web-dist/**/*",
-      "sidecar-assets/**/*"
+      "sidecar-assets/**/*",
+      "sidecar-py-assets/**/*"
     ],
     "asarUnpack": [
       "server-bundle.mjs",
@@ -53,7 +54,8 @@
       "batch-child.mjs",
       "xhr-sync-worker.js",
       "web-dist/**/*",
-      "sidecar-assets/**/*"
+      "sidecar-assets/**/*",
+      "sidecar-py-assets/**/*"
     ],
     "fileAssociations": [
       {

@@ -125,7 +125,7 @@ export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'> & { ext?: strin
     };
   }
   if (isPyApi(api)) {
-    return { runtime: 'py', status: 'planned', reason: 'Python spider（需嵌入式 CPython，阶段 E）' };
+    return { runtime: 'py', status: 'planned', reason: 'Python spider（CPython 侧车）' };
   }
 
   // ③ 其它本地包 / 内置资源：上游由 App 自带资源兜住，桌面端没有

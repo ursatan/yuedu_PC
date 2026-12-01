@@ -31,6 +31,50 @@ export function isUsableSidecarDir(dir: string, exists: (p: string) => boolean =
   return exists(join(dir, 'SpiderRunner.java')) && exists(join(dir, 'stubs'));
 }
 
+/** `#891` E：CPython 侧车资产目录（runner.py + base/spider.py） */
+export function isUsablePySidecarDir(dir: string, exists: (p: string) => boolean = existsSync): boolean {
+  return exists(join(dir, 'runner.py')) && exists(join(dir, 'base', 'spider.py'));
+}
+
+/**
+ * `#891` E：定位 `packages/sidecar-py/assets`。
+ *
+ * 与 JVM 资产**分开查找**：两套资产的发布位置相同但内容无关，
+ * 合成一个目录会让「装了 jar 资产但漏拷 py 资产」被误判为可用。
+ */
+export function resolvePySidecarAssets(opts: ResolveOptions): { dir: string; missing: boolean; tried: string[] } {
+  const env = opts.env ?? process.env;
+  const exists = opts.exists ?? existsSync;
+  const tried: string[] = [];
+
+  const push = (p: string | undefined): string | undefined => {
+    if (!p) return undefined;
+    const abs = resolve(p);
+    if (tried.includes(abs)) return undefined;
+    tried.push(abs);
+    return abs;
+  };
+
+  const candidates: Array<string | undefined> = [];
+  candidates.push(push(env['YUEDU_SIDECAR_PY_ASSETS']));
+
+  const resources = opts.resourcesPath ?? (process as { resourcesPath?: string }).resourcesPath;
+  if (resources) {
+    candidates.push(push(join(resources, 'app.asar.unpacked', 'sidecar-py-assets')));
+    candidates.push(push(join(resources, 'sidecar-py-assets')));
+  }
+  const execPath = opts.execPath ?? process.execPath;
+  if (execPath) {
+    candidates.push(push(join(dirname(execPath), 'resources', 'app.asar.unpacked', 'sidecar-py-assets')));
+  }
+  candidates.push(push(join(opts.repoRoot, 'packages', 'sidecar-py', 'assets')));
+
+  for (const c of candidates) {
+    if (c && isUsablePySidecarDir(c, exists)) return { dir: c, missing: false, tried };
+  }
+  return { dir: candidates[0] ?? join(opts.repoRoot, 'packages', 'sidecar-py', 'assets'), missing: true, tried };
+}
+
 /**
  * 返回第一个可用目录；都不可用则返回 `{ dir: 首选路径, missing: true }`，
  * 让调用方能把「我找过哪里」告诉用户，而不是一句 undefined。

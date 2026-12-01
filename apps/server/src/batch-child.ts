@@ -44,7 +44,8 @@ import { createTvboxJarRuntime } from './tvbox-jar-runtime';
 import { createTvboxAssetsStore } from './tvbox-assets';
 import { createTvboxPackageStore } from './tvbox-package';
 import { createCatvodModuleLoader } from './tvbox-catvod-modules';
-import { resolveSidecarAssets } from './sidecar-assets-path';
+import { createTvboxPyRuntime } from './tvbox-py-runtime';
+import { resolvePySidecarAssets, resolveSidecarAssets } from './sidecar-assets-path';
 import { findRepoRoot } from './repo-root';
 import { TvBoxEngine } from '@yuedu/engine-tvbox';
 import { DemoEngine } from './demo-engine';
@@ -172,8 +173,17 @@ function buildHub(): EngineHub {
     sidecarAssets: batchSidecarAssets.dir,
     onLog: (m: string) => console.log(`[tvbox-jar] ${m}`),
   });
+  const batchPySidecarAssets = resolvePySidecarAssets({ repoRoot: findRepoRoot(process.cwd()) });
+  const batchPyRuntime = createTvboxPyRuntime({
+    cacheRoot: path.join(DATA_DIR, 'tvbox-assets'),
+    assetsDir: batchPySidecarAssets.dir,
+    assets: createTvboxAssetsStore(DATA_DIR),
+    packages: createTvboxPackageStore(DATA_DIR),
+    onLog: (m: string) => console.log(`[tvbox-py] ${m}`),
+  });
   hub.registerEngine(new TvBoxEngine({
     jarRuntime: batchJarRuntime,
+    pyRuntime: batchPyRuntime,
     // 与主进程同构：catvod 相对依赖（本地资产 / 本地包）
     catvodModuleLoader: createCatvodModuleLoader({
       assets: createTvboxAssetsStore(DATA_DIR),
