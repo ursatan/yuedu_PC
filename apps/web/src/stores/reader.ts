@@ -1694,6 +1694,46 @@ export const useReaderStore = defineStore('reader', () => {
     // 不做的话，「加入书架」后第一次打开还得重新拉一次详情，用户反馈的「每次都重新拉」就是这个形态。
     void localizeBook(b);
   }
+  /**
+   * `#893m` **音乐播放器「收藏」**：不经过详情页直接入架 / 取消（返回操作后是否已收藏）。
+   *
+   * 为什么不复用 `toggleShelf()`：那个方法依赖 `currentKey/detail/it0`（阅读浮层当前会话），
+   * 音乐浮层是独立会话、切歌时并不在阅读链里。这里只做「按 sourceId + payload 定位一行」，
+   * 与 `toggleShelf` 共用同一张 `shelf` 表与 `saveShelf()` 同步口径。
+   * 不做 `localizeBook`（不联网拉详情/目录）：音乐源没有可本地化的正文目录。
+   */
+  function toggleShelfItem(
+    src: string,
+    item: { title: string; author?: string; cover?: string; payload: unknown; kind?: string },
+  ): boolean {
+    if (!src || !item.payload) return false;
+    const key = itemKey(src, item.payload);
+    const existing = shelf.value.find((b) => b.key === key);
+    if (existing) {
+      // 观影历史行（notShelf）⇒ 转正；已收藏 ⇒ 移除
+      if (existing.notShelf) {
+        existing.notShelf = false;
+        existing.updatedAt = Date.now();
+        saveShelf();
+        return true;
+      }
+      void removeBooks([existing]);
+      return false;
+    }
+    shelf.value.unshift({
+      key,
+      sourceId: src,
+      payload: item.payload,
+      title: item.title,
+      ...(item.author ? { author: item.author } : {}),
+      ...(item.cover ? { cover: item.cover } : {}),
+      kind: item.kind ?? 'audio',
+      updatedAt: Date.now(),
+    });
+    saveShelf();
+    return true;
+  }
+
   function removeFromShelf(b: ShelfBook) {
     void removeBooks([b]);
   }
@@ -3751,7 +3791,7 @@ export const useReaderStore = defineStore('reader', () => {
     it0, shelf,
     watchHistory, watchSorted, recordWatch, removeWatch, clearHistory, recordProgress, bookShelf, videoShelf,
     beginReadSession, endReadSession,
-    saveShelf, currentKey, hasInShelf, inCurrentShelf, toggleShelf, removeFromShelf, addToShelf,
+    saveShelf, currentKey, hasInShelf, inCurrentShelf, toggleShelf, toggleShelfItem, removeFromShelf, addToShelf,
     // 书架分组（见 shelf-groups.ts）
     groups, groupsSorted, groupsVisible, groupBookCount, ungroupedCount,
     visibleBooks, visibleBookCount, shelfSort, setShelfSort,

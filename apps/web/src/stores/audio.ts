@@ -54,8 +54,20 @@ const VOLUME_KEY = 'yuedu-audio-volume';
 const RATE_KEY = 'yuedu-audio-rate';
 /** 浮窗位置（跨会话记忆） */
 const POS_KEY = 'yuedu-audio-pos';
+/** 条形态的浮窗位置（与小窗分开记，免得切形态时跳到别处） */
+const BAR_POS_KEY = 'yuedu-audio-barpos';
 /** 置顶开关（跨会话记忆） */
 const ONTOP_KEY = 'yuedu-audio-ontop';
+/** 播放模式（随机/列表循环/单曲循环/顺序） */
+const REPEAT_KEY = 'yuedu-audio-repeat';
+/**
+ * `#893m` 浮层三态（标准 / 小窗 / 条）。
+ * 不做跨会话记忆：下次打开播放器默认是标准态（用户要求的是「播放页」，
+ * 记住上次收成一条会让人以为没打开）。
+ */
+export type AudioViewMode = 'standard' | 'mini' | 'bar';
+/** 播放模式：随机 / 列表循环 / 单曲循环 / 顺序（播完即停） */
+export type AudioRepeatMode = 'random' | 'loop' | 'one' | 'order';
 /** 进度表最多保留多少本（超出按 updatedAt 淘汰，防止 localStorage 无限增长） */
 const PROG_MAX = 200;
 /** 进度落盘节流：`timeupdate` 每秒数次，不能每次都写 localStorage */
@@ -81,6 +93,16 @@ function readJson<T>(key: string, fallback: T): T {
     return (v ?? fallback) as T;
   } catch {
     return fallback;
+  }
+}
+
+/** 读播放模式（外部输入只认四个合法值，其余按顺序播放） */
+function readRepeatMode(): AudioRepeatMode {
+  try {
+    const v = localStorage.getItem(REPEAT_KEY);
+    return v === 'random' || v === 'loop' || v === 'one' || v === 'order' ? v : 'order';
+  } catch {
+    return 'order';
   }
 }
 
@@ -134,7 +156,24 @@ export const useAudioStore = defineStore('audio', () => {
     }
   }
 
-  const book = ref<{ sourceId: string; key: string; bookUrl?: string; title: string; cover?: string; author?: string } | null>(null);
+  const book = ref<{
+    sourceId: string;
+    key: string;
+    bookUrl?: string;
+    title: string;
+    cover?: string;
+    author?: string;
+    /** `#893m` 整条内容的 payload（音乐播放器「收藏」要按 `itemKey` 找回书架条目） */
+    payload?: unknown;
+    /**
+     * `#893m` 直链解析通道：
+     *  · `content` = Legado 音频源（`runAction(sid,'content')` 取 `media.url`）；
+     *  · `play`    = TVBox 音乐源（`runAction(sid,'play')` 取 `url`，payload 自带 `flag/url`）。
+     */
+    resolveMode?: 'content' | 'play';
+    /** 收藏到书架时用的 kind（legado 音频 = audio；TVBox 音乐也用 audio，归档到书架而非影视） */
+    kind?: string;
+  } | null>(null);
   const tracks = ref<AudioChapter[]>([]);
   const index = ref(-1);
   const playing = ref(false);
@@ -143,21 +182,34 @@ export const useAudioStore = defineStore('audio', () => {
   const mediaUrl = ref('');
   const loading = ref(false);
   const err = ref('');
-  /** 浮窗收起为迷你条 */
-  const minimized = ref(false);
+  /**
+   * `#893m` 三态：标准（大浮层）/ 小窗 / 条。
+   * 旧版只有「展开卡 / 迷你条」两态，这里升级为三态（用户要求）。
+   */
+  const viewMode = ref<AudioViewMode>('standard');
   /** 浮窗整体隐藏（关闭后不再显示；`book` 仍在，进度保留） */
   const closed = ref(false);
   const listOpen = ref(false);
   const volume = ref(Math.min(1, Math.max(0, Number(localStorage.getItem(VOLUME_KEY) ?? 0.9) || 0.9)));
   const rate = ref(Number(localStorage.getItem(RATE_KEY) ?? 1) || 1);
+  /** `#893m` 播放模式（单按钮循环切换，见 `cycleRepeat`） */
+  const repeatMode = ref<AudioRepeatMode>(readRepeatMode());
   /** 定时关闭到期时间戳（0 = 未设置）与剩余秒数（仅供显示） */
   const sleepEndAt = ref(0);
   const sleepLeft = ref(0);
+  /**
+   * `#893m` **按首数定时**（用户要求：3、5 首后停止）。
+   * 只统计「自然播完」的曲目；手动切歌不扣数（否则点几下就提前停了）。
+   * 0 = 未启用。
+   */
+  const sleepTracks = ref(0);
   /**
    * 浮窗位置（视窗左上角坐标，单位 px）。`null` = 用默认位（右下角）。
    * 放 store 而不是组件：组件会随路由卸载，位置却要跨路由保留。
    */
   const floatPos = ref<{ x: number; y: number } | null>(readJson<{ x: number; y: number } | null>(POS_KEY, null));
+  /** `#893m` 条形态的位置（与小窗分开记忆，两种尺寸不同，共用一份会互相夹边） */
+  const barPos = ref<{ x: number; y: number } | null>(readJson<{ x: number; y: number } | null>(BAR_POS_KEY, null));
   /** 贴边隐藏状态：拖到左/右边缘后自动半隐，鼠标移上去再展开 */
   const edgeDock = ref<'left' | 'right' | null>(null);
   /** 是否置顶（用户可切换；`false` 时降到普通层级，让阅读浮层盖住它） */
@@ -198,6 +250,8 @@ export const useAudioStore = defineStore('audio', () => {
   function maybePrefetch(t: AudioChapter): void {
     const b = book.value;
     const id = cacheIdOf(t);
+    // `#893m` TVBox 音乐源走 `play` 解析（不是 content），离线缓存链路只认 Legado 音频源
+    if (b?.resolveMode === 'play') return;
     if (!b || !id || cachedChapters.value.has(id) || prefetched.has(id)) return;
     prefetched.add(id);
     prefetchAudioChapter({
@@ -598,6 +652,27 @@ export const useAudioStore = defineStore('audio', () => {
     const ck = `${sid}\u0000${String(p.chapterUrl ?? JSON.stringify(p))}`;
     const hit = urlCache.get(ck);
     if (hit && !opts.fresh && Date.now() - hit.at < URL_TTL_MS) return hit.v;
+    /**
+     * `#893m` **TVBox 音乐源**（`api=csp_KuKuMusic` 这类）没有 `content` 动作，
+     * 原生通道是 `play(flag, url)`。章节 payload 就是 `{ flag, url }`（见
+     * `engine-tvbox/jar/detail.ts` 的 `toUnifiedDetail`）⇒ 原样塞进 `id` 与 `extra`，
+     * 引擎的 `jarPlay` 两个位置都能读。
+     */
+    if (book.value?.resolveMode === 'play') {
+      const extra: Record<string, unknown> = {};
+      for (const k of ['flag', 'url', 'playRaw', 'from'] as const) if (p[k] !== undefined) extra[k] = p[k];
+      const r = (await runAction(sid, 'play', { id: JSON.stringify(p), extra })) as
+        | { url?: string; format?: string; alternatives?: string[]; headers?: Record<string, string> }
+        | null;
+      const format = String(r?.format ?? '');
+      const raw: string[] = [];
+      if (r?.url) raw.push(r.url);
+      for (const a of r?.alternatives ?? []) if (a) raw.push(a);
+      const urls = [...new Set(raw.map((u) => toProxy(u, sid, r?.headers, format)))].filter(Boolean);
+      const v: Resolved = { urls, format, ...(r?.headers ? { headers: r.headers } : {}) };
+      urlCache.set(ck, { at: Date.now(), v });
+      return v;
+    }
     const r = (await runAction(sid, 'content', { id: JSON.stringify(p) })) as
       | {
           media?: { url?: string; headers?: Record<string, string>; format?: string; alternatives?: string[] };
@@ -763,10 +838,10 @@ export const useAudioStore = defineStore('audio', () => {
     try {
       /**
        * **已缓存 ⇒ 先走本地直出**（`/api/audio`，支持 Range），下次播放不依赖源站。
-       * 未命中/文件被清 ⇒ 静默回落到下面的普通流式链路（首播不阻塞）。
+       * `#893m`：TVBox 音乐源不参与离线缓存（解析走 play），跳过这段。
        */
       const cacheId = cacheIdOf(t);
-      if (cacheId && cachedChapters.value.has(cacheId)) {
+      if (cacheId && b.resolveMode !== 'play' && cachedChapters.value.has(cacheId)) {
         const cu = audioCacheUrl({
           bookUrl: b.bookUrl ?? b.key,
           chapterUrl: cacheId,
@@ -838,6 +913,13 @@ export const useAudioStore = defineStore('audio', () => {
     startIdx?: number;
     /** 打开后是否自动开始（默认 true） */
     autoplay?: boolean;
+    /**
+     * `#893m` 直链解析通道：Legado 音频源用 `content`（默认），TVBox 音乐源用 `play`。
+     * 见 `book.resolveMode` 的说明。
+     */
+    resolve?: 'content' | 'play';
+    /** 收藏到书架时的 kind（音乐默认 `audio`，归档到书架而非影视） */
+    kind?: string;
   }): Promise<void> {
     const key = itemKey(opts.sourceId, opts.payload);
     const isNewBook = book.value?.key !== key;
@@ -848,6 +930,8 @@ export const useAudioStore = defineStore('audio', () => {
       prefetched.clear();
       downloadJobs.value = {};
       batchRunning.value = false;
+      // 换书时清掉上一本的定时（按首数的倒计时不该跨书延续）
+      sleepTracks.value = 0;
     }
     book.value = {
       sourceId: opts.sourceId,
@@ -856,18 +940,29 @@ export const useAudioStore = defineStore('audio', () => {
       title: opts.title,
       ...(opts.cover ? { cover: opts.cover } : {}),
       ...(opts.author ? { author: opts.author } : {}),
+      payload: opts.payload,
+      resolveMode: opts.resolve ?? 'content',
+      kind: opts.kind ?? 'audio',
     };
     closed.value = false;
+    // `#893m` 每次起播都回到标准态（用户要的是「播放页」，不是上次收起的形态）
+    viewMode.value = 'standard';
     // 卷标题行没有正文/音频页 —— 与阅读器「跳过卷」一致
     tracks.value = opts.chapters.filter((c) => !c.isVolume);
     if (!tracks.value.length) {
       err.value = '该源没有可播放的章节';
       return;
     }
-    // 先取一次缓存状态（本地目录读，毫秒级）：已缓存的章可直接本地直出
-    await refreshAudioCache();
-    // 恢复服务端仍记得的离线任务（关掉播放器又打开时，别让用户以为已经下完）
-    void refreshDownloadJobs();
+    if (book.value.resolveMode === 'play') {
+      // TVBox 音乐源没有音频缓存链路（见 `maybePrefetch`），不做缓存/离线请求
+      cachedChapters.value = new Set();
+      downloadJobs.value = {};
+    } else {
+      // 先取一次缓存状态（本地目录读，毫秒级）：已缓存的章可直接本地直出
+      await refreshAudioCache();
+      // 恢复服务端仍记得的离线任务（关掉播放器又打开时，别让用户以为已经下完）
+      void refreshDownloadJobs();
+    }
     let idx = opts.startIdx ?? -1;
     let pos = 0;
     if (idx < 0) {
@@ -913,12 +1008,43 @@ export const useAudioStore = defineStore('audio', () => {
     if (el.paused) play();
     else pause();
   }
-  function next(): void {
-    if (hasNext.value) void playAt(index.value + 1);
-    else {
-      pause();
-      position.value = 0;
+  /** `#893m` 循环切换播放模式：随机 → 列表循环 → 单曲循环 → 顺序 → 随机 */
+  function cycleRepeat(): void {
+    const order: AudioRepeatMode[] = ['random', 'loop', 'one', 'order'];
+    const i = order.indexOf(repeatMode.value);
+    repeatMode.value = order[(i + 1) % order.length] ?? 'order';
+    try {
+      localStorage.setItem(REPEAT_KEY, repeatMode.value);
+    } catch {
+      /* 存不了就只在本次会话生效 */
     }
+  }
+
+  /** 随机选一首（排除当前曲；只有一首时重播） */
+  function randomIndex(): number {
+    const n = tracks.value.length;
+    if (n <= 1) return 0;
+    let i = index.value;
+    while (i === index.value) i = Math.floor(Math.random() * n);
+    return i;
+  }
+
+  function next(): void {
+    if (!tracks.value.length) return;
+    if (repeatMode.value === 'random') {
+      void playAt(randomIndex());
+      return;
+    }
+    if (hasNext.value) {
+      void playAt(index.value + 1);
+      return;
+    }
+    if (repeatMode.value === 'loop') {
+      void playAt(0);
+      return;
+    }
+    pause();
+    position.value = 0;
   }
   function prev(): void {
     // 与主流播放器一致：播放超过 3 秒时「上一首」先回到本曲开头
@@ -926,7 +1052,17 @@ export const useAudioStore = defineStore('audio', () => {
       seek(0);
       return;
     }
-    if (hasPrev.value) void playAt(index.value - 1);
+    if (repeatMode.value === 'random') {
+      void playAt(randomIndex());
+      return;
+    }
+    if (hasPrev.value) {
+      void playAt(index.value - 1);
+      return;
+    }
+    if (repeatMode.value === 'loop') {
+      void playAt(tracks.value.length - 1);
+    }
   }
   function seek(t: number): void {
     try {
@@ -955,11 +1091,16 @@ export const useAudioStore = defineStore('audio', () => {
    * （2026-09-30 跑 `vue-tsc` 全量时才发现 —— 之前靠增量缓存没暴露）。
    */
   let sleepTimer: ReturnType<typeof setInterval> | undefined;
-  function setSleep(minutes: number): void {
+  function clearSleepTimer(): void {
     if (sleepTimer !== undefined) {
       clearInterval(sleepTimer);
       sleepTimer = undefined;
     }
+  }
+  function setSleep(minutes: number): void {
+    clearSleepTimer();
+    // 按时长与按首数互斥（用户不会想同时开两种计时）
+    sleepTracks.value = 0;
     if (!minutes) {
       sleepEndAt.value = 0;
       sleepLeft.value = 0;
@@ -972,12 +1113,23 @@ export const useAudioStore = defineStore('audio', () => {
       sleepLeft.value = left;
       if (left <= 0) {
         pause();
-        if (sleepTimer !== undefined) clearInterval(sleepTimer);
-        sleepTimer = undefined;
+        clearSleepTimer();
         sleepEndAt.value = 0;
         toast('定时关闭：已暂停播放', 'info');
       }
     }, 1000);
+  }
+
+  /**
+   * `#893m` **按首数定时**（如 3、5 首后停止）。
+   * 与按时长互斥；倒计时只在「自然播完」时扣（手动切歌不扣）。
+   */
+  function setSleepTracks(n: number): void {
+    clearSleepTimer();
+    sleepEndAt.value = 0;
+    sleepLeft.value = 0;
+    sleepTracks.value = Math.max(0, Math.trunc(n));
+    if (sleepTracks.value) toast(`已设置：再播 ${sleepTracks.value} 首后暂停`, 'info');
   }
 
   // ---- 系统媒体键（Media Session）----
@@ -1033,13 +1185,34 @@ export const useAudioStore = defineStore('audio', () => {
     syncMediaSession();
   });
   el.addEventListener('ended', () => {
-    // 连续播放：自动下一首；最后一首停住并把进度清零
-    if (hasNext.value) next();
-    else {
-      playing.value = false;
-      position.value = 0;
-      persist(true);
+    /**
+     * `#893m` 播完一首：
+     *  ① 按首数定时**先扣数**（只统计自然播完）；
+     *  ② 单曲循环重播本曲；随机/列表循环/顺序按各自语义切下一首；
+     *  ③ 顺序播放且已是最后一首 ⇒ 停住并把进度清零。
+     */
+    if (sleepTracks.value > 0) {
+      sleepTracks.value -= 1;
+      if (sleepTracks.value === 0) {
+        pause();
+        position.value = 0;
+        persist(true);
+        toast('定时关闭：已达设定首数，已暂停', 'info');
+        return;
+      }
     }
+    if (repeatMode.value === 'one') {
+      seek(0);
+      play();
+      return;
+    }
+    if (repeatMode.value === 'random' || repeatMode.value === 'loop' || hasNext.value) {
+      next();
+      return;
+    }
+    playing.value = false;
+    position.value = 0;
+    persist(true);
   });
   el.addEventListener('error', () => {
     if (!mediaUrl.value) return; // 清空 src 时的伪 error
@@ -1058,6 +1231,21 @@ export const useAudioStore = defineStore('audio', () => {
     } catch {
       /* 配额满：位置丢失不影响播放 */
     }
+  }
+  /** `#893m` 记住条形态的位置（与小窗分开） */
+  function setBarPos(p: { x: number; y: number } | null): void {
+    barPos.value = p;
+    try {
+      if (p) localStorage.setItem(BAR_POS_KEY, JSON.stringify(p));
+      else localStorage.removeItem(BAR_POS_KEY);
+    } catch {
+      /* 同上 */
+    }
+  }
+  /** `#893m` 切换三态（标准 / 小窗 / 条） */
+  function setViewMode(m: AudioViewMode): void {
+    viewMode.value = m;
+    if (m === 'standard') setEdgeDock(null);
   }
   /** 设置贴边状态（`null` = 不吸附） */
   function setEdgeDock(e: 'left' | 'right' | null): void {
@@ -1104,7 +1292,8 @@ export const useAudioStore = defineStore('audio', () => {
     tracks.value = [];
     book.value = null;
     closed.value = false;
-    minimized.value = false;
+    viewMode.value = 'standard';
+    setEdgeDock(null);
     listOpen.value = false;
     setSleep(0);
     try {
@@ -1127,8 +1316,9 @@ export const useAudioStore = defineStore('audio', () => {
   return {
     // 状态
     book, tracks, index, playing, position, duration, mediaUrl, loading, err,
-    minimized, closed, listOpen, volume, rate, sleepEndAt, sleepLeft,
-    floatPos, edgeDock, onTop,
+    viewMode, closed, listOpen, volume, rate, sleepEndAt, sleepLeft, sleepTracks,
+    repeatMode,
+    floatPos, barPos, edgeDock, onTop,
     /** 已缓存章节标识（响应式：播放列表「已缓存」标记） */
     cachedChapters,
     /** 手动离线任务表 + 整本下载状态（P1.5） */
@@ -1137,8 +1327,8 @@ export const useAudioStore = defineStore('audio', () => {
     visible, cur, hasPrev, hasNext, progressPct,
     // 动作
     playBook, playAt, play, pause, toggle, next, prev, seek, setVolume, setRate,
-    setSleep, close, progressOf, persist, syncMediaSession,
-    setFloatPos, setEdgeDock, setOnTop,
+    setSleep, setSleepTracks, cycleRepeat, close, progressOf, persist, syncMediaSession,
+    setFloatPos, setBarPos, setViewMode, setEdgeDock, setOnTop,
     // 离线（P1.5）
     downloadTrack, downloadAll, cancelDownload, cancelAllDownloads,
     refreshDownloadJobs, isCachedTrack, jobOf, downloadPct, isActiveJob, explainJobError,

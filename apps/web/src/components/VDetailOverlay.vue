@@ -13,6 +13,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { runAction, runDetailStream } from '../api';
 import { useVodStore } from '../stores/vod';
 import { usePlayerStore, type PlayItem } from '../stores/player';
+import { useAudioStore, type AudioChapter } from '../stores/audio';
+import { useSourcesStore } from '../stores/sources';
 import CoverImage from './CoverImage.vue'; /* `#163` 封面统一出口 */
 import RichIntro from './RichIntro.vue';
 import { useReaderStore, itemKey } from '../stores/reader';
@@ -21,6 +23,8 @@ import { pushEscLayer } from '../utils/esc-layer';
 
 const vod = useVodStore();
 const player = usePlayerStore();
+const audio = useAudioStore();
+const st = useSourcesStore();
 const reader = useReaderStore();
 
 const loading = ref(false);
@@ -50,6 +54,17 @@ interface VodDetail {
 const detail = ref<VodDetail | null>(null);
 
 const session = computed(() => vod.detail);
+/**
+ * `#893m` **当前是不是音乐源**（「🎵┃库库┃音乐」这类 TVBox 站点）。
+ *
+ * 判据用服务端下发的 `sourceType`（`source-caps.ts` 的唯一实现）—— 不在前端
+ * 读 `raw.name` 猜第二遍。是音乐源 ⇒ 点歌曲走共用音乐播放器，不再开视频浮层。
+ */
+const isMusicSource = computed(() => {
+  const s = session.value;
+  if (!s) return false;
+  return st.sources.find((x) => x.id === s.sourceId)?.sourceType === 'audio';
+});
 const episodes = computed(() => detail.value?.chapters ?? []);
 // 收藏态按「源 + 影视标识」判定（按剧名会同名误判）
 const inShelf = computed(() => {
@@ -187,6 +202,29 @@ function playAt(lineIdx: number, epIdx = 0): void {
   const s = session.value;
   if (!line || !s) return;
   activeLine.value = lineIdx;
+  /**
+   * `#893m` **音乐源分流**：TVBox 音乐 spider（如库库）的详情也返回「线路 + 曲目」，
+   * 但直链是音频、要 `play(flag,url)` 解析（没有 `content`）。交给共用音乐播放器，
+   * 不再塞进视频浮层（用户实测：视频播放器只有黑屏）。
+   */
+  if (isMusicSource.value) {
+    const d = detail.value;
+    const artist =
+      d?.meta?.['歌手'] || d?.meta?.['演唱'] || d?.meta?.['作者'] || d?.meta?.['主演'] || d?.subtitle || '';
+    const cover = d?.cover ?? s.cover;
+    void audio.playBook({
+      sourceId: s.sourceId,
+      payload: s.payload ?? {},
+      title: d?.title ?? s.title,
+      ...(cover ? { cover } : {}),
+      ...(artist ? { author: artist } : {}),
+      chapters: line.episodes as AudioChapter[],
+      startIdx: epIdx,
+      resolve: 'play',
+      kind: 'audio',
+    });
+    return;
+  }
   player.openSession({
     mode: 'play',
     sourceId: s.sourceId,
@@ -269,7 +307,7 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
         <!-- `#441` ⚠️ **总集数 = 当前线路的集数**，不是所有线路累加（`episodes` 是全部章节）。
              用户实测：「追天」两条线路各 185 集，头部却显示 370 集；且**各线路集数可以不同**
              （a 线路 7 集、b 线路更新快 8 集）⇒ 累加值既不是任一线路的集数，也无意义。 -->
-        <span class="vd-kind" v-if="curLine?.episodes.length">{{ curLine.episodes.length }} 集</span>
+        <span class="vd-kind" v-if="curLine?.episodes.length">{{ curLine.episodes.length }} {{ isMusicSource ? '首' : '集' }}</span>
         <span style="flex: 1"></span>
         <button class="btn mini" @click="toggleFav()">{{ inShelf ? '★ 已收藏' : '☆ 收藏' }}</button>
         <!-- ③-2 关闭按钮左侧：重新拉取详情/线路/选集 -->
@@ -325,8 +363,8 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
 
           <!-- 线路 + 选集 -->
           <div class="vd-sec-head">
-            <h3>选集</h3>
-            <span class="sub">{{ curLine?.episodes.length ?? 0 }} 集 · {{ lines.length }} 条线路 · 点选集直接开始播放</span>
+            <h3>{{ isMusicSource ? '歌曲' : '选集' }}</h3>
+            <span class="sub">{{ curLine?.episodes.length ?? 0 }} {{ isMusicSource ? '首' : '集' }} · {{ lines.length }} 条线路 · 点{{ isMusicSource ? '歌曲' : '选集' }}直接开始播放</span>
             <span style="flex: 1"></span>
             <!-- ③-1 筛选 + 正序/倒序（右侧） -->
             <input
