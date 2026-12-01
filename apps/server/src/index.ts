@@ -179,7 +179,7 @@ import { migrateLegacySources } from './source-migrate';
 import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage, sourceTypeOf } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist, staticCacheControl } from './web-dist';
-import { hlsPlaylistBase, isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from './hls';
+import { hlsPlaylistBase, hlsPlaylistCacheControl, isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from './hls';
 /** `#435`：代理回传 HTML 文档时的两道修补（`<base>` + 还原 `location.search`）—— 见该文件头注 */
 import { injectProxiedDocPatches } from './proxy-doc';
 // `#394` 解析云二级解析（jx 播放页 → 可播直链）—— 可测模块，index 只做接线
@@ -8135,7 +8135,14 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
      * （没有这段重写）⇒ master 多码率源的相对子列表被解析到代理 URL 下 ⇒ `levelParsingError`」。
      * 关掉后才能验证「客户端自带重写后，服务端不重写也能播」这条兜底是否真的有效。
      */
-    if (!partial && process.env['YUEDU_HLS_REWRITE'] !== '0' && isHlsPlaylist(type, raw)) {
+    /**
+     * `#914` **回传的是不是 HLS 播放列表**（决定缓存头，见下面 `hlsPlaylistCacheControl`）。
+     *
+     * ⚠️ 即使 `YUEDU_HLS_REWRITE=0`（故障复现开关）也必须标出来：那时只是不重写文本，
+     * 回传的仍然是直播清单 —— 套用 1 小时缓存照样会让 hls.js 永远拿不到新窗口。
+     */
+    let isPlaylistBody = false;
+    if (!partial && isHlsPlaylist(type, raw)) {
       /**
        * `#432` **实体确认**：URL/type 只是粗筛（91视频的播放器页 `t2player.html?url=…m3u8`
        * 也含 `.m3u8`）。不是真播放列表（不以 `#EXTM3U` 起头）就**原样回传** —— 既不重写、
@@ -8145,16 +8152,19 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
        */
       const text = buf.toString('utf8');
       if (looksLikeHlsBody(text)) {
-        try {
-          /**
-           * `#914` **基址必须用 `res.url`（跟随重定向后的最终 URL）**，不能用 `raw`。
-           * 直播源（migu 等）常见「gslb 302 → 真实 CDN」：相对子清单按原始 gslb 主机补基址
-           * 会得到 `HTTP 661 + 空 body` ⇒ hls.js 永远拿不到子清单，频道 30s+ 不起播。
-           * 判据唯一实现见 `hls.ts`（`hlsPlaylistBase`，带回归锁）。
-           */
-          buf = Buffer.from(rewriteHlsPlaylist(text, hlsPlaylistBase(res.url, raw)), 'utf8');
-        } catch {
-          /* 重写失败 → 回传原列表（相对地址能不能用取决于 hls.js，但至少不阻断） */
+        isPlaylistBody = true;
+        if (process.env['YUEDU_HLS_REWRITE'] !== '0') {
+          try {
+            /**
+             * `#914` **基址必须用 `res.url`（跟随重定向后的最终 URL）**，不能用 `raw`。
+             * 直播源（migu 等）常见「gslb 302 → 真实 CDN」：相对子清单按原始 gslb 主机补基址
+             * 会得到 `HTTP 661 + 空 body` ⇒ hls.js 永远拿不到子清单，频道 30s+ 不起播。
+             * 判据唯一实现见 `hls.ts`（`hlsPlaylistBase`，带回归锁）。
+             */
+            buf = Buffer.from(rewriteHlsPlaylist(text, hlsPlaylistBase(res.url, raw)), 'utf8');
+          } catch {
+            /* 重写失败 → 回传原列表（相对地址能不能用取决于 hls.js，但至少不阻断） */
+          }
         }
         type = 'application/vnd.apple.mpegurl';
       }
@@ -8209,7 +8219,12 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
      */
     if (decoded !== null) buf = Buffer.from(decoded, 'utf8');
     reply.header('content-type', type);
-    reply.header('cache-control', 'public, max-age=3600');
+    /**
+     * `#914` **播放列表不缓存**（判据见 `hls.ts` 的 `hlsPlaylistCacheControl`）。
+     * 直播媒体清单是滑动窗口，1 小时缓存会让 hls.js 反复拿到同一份旧窗口 ⇒
+     * 分片播完就停（用户实测 18~30s）。分片/图片仍保持长缓存。
+     */
+    reply.header('cache-control', hlsPlaylistCacheControl(isPlaylistBody));
     /**
      * `accept-ranges` **跟随上游**，不无条件声明。
      *

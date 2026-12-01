@@ -90,3 +90,23 @@ export function rewriteHlsPlaylist(text: string, base: string): string {
     })
     .join('\n');
 }
+
+/**
+ * `#914` `/api/proxy` 回 `HLS 播放列表` 时的 `cache-control`。
+ *
+ * 缺陷（2026-12-02 用户实测「直播播十几~三十秒就停在原地，不再续播」）：
+ * 本路由此前对**所有**响应一律回 `public, max-age=3600`，播放列表也不例外。
+ * 而 migu 直播的媒体清单本身只是**滑动窗口**（实测 4×6s=24s、10×10s=100s），
+ * 上游给的是 `max-age=1`；hls.js 刷新清单用的是**同一个代理 URL**（`XhrLoader`
+ * 是裸 `xhr.open('GET', url)`，没有 cache-buster，见 hls.js 1.7.2 `XhrLoader`），
+ * 于是浏览器 1 小时内一直回第一次那份窗口 ⇒ `#EXT-X-MEDIA-SEQUENCE` 不前进，
+ * 分片播完就停。用户看到的「起播 6s / 10 来秒 / 1 分多」正是
+ * `窗口时长 - liveSyncDurationCount(3) × targetDuration`（hls.js 的默认起播点）。
+ *
+ * 播放列表（master 与 media）必须 `no-store`：本代理不做条件请求，`no-cache`
+ * 也只能靠回源校验，直接不缓存最稳。分片 / 图片 / 其它资源保持长缓存。
+ * 判据唯一实现（回归锁：`__tests__/hls-playlist.test.ts`）。
+ */
+export function hlsPlaylistCacheControl(isPlaylist: boolean): string {
+  return isPlaylist ? 'no-store' : 'public, max-age=3600';
+}

@@ -12,9 +12,17 @@
  *   ③ `#EXT-X-MAP` 的 `URI="…"`（初始化段）  ④ 已是绝对的地址**不得被改动**
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { hlsPlaylistBase, isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from '../hls';
+import {
+  hlsPlaylistBase,
+  hlsPlaylistCacheControl,
+  isHlsPlaylist,
+  looksLikeHlsBody,
+  rewriteHlsPlaylist,
+} from '../hls';
 
 const BASE = 'https://mdcmai4.test/api/v1/m3u8/proxy?path=jpg%2F2026%2Fx.m3u8';
 
@@ -100,4 +108,27 @@ test('#914 直播重定向：基址用最终 URL，相对子清单不得指回 3
     '相对子清单必须补成最终 CDN 主机上的绝对地址',
   );
   assert.ok(!out.includes('gslbmgsplive'), '不得指回 302 前的 gslb 主机（该主机对子清单回 661 空响应）');
+});
+
+/**
+ * `#914` **直播清单缓存锁**（2026-12-02 用户实测「直播播十几~三十秒停住」）。
+ *
+ * migu 直播媒体清单是滑动窗口（实测 4×6s=24s / 10×10s=100s），上游 `max-age=1`。
+ * `/api/proxy` 此前一律回 `public, max-age=3600` ⇒ hls.js 刷新清单时命中的是同一份
+ * 缓存窗口 ⇒ `MEDIA-SEQUENCE` 不前进，窗口播完即停。播放列表必须 `no-store`；
+ * 分片/图片等仍可长缓存（否则会显著放大流量）。
+ */
+test('#914 播放列表必须 no-store；分片/图片保持长缓存', () => {
+  assert.equal(hlsPlaylistCacheControl(true), 'no-store');
+  assert.equal(hlsPlaylistCacheControl(false), 'public, max-age=3600');
+});
+
+test('#914 接线锁：/api/proxy 的 cache-control 必须按「是否播放列表」分流', () => {
+  const src = readFileSync(join(process.cwd(), 'src/index.ts'), 'utf8');
+  assert.match(src, /isPlaylistBody = true;/, '必须标出「回传体是真播放列表」');
+  assert.match(
+    src,
+    /reply\.header\('cache-control', hlsPlaylistCacheControl\(isPlaylistBody\)\)/,
+    '主回包缓存头必须走 hlsPlaylistCacheControl，不得写死 max-age=3600',
+  );
 });
