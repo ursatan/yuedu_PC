@@ -39,6 +39,8 @@ import { categoryList, expandTemplate, parseClass, parseDrpyRule } from './drpy/
 import { isLazyScript, normalizeLazyOutput, runLazy } from './drpy/lazy';
 import { catvodPageInfo, parseCatvodList, toUnifiedItems, type CatvodFilterGroup } from './jar/response';
 import { parseCatvodDetail, parseCatvodPlay, toUnifiedDetail } from './jar/detail';
+import { loadCatvodGraph, type CatvodModuleLoader } from './catvod/loader';
+import { runCatvod } from './catvod/run';
 
 /** 编译产物：站点本体 + 分诊结论（分诊随规则一起缓存，避免每次请求重算） */
 export interface CompiledTvBoxSite {
@@ -82,6 +84,13 @@ export interface TvBoxEngineOptions {
    * 测试可注入桩，宿主也可换成自己的同步传输。
    */
   lazyRequest?: (url: string) => string;
+  /**
+   * `#891` C4：catvod JS 蜘蛛的相对依赖加载器（本地资产 / 本地包 / 其它协议）。
+   *
+   * 不提供时：主文件走 `_ruleText` 或 http，相对导入只支持 http(s) 同域取回；
+   * 本地源缺 `lib/cat.js` 会如实报「缺少模块」。
+   */
+  catvodModuleLoader?: CatvodModuleLoader;
 }
 
 export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
@@ -89,6 +98,9 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
 
   readonly kind = 'tvbox';
   readonly version = '0.1.0';
+
+  /** catvod 依赖模块正文缓存（跨请求复用；`lib/cat.js` 有 486KB，不该每页重取） */
+  private readonly catvodModuleCache = new Map<string, string>();
 
   /**
    * 阶段 A：还没有可用的取数能力。
@@ -175,6 +187,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
    */
   async home(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
     if (rule.triage.runtime === 'jar') return this.jarList(rule, req, ctx, 'home', '');
+    if (this.isCatvod(rule)) return this.catvodList(rule, req, ctx, 'home', '');
     return this.drpyList(rule, req, ctx, '');
   }
 
@@ -189,6 +202,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       req.filters?.['tid'] ?? req.filters?.['class'] ?? req.extra?.['tid'] ?? '',
     );
     if (rule.triage.runtime === 'jar') return this.jarList(rule, req, ctx, 'category', tid);
+    if (this.isCatvod(rule)) return this.catvodList(rule, req, ctx, 'category', tid);
     return this.drpyList(rule, req, ctx, tid);
   }
 
@@ -211,6 +225,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
      * 直接把这段 JSON 当 vod_id 传给 spider ⇒ 详情必然为空，且看起来像「源没数据」。
      */
     const id = resolvePayloadId(req);
+    if (this.isCatvod(rule)) return this.catvodDetail(rule, id, _ctx);
     if (rule.triage.runtime !== 'jar') {
       return {
         id, kind: 'video', title: id,
@@ -246,6 +261,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
 
   async play(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay> {
     if (rule.triage.runtime === 'jar') return this.jarPlay(rule, req, ctx);
+    if (this.isCatvod(rule)) return this.catvodPlay(rule, req, ctx);
     if (!rule.ruleText) throw this.playError(ctx.sourceId, '缺少规则原文（_ruleText），无法执行 lazy 播放脚本');
     const parsed = parseDrpyRule(rule.ruleText);
     if (!parsed.ok) throw this.playError(ctx.sourceId, `规则解析失败：${parsed.reason}`);
@@ -298,7 +314,14 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
 
     const prepared = await rt.prepare({ jar, api: String(rule.site.api ?? ''), ext: rule.site.ext });
     const raw = await rt.call(prepared.className, 'playerContent', [flag, url, []]);
-    const play = parseCatvodPlay(raw);
+    return this.finishPlay(parseCatvodPlay(raw), ctx);
+  }
+
+  /**
+   * `parse > 0` 的播放结果统一收口（jar / catvod 共用）：
+   * 配了用户解析模板就走；没配如实报错；B 站 CDN 补 Referer。
+   */
+  private finishPlay(play: ReturnType<typeof parseCatvodPlay>, ctx: EngineContext): UnifiedPlay {
     if (play.needParse) {
       /**
        * `parse > 0`：需要外部解析服务。用户配了模板就走他的；
@@ -353,6 +376,10 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     // `#892` jar 源搜索：`searchContent(key, quick)` 2 参为主流；
     // ABI 还有可选 3 参重载 `(key, quick, pg)`（翻页）。翻页先试 3 参，签名不匹配回落 2 参。
     if (rule.triage.runtime === 'jar') return this.jarSearch(rule, req, ctx, empty);
+    if (this.isCatvod(rule)) return this.catvodSearch(rule, req, ctx,
+      (hint: string): UnifiedListResult => ({
+        items: [], page: { page: 1, pageCount: 0, total: 0, hasMore: false }, hint,
+      }));
     if (rule.triage.flavor !== 'drpy' && rule.triage.flavor !== 'js-local') {
       return empty(`该源归 ${rule.triage.runtime} 运行时，搜索尚未接通（${rule.triage.reason}）`);
     }
@@ -490,6 +517,261 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       page: catvodPageInfo(parsed, page, items.length),
       ...(parsed.reason && !items.length && !filters ? { hint: parsed.reason } : {}),
     };
+  }
+
+  /** catvod 求值预算：网络等待由 worker 同步 rpc 让出，这里只管纯计算 */
+  private catvodTimeout(ctx: EngineContext): number {
+    return Math.max(5_000, Number(ctx.jsComputeTimeoutMs) || 20_000);
+  }
+
+  /**
+   * catvod 脚本的宿主 RPC：worker 里 `java.ajax/java.post` 是**同步**语义，
+   * 实际取网回到这里用 `ctx.http` 异步做（worker 线程用 SAB 等）。
+   *
+   * 只放行 `http`：catvod 蜘蛛的其它 hiker 能力（`local`/`assets`）本就不该在桌面端执行。
+   */
+  private catvodRpc(ctx: EngineContext): (method: string, args: unknown) => Promise<unknown> {
+    return async (method, args) => {
+      if (method !== 'http') throw new Error(`catvod 脚本调用了不支持的宿主方法：${method}`);
+      const a = (args ?? {}) as {
+        url?: unknown; method?: unknown; body?: unknown; headers?: unknown;
+      };
+      const url = String(a.url ?? '').trim();
+      if (!url) throw new Error('catvod HTTP 缺少 url');
+      const rawMethod = String(a.method ?? 'GET').toUpperCase();
+      const methodName = (['GET', 'POST', 'PUT', 'DELETE', 'HEAD'] as const).includes(
+        rawMethod as 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD',
+      )
+        ? (rawMethod as 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD')
+        : 'GET';
+      const headers = a.headers && typeof a.headers === 'object'
+        ? Object.fromEntries(
+          Object.entries(a.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+        )
+        : undefined;
+      const body = a.body == null
+        ? undefined
+        : typeof a.body === 'string' ? a.body : JSON.stringify(a.body);
+      const res = await ctx.http.request(url, {
+        method: methodName,
+        ...(headers ? { headers } : {}),
+        ...(body !== undefined ? { body } : {}),
+        signal: ctx.signal,
+      });
+      return { body: res.body, headers: res.headers, code: res.status };
+    };
+  }
+
+  /**
+   * 是否为 catvod JS spider。
+   *
+   * 线上站点分诊已经给出 `flavor='catvod'`；但本地导入的 `.js` 资产一律是
+   * `localjs://` ⇒ 分诊只敢写 `js-local`（不读正文无法区分 drpy / catvod）。
+   * 这里按**正文特征**补一刀：drpy 规则是 `var rule={…}`，catvod 一定是 ESM
+   * （`import … from` / `export …` / `__jsEvalReturn`）。
+   */
+  private isCatvod(rule: CompiledTvBoxSite): boolean {
+    if (rule.triage.flavor === 'catvod') return true;
+    if (rule.triage.flavor !== 'js-local' || !rule.ruleText) return false;
+    return isCatvodScript(rule.ruleText);
+  }
+
+  /**
+   * `#891` C4：catvod JS spider 取数（`home` / `category`）。
+   *
+   * 与 jar 共用同一套响应解析与「分类转筛选条」的投影（见 `jarListResult`），
+   * 区别只在取数通道：jar 走 JVM 侧车，这里走 JS worker 沙箱。
+   */
+  private async catvodList(
+    rule: CompiledTvBoxSite,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+    mode: 'home' | 'category',
+    tid: string,
+  ): Promise<UnifiedListResult> {
+    const empty = (hint: string): UnifiedListResult => ({
+      items: [], page: { page: 1, pageCount: 0, total: 0, hasMore: false }, hint,
+    });
+    const page = Math.max(1, Number(req.page) || 1);
+    const extend: Record<string, string> = {};
+    if (mode === 'category') {
+      for (const [k, v] of Object.entries(req.filters ?? {})) {
+        if (k === 'tid' || k === 'class' || k.startsWith('$')) continue;
+        extend[k] = v;
+      }
+    }
+
+    let graph;
+    try {
+      graph = await loadCatvodGraph({
+        site: rule.site,
+        ruleText: rule.ruleText,
+        ctx,
+        loader: this.opts.catvodModuleLoader,
+        cache: this.catvodModuleCache,
+      });
+    } catch (e) {
+      return empty(`catvod 源加载失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    let raw: string;
+    try {
+      raw = await runCatvod({
+        sandbox: ctx.sandbox,
+        site: rule.site,
+        action: mode,
+        entryId: graph.entryId,
+        modules: graph.modules,
+        page,
+        tid,
+        filter: Object.keys(extend).length > 0,
+        extend,
+        timeoutMs: this.catvodTimeout(ctx),
+        rpc: this.catvodRpc(ctx),
+      });
+    } catch (e) {
+      return empty(`catvod 源执行失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    const parsed = parseCatvodList(raw);
+    const groups: FilterGroup[] = [];
+    if (mode === 'home' && parsed.classes.length) {
+      groups.push({
+        name: '分类',
+        key: 'tid',
+        options: parsed.classes.map((c) => ({ name: c.type_name, value: c.type_id })),
+      });
+    }
+    for (const g of tidFilters(parsed, tid)) {
+      groups.push({ name: g.name, key: g.key, options: g.value.map((v) => ({ name: v.n, value: v.v })) });
+    }
+    return this.jarListResult(parsed, page, groups.length ? groups : undefined);
+  }
+
+  /** `#891` C4：catvod 搜索（`search(key, quick, page)`） */
+  private async catvodSearch(
+    rule: CompiledTvBoxSite,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+    empty: (hint: string) => UnifiedListResult,
+  ): Promise<UnifiedListResult> {
+    const kw = String(req.keyword ?? '').trim();
+    if (!kw) return empty('缺少搜索关键词');
+    const page = Math.max(1, Number(req.page) || 1);
+
+    let graph;
+    try {
+      graph = await loadCatvodGraph({
+        site: rule.site,
+        ruleText: rule.ruleText,
+        ctx,
+        loader: this.opts.catvodModuleLoader,
+        cache: this.catvodModuleCache,
+      });
+    } catch (e) {
+      return empty(`catvod 源加载失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    let raw: string;
+    try {
+      raw = await runCatvod({
+        sandbox: ctx.sandbox,
+        site: rule.site,
+        action: 'search',
+        entryId: graph.entryId,
+        modules: graph.modules,
+        keyword: kw,
+        page,
+        timeoutMs: this.catvodTimeout(ctx),
+        rpc: this.catvodRpc(ctx),
+      });
+    } catch (e) {
+      return empty(`catvod 源执行失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    const parsed = parseCatvodList(raw);
+    const items = toUnifiedItems(parsed);
+    if (!items.length) return empty(parsed.reason ?? '搜索没有结果');
+    return { items, page: catvodPageInfo(parsed, page, items.length) };
+  }
+
+  /** `#891` C4：catvod 详情（`detail(id)`） */
+  private async catvodDetail(rule: CompiledTvBoxSite, id: string, ctx: EngineContext): Promise<UnifiedDetail> {
+    const fail = (reason: string): UnifiedDetail => ({
+      id, kind: 'video', title: id, chapters: [], tocError: reason,
+    });
+    if (!id) return fail('缺少详情 id');
+
+    let graph;
+    try {
+      graph = await loadCatvodGraph({
+        site: rule.site,
+        ruleText: rule.ruleText,
+        ctx,
+        loader: this.opts.catvodModuleLoader,
+        cache: this.catvodModuleCache,
+      });
+    } catch (e) {
+      return fail(`catvod 源加载失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    try {
+      const raw = await runCatvod({
+        sandbox: ctx.sandbox,
+        site: rule.site,
+        action: 'detail',
+        entryId: graph.entryId,
+        modules: graph.modules,
+        id,
+        timeoutMs: this.catvodTimeout(ctx),
+        rpc: this.catvodRpc(ctx),
+      });
+      const parsed = parseCatvodDetail(raw);
+      const unified = toUnifiedDetail(parsed, id);
+      if (parsed.reason) unified.tocError = parsed.reason;
+      return unified;
+    } catch (e) {
+      return fail(`catvod 详情失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** `#891` C4：catvod 播放（`play(flag, url, [])`） */
+  private async catvodPlay(rule: CompiledTvBoxSite, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedPlay> {
+    const payload = payloadOf(req);
+    const flag = String(req.extra?.['flag'] ?? payload['flag'] ?? '').trim();
+    const url = String(req.extra?.['url'] ?? payload['url'] ?? req.id ?? '').trim();
+    if (!url) throw this.playError(ctx.sourceId, '缺少播放地址（extra.url）');
+
+    let graph;
+    try {
+      graph = await loadCatvodGraph({
+        site: rule.site,
+        ruleText: rule.ruleText,
+        ctx,
+        loader: this.opts.catvodModuleLoader,
+        cache: this.catvodModuleCache,
+      });
+    } catch (e) {
+      throw this.playError(ctx.sourceId, `catvod 源加载失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    let raw: string;
+    try {
+      raw = await runCatvod({
+        sandbox: ctx.sandbox,
+        site: rule.site,
+        action: 'play',
+        entryId: graph.entryId,
+        modules: graph.modules,
+        flag,
+        url,
+        timeoutMs: this.catvodTimeout(ctx),
+        rpc: this.catvodRpc(ctx),
+      });
+    } catch (e) {
+      throw this.playError(ctx.sourceId, `catvod 播放失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+    return this.finishPlay(parseCatvodPlay(raw), ctx);
   }
 
   /**
@@ -660,6 +942,16 @@ function tidFilters(parsed: ReturnType<typeof parseCatvodList>, tid: string): Ca
     if (groups.length) return groups;
   }
   return [];
+}
+
+/**
+ * 正文特征判断 catvod ESM 脚本。
+ *
+ * 只在 `js-local`（本地导入 .js）上作补充判据，避免把 drpy 的 `var rule=` 误判。
+ */
+function isCatvodScript(text: string): boolean {
+  if (/\b__jsEvalReturn\s*\(/.test(text)) return true;
+  return /(^|[\n;])\s*(import\s+[^;]*?\s+from\s+['"]|export\s+(?:default|function|async\s+function|\{|\*))/.test(text);
 }
 
 /**
