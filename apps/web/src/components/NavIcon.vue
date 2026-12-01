@@ -76,9 +76,10 @@ defineProps<{ name: string }>();
       <path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
     </template>
 
-    <!-- RSS 订阅：同心弧 + 圆点 -->
+    <!-- RSS 订阅：同心弧 + 圆点（经典画法，圆点不与弧共用圆心：向右上偏移，
+         避免圆点左/下缘超出两道弧的竖直/水平边界） -->
     <template v-else-if="name === 'rss'">
-      <circle cx="5.2" cy="18.8" r="1.2" />
+      <circle cx="6.7" cy="17.3" r="1.2" />
       <path d="M5.2 11.6a7.2 7.2 0 0 1 7.2 7.2" />
       <path d="M5.2 4.6a14.2 14.2 0 0 1 14.2 14.2" />
     </template>
