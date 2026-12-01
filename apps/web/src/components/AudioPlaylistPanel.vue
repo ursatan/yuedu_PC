@@ -72,6 +72,12 @@ const rows = computed(() =>
   }),
 );
 
+/** 点选切歌后**自动收起列表**（标准页整层 / 小窗内嵌都适用，不等用户手动关） */
+function choose(i: number): void {
+  a.listOpen = false;
+  void a.playAt(i);
+}
+
 // 打开播放列表时补拉一次服务端任务（关掉界面再打开，也能看到「还在下/已下完/失败原因」）
 watch(
   () => a.listOpen,
@@ -122,7 +128,7 @@ watch(
         class="apl-row"
         :class="{ on: r.i === a.index }"
         :title="r.t.title"
-        @click="a.playAt(r.i)"
+        @click="choose(r.i)"
       >
         <span class="apl-i">{{ r.i + 1 }}</span>
         <span class="apl-t">{{ r.t.title }}</span>

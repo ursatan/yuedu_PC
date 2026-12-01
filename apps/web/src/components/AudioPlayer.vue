@@ -8,10 +8,11 @@
  *
  * ## 三态
  *  · **标准态**：9:16 竖版播放页。浅色磨砂（封面高斯模糊 + 米白薄纱），
- *    波浪形动态进度（播放头右侧推进、竖条持续伸长缩短）、按钮下方有机底衬图形、
- *    底部 iconfont 风格 dock（音量点开才浮现调节）；
- *  · **小窗态**：旧版 Legado 展开卡（封面 + 进度 + 控件 + 选项 + 列表），可拖动/贴边；
- *  · **条形态**：旧版 Legado 迷你胶囊（封面 + 曲名 + 播放 + 展开 + 置顶 + 关闭）。
+ *    波浪形动态进度（每次进入随机初始高度、相邻竖条联动、整体滚动）、
+ *    按钮下方有机底衬图形、底部 iconfont 风格 dock（音量点开才浮现调节）；
+ *  · **小窗态**：毛玻璃展开卡（封面高斯模糊 + 米白薄纱，与标准页同一套 dock：
+ *    播放模式 / 收藏 / 列表 / 倍速 / 定时 / 音量），可拖动/贴边；
+ *  · **条形态**：毛玻璃迷你胶囊（封面高斯模糊 + 同源取色；封面 + 曲名 + 播放 + 展开 + 置顶 + 关闭）。
  *
  * ## 边界
  * 媒体元素、播放列表、进度、定时、系统媒体键仍在 `stores/audio.ts`（全应用唯一实例）——
@@ -98,27 +99,53 @@ const shownPct = computed(() =>
 const playedClip = computed(() => `inset(0 ${(100 - shownPct.value).toFixed(2)}% 0 0)`);
 
 /**
- * 波形竖条：高度来自「稳定伪随机 × 中间高两端低的包络」，
- * 每根再套一段不同时长/相位的缩放动画 ⇒ 播放时持续伸长缩短。
- * 同一首歌每次打开形态一致（种子取书 + 曲名），换歌才换一种波形。
+ * 波形竖条（用户要求：每次进入随机初始高度 + 相邻联动 + 整体波浪滚动）。
+ *
+ * 旧实现每根竖条各用一段**随机时长**的缩放动画 ⇒ 伸缩节奏互相错拍，看起来「乱」；
+ * 高度种子又取自书名/曲名 ⇒ 每次打开形态完全一样。
+ * 现在：
+ *  ① `waveSeed` 在每次进入播放页 / 换歌时重掷 ⇒ 每次的初始波形都不同；
+ *  ② 随机高度先做两遍 1-2-1 平滑，让**相邻竖条高度接近**（黏连感），
+ *     再叠一条低频正弦起伏 ⇒ 整体是一条连续的波，而不是 56 根各弹各的；
+ *  ③ 所有竖条共用同一动画周期，延迟按索引均匀递进 ⇒ 波峰整体横向滚动。
  */
 const WAVE_BARS = 56;
+const WAVE_DURATION = 2.6;
+const WAVE_STEP = 0.046;
 interface WaveBar {
   height: string;
   duration: string;
   delay: string;
 }
+
+/** 每次进入播放页 / 换歌重掷一次（让初始形态随机） */
+const waveSeed = ref(Math.floor(Math.random() * 1_000_000));
+function rerollWave(): void {
+  waveSeed.value = Math.floor(Math.random() * 1_000_000);
+}
+/** 稳定伪随机 0~1（同一种子每次渲染一致，避免重渲染时波形自己抖动） */
+function rnd01(n: number): number {
+  const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
+
 const waveBars = computed<WaveBar[]>(() => {
-  const seed = hashStr(`${a.book?.key ?? ''}|${a.cur?.title ?? ''}`);
-  return Array.from({ length: WAVE_BARS }, (_, i) => {
+  const seed = waveSeed.value % 9973;
+  const raw = Array.from({ length: WAVE_BARS }, (_, i) => rnd01(seed + i * 3.17));
+  // 1-2-1 平滑两遍：随机高度被抹成连续段 ⇒ 相邻竖条高低接近
+  const smooth = (arr: number[]): number[] =>
+    arr.map((v, i) => ((arr[i - 1] ?? v) + v * 2 + (arr[i + 1] ?? v)) / 4);
+  const base = smooth(smooth(raw));
+  const phase = rnd01(seed + 11) * Math.PI * 2;
+  return base.map((v, i) => {
     const t = WAVE_BARS > 1 ? i / (WAVE_BARS - 1) : 0;
-    const env = 0.55 + 0.45 * Math.sin(Math.PI * t);
-    const rnd = (((seed + i * 131) * 9301 + 49297) % 233280) / 233280;
-    const h = Math.max(0.16, Math.min(1, (0.24 + rnd * 0.76) * env));
+    // 低频起伏（一个周期多一点跨满整排）⇒ 波浪的整体形状
+    const swell = 0.5 + 0.5 * Math.sin(t * Math.PI * 2 + phase);
+    const h = Math.max(0.18, Math.min(1, 0.24 + v * 0.4 + swell * 0.36));
     return {
       height: `${Math.round(h * 100)}%`,
-      duration: `${(1.5 + rnd * 2.4).toFixed(2)}s`,
-      delay: `${(-rnd * 3).toFixed(2)}s`,
+      duration: `${WAVE_DURATION}s`,
+      delay: `${(-i * WAVE_STEP).toFixed(3)}s`,
     };
   });
 });
@@ -151,20 +178,10 @@ function cycleRate(): void {
   const i = RATES.indexOf(a.rate);
   a.setRate(RATES[(i + 1) % RATES.length] ?? 1);
 }
-function onRate(e: Event): void {
-  a.setRate(Number((e.target as HTMLSelectElement).value));
-}
 
 const sleepOpen = ref(false);
 const SLEEP_MINUTES = [15, 30, 60, 90];
 const SLEEP_TRACKS = [3, 5, 10];
-const SLEEP_OPTS = [
-  { v: 0, t: '不定时' },
-  { v: 15, t: '15 分钟' },
-  { v: 30, t: '30 分钟' },
-  { v: 60, t: '60 分钟' },
-  { v: 90, t: '90 分钟' },
-];
 const sleepLabel = computed(() => {
   if (a.sleepEndAt) {
     const l = a.sleepLeft;
@@ -184,10 +201,6 @@ function pickSleepTracks(n: number): void {
 function clearSleep(): void {
   a.setSleep(0);
   sleepOpen.value = false;
-}
-function onSleep(e: Event): void {
-  const v = Number((e.target as HTMLSelectElement).value);
-  if (v >= 0) a.setSleep(v);
 }
 
 /* ---------------- 音量（点开才浮现） ---------------- */
@@ -353,6 +366,17 @@ watch(() => a.viewMode, () => {
   live.value = null;
   sleepOpen.value = false;
   volOpen.value = false;
+});
+
+// 每次进入标准播放页 / 换歌：重掷一次波形初始高度（用户要求「每次进入随机」）
+watch(
+  () => a.visible && a.viewMode === 'standard',
+  (on) => {
+    if (on) rerollWave();
+  },
+);
+watch(() => a.index, () => {
+  if (a.visible && a.viewMode === 'standard') rerollWave();
 });
 </script>
 
@@ -529,8 +553,12 @@ watch(() => a.viewMode, () => {
       @pointerup="dragEnd"
       @pointercancel="dragEnd"
     >
-      <!-- 条形态：迷你胶囊 -->
+      <!-- 条形态：迷你胶囊（毛玻璃 + 封面高斯模糊，配色对齐播放页） -->
       <div v-if="a.viewMode === 'bar'" class="mp-bar">
+        <div class="mp-bar-glass" aria-hidden="true">
+          <div class="mp-bar-bg" :class="{ solid: useSolidBg }" :style="bgStyle"></div>
+          <div class="mp-bar-veil"></div>
+        </div>
         <span class="mp-grip" title="按住拖动">⠿</span>
         <img
           v-if="coverSrc && !coverBroken" class="mp-bar-cover" :src="coverSrc" alt=""
@@ -558,8 +586,13 @@ watch(() => a.viewMode, () => {
         </button>
       </div>
 
-      <!-- 小窗态：旧版 Legado 展开卡 -->
+      <!-- 小窗态：毛玻璃展开卡（功能按钮/图标/交互与标准播放页 dock 对齐） -->
       <div v-else class="mp-card">
+        <div class="mp-mini-bgwrap" aria-hidden="true">
+          <div class="mp-mini-bg" :class="{ solid: useSolidBg }" :style="bgStyle"></div>
+          <div class="mp-mini-veil"></div>
+        </div>
+
         <div class="mp-card-head">
           <span class="mp-grip" title="按住拖动">⠿</span>
           <div class="mp-card-title" :title="a.book?.title">{{ a.book?.title }}</div>
@@ -615,37 +648,81 @@ watch(() => a.viewMode, () => {
             <AudioIcon name="next" :size="17" />
           </button>
           <span class="mp-card-pos">{{ a.index + 1 }} / {{ a.tracks.length }}</span>
-          <button
-            class="mp-ibtn" :class="{ on: a.listOpen }"
-            :title="a.listOpen ? '收起播放列表' : '播放列表'" @click="a.listOpen = !a.listOpen"
-          >
-            <AudioIcon name="list" :size="17" />
-          </button>
         </div>
 
-        <div class="mp-card-opt">
-          <label class="mp-card-lab">音量
-            <input
-              class="mp-card-vol" type="range" min="0" max="1" step="0.05" :value="a.volume"
-              aria-label="音量"
-              @input="a.setVolume(Number(($event.target as HTMLInputElement).value))"
-            />
-          </label>
-          <label class="mp-card-lab">倍速
-            <select class="mp-card-sel" :value="a.rate" @change="onRate">
-              <option v-for="r in RATES" :key="r" :value="r">{{ r }}×</option>
-            </select>
-          </label>
-          <label class="mp-card-lab">定时
-            <select class="mp-card-sel" :value="a.sleepEndAt ? -1 : 0" @change="onSleep">
-              <option v-for="o in SLEEP_OPTS" :key="o.v" :value="o.v">{{ o.t }}</option>
-              <option v-if="a.sleepEndAt" :value="-1" disabled>{{ sleepLabel }}</option>
-            </select>
-          </label>
+        <!-- 与标准播放页同一套 dock：播放模式 / 收藏 / 列表 / 倍速（点击切换）/ 定时 / 音量 -->
+        <div class="mp-dock mp-card-dock">
+          <button
+            class="mp-tool" :title="`播放模式：${repeatMeta.label}（点击切换）`" @click="a.cycleRepeat()"
+          >
+            <AudioIcon :name="repeatMeta.icon" :size="20" />
+          </button>
+          <button
+            class="mp-tool mp-heart" :class="{ on: inShelf }"
+            :title="inShelf ? '取消收藏' : '收藏到书架'" @click="toggleFav()"
+          >
+            <AudioIcon name="heart" :size="20" />
+          </button>
+          <button
+            class="mp-tool" :class="{ on: a.listOpen }"
+            :title="a.listOpen ? '收起播放列表' : '播放列表'" @click="a.listOpen = !a.listOpen"
+          >
+            <AudioIcon name="list" :size="20" />
+          </button>
+          <button class="mp-tool mp-speed" :title="`倍速 ${a.rate}×（点击切换）`" @click="cycleRate()">
+            <AudioIcon name="speed" :size="18" />
+            <span class="mp-rate">{{ a.rate }}×</span>
+          </button>
+          <button
+            class="mp-tool" :class="{ on: !!(a.sleepEndAt || a.sleepTracks) }"
+            title="定时关闭" @click="sleepOpen = !sleepOpen"
+          >
+            <AudioIcon name="clock" :size="20" />
+          </button>
+          <div ref="volWrap" class="mp-tool-slot">
+            <button
+              class="mp-tool" :class="{ on: volOpen }"
+              :title="`音量 ${volPct}%（点击调节）`" @click="volOpen = !volOpen"
+            >
+              <AudioIcon :name="volIcon" :size="20" />
+            </button>
+            <transition name="mp-fade">
+              <div v-if="volOpen" class="mp-vol-pop">
+                <div class="mp-vol-val">{{ volPct }}</div>
+                <div class="mp-vol-slot">
+                  <input
+                    class="mp-vol-range" type="range" min="0" max="1" step="0.02" :value="a.volume"
+                    aria-label="音量"
+                    @input="a.setVolume(Number(($event.target as HTMLInputElement).value))"
+                  />
+                </div>
+              </div>
+            </transition>
+          </div>
         </div>
+
         <div v-if="sleepLabel" class="mp-card-sleep">
           <AudioIcon name="clock" :size="12" /> {{ sleepLabel }}
         </div>
+
+        <!-- 定时关闭菜单（与标准页同一份选项，弹在小窗上方） -->
+        <transition name="mp-fade">
+          <div v-if="sleepOpen" class="mp-sleep-pop mp-card-sleep-pop">
+            <div class="hd">按时长</div>
+            <div class="opts">
+              <button v-for="m in SLEEP_MINUTES" :key="m" class="mp-opt" @click="pickSleepMinutes(m)">
+                {{ m }} 分钟
+              </button>
+            </div>
+            <div class="hd">按首数</div>
+            <div class="opts">
+              <button v-for="n in SLEEP_TRACKS" :key="n" class="mp-opt" @click="pickSleepTracks(n)">
+                {{ n }} 首后停
+              </button>
+            </div>
+            <button class="mp-opt wide" @click="clearSleep()">取消定时</button>
+          </div>
+        </transition>
 
         <AudioPlaylistPanel v-if="a.listOpen" inline />
       </div>
@@ -799,7 +876,7 @@ watch(() => a.viewMode, () => {
 .mp-wave-layer.played .wbar-i { background: var(--ink); }
 .mp-wave.paused .wbar-i { animation-play-state: paused; }
 @keyframes mp-wave-breathe {
-  0%, 100% { transform: scaleY(0.58); }
+  0%, 100% { transform: scaleY(0.5); }
   50% { transform: scaleY(1); }
 }
 /* 透明原生 range 盖在波形上：拖动/键盘都走浏览器原生行为 */
@@ -936,12 +1013,29 @@ watch(() => a.viewMode, () => {
 .mp-fade-enter-from, .mp-fade-leave-to { opacity: 0; transform: translateY(4px); }
 
 /* ============================================================
-   小窗 / 条：旧版 Legado 音乐浮窗（暗色气泡，随界面主题变量）
+   小窗 / 条：毛玻璃浮层（取色与标准播放页一致：米白薄纱 + 深墨字 + 赭色强调）
    ============================================================ */
 .mp-float {
+  /* 与 `.mp-panel` 同一套浅色口径；内嵌播放列表也读这里的 --mp-* */
+  --ink: #241f1a;
+  --ink-2: rgba(36, 31, 26, 0.62);
+  --ink-3: rgba(36, 31, 26, 0.4);
+  --line: rgba(36, 31, 26, 0.12);
+  --accent: #a8553a;
+  --accent-deep: #8d4630;
+  --accent-soft: rgba(168, 85, 58, 0.14);
+  --cream: #fdf8ef;
+  --mp-fg: var(--ink);
+  --mp-fg-soft: var(--ink-2);
+  --mp-line: var(--line);
+  --mp-panel-solid: #f6f1e8;
+  --mp-accent: var(--accent);
+  --mp-accent-soft: var(--accent-soft);
+
   position: fixed; right: 18px; bottom: 18px;
   transition: transform 0.18s ease;
   touch-action: none;
+  color: var(--ink);
 }
 .mp-float.dragging { cursor: grabbing; user-select: none; }
 .mp-float.dragging .mp-ibtn { cursor: grabbing; }
@@ -951,77 +1045,129 @@ watch(() => a.viewMode, () => {
 .mp-float.dock-left:hover,
 .mp-float.dock-right:hover { transform: translateX(0); }
 
+/* ---- 条形态：毛玻璃胶囊 ---- */
 .mp-bar {
+  position: relative; overflow: hidden;
   display: flex; align-items: center; gap: 7px;
-  background: var(--bg-1); border: 1px solid var(--border-strong);
+  background: rgba(250, 246, 239, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.72);
   border-radius: 999px; padding: 5px 9px 5px 7px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 28px rgba(60, 40, 25, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(20px) saturate(1.35);
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
   max-width: min(78vw, 470px);
+  color: var(--ink);
 }
-.mp-grip { color: var(--faint); font-size: 13px; cursor: grab; flex: none; padding: 0 1px; user-select: none; }
-.mp-bar-cover { width: 27px; height: 27px; border-radius: 50%; object-fit: cover; flex: none; background: var(--bg-3); }
-.mp-bar-cover.ph { display: flex; align-items: center; justify-content: center; font-size: 13px; color: rgba(0, 0, 0, 0.35); }
+/* 封面高斯模糊底 + 米白薄纱（与标准页同源） */
+.mp-bar-glass { position: absolute; inset: 0; z-index: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
+.mp-bar-bg {
+  position: absolute; inset: -18px;
+  background-size: cover; background-position: center;
+  filter: blur(22px) saturate(1.2) brightness(1.1);
+  transform: scale(1.1);
+}
+.mp-bar-bg.solid { filter: none; transform: none; }
+.mp-bar-veil {
+  position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(250, 246, 239, 0.6), rgba(250, 246, 239, 0.34));
+  box-shadow: inset 0 0 18px rgba(120, 92, 66, 0.14);
+}
+.mp-bar > :not(.mp-bar-glass) { position: relative; z-index: 1; }
+.mp-grip { color: var(--ink-3); font-size: 13px; cursor: grab; flex: none; padding: 0 1px; user-select: none; }
+.mp-bar-cover { width: 27px; height: 27px; border-radius: 50%; object-fit: cover; flex: none; background: rgba(255, 255, 255, 0.5); }
+.mp-bar-cover.ph { display: flex; align-items: center; justify-content: center; font-size: 13px; color: rgba(36, 31, 26, 0.35); }
 .mp-bar-txt {
-  min-width: 0; flex: 1; font-size: 12px; color: var(--text-0);
+  min-width: 0; flex: 1; font-size: 12px; color: var(--ink);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
+/* ---- 小窗态：毛玻璃展开卡 ---- */
 .mp-card {
+  position: relative;
   width: 340px; max-width: calc(100vw - 36px);
-  background: var(--bg-1); border: 1px solid var(--border-strong);
-  border-radius: 14px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
   padding: 10px 12px 12px;
-  color: var(--text-0);
+  border-radius: 16px;
+  background: rgba(250, 246, 239, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 16px 44px rgba(60, 40, 25, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  backdrop-filter: blur(26px) saturate(1.35);
+  -webkit-backdrop-filter: blur(26px) saturate(1.35);
+  color: var(--ink);
 }
+.mp-mini-bgwrap {
+  position: absolute; inset: 0; z-index: 0;
+  border-radius: inherit; overflow: hidden; pointer-events: none;
+}
+.mp-mini-bg {
+  position: absolute; inset: -28px;
+  background-size: cover; background-position: center;
+  filter: blur(30px) saturate(1.25) brightness(1.1);
+  transform: scale(1.12);
+}
+.mp-mini-bg.solid { filter: none; transform: none; }
+.mp-mini-veil {
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.2) 62%, rgba(255, 255, 255, 0.4) 100%),
+    linear-gradient(180deg, rgba(250, 246, 239, 0.55), rgba(250, 246, 239, 0.28));
+  box-shadow: inset 0 0 40px rgba(120, 92, 66, 0.14);
+}
+.mp-card-head,
+.mp-card-main,
+.mp-card-ctrl,
+.mp-card-sleep,
+.mp-card-err,
+.mp-card-hint { position: relative; z-index: 1; }
 .mp-card-head { display: flex; align-items: center; gap: 3px; margin-bottom: 9px; }
 .mp-card-title {
-  flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--text-0);
+  flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--ink);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .mp-card-main { display: flex; gap: 10px; }
-.mp-card-cover { width: 66px; height: 66px; border-radius: 9px; object-fit: cover; flex: none; background: var(--bg-3); }
-.mp-card-cover.ph { display: flex; align-items: center; justify-content: center; font-size: 26px; color: var(--muted); }
+.mp-card-cover { width: 66px; height: 66px; border-radius: 9px; object-fit: cover; flex: none; background: rgba(255, 255, 255, 0.5); }
+.mp-card-cover.ph { display: flex; align-items: center; justify-content: center; font-size: 26px; color: rgba(36, 31, 26, 0.35); }
 .mp-card-info { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
 .mp-card-info .cur-t {
-  font-size: 13px; color: var(--text-0);
+  font-size: 13px; color: var(--ink);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .mp-card-info .cur-s {
-  font-size: 11px; color: var(--muted); margin-bottom: 4px;
+  font-size: 11px; color: var(--ink-2); margin-bottom: 4px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.mp-card-range { width: 100%; margin: 0; accent-color: var(--brand); cursor: pointer; }
-.mp-card-time { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--faint); font-family: var(--mono); }
+.mp-card-range { width: 100%; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.mp-card-time { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--ink-3); font-family: var(--mono); }
 .mp-card-ctrl { display: flex; align-items: center; gap: 4px; margin-top: 9px; }
-.mp-card-pos { font-size: 11px; color: var(--faint); margin-left: auto; font-family: var(--mono); }
-.mp-card-opt { display: flex; gap: 10px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
-.mp-card-lab { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
-.mp-card-vol { width: 68px; accent-color: var(--brand); }
-.mp-card-sel {
-  background: var(--bg-2); color: var(--text-1); border: 1px solid var(--border);
-  border-radius: 6px; font-size: 11px; padding: 2px 4px; font-family: var(--font);
-}
+.mp-card-pos { font-size: 11px; color: var(--ink-3); margin-left: auto; font-family: var(--mono); }
+/* 小窗里的 dock：与标准页同一套按钮，只收一点边距/高度 */
+.mp-card-dock { position: relative; z-index: 1; margin: 9px 0 0; padding: 5px; border-radius: 14px; }
+.mp-card-dock .mp-tool { height: 42px; }
 .mp-card-sleep {
   display: flex; align-items: center; gap: 4px;
-  font-size: 11px; color: var(--warning, #e6a23c); margin-top: 6px;
+  font-size: 11px; color: var(--accent); margin-top: 6px;
 }
-.mp-card-err { font-size: 11.5px; color: var(--red, #ff5470); margin-top: 8px; line-height: 1.5; }
-.mp-card-hint { font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+.mp-card-sleep-pop { left: 8px; right: 8px; bottom: 70px; padding: 10px; }
+.mp-card-err { font-size: 11.5px; color: #b3402f; margin-top: 8px; line-height: 1.5; }
+.mp-card-hint { font-size: 11.5px; color: var(--ink-2); margin-top: 8px; }
 
+/* ---- 小窗 / 条里的图标按钮：浅色口径，圆角半径与播放页顶栏一致 ---- */
 .mp-ibtn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 30px; height: 30px; flex: none;
-  background: transparent; border: 1px solid transparent; border-radius: 8px;
-  color: var(--text-1); cursor: pointer; padding: 0;
+  background: transparent; border: 1px solid transparent; border-radius: 50%;
+  color: var(--ink-2); cursor: pointer; padding: 0;
   font-family: var(--font); line-height: 1;
+  transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease;
 }
-.mp-ibtn:hover:not(:disabled) { background: var(--bg-3); color: var(--text-0); }
+.mp-ibtn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.72); color: var(--ink); transform: scale(1.06); }
 .mp-ibtn:disabled { opacity: 0.35; cursor: default; }
-.mp-ibtn.on { background: var(--brand-soft); color: #fff; }
+.mp-ibtn.on { background: var(--accent-soft); color: var(--accent); }
 .mp-ibtn.big {
   width: 38px; height: 38px; border-radius: 50%;
-  background: var(--brand-soft); border-color: var(--brand); color: #fff;
+  background: var(--accent); border-color: var(--accent); color: var(--cream);
+  box-shadow: 0 8px 18px rgba(140, 65, 35, 0.3);
 }
+.mp-ibtn.big:hover:not(:disabled) { background: var(--accent-deep); color: var(--cream); }
 
 /* ---- 矮屏收敛（播放页内容不放不下时优先缩封面与控件） ---- */
 @media (max-height: 820px) {
