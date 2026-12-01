@@ -80,7 +80,7 @@
 - `pnpm --filter @yuedu/web test`：**744 pass / 0 fail**（含新增 `comic-seam-anchor-910` 5 条，
   以及 `comic-scroll-anchor-907`、`comic-bottom-handoff-909`）。
 - `node scripts/docs-size.mjs`：550 个 `.md`，超标 0。
-- `pnpm --filter @yuedu/web build`：成功，`dist/assets/index-dJYHnEmd.js` / `index-Br8NofJa.css`；
+- `pnpm --filter @yuedu/web build`：成功，`dist/assets/index-D4XG9JKh.js` / `index-DE8XB2P4.css`；
   当前 3000 的 `index.html` 已引用新 hash（用户自重启 3000 后 Ctrl+F5 即可）。
 
 > 备注：本次构建时工作区里还有**其它会话**未提交的音频播放器改动（`AudioPlayer.vue` 等），
