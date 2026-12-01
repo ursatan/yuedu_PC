@@ -74,14 +74,17 @@ export {
 } from './drpy/rule';
 
 export { absolutizeSite, absolutizeSites, looksLikeRelativePath } from './config/paths';
-export { classNameOf, type JarRuntime, type TvBoxEngineOptions } from './engine';
+export { classNameOf, repairCntvPlayUrl, type JarRuntime, type TvBoxEngineOptions } from './engine';
 export {
   loadCatvodGraph,
   type CatvodModuleLoader,
   type CatvodModuleRequest,
   type CatvodModuleText,
 } from './catvod/loader';
-export { parseCatvodList, toUnifiedItems, pickVod, type CatvodVod, type CatvodList, type CatvodClass } from './jar/response';
+export {
+  parseCatvodList, toUnifiedItems, pickVod, decodeCatvodPic,
+  type CatvodVod, type CatvodList, type CatvodClass,
+} from './jar/response';
 export { expandRepoTree, resolveRepoUrl, type RepoChild, type ExpandTreeOptions, type ExpandTreeResult } from './config/repo-tree';
 
 export {

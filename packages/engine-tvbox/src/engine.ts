@@ -41,6 +41,7 @@ import { catvodPageInfo, parseCatvodList, toUnifiedItems, type CatvodFilterGroup
 import { parseCatvodDetail, parseCatvodPlay, toUnifiedDetail } from './jar/detail';
 import { loadCatvodGraph, type CatvodModuleLoader } from './catvod/loader';
 import { runCatvod } from './catvod/run';
+import { harvestIkanbotPage, repairCatvodRequest } from './catvod/compat';
 
 /** 编译产物：站点本体 + 分诊结论（分诊随规则一起缓存，避免每次请求重算） */
 export interface CompiledTvBoxSite {
@@ -323,6 +324,21 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
   }
 
   /**
+   * `#913` **CNTV 旧 HLS 域名已下线**：源脚本（cntv/远程 dxawi 同一份）写死
+   * `hls.cntv.myhwcdn.cn/asp/hls/2000/0303000a/3/default/<pid>/2000.m3u8`。
+   *
+   * 实测（2026-12-01）：`myhwcdn.cn` 已 NXDOMAIN；`hls.cntv.myalicdn.com` 被 DNS 指到
+   * `offline.specialcdnstatus.com`（169.254.254.254）。同 pid 换到 CNTV 现行 CDN
+   * `newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/<pid>/main.m3u8?maxbr=2048`
+   * 连测 3 个栏目 9 个 pid **全部 200**（含子播放列表）。
+   *
+   * 只改「域名已死 + 路径形状完全匹配」的这一种；其余 URL 原样返回，不猜。
+   */
+  private repairPlayUrl(url: string): string {
+    return repairCntvPlayUrl(url);
+  }
+
+  /**
    * `parse > 0` 的播放结果统一收口（jar / catvod 共用）：
    * 配了用户解析模板就走；没配如实报错；B 站 CDN 补 Referer。
    */
@@ -352,10 +368,11 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     if (!headers['Referer'] && !headers['referer'] && /bilivideo|bilibili|hdslb|upos-sz/i.test(play.url)) {
       headers['Referer'] = 'https://www.bilibili.com';
     }
+    const url = this.repairPlayUrl(play.url);
     return {
-      url: play.url,
+      url,
       ...(Object.keys(headers).length ? { headers } : {}),
-      format: /\.m3u8(\?|$)/i.test(play.url) ? 'm3u8' : /\.mp4(\?|$)/i.test(play.url) ? 'mp4' : 'unknown',
+      format: /\.m3u8(\?|$)/i.test(url) ? 'm3u8' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'unknown',
     };
   }
 
@@ -560,12 +577,22 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       const body = a.body == null
         ? undefined
         : typeof a.body === 'string' ? a.body : JSON.stringify(a.body);
-      const res = await ctx.http.request(url, {
+      // `#913` 站点侧已变更的断裂点（只修请求怎么发，不碰脚本解析）
+      const patched = await repairCatvodRequest({
+        url,
         method: methodName,
         ...(headers ? { headers } : {}),
+        http: ctx.http,
+        signal: ctx.signal,
+      });
+      const finalHeaders = patched.headers ?? headers;
+      const res = await ctx.http.request(patched.url, {
+        method: methodName,
+        ...(finalHeaders ? { headers: finalHeaders } : {}),
         ...(body !== undefined ? { body } : {}),
         signal: ctx.signal,
       });
+      harvestIkanbotPage(patched.url, res.body);
       return { body: res.body, headers: res.headers, code: res.status };
     };
   }
@@ -986,4 +1013,22 @@ function absoluteUrl(href: string, host: string): string {
     return m ? `${m[1]}${href}` : `${host.replace(/\/$/, '')}${href}`;
   }
   return `${host.replace(/\/$/, '')}/${href.replace(/^\.\//, '')}`;
+}
+
+/**
+ * `#913` CNTV 旧 HLS 域名 → 现行 CDN（判据与实测见 `TvBoxEngine.repairPlayUrl`）。
+ * 导出供单测直接锁住「只改这一种形状」。
+ */
+export function repairCntvPlayUrl(url: string): string {
+  const s = String(url ?? '').trim();
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return s;
+  }
+  if (!/^(hls\.cntv\.myhwcdn\.cn|hls\.cntv\.myalicdn\.com)$/i.test(u.hostname)) return s;
+  const m = /^\/asp\/hls\/[^/]+\/([^/]+)\/3\/default\/([^/]+)\/[^/]+\.m3u8$/i.exec(u.pathname);
+  if (!m) return s;
+  return `https://newcntv.qcloudcdn.com/asp/hls/main/${m[1]}/3/default/${m[2]}/main.m3u8?maxbr=2048`;
 }

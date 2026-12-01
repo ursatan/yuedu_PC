@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { TvBoxEngine } from './engine';
+import { TvBoxEngine, repairCntvPlayUrl } from './engine';
 
 const engine = new TvBoxEngine();
 
@@ -75,4 +75,26 @@ test('validate：type 越界给 warn，jar 缺 ext 给 info', () => {
   const issues = engine.validate(r2.rule);
   assert.ok(issues.some((i) => i.level === 'info' && i.path === 'ext'));
   assert.ok(issues.some((i) => i.level === 'warn'));
+});
+
+/**
+ * `#913` CNTV 旧 HLS 域名（myhwcdn/myalicdn）已下线；只把「同形状」的地址
+ * 换到现行 qcloudcdn，其余一律原样 —— 不猜、不改其它站点。
+ */
+test('repairCntvPlayUrl：只修 myhwcdn/myalicdn 的 /asp/hls/.../<pid>/x.m3u8', () => {
+  assert.equal(
+    repairCntvPlayUrl('https://hls.cntv.myhwcdn.cn/asp/hls/2000/0303000a/3/default/8a5ff15522544190ae69b1c2b86de467/2000.m3u8'),
+    'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/8a5ff15522544190ae69b1c2b86de467/main.m3u8?maxbr=2048',
+  );
+  assert.equal(
+    repairCntvPlayUrl('https://hls.cntv.myalicdn.com/asp/hls/450/0303000a/3/default/abc/450.m3u8'),
+    'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/abc/main.m3u8?maxbr=2048',
+  );
+  // 现行 CDN / 其它站点 / 形状不符：原样
+  assert.equal(
+    repairCntvPlayUrl('https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/x/main.m3u8?maxbr=2048'),
+    'https://newcntv.qcloudcdn.com/asp/hls/main/0303000a/3/default/x/main.m3u8?maxbr=2048',
+  );
+  assert.equal(repairCntvPlayUrl('https://v/1.m3u8'), 'https://v/1.m3u8');
+  assert.equal(repairCntvPlayUrl('https://hls.cntv.myhwcdn.cn/other/x.m3u8'), 'https://hls.cntv.myhwcdn.cn/other/x.m3u8');
 });

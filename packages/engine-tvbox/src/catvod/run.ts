@@ -78,7 +78,19 @@ function req(url, options){
   if (method === 'POST' && typeof data === 'object' && data !== null && !headers['Content-Type'] && !headers['content-type']) {
     headers['Content-Type'] = 'application/x-www-form-urlencoded';
   }
-  var res = method === 'POST' ? java.post(url, body, headers) : java.ajax(url);
+  /* java.ajax 只收一个 URL：GET 的头必须走 Legado UrlOption 尾巴，否则 UA/Referer 会被丢掉。
+     实测（ikanbot）：不带头时接口被 Cloudflare 403；带头后才有正常信封。 */
+  var target = url;
+  if (method !== 'POST') {
+    var hasHeader = false;
+    for (var hk in headers) {
+      if (Object.prototype.hasOwnProperty.call(headers, hk)) { hasHeader = true; break; }
+    }
+    if (hasHeader && String(url).indexOf(',{') < 0) {
+      target = String(url) + ',{"headers":' + JSON.stringify(headers) + '}';
+    }
+  }
+  var res = method === 'POST' ? java.post(url, body, headers) : java.ajax(target);
   var content = res && typeof res.body === 'function' ? String(res.body()) : String(res == null ? '' : res);
   var code = res && typeof res.code === 'function' ? res.code() : 0;
   var hs = {};

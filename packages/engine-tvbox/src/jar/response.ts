@@ -99,11 +99,37 @@ function num(v: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/**
+ * `#913` **裸 base64 封面还原**（catvod `js2Proxy` 的降级形态）。
+ *
+ * 蜘蛛普遍写 `vod_pic: js2Proxy(true, type, key, 'img/', {}) + base64Encode(图片直链)`。
+ * 上游 `js2Proxy` 返回自己的代理前缀；我们还没有图片代理路由，`js2Proxy` 只能返回空串，
+ * 于是 `vod_pic` 变成**一整串 base64** —— 浏览器当 URL 加载必然失败（用户可见＝卡片无封面）。
+ *
+ * 这里只做**可证实**的还原：无 scheme / 无路径特征、整体是 base64 字符集，且解出来
+ * **确实是 http(s) 直链**才替换；其余（相对路径、`data:`、普通图片名）一律原样返回。
+ * 宁可少还原，也不把真实 URL 猜坏。
+ */
+export function decodeCatvodPic(raw: string): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return s;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s) || s.startsWith('/') || s.startsWith('//')) return s;
+  // base64 可含 `+ / =`，但不含 `.`；相对文件名（`p1.jpg`）因此不会被误判
+  if (!/^[A-Za-z0-9+/=]{8,}$/.test(s)) return s;
+  try {
+    const decoded = Buffer.from(s, 'base64').toString('utf8').trim();
+    if (/^https?:\/\/\S+$/i.test(decoded)) return decoded;
+  } catch {
+    /* 解不出来就原样返回 */
+  }
+  return s;
+}
+
 /** 取列表项里的 id/name/pic/remarks，兼容 `vod_*` 与简写字段 */
 export function pickVod(v: CatvodVod): { id: string; title: string; pic?: string; remarks?: string } {
   const id = str(v['vod_id']) || str(v['id']) || str(v['url']);
   const title = str(v['vod_name']) || str(v['name']) || str(v['title']);
-  const pic = str(v['vod_pic']) || str(v['pic']) || str(v['img']);
+  const pic = decodeCatvodPic(str(v['vod_pic']) || str(v['pic']) || str(v['img']));
   const remarks = str(v['vod_remarks']) || str(v['remarks']) || str(v['note']);
   return { id, title, ...(pic ? { pic } : {}), ...(remarks ? { remarks } : {}) };
 }

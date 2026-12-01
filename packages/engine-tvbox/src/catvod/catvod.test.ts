@@ -164,6 +164,55 @@ test('runCatvod：hiker req 走 java.ajax（同步）并按 hiker 形状返回 c
   assert.equal(JSON.parse(raw).list[0].vod_id, '<html>ok</html>');
 });
 
+/**
+ * `#913` 回归锁：GET 的 UA/Referer 必须**真的带到请求上**。
+ *
+ * 旧实现只有 POST 把 headers 交给 `java.post`，GET 直接 `java.ajax(url)` ⇒ 头的整份丢掉。
+ * 实测（ikanbot）：详情页与接口都依赖 UA/Referer，丢了就被 Cloudflare 挡成 403。
+ * `java.ajax` 只收 URL，所以走 Legado UrlOption 尾巴 `,{"headers":{…}}`。
+ */
+test('runCatvod：hiker req 的 GET 也会把 headers 带出去（UrlOption 尾巴）', async () => {
+  const calls: Array<{ url: string; options?: unknown }> = [];
+  const modules = mods({
+    entry: `
+      var spider = {
+        homeVod: function(){
+          var r = req('https://example.test/api', { method: 'get', headers: { 'User-Agent': 'UA-1', Referer: 'https://ref/' } });
+          return JSON.stringify({ list: [{ vod_id: r.content }] });
+        }
+      };
+      export default spider;
+    `,
+  });
+  await runCatvod({
+    sandbox: fakeSandbox(calls),
+    site: { key: 'k', type: 3 },
+    action: 'home',
+    entryId: 'entry',
+    modules,
+  });
+  const seen = String(calls[0]?.url ?? '');
+  assert.match(seen, /^https:\/\/example\.test\/api,\{"headers":\{/);
+  const opt = JSON.parse(seen.slice(seen.indexOf(',{') + 1)) as { headers: Record<string, string> };
+  assert.equal(opt.headers['User-Agent'], 'UA-1');
+  assert.equal(opt.headers['Referer'], 'https://ref/');
+});
+
+test('runCatvod：GET 无 headers 时不拼接 URL 选项（保持原样）', async () => {
+  const calls: Array<{ url: string; options?: unknown }> = [];
+  const modules = mods({
+    entry: `export default { homeVod: function(){ req('https://example.test/plain'); return '{}'; } };`,
+  });
+  await runCatvod({
+    sandbox: fakeSandbox(calls),
+    site: { key: 'k', type: 3 },
+    action: 'home',
+    entryId: 'entry',
+    modules,
+  });
+  assert.equal(calls[0]?.url, 'https://example.test/plain');
+});
+
 test('runCatvod：category/details/search/play 参数映射', async () => {
   const modules = mods({
     entry: `

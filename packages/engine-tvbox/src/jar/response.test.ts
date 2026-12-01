@@ -47,6 +47,24 @@ test('字段名兼容：id/name/pic 简写也能取', () => {
   assert.deepEqual(p, { id: '9', title: '简写项', pic: 'https://i/b.jpg', remarks: 'HD' });
 });
 
+/**
+ * `#913` 真实样本（ikanbot）：`js2Proxy` 前缀拿不到时，`vod_pic` 是**裸 base64**。
+ * 不能把这种串当 URL 交给浏览器（用户可见＝卡片无封面）。
+ */
+test('裸 base64 封面还原成图片直链；非 base64/相对路径原样返回', () => {
+  const pic = 'aHR0cHM6Ly9pbWczLmRvdWJhbmlvLmNvbS92aWV3L3Bob3RvL3NfcmF0aW9fcG9zdGVyL3B1YmxpYy9wMjkzNTQ4ODYzMC5qcGc=';
+  assert.equal(pickVod({ vod_id: '1', vod_name: '片', vod_pic: pic }).pic,
+    'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935488630.jpg');
+
+  // 相对文件名/root 路径/已有 scheme 都不能被「解码」坏
+  assert.equal(pickVod({ vod_id: '1', vod_name: 'a', vod_pic: 'p1.jpg' }).pic, 'p1.jpg');
+  assert.equal(pickVod({ vod_id: '1', vod_name: 'a', vod_pic: '/upload/x.jpg' }).pic, '/upload/x.jpg');
+  assert.equal(pickVod({ vod_id: '1', vod_name: 'a', vod_pic: 'https://i/b.jpg' }).pic, 'https://i/b.jpg');
+  // 解出来不是 URL 的 base64 保持原样（不猜）
+  const notUrl = Buffer.from('hello world!', 'utf8').toString('base64');
+  assert.equal(pickVod({ vod_id: '1', vod_name: 'a', vod_pic: notUrl }).pic, notUrl);
+});
+
 test('空串 / "null" / 非 JSON：给 reason 而不是抛错', () => {
   const a = parseCatvodList('');
   assert.equal(a.items.length, 0);
