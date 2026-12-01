@@ -65,3 +65,33 @@ export function comicSeamReached(nextTopRel: number, viewportHeight: number): bo
   if (![nextTopRel, viewportHeight].every(Number.isFinite)) return false;
   return nextTopRel <= Math.min(COMIC_SEAM_BAND_PX, viewportHeight * 0.25);
 }
+
+/** 上翻交接阈值：当前章分隔条落到视口 40% 以下（上一章已占多数）才接手。 */
+export const COMIC_UP_ADOPT_RATIO = 0.4;
+
+/**
+ * `#910` 上翻是否已读进上一章。
+ *
+ * `currentTopRel` = **当前章分隔条**相对视口顶部的偏移。
+ * 上滑时它从 0 向下增大（上一章在视口上方铺开），到 40% 视口高时交接。
+ * 与书籍无限滚动「上一章占多数」判据同口径；负数/0（还在本章内）不触发。
+ */
+export function comicUpAdoptReached(currentTopRel: number, viewportHeight: number): boolean {
+  if (![currentTopRel, viewportHeight].every(Number.isFinite)) return false;
+  if (viewportHeight <= 0) return false;
+  return currentTopRel >= viewportHeight * COMIC_UP_ADOPT_RATIO;
+}
+
+/**
+ * `#910` **前插上一章**后需要补的 `scrollTop` 增量。
+ *
+ * 前插会在视口上方增加一整章，锚点（当前章分隔条/首图）的视口相对位置随之下移
+ * `height(prev)`；把 `scrollTop` 增加同样的量，视口才会停在原处。
+ * 与交接不同，这里不涉及用户等待滚动（`openChapter` 不参与），所以只做一次纯差值。
+ */
+export function comicPrependDelta(beforeTop: number, afterTop: number): number | null {
+  if (![beforeTop, afterTop].every(Number.isFinite)) return null;
+  const delta = afterTop - beforeTop;
+  if (Math.abs(delta) < 1) return null;
+  return delta;
+}

@@ -230,6 +230,8 @@ import {
   comicAdoptDelta,
   comicNearBottom,
   comicSeamReached,
+  comicUpAdoptReached,
+  comicPrependDelta,
   COMIC_BOTTOM_SCREENS,
 } from '../utils/comic-scroll-anchor';
 // `#224` 翻页动画档位归一（`PageAnim.kt:9-17`；坏值回落「不动画」）
@@ -1822,6 +1824,32 @@ watch(
     const adopt = infAdoptTarget.value;
     const comicAdopt = comicAdoptTarget.value;
     const adoptHere = (!!adopt && adopt.idx === r.chapterIdx) || (!!comicAdopt && comicAdopt.idx === r.chapterIdx);
+    /**
+     * `#910` 已渲染章号只在 **`r.chapter` 真正换代**时推进（这里是 Vue `pre` 段、渲染前）。
+     * 打开过程中 `chapterIdx` 先变、`chapter` 后变，若 `comicChunks` 直接信 `chapterIdx`，
+     * 中间会「旧图贴新号 + next 去重」 ⇒ 高度骤减 ⇒ 浏览器夹取 `scrollTop`。
+     */
+    comicCurIdx.value = r.chapterIdx;
+    /**
+     * `#910` 漫画交接：**换 DOM 的同一拍、渲染前**把拼接槽位换好。
+     *
+     * 旧实现是 `await openChapter()` 之后才换 prev/next ⇒ 中间有一段「只剩新章」的 DOM，
+     * 浏览器把 `scrollTop` 夹到新的 `maxScroll`；这段夹取会被 `comicAdopt` 的 `userDelta`
+     * 误当成用户滚动，补偿把「该补回的一整章」再减一次 ⇒ 用户看到「跳到本章某页」。
+     *
+     * `stAtSwap` 也在这里（patch 前）记录：它是夹取发生前的真实 `scrollTop`，
+     * 补偿据此计算用户真实滚动量，夹取量不再混进来。
+     */
+    if (comicAdopt && comicAdopt.idx === r.chapterIdx) {
+      if (comicAdopt.stAtSwap === null) comicAdopt.stAtSwap = pageBodyEl.value?.scrollTop ?? 0;
+      if (comicAdopt.dir === 1) {
+        comicPrevCh.value = comicAdopt.old;
+        comicNextCh.value = null;
+      } else {
+        comicNextCh.value = comicAdopt.old;
+        comicPrevCh.value = null;
+      }
+    }
     if (!adoptHere) infResetState();
     if (!adoptHere) {
       if (scrollEl.value) scrollEl.value.scrollTop = 0;
@@ -1853,9 +1881,9 @@ watch(
       if (infiniteActive.value) infOnScroll();
       // `#834` 新章的 `.rd-imgwrap` 已渲染 ⇒ 重新挂预取观察器（含三章拼接段）
       setupComicObserver();
-      // `#841` 换章后补齐两侧邻章（显式翻章才需要；交接那边自己补）
+      // `#841`/`#910` 换章后只补下一章；上一章**不在开章时前插**（那会让章首 scrollTop 立刻变大）。
+      // 上滑到章首时由 `comicOnScroll` / 滚轮入口按需 `loadComicNeighbor(-1)` 再前插并补偿。
       if (!(!!comicAdopt && comicAdopt.idx === r.chapterIdx)) {
-        void loadComicNeighbor(-1);
         void loadComicNeighbor(1);
       }
     });
@@ -2559,7 +2587,8 @@ const refreshContentHint = computed(() => '重新加载当前章正文（不动�
  * `#907` 预取窗口**上下不对称**：向下仍留 2 屏（保证滚下去不断图），
  * 向上只留 20%。旧值上下各 200% ⇒ 视口上方几屏的图一加载完就按真实宽高比改占位高度，
  * 上方版面一变就把视口顶走（用户实测「滚着滚着向后跳」）。
- * 上翻章节已走整章切换（`comicChainTo(-1)`），不需要向上预取整屏。
+ * `#910` 上翻已恢复前插（`loadComicNeighbor(-1)`），但前插只发生一次、随即按锚点补偿；
+ * 向上仍只留 20% 预取窗口，避免视口上方几屏的图同时改高把画面顶走。
  */
 const COMIC_PREFETCH_MARGIN = '20% 0px 200% 0px';
 /**
@@ -2604,6 +2633,16 @@ const comicNextCh = ref<ComicChunk | null>(null);
 const comicPrevLoading = ref(false);
 const comicNextLoading = ref(false);
 /**
+ * `#910` **已渲染的当前章号**（≠ `r.chapterIdx`）。
+ *
+ * `openChapter()` 是「先同步改 `chapterIdx`，再异步取正文改 `chapter`」：
+ * 若 `comicChunks` 直接信 `chapterIdx`，打开过程中的一段会出「旧章的图贴上新章号、
+ * 真正的 next 段被按章号去重掉」⇒ 文档高度骤减 ⇒ 浏览器夹取 `scrollTop`
+ * （随后被交接补偿误当成用户滚动，正是「跳页」的真因之一）。
+ * 这里只在 `r.chapter` 真正换代时（`watch(() => r.chapter)`，Vue `pre` 段、渲染前）更新。
+ */
+const comicCurIdx = ref(r.chapterIdx);
+/**
  * 漫画图片列表是否成立：只认**图片型**章节；`TEXT` / PDF / HTML 正文不参与。
  * ★ 分页模式（`viewMode='paged'`）虽然 `pagedActive` 恒假（漫画不进分页排版），
  *   但正文仍要按图片渲染 —— 这里**不能**再夹 `!isPaged`，否则 `comicChunks` 为空 ⇒ 一张图都不挂。
@@ -2635,7 +2674,7 @@ const comicChunks = computed<ComicChunk[]>(() => {
     out.push(c);
   };
   if (comicMergeOn.value && comicPrevCh.value) push(comicPrevCh.value);
-  push({ chIdx: r.chapterIdx, title: r.displayTitle, images: r.chapter?.paragraphs ?? [] });
+  push({ chIdx: comicCurIdx.value, title: r.displayTitle, images: r.chapter?.paragraphs ?? [] });
   if (comicMergeOn.value && comicNextCh.value) push(comicNextCh.value);
   return out;
 });
@@ -2688,14 +2727,15 @@ function readableNeighborIdx(dir: -1 | 1): number | null {
  * 已解码位图随 `<img>` 卸载交给 GC，避免一直翻章内存无界增长）。
  */
 function releaseComicFarChapters(): void {
-  const cur = r.chapterIdx;
+  const cur = comicCurIdx.value;
+  /**
+   * `#910` 前插/后接的相邻章可能**跳过卷标题行**（`readableNeighborIdx` 口径），
+   * 于是 `prev/next` 不一定等于 `cur ± 1`。它们已经真实挂在 DOM 上，必须一并保留；
+   * 否则会被这里当成「远处章」清掉，前插后立刻消失（上滑就永远进不了上一章）。
+   */
   const keep = new Set([cur - COMIC_CHAPTER_SPAN, cur, cur + COMIC_CHAPTER_SPAN]);
-  for (const chunk of [comicPrevCh.value, comicNextCh.value]) {
-    if (chunk && !keep.has(chunk.chIdx)) {
-      if (comicPrevCh.value?.chIdx === chunk.chIdx) comicPrevCh.value = null;
-      if (comicNextCh.value?.chIdx === chunk.chIdx) comicNextCh.value = null;
-    }
-  }
+  if (comicPrevCh.value) keep.add(comicPrevCh.value.chIdx);
+  if (comicNextCh.value) keep.add(comicNextCh.value.chIdx);
   for (const map of [comicStatus.value, comicDims.value, comicUrl.value]) {
     for (const k of Object.keys(map)) {
       const ch = Number(k.split(':')[0]);
@@ -2722,41 +2762,57 @@ function comicChTopRel(ch: number): number | null {
  * 取相邻章做无缝拼接（**单飞**，与文本无限滚动的 `infLoad` 同语义：不切当前章）。
  * 只在图片型章节生效；取到的段落必须像图片地址（PDF 页标记 / 空 ⇒ 丢弃）。
  * ⚠️ 前插上一章会让当前章整体下移 ⇒ 这里**只补偿一次** `scrollTop`（不在 scroll 回调里）。
+ *
+ * `#910` 恢复**双向拼接**：
+ *  · 向下仍只追加尾部（不新增上方内容，无需补偿）；
+ *  · 向上把上一章前插到头部，插入后按「当前章分隔条相对视口」的位移补一次 `scrollTop`，
+ *    期间关掉浏览器原生滚动锚定，避免两边各补一次。这样章首继续上滑就能顺滑进入上一章，
+ *    而不是走 `comicChainTo(-1)` 的整章硬切（后者会先归零再跳章尾，用户实测有跳跃）。
  */
 async function loadComicNeighbor(dir: -1 | 1): Promise<void> {
-  if (!comicMergeOn.value) return;
-  /**
-   * `#862` **禁止前插上一章**（对齐 Legado 上游实现）。
-   *
-   * Legado 的漫画阅读是 `ui/book/manga/recyclerview/` 里的 **RecyclerView 列表**：
-   * 跨章只往**尾部追加**，从不向上前插。原因正是我们踩的坑——
-   * 前插会让当前章整体下移，而图片的真实高度要等 `<img>` 载入才知道，
-   * 占位高度一旦被替换，视口必然被顶走（用户三次实测「向后跳多页」）。
-   *
-   * 上翻到章首改为**整章切换**（`comicChainTo(-1)`，停在新章章尾），不做插入。
-   */
-  if (dir === -1) return; // 见上：前插禁用（Legado 只追加）
-  if (comicNextLoading.value) return;
-  const idx = readableNeighborIdx(1);
+  if (!comicMergeOn.value || comicAnchorBusy.value) return;
+  if (dir === 1 ? comicNextLoading.value : comicPrevLoading.value) return;
+  const idx = readableNeighborIdx(dir);
   if (idx === null) return;
-  const have = comicNextCh.value;
+  const have = dir === 1 ? comicNextCh.value : comicPrevCh.value;
   if (have && have.chIdx === idx) return;
-  const curAtStart = r.chapterIdx;
-  comicNextLoading.value = true;
+  const curAtStart = comicCurIdx.value;
+  if (dir === 1) comicNextLoading.value = true;
+  else comicPrevLoading.value = true;
   try {
     const sec = await r.loadNeighborChapter(idx);
-    if (!comicMergeOn.value || r.chapterIdx !== curAtStart) return;
+    if (!comicMergeOn.value || comicCurIdx.value !== curAtStart) return;
     const images = (sec.paragraphs ?? []).filter((p) => typeof p === 'string' && p && !p.includes('/pdf-page?'));
     if (!images.length) return;
-    // `#862` **只追加尾部**：不新增上方内容 ⇒ 不必也不需要做 scrollTop 补偿
-    comicNextCh.value = { chIdx: sec.idx, title: sec.title, images };
+    /**
+     * 前插锚点必须在**插入前一刻**量（fetch 期间原生滚动锚定仍开着，锚点会随图片改高被兜住）；
+     * 插入 + 补偿这段关掉原生锚定，避免浏览器和我们各补一次。
+     */
+    const beforeTop = dir === -1 ? comicChunkTopViewportRel(curAtStart) : null;
+    if (dir === -1) comicAnchorBusy.value = true;
+    const chunk: ComicChunk = { chIdx: sec.idx, title: sec.title, images };
+    if (dir === 1) comicNextCh.value = chunk;
+    else comicPrevCh.value = chunk;
     releaseComicFarChapters();
     await nextTick();
+    if (dir === -1) {
+      const body = pageBodyEl.value;
+      const afterTop = body ? comicChunkTopViewportRel(curAtStart) : null;
+      if (body && beforeTop !== null && afterTop !== null) {
+        const dy = comicPrependDelta(beforeTop, afterTop);
+        if (dy !== null) body.scrollTop += dy;
+      }
+      // 这是用户上滑触发的程序化位移：把基准对齐，别让下一次 scroll 事件误判方向/过冲
+      comicLastSt = pageBodyEl.value?.scrollTop ?? 0;
+      comicLastDir = -1;
+    }
     setupComicObserver();
   } catch {
     /* 邻章取不到 ⇒ 不阻断当前章；下次滚动会再试（有单飞去重） */
   } finally {
-    comicNextLoading.value = false;
+    if (dir === 1) comicNextLoading.value = false;
+    else comicPrevLoading.value = false;
+    if (dir === -1) comicAnchorBusy.value = false;
   }
 }
 
@@ -2812,8 +2868,20 @@ function setupComicObserver(): void {
 
 /* ==================== `#841` 相邻三章无缝拼接：滚动交接 + 一次性补偿 ==================== */
 
-/** 交接目标（供 `watch(r.chapter)` 识别「这是滚动接续，不是用户翻章」） */
-const comicAdoptTarget = ref<{ idx: number } | null>(null);
+/**
+ * 交接目标（供 `watch(r.chapter)` 识别「这是滚动接续，不是用户翻章」）。
+ *
+ * `#910` 起它同时携带槽位切换所需的数据：
+ *  · `old`：旧当前章的拼接段（交接后变成 prev/next，保证 DOM 总高度不出现「只剩新章」）；
+ *  · `stAtSwap`：换 DOM **前**（浏览器夹取前）的真实 `scrollTop`，补偿只认它；
+ *  · `dir`：向下交接把旧章放 prev，向上交接放 next。
+ */
+const comicAdoptTarget = ref<{
+  idx: number;
+  dir: -1 | 1;
+  old: ComicChunk;
+  stAtSwap: number | null;
+} | null>(null);
 const comicAdopting = ref(false);
 /**
  * `#862` **手动补偿窗口**：这段窗口内关掉浏览器原生滚动锚定。
@@ -2857,7 +2925,7 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
   if (!ch) return;
   const newIdx = chunk.chIdx;
   const oldChunk: ComicChunk = {
-    chIdx: r.chapterIdx,
+    chIdx: comicCurIdx.value,
     title: r.displayTitle,
     images: [...(r.chapter?.paragraphs ?? [])],
   };
@@ -2876,33 +2944,29 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
   const beforeTop = comicChTopRel(newIdx);
   comicAdopting.value = true;
   comicAnchorBusy.value = true; // `#862` 手动落位期间关原生锚定，避免过冲
-  comicAdoptTarget.value = { idx: chunk.chIdx };
+  comicAdoptTarget.value = { idx: chunk.chIdx, dir, old: oldChunk, stAtSwap: null };
   try {
     await r.openChapter(ch, { cache: 'read' });
     /**
-     * `#862` 落位锚 = **新章自己的分隔条**（`[data-ccch=newIdx]`），不再用 imgwrap。
+     * `#862` 落位锚 = **新章自己的分隔条**（`[data-ccch=newIdx]`）。
      *
-     * 为什么换：adopt(1) 会把旧的 prev（如第2话）从 DOM 丢弃——上方内容塌掉 span；
-     * 旧锚点（imgwrap）可能恰好就在**被丢弃的章里** ⇒ 元素找不到，回落到「第一个 wrap」
-     * ⇒ 落位错到第2话中部（用户报的现象）。新章分隔条永远存在，替换前后它的
-     * `topRel` 差 = 被丢弃块的高度，补偿一次即稳（视口相对量，用户间隙滚动不影响）。
-     *
-     * 时机：必须在**替换 prev/next 之前**量（此刻新章分隔条还在原位），
-     * 替换 + nextTick 之后量第二次，差值即需要补的量。
+     * `#910` 起拼接槽位的切换**已经挪到 `watch(r.chapter)` 的渲染前**（见那里的注释），
+     * 这里不再手动换 prev/next：换 DOM 与槽位切换同一拍 ⇒ 不会出现「只剩新章」的中间帧。
+     * 这一步只等渲染落地，再按锚点前后位移补一次。
      */
-    if (dir === 1) {
-      comicPrevCh.value = oldChunk;
-      comicNextCh.value = null;
-    } else {
-      comicNextCh.value = oldChunk;
-      comicPrevCh.value = null;
-    }
     await nextTick();
     const b2 = pageBodyEl.value;
     const afterTop = b2 ? comicChTopRel(newIdx) : null;
     if (b2 && beforeTop !== null && afterTop !== null) {
-      // 用户等 openChapter 期间自己滚过的距离：锚点相对视口也跟着上移同样的量
-      const userDelta = b2.scrollTop - stAtTrigger;
+      /**
+       * `#910` **用户位移只认换 DOM 前的 `stAtSwap`**。
+       *
+       * 旧实现用「此刻 scrollTop - 触发时 scrollTop」：交接可能丢弃最上面的旧 prev 章，
+       * 文档变矮时浏览器会先把 scrollTop 夹到新的 `maxScroll`；这段夹取不是用户滚动，
+       * 却被当成 `userDelta` ⇒ 补偿把整章量又减一次 ⇒ 落进旧章中部（用户报的跳页）。
+       */
+      const stAtSwap = comicAdoptTarget.value?.stAtSwap;
+      const userDelta = (stAtSwap ?? b2.scrollTop) - stAtTrigger;
       /**
        * `#907` **不再按屏数砍补偿**：adopt(1) 会丢弃 DOM 顶部的旧 prev 章（一整章高），
        * 合法补偿就是很大的负数。错锚点改由 `comicChTopRel` 的「锚点必须唯一」兜住。
@@ -2917,12 +2981,28 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
     comicAnchorBusy.value = false;
     comicAdoptTarget.value = null;
     comicLastSt = pageBodyEl.value?.scrollTop ?? 0;
+    comicLastDir = 0;
     releaseComicFarChapters();
     void nextTick(() => {
       setupComicObserver();
       void loadComicNeighbor(dir);
     });
   }
+}
+
+/**
+ * `#910` 某章拼接段的顶部相对视口偏移（用于方向判定）。
+ *
+ * 优先用章节分隔条 `[data-ccch]`；该章没有标题时退回首图。
+ * 与补偿用的 `comicChTopRel` 不同：这里允许「唯一性未知」的瞬态，只做方向判断。
+ */
+function comicChunkTopViewportRel(ch: number): number | null {
+  const body = pageBodyEl.value;
+  if (!body) return null;
+  const els = body.querySelectorAll<HTMLElement>(`[data-ccch="${ch}"]`);
+  const el = els.length === 1 ? els[0] : body.querySelector<HTMLElement>(`.rd-imgwrap[data-cch="${ch}"]`);
+  if (!el) return null;
+  return el.getBoundingClientRect().top - body.getBoundingClientRect().top;
 }
 
 /** 滚动方向闸门：向下只判下一章、向上只判上一章（防交界处来回拉锯） */
@@ -2932,15 +3012,44 @@ function comicMaybeAdopt(): void {
   if (!body) return;
   const rect = body.getBoundingClientRect();
   if (comicLastDir >= 0 && comicNextCh.value) {
-    const el = body.querySelector<HTMLElement>(`[data-ccch="${comicNextCh.value.chIdx}"]`);
+    const rel = comicChunkTopViewportRel(comicNextCh.value.chIdx);
     // `#909` 分隔条进入视口顶部交接带才算读到交界（真正的底部），不再提前。
-    if (el && comicSeamReached(el.getBoundingClientRect().top - rect.top, rect.height)) {
+    if (rel !== null && comicSeamReached(rel, rect.height)) {
       void comicAdopt(1);
       return;
     }
   }
-  // `#862` 上翻：不再 adopt(-1)（那依赖前插，已禁用）——滚到顶继续上滑就整章回切。
-  if (comicLastDir <= 0 && body.scrollTop <= 2) void comicChainTo(-1);
+  /**
+   * `#910` 上翻不再整章硬切：上一章已由 `loadComicNeighbor(-1)` 前插在 DOM 上方。
+   *  · 当前章分隔条落到视口 40% 以下（上一章占多数）⇒ 交接；
+   *  · 已经滚到文档最顶（上一章可能很短，40% 阈值永远达不到）⇒ 直接交接。
+   * 只认 `comicLastDir === -1`：避免换章那拍被程序化 scrollTop 触发自动连翻。
+   */
+  if (comicLastDir === -1 && comicPrevCh.value) {
+    const rel = comicChunkTopViewportRel(comicCurIdx.value);
+    if ((rel !== null && comicUpAdoptReached(rel, rect.height)) || body.scrollTop <= 2) {
+      void comicAdopt(-1);
+    }
+  }
+}
+
+/**
+ * `#910` 章首继续上滑的入口（`.se-body` 的 wheel 绑定）。
+ *
+ * 停在 `scrollTop = 0` 时滚轮上滑**不会产生 scroll 事件**，只靠 `comicOnScroll` 永远等不到；
+ * 这里按滚轮意图主动补拉上一章（前插一次并补偿）。上一章已在 DOM 里则直接交接。
+ * 其余情况仍交给 `onAutoScrollUserInput`（手动操作立即停自动滚动）。
+ */
+function onBodyWheel(e: WheelEvent): void {
+  onAutoScrollUserInput();
+  if (!comicMergeOn.value || comicZoom.value > 1 || e.deltaY >= 0 || r.contentLoading) return;
+  const body = pageBodyEl.value;
+  if (!body || body.scrollTop > 2) return;
+  if (comicPrevCh.value) {
+    void comicAdopt(-1);
+    return;
+  }
+  void loadComicNeighbor(-1);
 }
 
 /**
@@ -2985,6 +3094,14 @@ function comicOnScroll(): void {
   const body = pageBodyEl.value;
   if (!body) return;
   const st = body.scrollTop;
+  /**
+   * `#910` 手动改 scrollTop 的窗口（交接 / 前插补偿）内不做方向判定：
+   * 程序化位移会被误读成「用户向下滚」，进而触发下一次交接。
+   */
+  if (comicAnchorBusy.value || r.contentLoading) {
+    comicLastSt = st;
+    return;
+  }
   const d = st - comicLastSt;
   if (d > 1) comicLastDir = 1;
   else if (d < -1) comicLastDir = -1;
@@ -3009,6 +3126,10 @@ function comicOnScroll(): void {
   if (!comicNextCh.value && !comicNextLoading.value && comicLastDir === 1
     && comicNearBottom(st, body.scrollHeight, body.clientHeight || 1, COMIC_BOTTOM_SCREENS)) {
     void loadComicNeighbor(1);
+  }
+  // `#910` 上滑到章首才补拉上一章（前插一次并补偿）；交接由 `comicMaybeAdopt` 做。
+  if (!comicPrevCh.value && !comicPrevLoading.value && comicLastDir === -1 && st <= 2) {
+    void loadComicNeighbor(-1);
   }
   comicMaybeAdopt();
 }
@@ -3205,7 +3326,8 @@ watch(() => r.open, (open) => {
   } else {
     void nextTick(() => {
       setupComicObserver();
-      void loadComicNeighbor(-1);
+      // `#910` 打开时不前插上一章（否则章首 scrollTop 立刻变大、页眉误判已滚动）；
+      // 上一章在用户上滑到章首时按需前插。
       void loadComicNeighbor(1);
     });
   }
@@ -4137,7 +4259,7 @@ function updateProgress(): void {
     const all = Array.from(el.querySelectorAll<HTMLElement>('.rd-comic .rd-imgwrap[data-cch]'));
     const count = comicImgCount.value;
     if (!all.length || !count) { curImg.value = 1; readRatio.value = 1; return; }
-    const cur = r.chapterIdx;
+    const cur = comicCurIdx.value;
     let idx = count;
     const vis = all.find((w) => w.getBoundingClientRect().bottom > top);
     if (vis) {
@@ -7288,7 +7410,7 @@ watch(
         @click="pagedActive ? onPageAreaClick($event) : undefined"
         @contextmenu="onContentContextMenu($event)"
         @scroll.passive="onPageScroll"
-        @wheel.passive="onAutoScrollUserInput"
+        @wheel.passive="onBodyWheel"
         @touchstart.passive="onAutoScrollUserInput"
         @pointerdown="onAutoScrollUserInput"
       >
@@ -7360,7 +7482,7 @@ watch(
                    DOM `<img>` 只在 `ok` 时挂载 ⇒ 预取已完成、命中 HTTP 缓存，入画不改变版面。 -->
               <template v-for="cv in comicChunks" :key="'cc' + cv.chIdx">
                 <h3
-                  v-if="cv.title && (comicMergeOn || cv.chIdx !== r.chapterIdx)"
+                  v-if="cv.title && (comicMergeOn || cv.chIdx !== comicCurIdx)"
                   class="rd-chapter rd-book-title rd-comic-divider" :data-ccch="cv.chIdx"
                   :style="{ ...r.readerTitleVars, ...highlightStyleVars(titleRuleStyle) }" :class="highlightClass(titleRuleStyle)"
                 >{{ cv.title }}</h3>
