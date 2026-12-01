@@ -1842,6 +1842,8 @@ watch(
      */
     if (comicAdopt && comicAdopt.idx === r.chapterIdx) {
       if (comicAdopt.stAtSwap === null) comicAdopt.stAtSwap = pageBodyEl.value?.scrollTop ?? 0;
+      // `#862`/`#910` 手动落位这一拍关原生锚定，避免浏览器和我们各补一次
+      comicAnchorBusy.value = true;
       if (comicAdopt.dir === 1) {
         comicPrevCh.value = comicAdopt.old;
         comicNextCh.value = null;
@@ -2943,7 +2945,11 @@ async function comicAdopt(dir: -1 | 1): Promise<void> {
    */
   const beforeTop = comicChTopRel(newIdx);
   comicAdopting.value = true;
-  comicAnchorBusy.value = true; // `#862` 手动落位期间关原生锚定，避免过冲
+  /**
+   * `#910` 原生滚动锚定只在**换 DOM 那一拍**关（由 `watch(r.chapter)` 在 patch 前打开），
+   * 不在 `await openChapter()` 之前就关：取章可能很慢，期间上方图片若加载改高，
+   * 需要原生锚定兜住，否则视口会先漂移、补偿再量到错的位置。
+   */
   comicAdoptTarget.value = { idx: chunk.chIdx, dir, old: oldChunk, stAtSwap: null };
   try {
     await r.openChapter(ch, { cache: 'read' });
