@@ -203,6 +203,20 @@ test('TVBox 配置的 lives 段保留并带出（不再舍弃）', () => {
   assert.equal(r.lives?.[1]?.name, '直播源', '纯字符串写法补默认名');
 });
 
+test('lives 的 EPG 字段兼容 epgUrl / epgurl（`#914`）', () => {
+  const r = parseImportText(
+    JSON.stringify({
+      lives: [
+        { name: 'A', url: 'https://example.test/a.m3u', epgUrl: 'https://example.test/a.xml' },
+        { name: 'B', url: 'https://example.test/b.m3u', epgurl: 'https://example.test/b.xml' },
+      ],
+    }),
+    { format: 'tvbox' },
+  );
+  assert.equal(r.lives?.[0]?.epg, 'https://example.test/a.xml');
+  assert.equal(r.lives?.[1]?.epg, 'https://example.test/b.xml');
+});
+
 test('lives-only 配置能识别、能解析（0 条站点 + N 条直播）', () => {
   const r = parseImportText(JSON.stringify({ lives: [{ name: '频道', url: 'https://example.test/live.txt' }] }));
   assert.equal(r.format, 'tvbox');

@@ -62,6 +62,29 @@ test('list 读取坏文件/缺字段不炸；非 http(s) 条目直接忽略', ()
   });
 });
 
+test('EPG 字段兼容：读回 epgUrl / epgurl 统一落成 epg，二次导入不清空', () => {
+  withStore((store, dir) => {
+    fs.writeFileSync(
+      path.join(dir, 'live-sources.json'),
+      JSON.stringify([
+        { name: 'A', url: 'https://x/a.m3u', type: 0, epgUrl: 'https://x/a.xml' },
+        { name: 'B', url: 'https://x/b.m3u', type: 0, epgurl: 'https://x/b.xml' },
+      ]),
+      'utf8',
+    );
+    const list = store.list();
+    assert.equal(list[0]?.epg, 'https://x/a.xml');
+    assert.equal(list[1]?.epg, 'https://x/b.xml');
+
+    // 第二次导入没写 epg：必须保留旧值（与 ua/logo 同一口径）
+    store.applyImported([{ name: 'A（新）', url: 'https://x/a.m3u', type: 0 }], 2000);
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'live-sources.json'), 'utf8')) as Array<Record<string, unknown>>;
+    const a = saved.find((s) => s['url'] === 'https://x/a.m3u');
+    assert.equal(a?.['epg'], 'https://x/a.xml');
+    assert.equal(a?.['epgUrl'], undefined, '落盘统一用 epg 键');
+  });
+});
+
 test('remove：按 id 删除，未知 id 返回 false', () => {
   withStore((store) => {
     store.applyImported([{ name: 'A', url: 'https://x/a.m3u', type: 0 }]);

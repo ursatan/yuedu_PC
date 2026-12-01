@@ -71,7 +71,8 @@ function normalizeRecord(raw: unknown): LiveSourceRecord | undefined {
   if (group) rec.group = group;
   const ua = str(o['ua']);
   if (ua) rec.ua = ua;
-  const epg = str(o['epg']);
+  // 旧数据/手工编辑可能写 `epgUrl` / `epgurl`，读回时统一落到 `epg`
+  const epg = str(o['epg']) || str(o['epgUrl']) || str(o['epgurl']);
   if (epg) rec.epg = epg;
   const logo = str(o['logo']);
   if (logo) rec.logo = logo;

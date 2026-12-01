@@ -213,7 +213,8 @@ function normalizeLives(v: unknown): TvBoxLive[] {
     const live: TvBoxLive = { name: str(o['name']) || '直播源', type: int(o['type'], 0), url };
     const ua = str(o['ua']);
     if (ua) live.ua = ua;
-    const epg = str(o['epg']);
+    // 上游 EPG 字段写法不统一：`epg` 最常见，`epgUrl` / `epgurl` 也出现在真实配置里
+    const epg = str(o['epg']) || str(o['epgUrl']) || str(o['epgurl']);
     if (epg) live.epg = epg;
     const logo = str(o['logo']);
     if (logo) live.logo = logo;

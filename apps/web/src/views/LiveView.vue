@@ -266,19 +266,9 @@ onMounted(() => void loadSources());
       </div>
     </aside>
 
-    <!-- 右栏：播放区 -->
+    <!-- 右栏：播放区 + EPG 信息（当前节目标题 / 简介 / 下一档） -->
     <main class="live-main card">
       <template v-if="current">
-        <div class="player-head">
-          <div class="ph-title">
-            <span class="ph-name" :title="current.name">{{ current.name }}</span>
-            <span v-if="source" class="ph-source">{{ source.name }}</span>
-          </div>
-          <div class="ph-actions">
-            <span class="ph-tag">{{ playFormat.toUpperCase() }}</span>
-            <span v-if="source?.group" class="ph-tag ghost">{{ source.group }}</span>
-          </div>
-        </div>
         <div class="player-stage">
           <MediaPlayer
             :key="current.url"
@@ -288,21 +278,36 @@ onMounted(() => void loadSources());
             prefer-proxy
           />
         </div>
-        <div v-if="currentEpg && (currentEpg.now || currentEpg.next)" class="epg-strip">
-          <template v-if="currentEpg.now">
-            <span class="epg-badge">正在播</span>
-            <span class="epg-title" :title="currentEpg.now.desc || currentEpg.now.title">
+
+        <section class="epg-panel">
+          <div class="epg-head">
+            <span class="epg-ch" :title="current.name">{{ current.name }}</span>
+            <span v-if="source" class="epg-source">{{ source.name }}</span>
+            <span v-if="currentEpg?.now" class="epg-live">
+              正在播出 · {{ hhmm(currentEpg.now.start) }} - {{ hhmm(currentEpg.now.stop) }}
+            </span>
+            <span class="epg-tags">
+              <span class="ph-tag">{{ playFormat.toUpperCase() }}</span>
+              <span v-if="source?.group" class="ph-tag ghost">{{ source.group }}</span>
+            </span>
+          </div>
+          <template v-if="currentEpg?.now">
+            <h2 class="epg-now-title" :title="currentEpg.now.desc || currentEpg.now.title">
               {{ currentEpg.now.title }}
-            </span>
-            <span class="epg-time">{{ hhmm(currentEpg.now.start) }}–{{ hhmm(currentEpg.now.stop) }}</span>
+            </h2>
+            <p v-if="currentEpg.now.desc" class="epg-now-desc">{{ currentEpg.now.desc }}</p>
           </template>
-          <span v-if="currentEpg.next" class="epg-next">
-            <span class="epg-badge ghost">下一档</span>
-            <span class="epg-next-text" :title="currentEpg.next.title">
-              {{ hhmm(currentEpg.next.start) }} {{ currentEpg.next.title }}
-            </span>
-          </span>
-        </div>
+          <p v-else class="epg-now-desc muted">
+            {{ source?.epg ? '暂无当前节目信息（节目单获取失败或未匹配到频道）' : '该直播源没有配置 EPG 节目单' }}
+          </p>
+          <div v-if="currentEpg?.next" class="epg-next">
+            <span class="epg-next-arrow">▸</span>
+            <span class="epg-next-label">下一档：</span>
+            <b class="epg-next-title" :title="currentEpg.next.title">{{ currentEpg.next.title }}</b>
+            <span class="epg-next-time">{{ hhmm(currentEpg.next.start) }} - {{ hhmm(currentEpg.next.stop) }}</span>
+          </div>
+        </section>
+
         <div class="player-foot">
           <span class="url" :title="current.url">{{ current.url }}</span>
         </div>
@@ -329,8 +334,9 @@ onMounted(() => void loadSources());
   display: flex; gap: 14px;
   height: min(92vh, calc(100vh - 92px)); overflow: hidden;
 }
+/* 左栏宽度与「影视发现页」左栏对齐（DiscoverView `.disc-page` 245px） */
 .live-side {
-  width: 320px; flex: none; min-width: 0;
+  width: 245px; flex: none; min-width: 0;
   display: flex; flex-direction: column;
   padding: 12px; overflow: hidden;
 }
@@ -408,18 +414,11 @@ onMounted(() => void loadSources());
   flex: 1; min-width: 0; display: flex; flex-direction: column;
   padding: 14px; overflow: hidden;
 }
-.player-head { display: flex; align-items: center; gap: 10px; padding: 0 2px 10px; }
-.ph-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.ph-name { font-size: 16px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ph-source { font-size: 11.5px; color: var(--muted); flex: none; }
-.ph-actions { margin-left: auto; display: flex; gap: 6px; flex: none; }
-.ph-tag {
-  font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
-  background: var(--brand-soft); color: var(--brand); border: 1px solid var(--acc-dim);
-}
-.ph-tag.ghost { background: var(--bg-3); color: var(--muted); border-color: var(--line2); }
+/* 播放区高度收一些：不再吃满整栏，把下方空间留给 EPG 信息面板 */
 .player-stage {
-  flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+  flex: none;
+  height: clamp(240px, 56vh, 520px);
+  display: flex; align-items: center; justify-content: center;
   background: #000; border-radius: 10px; overflow: hidden;
 }
 .player-stage :deep(.mp-shell) { max-width: 100%; max-height: 100%; }
@@ -429,20 +428,45 @@ onMounted(() => void loadSources());
 }
 .player-foot .url { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* EPG 当前/下一档：没有节目单时整块不渲染（静默降级） */
-.epg-strip {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 9px 2px 0; min-width: 0; font-size: 12px; color: var(--text-1);
+/* EPG 信息面板（参考截图：频道行 + 「正在播出 · 时段」+ 大号节目标题 / 简介 + 下一档） */
+.epg-panel {
+  flex: none; min-width: 0; margin-top: 12px; padding: 12px 14px;
+  border-radius: 10px; background: var(--bg-2); border: 1px solid var(--line);
 }
-.epg-badge {
-  flex: none; font-size: 10px; padding: 1px 7px; border-radius: 999px;
+.epg-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
+.epg-ch {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 700; color: var(--text-0);
+}
+.epg-source { flex: none; font-size: 11px; color: var(--muted); }
+.epg-live { flex: none; font-size: 11px; color: var(--muted); }
+.epg-tags { margin-left: auto; display: flex; gap: 6px; flex: none; }
+.ph-tag {
+  font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
   background: var(--brand-soft); color: var(--brand); border: 1px solid var(--acc-dim);
 }
-.epg-badge.ghost { background: var(--bg-3); color: var(--muted); border-color: var(--line2); }
-.epg-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.epg-time { flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
-.epg-next { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: auto; color: var(--muted); }
-.epg-next-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.ph-tag.ghost { background: var(--bg-3); color: var(--muted); border-color: var(--line2); }
+.epg-now-title {
+  margin: 8px 0 2px; font-size: 20px; font-weight: 800; color: var(--text-0);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.epg-now-desc {
+  margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.epg-now-desc.muted { color: var(--faint); }
+.epg-next {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line);
+  font-size: 11.5px; color: var(--muted);
+}
+.epg-next-arrow { flex: none; color: var(--brand); }
+.epg-next-label { flex: none; }
+.epg-next-title {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 600; color: var(--text-1);
+}
+.epg-next-time { margin-left: auto; flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
 
 .main-empty {
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -459,6 +483,7 @@ onMounted(() => void loadSources());
 .main-empty-btn:hover { color: var(--brand); border-color: var(--brand); }
 
 @media (max-width: 900px) {
-  .live-side { width: 260px; }
+  .live-side { width: 220px; }
+  .player-stage { height: clamp(200px, 48vh, 420px); }
 }
 </style>

@@ -113,6 +113,19 @@ test('normalizeConfig：lives 保留 ua / logo / epg（`#914` 不再只留 url�
   assert.equal(cfg.lives[0]?.warehouse, '某线路', '合并后的配置再归一化时 warehouse 不能丢');
 });
 
+test('normalizeConfig：lives 的 EPG 兼容 epgUrl / epgurl，epg 优先（`#914`）', () => {
+  const cfg = normalizeConfig({
+    lives: [
+      { name: 'A', url: 'https://x/a.m3u', epgUrl: 'https://x/a.xml' },
+      { name: 'B', url: 'https://x/b.m3u', epgurl: 'https://x/b.xml' },
+      { name: 'C', url: 'https://x/c.m3u', epg: 'https://x/c.xml', epgUrl: 'https://x/c2.xml' },
+    ],
+  });
+  assert.equal(cfg.lives[0]?.epg, 'https://x/a.xml');
+  assert.equal(cfg.lives[1]?.epg, 'https://x/b.xml');
+  assert.equal(cfg.lives[2]?.epg, 'https://x/c.xml', '同时存在时 epg 优先');
+});
+
 test('normalizeConfig：sites 缺失时不炸，返回空站点的配置', () => {
   const cfg = normalizeConfig({ urls: [{ url: 'a', name: 'A' }] });
   assert.equal(cfg.sites.length, 0);
