@@ -2144,6 +2144,8 @@ export interface WebDavRestoreResult {
   legacy?: boolean;
   cookiesRestored?: number;
   sourceVariablesRestored?: number;
+  /** `#914`：写回的直播源条数 */
+  liveSourcesRestored?: number;
   /** `#621`：恢复过程中的非致命提示 */
   warnings?: string[];
 }

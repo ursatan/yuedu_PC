@@ -55,12 +55,13 @@ function entriesOf(zip: Uint8Array): Map<string, string> {
 
 /* ── 勾选项本身 ─────────────────────────────────────────────────── */
 
-test('#621 默认勾选 = 书架/书签/规则/阅读记录/设置；目录与两个敏感项默认不勾', () => {
+test('#621 默认勾选 = 书架/书签/规则/阅读记录/设置 + `#914` 直播源；目录与两个敏感项默认不勾', () => {
   const d = defaultBackupOptions();
-  assert.deepEqual([...d].sort(), ['annotations', 'bookshelf', 'history', 'rules', 'settings']);
+  assert.deepEqual([...d].sort(), ['annotations', 'bookshelf', 'history', 'liveSources', 'rules', 'settings']);
   assert.equal(d.has('chapters'), false, '目录体量大，默认不带');
   assert.equal(d.has('cookies'), false, '敏感项默认不带（需要口令）');
   assert.equal(d.has('sourceVariables'), false);
+  assert.equal(d.has('liveSources'), true, '`#914` 直播源随全量备份默认带上');
   // 只读元数据不许出现「假选项」：每个 id 都必须有说明
   for (const o of BACKUP_OPTIONS) assert.ok(o.desc.length > 4, `${o.id} 缺说明`);
   // 本仓确实没有的项要登记理由，而不是偷偷做一个空选项
@@ -75,7 +76,7 @@ test('#621 选项校验：未知 id / 空数组 / 目录无书架 都抛错（�
   // 对照：合法组合能过，且 chapters+bookshelf 一起是允许的
   assert.deepEqual([...normalizeBackupOptions(['bookshelf', 'chapters'])].sort(), ['bookshelf', 'chapters']);
   // 全不传 ⇒ 默认值（不是空集合）
-  assert.equal(normalizeBackupOptions(undefined).size, 5);
+  assert.equal(normalizeBackupOptions(undefined).size, 6);
 });
 
 /* ── 勾选项真的影响产物 ─────────────────────────────────────────── */

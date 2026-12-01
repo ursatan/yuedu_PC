@@ -1572,6 +1572,7 @@ async function doRestore(name: string): Promise<void> {
     if (r.legacy) tail.push('这是旧格式备份（按快照里实际有的字段恢复）');
     if (r.cookiesRestored) tail.push(`写回 ${r.cookiesRestored} 个源的 Cookie`);
     if (r.sourceVariablesRestored) tail.push(`写回 ${r.sourceVariablesRestored} 个源的变量`);
+    if (r.liveSourcesRestored) tail.push(`写回 ${r.liveSourcesRestored} 条直播源`);
     if (r.warnings?.length) tail.push(`⚠️ ${r.warnings.join('；')}`);
     wdSay(
       'ok',

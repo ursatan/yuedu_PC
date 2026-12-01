@@ -33,7 +33,7 @@ import {
   type UserDataStore,
 } from '@yuedu/core';
 import { createZip, parseImportText, readZip, type ImportRow } from '@yuedu/facade';
-import { SNAPSHOT_ENTRY, readBackupArchive, type BackupOptionId, type BackupSnapshot } from './backup-build';
+import { SNAPSHOT_ENTRY, isBackupLiveSource, readBackupArchive, type BackupLiveSource, type BackupOptionId, type BackupSnapshot } from './backup-build';
 import { buildSnapshot } from './user-snapshot';
 
 type Rec = Record<string, unknown>;
@@ -108,6 +108,7 @@ export type FullOptionId =
   | 'settings'
   | 'sources'
   | 'cmsSources'
+  | 'liveSources'
   | 'tts'
   | 'cookies'
   | 'sourceVariables';
@@ -127,6 +128,12 @@ export const FULL_OPTIONS: readonly OptionMeta[] = [
   { id: 'settings', label: '阅读设置', desc: '全局阅读偏好', defaultOn: true },
   { id: 'sources', label: '书源与订阅源', desc: '全部书源 + RSS 订阅源', defaultOn: true },
   { id: 'cmsSources', label: 'CMS 影视源', desc: '本项目独有数据', defaultOn: true },
+  {
+    id: 'liveSources',
+    label: '直播源',
+    desc: '直播源清单（分组 / UA / EPG / 台标）',
+    defaultOn: true,
+  },
   {
     id: 'tts',
     label: 'TTS 引擎',
@@ -1097,6 +1104,8 @@ export interface ImportDeps {
   };
   setCookies?: (sourceId: string, cookie: string) => boolean;
   setSourceVariable?: (sourceId: string, value: string) => boolean;
+  /** `#914` 写回直播源（`liveStore.applyImported`）；返回实际写入条数 */
+  setLiveSources?: (items: BackupLiveSource[]) => number;
 }
 
 export interface LegadoApplyResult {
@@ -1596,6 +1605,8 @@ export async function exportLegado(
 export const FULL_SNAPSHOT_ENTRY = SNAPSHOT_ENTRY;
 export const FULL_SOURCES_ENTRY = 'yuedu-sources.json';
 export const FULL_TTS_ENTRY = 'yuedu-tts.json';
+/** `#914` 直播源附件：**只进本仓完整备份**，Legado 兼容模式不写（Legado 没有这个概念） */
+export const FULL_LIVE_ENTRY = 'live-sources.json';
 
 export interface FullArchive {
   snapshot: BackupSnapshot;
@@ -1605,6 +1616,8 @@ export interface FullArchive {
   sourceVariables?: Record<string, string>;
   sources?: { bookSources: Rec[]; rssSources: Rec[]; cmsSources: Rec[] };
   tts?: Rec;
+  /** `#914` 直播源（`data/live-sources.json` 的同形状记录） */
+  liveSources?: BackupLiveSource[];
 }
 
 export function readFullArchive(bytes: Uint8Array, password = ''): FullArchive {
@@ -1636,6 +1649,13 @@ export function readFullArchive(bytes: Uint8Array, password = ''): FullArchive {
       out.tts = JSON.parse(decodeUtf8(ttsRaw)) as Rec;
     } catch { /* 忽略 */ }
   }
+  const liveRaw = byBase.get(FULL_LIVE_ENTRY);
+  if (liveRaw) {
+    try {
+      const v = JSON.parse(decodeUtf8(liveRaw)) as unknown;
+      out.liveSources = Array.isArray(v) ? v.filter(isBackupLiveSource) : [];
+    } catch { /* 忽略损坏附件 */ }
+  }
   return out;
 }
 
@@ -1644,6 +1664,8 @@ export interface FullExportDeps {
   tts?: TtsRuntime;
   cookies?: () => Record<string, string>;
   sourceVariables?: () => Record<string, string>;
+  /** `#914` 直播源来源（服务端注入 `liveStore.list()`） */
+  liveSources?: () => readonly unknown[];
 }
 
 function redactTtsEngine(raw: unknown): unknown {
@@ -1728,6 +1750,12 @@ export async function exportFull(
     files.push({ name: FULL_TTS_ENTRY, data: enc.encode(pretty(ttsOut)) });
     warnings.push('TTS 引擎已导出，但 header / headers 里的 API Key 未写入备份');
   }
+  // `#914` 直播源：只进本仓完整备份（Legado 兼容模式 exportLegado 不会写这个条目）
+  let liveOut: BackupLiveSource[] = [];
+  if (has('liveSources')) {
+    liveOut = (deps.liveSources?.() ?? []).filter(isBackupLiveSource);
+    if (liveOut.length) files.push({ name: FULL_LIVE_ENTRY, data: enc.encode(pretty(liveOut)) });
+  }
   if (has('cookies')) {
     const data = deps.cookies?.() ?? {};
     if (Object.keys(data).length) {
@@ -1763,6 +1791,7 @@ export async function exportFull(
       rssSources: sourcesOut ? (sourcesOut['rssSources'] as unknown[]).length : 0,
       cmsSources: sourcesOut ? (sourcesOut['cmsSources'] as unknown[]).length : 0,
       tts: ttsOut ? (ttsOut['engines'] as unknown[]).length : 0,
+      liveSources: liveOut.length,
     },
     warnings,
   };
@@ -1796,6 +1825,8 @@ export interface FullPreview {
     sources: number;
     cmsSources: number;
     tts: number;
+    /** `#914` 直播源 */
+    liveSources: number;
   };
   books: {
     sameKey: number;
@@ -1860,6 +1891,7 @@ export function previewFull(archive: FullArchive, storeBooks: readonly ShelfBook
       sources: archive.sources ? archive.sources.bookSources.length + archive.sources.rssSources.length : 0,
       cmsSources: archive.sources?.cmsSources.length ?? 0,
       tts: (archive.tts?.['engines'] as unknown[] | undefined)?.length ?? 0,
+      liveSources: archive.liveSources?.length ?? 0,
     },
     books: {
       sameKey: plan.filter((p) => p.action === 'same').length,
@@ -1896,6 +1928,7 @@ export function defaultFullRestoreOptions(archive: FullArchive): FullOptionId[] 
   if (snap.prefs) out.push('settings');
   if (archive.sources?.bookSources.length || archive.sources?.rssSources.length) out.push('sources');
   if (archive.sources?.cmsSources.length) out.push('cmsSources');
+  if (archive.liveSources?.length) out.push('liveSources');
   if (archive.tts) out.push('tts');
   if (archive.cookies) out.push('cookies');
   if (archive.sourceVariables) out.push('sourceVariables');
@@ -1990,6 +2023,11 @@ export async function applyFull(
   if (has('sourceVariables') && archive.sourceVariables && deps.setSourceVariable) {
     for (const [id, v] of Object.entries(archive.sourceVariables)) if (deps.setSourceVariable(id, v)) varsRestored++;
   }
+  // 6) 直播源（`#914`）：只进本仓完整备份，恢复时按 url 合并写回
+  let liveSourcesRestored = 0;
+  if (has('liveSources') && archive.liveSources?.length && deps.setLiveSources) {
+    liveSourcesRestored = deps.setLiveSources(archive.liveSources);
+  }
   return {
     sources: sourceCounts,
     books: { created, replaced, claimed, claimedProgress },
@@ -1997,6 +2035,7 @@ export async function applyFull(
     ttsRestored,
     cookiesRestored,
     varsRestored,
+    liveSourcesRestored,
     warnings,
   };
 }

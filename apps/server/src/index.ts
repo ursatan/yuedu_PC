@@ -303,7 +303,7 @@ import {
   // `#773` DOM 解析统计（count/累计/maxMs+maxLen）——定位「哪份 HTML 最慢」不再靠 trace 日志
   parseHtmlStats,
 } from '@yuedu/core';
-import { parseImportText, type ImportFormatHint, type ImportRow } from '@yuedu/facade';
+import { parseImportText, type ImportFormatHint, type ImportLiveRow, type ImportRow } from '@yuedu/facade';
 // `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
 import { Readable } from 'node:stream';
 // `#208` 源分享：配置持久化 + 上传 + 编口令（独立文件，见其文件头注释）
@@ -5945,6 +5945,8 @@ app.post<{ Querystring: { chapters?: string }; Body: { options?: string[]; passw
         // 敏感项数据来自 hub（内存态 + 落盘）；这里不读文件，避免与 `#616` 的加密层打架
         cookies: () => hub.exportSourceCookies(),
         sourceVariables: () => hub.exportSourceVariables(),
+        // `#914` 直播源随全量备份（Legado 兼容模式不带）
+        liveSources: () => liveStore.list(),
       });
       // `B7` ④ 轮转：**只在成功写完一份新备份后**清旧的（删除不可逆，必须与写入绑定）。
       // 清理失败不影响备份成功的结论，单独回 `rotationError` 让界面提示。
@@ -6001,6 +6003,11 @@ app.post<{ Body: { name?: string; password?: string; mode?: string }; Querystrin
         // 写回登录态：必须先设 Cookie 再落盘，否则重启就回到「没登录」
         setCookies: (id, cookie) => hub.setSourceCookies(id, cookie),
         setSourceVariable: (id, value) => hub.setSourceVariable(id, value),
+        // `#914` 直播源恢复：按 url 合并（不删本机多出来的源）
+        setLiveSources: (items) => {
+          const r = liveStore.applyImported(items as unknown as ImportLiveRow[]);
+          return r.added + r.updated;
+        },
       });
       if (r.cookiesRestored > 0) persistSourceCookies();
       return r;
@@ -6095,6 +6102,11 @@ const importDeps = {
   tts: ttsStore,
   setCookies: (id: string, cookie: string) => hub.setSourceCookies(id, cookie),
   setSourceVariable: (id: string, value: string) => hub.setSourceVariable(id, value),
+  // `#914` 直播源恢复（与 WebDAV 恢复同一口径：按 url 合并）
+  setLiveSources: (items: unknown[]) => {
+    const r = liveStore.applyImported(items as ImportLiveRow[]);
+    return r.added + r.updated;
+  },
 };
 
 function backupErrorReply(reply: FastifyReply, e: unknown) {
@@ -6165,6 +6177,7 @@ function fullOptionAvailable(id: string, archive: ReturnType<typeof readFullArch
   if (id === 'settings') return !!snap.prefs;
   if (id === 'sources') return !!(archive.sources?.bookSources.length || archive.sources?.rssSources.length);
   if (id === 'cmsSources') return !!archive.sources?.cmsSources.length;
+  if (id === 'liveSources') return !!archive.liveSources?.length;
   if (id === 'tts') return !!archive.tts;
   if (id === 'cookies') return !!archive.cookies;
   if (id === 'sourceVariables') return !!archive.sourceVariables;
@@ -6225,6 +6238,7 @@ app.post<{ Body: { mode?: string; options?: string[]; password?: string } }>('/a
         tts: ttsStore,
         cookies: () => hub.exportSourceCookies(),
         sourceVariables: () => hub.exportSourceVariables(),
+        liveSources: () => liveStore.list(),
       },
       password,
     );

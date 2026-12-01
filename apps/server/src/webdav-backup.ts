@@ -42,6 +42,7 @@ import {
   defaultBackupOptions,
   filterSnapshotByIncluded,
   readBackupArchive,
+  type BackupLiveSource,
   type BackupOptionId,
   type BuildBackupResult,
   type SensitiveProviders,
@@ -82,6 +83,8 @@ export interface BackupResult {
   entries: BuildBackupResult['entries'];
   /** `#621`：勾了但本机没数据的敏感项（必须告诉用户，别以为登录态备份上了） */
   skippedSensitive: BuildBackupResult['skippedSensitive'];
+  /** `#914`：带走的直播源条数 */
+  liveSources: number;
 }
 
 export interface RestoreResult {
@@ -98,6 +101,8 @@ export interface RestoreResult {
   /** 写回的 Cookie 条数 / 源变量条数（调用方没注入回调时为 0 且 `warnings` 里有说明） */
   cookiesRestored: number;
   sourceVariablesRestored: number;
+  /** `#914` 写回的直播源条数（没注入回调时为 0 且 `warnings` 里有说明） */
+  liveSourcesRestored: number;
   /** 恢复过程中的非致命提示（例如「备份带 Cookie 但当前宿主没注入写回能力」） */
   warnings: string[];
 }
@@ -109,6 +114,8 @@ export interface RestoreDeps {
   setCookies?: (sourceId: string, cookie: string) => boolean;
   /** 写回某源的变量（`hub.setSourceVariable`） */
   setSourceVariable?: (sourceId: string, value: string) => boolean;
+  /** `#914` 写回直播源（`liveStore.applyImported`）；返回实际写入条数 */
+  setLiveSources?: (items: BackupLiveSource[]) => number;
 }
 
 function clientOf(store: WebDavConfigStore, http?: WebDavHttp): WebDavClient {
@@ -122,6 +129,8 @@ export interface BackupBuildOptions extends SensitiveProviders {
   options?: readonly string[] | null;
   /** 备份口令（只有勾了 Cookie/源变量才需要） */
   password?: string | null;
+  /** `#914` 直播源来源（服务端注入 `liveStore.list()`） */
+  liveSources?: () => readonly unknown[];
   /** `#208` ④ 的旧参数：等价于在 options 里加上 `chapters` */
   includeChapters?: boolean;
   /** 固定时间（测试用；同时决定 zip 时间戳与文件名日期） */
@@ -149,6 +158,7 @@ export async function buildBackupZip(
     password: opts.password,
     cookies: opts.cookies,
     sourceVariables: opts.sourceVariables,
+    liveSources: opts.liveSources,
   });
 }
 
@@ -169,6 +179,7 @@ export async function uploadBackup(
     included: built.included,
     entries: built.entries,
     skippedSensitive: built.skippedSensitive,
+    liveSources: built.liveSources,
   };
 }
 
@@ -257,6 +268,7 @@ export async function restoreBackup(
   const warnings: string[] = [];
   let cookiesRestored = 0;
   let sourceVariablesRestored = 0;
+  let liveSourcesRestored = 0;
 
   if (read.cookies) {
     if (!opts.setCookies) {
@@ -282,6 +294,14 @@ export async function restoreBackup(
     }
   }
 
+  if (read.liveSources?.length) {
+    if (!opts.setLiveSources) {
+      warnings.push('备份里有直播源，但当前宿主没有提供写回能力 ⇒ 未写入');
+    } else {
+      liveSourcesRestored = opts.setLiveSources(read.liveSources);
+    }
+  }
+
   return {
     fileName: name,
     counts,
@@ -289,6 +309,7 @@ export async function restoreBackup(
     legacy: read.legacy,
     cookiesRestored,
     sourceVariablesRestored,
+    liveSourcesRestored,
     warnings,
   };
 }

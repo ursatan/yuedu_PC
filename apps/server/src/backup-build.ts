@@ -21,6 +21,7 @@
  *
  * ```
  * yuedu-snapshot.json      主快照（JSON 明文；按勾选项裁剪）
+ * live-sources.json        ← 勾了「直播源」才有；明文 JSON 数组（`#914`）
  * cookies.json             ← 勾了「持久 Cookie」才有；内容 = AES(JSON) 的 Base64 文本
  * runtimeSourceCache.json  ← 勾了「源变量」才有；同上
  * ```
@@ -62,6 +63,7 @@ export type BackupOptionId =
   | 'history'
   | 'settings'
   | 'chapters'
+  | 'liveSources'
   | 'cookies'
   | 'sourceVariables';
 
@@ -87,6 +89,12 @@ export const BACKUP_OPTIONS: readonly BackupOptionMeta[] = [
   { id: 'history', label: '阅读记录', desc: '各书累计阅读时长与最后阅读时间', defaultOn: true },
   { id: 'settings', label: '阅读设置', desc: '全局阅读偏好（字号、行距、翻页方式…）', defaultOn: true },
   { id: 'chapters', label: '书籍目录', desc: '每本书的目录（体量大，可能几十 MB；正文不在备份里）', defaultOn: false },
+  {
+    id: 'liveSources',
+    label: '直播源',
+    desc: '直播源清单（分组 / UA / EPG / 台标；不含频道列表缓存）',
+    defaultOn: true,
+  },
   {
     id: 'cookies',
     label: '持久 Cookie',
@@ -182,6 +190,27 @@ export function normalizeBackupOptions(input?: readonly string[] | null): Set<Ba
 export const SNAPSHOT_ENTRY = 'yuedu-snapshot.json';
 export const COOKIE_ENTRY = 'cookies.json';
 export const SOURCE_VAR_ENTRY = 'runtimeSourceCache.json';
+/** `#914` 直播源附件（明文 JSON 数组；与 `data/live-sources.json` 同形状） */
+export const LIVE_SOURCES_ENTRY = 'live-sources.json';
+
+/* ------------------------------------------------------------------ *
+ * 直播源（`#914`）
+ * ------------------------------------------------------------------ */
+
+/** 备份里的一条直播源（就是 `data/live-sources.json` 数组里的一项） */
+export type BackupLiveSource = Record<string, unknown>;
+
+/**
+ * 只收「对象 + http(s) url」的直播源条目。
+ *
+ * 坏条目直接丢弃：备份/恢复是用户数据通道，不该因为一条脏记录整份失败；
+ * 而 `live-store.applyImported` 本来也会按同样的判据过滤，这里提前对齐。
+ */
+export function isBackupLiveSource(raw: unknown): raw is BackupLiveSource {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const url = (raw as Record<string, unknown>)['url'];
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+}
 
 /* ------------------------------------------------------------------ *
  * 打包
@@ -201,6 +230,8 @@ export interface BuildBackupDeps extends SensitiveProviders {
    * 非空时**只**用于加密那两个敏感条目，主快照仍是明文（与上游一致）。
    */
   password?: string | null;
+  /** `#914` 直播源来源（服务端注入 `liveStore.list()`；不注入 ⇒ 勾了也写不出条目） */
+  liveSources?: () => readonly unknown[];
   /** 注入当前时间（测试可固定，产物才逐字节可比） */
   now?: number;
 }
@@ -219,6 +250,8 @@ export interface BuildBackupResult {
   /** 实际勾选项（规整后） */
   included: BackupOptionId[];
   books: number;
+  /** `#914`：带走的直播源条数 */
+  liveSources: number;
   /** 勾了但本机没数据的敏感项（要告诉用户，别让他以为登录态备份上了） */
   skippedSensitive: Array<{ id: BackupOptionId; why: string }>;
 }
@@ -323,10 +356,18 @@ export async function buildBackup(
 
   // 4) 打包（时间戳用 now：同一次备份内所有条目同一时刻，测试可逐字节断言）
   const enc = new TextEncoder();
-  const files = [
-    { name: SNAPSHOT_ENTRY, data: enc.encode(JSON.stringify(snap)) },
-    ...extras.map((e) => ({ name: e.name, data: enc.encode(e.text) })),
+  let liveSources = 0;
+  const files: Array<{ name: string; data: Uint8Array; encrypted: boolean }> = [
+    { name: SNAPSHOT_ENTRY, data: enc.encode(JSON.stringify(snap)), encrypted: false },
+    ...extras.map((e) => ({ name: e.name, data: enc.encode(e.text), encrypted: true })),
   ];
+  if (on.has('liveSources')) {
+    const items = (deps.liveSources?.() ?? []).filter(isBackupLiveSource);
+    liveSources = items.length;
+    if (items.length) {
+      files.push({ name: LIVE_SOURCES_ENTRY, data: enc.encode(JSON.stringify(items)), encrypted: false });
+    }
+  }
   const zip = createZip(files, { mtime: new Date(now) });
 
   return {
@@ -334,10 +375,11 @@ export async function buildBackup(
     entries: files.map((f) => ({
       name: f.name,
       bytes: f.data.length,
-      encrypted: f.name !== SNAPSHOT_ENTRY,
+      encrypted: f.encrypted,
     })),
     included: [...on],
     books: snap.books?.length ?? 0,
+    liveSources,
     skippedSensitive,
   };
 }
@@ -353,6 +395,8 @@ export interface ReadBackupResult {
   /** 解密后的 Cookie（`sourceId → "a=b; c=d"`）；没勾/没数据 ⇒ undefined */
   cookies?: Record<string, string>;
   sourceVariables?: Record<string, string>;
+  /** `#914` 备份里的直播源（没勾/没数据 ⇒ undefined） */
+  liveSources?: BackupLiveSource[];
   /** 这份备份是不是旧格式（`#208` ④ 产出，无 `included`）—— 界面要能提示 */
   legacy: boolean;
 }
@@ -409,6 +453,17 @@ export function readBackupArchive(
   if (cookieText) out.cookies = parseSensitive(dec.decode(cookieText), password, COOKIE_ENTRY);
   const varText = map.get(SOURCE_VAR_ENTRY);
   if (varText) out.sourceVariables = parseSensitive(dec.decode(varText), password, SOURCE_VAR_ENTRY);
+
+  // `#914` 直播源：明文数组。损坏就当作没有（其余内容照常恢复，不因一个附件整份失败）
+  const liveText = map.get(LIVE_SOURCES_ENTRY);
+  if (liveText) {
+    try {
+      const v = JSON.parse(dec.decode(liveText)) as unknown;
+      out.liveSources = Array.isArray(v) ? v.filter(isBackupLiveSource) : [];
+    } catch {
+      /* 忽略损坏附件 */
+    }
+  }
 
   return out;
 }
