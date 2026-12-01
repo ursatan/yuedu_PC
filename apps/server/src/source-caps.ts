@@ -103,19 +103,42 @@ export function computeHasStartPage(kind: string, raw: Record<string, unknown>):
 }
 
 /**
+ * `#893m` **TVBox 音乐源识别**（如「🎵┃库库┃音乐」）。
+ *
+ * TVBox 站点没有 `bookSourceType`，`sourceTypeOf` 原先对 `tvbox` 恒返回 `video`，
+ * 于是音乐源被塞进视频播放器（用户实测：库库的音乐走视频浮层，只能看到黑屏/控件）。
+ *
+ * 判据取**站点自述**，不猜 `ext`：
+ *  · 名称含「音乐」或 `🎵`（这类配置的命名约定，用户原话就是「🎵┃库库┃音乐」）；
+ *  · key / api（jar 类名）含 `music`（`csp_KuKuMusic` / `KuKuMusic`）。
+ * 不把「视频 / MV」排除进来 —— 名字既写音乐又写 MV 时仍按音乐处理，因为 TVBox
+ * 的音乐 spider 常把 MV 当曲目放（播放地址仍是音频直链）。
+ */
+export function isTvBoxMusicSite(raw: Record<string, unknown> | undefined): boolean {
+  if (!raw) return false;
+  const name = String(raw['name'] ?? '');
+  if (/音乐|🎵/.test(name)) return true;
+  const key = String(raw['key'] ?? raw['name'] ?? '');
+  const api = String(raw['api'] ?? '');
+  return /music/i.test(`${key} ${api}`);
+}
+
+/**
  * `#237` 引擎 kind + 上游 `bookSourceType` ⇒ 统一的源类型。
  * 映射与 `engine-legado` 的 `mapKind` 一致（0/缺省=文本、1=音频、2=图片、3=文件、4=视频）。
  *
  * `#891` 补两个引擎级特例：`maccms` 与 `tvbox` 产出的基本是影视内容，
  * 它们的配置里没有 `bookSourceType` 这类字段 —— 落到 `default` 会被判成「文本」，
  * 于是影院页的「视频」筛选点进去 0 条。
+ * `#893m`：TVBox 音乐源（见 {@link isTvBoxMusicSite}）例外判成 `audio`。
  */
 export function sourceTypeOf(
   engineKind: string,
   bookSourceType: number | undefined,
+  raw?: Record<string, unknown>,
 ): 'text' | 'audio' | 'image' | 'file' | 'video' {
   if (engineKind === 'maccms') return 'video';
-  if (engineKind === 'tvbox') return 'video';
+  if (engineKind === 'tvbox') return isTvBoxMusicSite(raw) ? 'audio' : 'video';
   switch (bookSourceType) {
     case 1:
       return 'audio';

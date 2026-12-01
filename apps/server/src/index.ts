@@ -1385,7 +1385,9 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
      *   前端直接读等于把「上游字段名」泄漏到界面层，两边一漂移就出错。
      *   CMS 源恒 `video`（AppleCMS 就是影视站）—— 这是**能力层面的事实**，不是配置。
      */
-    sourceType: sourceTypeOf(s.kind, num('bookSourceType')),
+    // `#893m` 传 raw：TVBox 音乐源（「🎵┃库库┃音乐」这类）要判成 audio，
+    // 否则前端会把它交给视频播放浮层（详细判据见 `source-caps.ts` 的 `isTvBoxMusicSite`）。
+    sourceType: sourceTypeOf(s.kind, num('bookSourceType'), raw),
     /**
      * `#238` **是否处于置顶态** —— 由服务端的置顶名单决定（不是前端拿 `customOrder` 猜的）。
      *
