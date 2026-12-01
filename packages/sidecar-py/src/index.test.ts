@@ -10,6 +10,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -102,10 +103,17 @@ test('四段调用：ext 透传、print 不打断协议、方法签名', async (
   }
 });
 
-test('requests 兼容层：params / headers / json 可用', async (t) => {
+test('requests 兼容层：params / headers / json / gzip / Session.proxies', async (t) => {
   if (!PY) return t.skip('本机没有 Python 3.8+');
   const srv = createServer((req, res) => {
     const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (u.pathname === '/gz') {
+      // 红果实测：服务端回 `Content-Encoding: gzip`（键首字母大写），旧实现按小写取不到 ⇒ 正文乱码
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end(gzipSync(Buffer.from('{"gz":1}', 'utf8')));
+      return;
+    }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify({ q: u.searchParams.get('a'), t: req.headers['x-t'] ?? '' }));
   });
@@ -118,10 +126,14 @@ test('requests 兼容层：params / headers / json 可用', async (t) => {
       `sys.path.insert(0, ${JSON.stringify(ASSETS)})`,
       'import requests',
       `r = requests.get("http://127.0.0.1:${port}/x", params={"a": "1"}, headers={"X-T": "v"})`,
-      'print(json.dumps(r.json(), ensure_ascii=False))',
+      `gz = requests.get("http://127.0.0.1:${port}/gz")`,
+      's = requests.Session()',
+      'print(json.dumps({"q": r.json(), "gz": gz.text, "proxies": s.proxies, "verify": s.verify}, ensure_ascii=False))',
     ].join('\n');
     const out = await promisify(execFile)(rt.exe, [...rt.prefix, '-c', code], { timeout: 20_000 });
-    assert.deepEqual(JSON.parse(String(out.stdout).trim()), { q: '1', t: 'v' });
+    assert.deepEqual(JSON.parse(String(out.stdout).trim()), {
+      q: { q: '1', t: 'v' }, gz: '{"gz":1}', proxies: {}, verify: true,
+    });
   } finally {
     await new Promise<void>((ok) => srv.close(() => ok()));
   }

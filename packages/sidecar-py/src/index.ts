@@ -12,8 +12,9 @@
  * 5. 都没有时**首次用到才下载** python.org 嵌入包（≈11MB，缓存在 `cacheDir/python`）。
  *
  * ## 为什么 stdlib 之外还要 wheel
- * 语料里 45 次 `from Crypto...`。不装 pycryptodome 的源会明确报
- * 「该源依赖 pycryptodome」；装了就能跑 AES/RSA 类 spider。wheel 是 zip，
+ * 语料里 45 次 `from Crypto...`、以及大量 `from lxml import etree`。
+ * 不装 pycryptodome 的源会明确报「该源依赖 pycryptodome」；装了就能跑 AES/RSA 类 spider。
+ * lxml 按运行时 CPython 次版本选 wheel（无 abi3）。wheel 是 zip，
  * 直接解压到 `cacheDir/pylibs` 并注入 `PYTHONPATH`，不需要 pip。
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -165,42 +166,97 @@ const CRYPTO_WHEEL: Partial<Record<NodeJS.Platform, { file: string; url: string 
   },
 };
 
+/**
+ * lxml wheel：`base.spider.html()` 与大量 `from lxml import etree` 的源直接依赖它。
+ *
+ * ⚠️ lxml **没有 abi3 wheel**，每个 CPython 次版本一个二进制（cp38…cp312），
+ * 所以不能只钉死一个文件——按运行时版本选。wheel 自带 libxml2/libxslt DLL，
+ * 解压到 `pylibs` 即可 `import`（实测 cp311：wheel 3.8MB / 解压 8.5MB）。
+ * lxml 5.2.2 是最后一个覆盖 cp38–cp312 的稳定版；cp313 暂无（如实跳过，不影响无 lxml 的源）。
+ */
+const LXML_VERSION = '5.2.2';
+const LXML_WHEELS: Record<string, { file: string; url: string }> = {
+  cp38: {
+    file: `lxml-${LXML_VERSION}-cp38-cp38-win_amd64.whl`,
+    url: `https://pypi.tuna.tsinghua.edu.cn/packages/be/4b/6ca2d2e16a1b78a8a3ec18f5e586044c3903c3967411e7a9e37cb4727c6d/lxml-${LXML_VERSION}-cp38-cp38-win_amd64.whl`,
+  },
+  cp39: {
+    file: `lxml-${LXML_VERSION}-cp39-cp39-win_amd64.whl`,
+    url: `https://pypi.tuna.tsinghua.edu.cn/packages/78/c7/0479936ae05ec99a855cea94fcedfa6b3b2d642689e52122722811f54afe/lxml-${LXML_VERSION}-cp39-cp39-win_amd64.whl`,
+  },
+  cp310: {
+    file: `lxml-${LXML_VERSION}-cp310-cp310-win_amd64.whl`,
+    url: `https://pypi.tuna.tsinghua.edu.cn/packages/5b/bc/51530ee31e3ce25634ed790e38a62ffaea6507befd73b51926e19ce794f9/lxml-${LXML_VERSION}-cp310-cp310-win_amd64.whl`,
+  },
+  cp311: {
+    file: `lxml-${LXML_VERSION}-cp311-cp311-win_amd64.whl`,
+    url: `https://pypi.tuna.tsinghua.edu.cn/packages/04/19/d6aa2d980f220a04c91d4de538d2fea1a65535e7b0a4aec0998ce46e3667/lxml-${LXML_VERSION}-cp311-cp311-win_amd64.whl`,
+  },
+  cp312: {
+    file: `lxml-${LXML_VERSION}-cp312-cp312-win_amd64.whl`,
+    url: `https://pypi.tuna.tsinghua.edu.cn/packages/58/16/99b03974974537c8c786fb98183d7c213ceb16e71205174a29ae869ca988/lxml-${LXML_VERSION}-cp312-cp312-win_amd64.whl`,
+  },
+};
+
+/** `Python 3.11.9` → `cp311`（选 lxml wheel 用） */
+function wheelTagOf(version: string): string | undefined {
+  const m = /Python\s+3\.(\d+)\./.exec(version);
+  return m ? `cp3${m[1]}` : undefined;
+}
+
 export interface PyLibsOptions {
   dir: string;
   enabled?: boolean;
+  /** 已解析的运行时版本（`Python 3.11.9`），决定装哪个 lxml 二进制 */
+  pythonVersion?: string;
   onLog?: (msg: string) => void;
 }
 
-/** 确保 wheel 解压到 `dir`（失败不致命：没有 Crypto 的源照样能跑） */
-export async function ensurePyLibs(opts: PyLibsOptions): Promise<string | undefined> {
-  if (opts.enabled === false) return undefined;
-  const spec = CRYPTO_WHEEL[process.platform];
-  if (!spec) {
-    opts.onLog?.(`当前平台 ${process.platform} 未配置 Crypto wheel，跳过`);
-    return undefined;
-  }
-  const dir = resolve(opts.dir);
+/** 下载并解压一个 wheel 到 `dir`（marker 存在则跳过） */
+async function installWheel(spec: { file: string; url: string }, dir: string, label: string,
+  onLog?: (msg: string) => void): Promise<boolean> {
   const marker = join(dir, `.${spec.file}.installed`);
-  if (existsSync(marker)) return dir;
+  if (existsSync(marker)) return true;
   try {
     mkdirSync(dir, { recursive: true });
-    opts.onLog?.(`下载 ${spec.file}（Crypto 支持）…`);
+    onLog?.(`下载 ${spec.file}（${label}）…`);
     const buf = await downloadBytes(spec.url);
     const z = readZip(buf);
     if (!z.ok) throw new Error(z.reason ?? 'wheel 不是有效 zip');
     for (const e of z.entries) {
       const rel = safeEntryPath(e.name);
-      if (!rel || rel.endsWith('.dist-info/RECORD') || rel.includes('.dist-info/')) continue;
+      if (!rel || rel.includes('.dist-info/')) continue;
       const dest = join(dir, rel);
       mkdirSync(join(dest, '..'), { recursive: true });
       writeFileSync(dest, e.data);
     }
     writeFileSync(marker, String(Date.now()));
-    return dir;
+    return true;
   } catch (e) {
-    opts.onLog?.(`Crypto wheel 安装失败（不影响非 Crypto 源）：${e instanceof Error ? e.message : String(e)}`);
+    onLog?.(`${label} 安装失败（不影响未使用该库的源）：${e instanceof Error ? e.message : String(e)}`);
+    return false;
+  }
+}
+
+/** 确保第三方 wheel（Crypto + 按版本匹配的 lxml）解压到 `dir`（失败不致命） */
+export async function ensurePyLibs(opts: PyLibsOptions): Promise<string | undefined> {
+  if (opts.enabled === false) return undefined;
+  if (process.platform !== 'win32') {
+    opts.onLog?.(`当前平台 ${process.platform} 未配置第三方 wheel，跳过`);
     return undefined;
   }
+  const dir = resolve(opts.dir);
+  const crypto = CRYPTO_WHEEL[process.platform];
+  if (crypto) await installWheel(crypto, dir, 'Crypto 支持', opts.onLog);
+  const tag = opts.pythonVersion ? wheelTagOf(opts.pythonVersion) : undefined;
+  const lxml = tag ? LXML_WHEELS[tag] : undefined;
+  if (lxml) {
+    await installWheel(lxml, dir, 'lxml/etree', opts.onLog);
+  } else {
+    // 不静默：用户看到「ModuleNotFoundError: lxml」时能对上这行日志
+    opts.onLog?.(`运行时 ${opts.pythonVersion ?? '未知'} 没有匹配的 lxml wheel（支持 cp38–cp312），跳过`);
+  }
+  return existsSync(dir) ? dir : undefined;
 }
 
 export interface PySidecarOptions {
@@ -214,7 +270,7 @@ export interface PySidecarOptions {
   className?: string;
   python?: string;
   bundledDir?: string;
-  /** 是否尝试安装 Crypto wheel（默认 true） */
+  /** 是否尝试安装第三方 wheel（Crypto + lxml，默认 true；失败不影响不用这些库的源） */
   crypto?: boolean;
   callTimeoutMs?: number;
   startTimeoutMs?: number;
@@ -310,6 +366,7 @@ export function createPySidecar(opts: PySidecarOptions): PySidecar {
       });
       libsDir = await ensurePyLibs({
         dir: join(cacheDir, 'pylibs'),
+        pythonVersion: runtime.version,
         ...(opts.crypto === false ? { enabled: false } : {}),
         ...(opts.onLog ? { onLog: opts.onLog } : {}),
       });

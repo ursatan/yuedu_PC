@@ -514,7 +514,7 @@ async function onSpiderFiles(e: Event): Promise<void> {
     const parts = [`已导入 ${r.imported.length} 个蜘蛛源`];
     if (r.failed.length) parts.push(`失败 ${r.failed.length} 个：${r.failed.slice(0, 3).map((x) => `${x.name}（${x.error}）`).join('、')}${r.failed.length > 3 ? ' 等' : ''}`);
     if (tooBig.length) parts.push(`超过 4MB 未处理：${tooBig.join('、')}`);
-    parts.push('运行时未接（阶段 C/D/E），这些源暂时取不到数据，但会出现在列表里');
+    parts.push('已按文件类型交给 JS / jar / Python 运行时，实际取数结果见源管理页');
     alert(parts.join('\n'));
   } catch (err) {
     alert(`导入失败：${String(err instanceof Error ? err.message : err)}`);

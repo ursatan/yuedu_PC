@@ -62,6 +62,16 @@ class Response:
         self._closed = False
 
     @property
+    def ok(self):
+        return self.status_code < 400
+
+    def iter_content(self, chunk_size=1024):
+        """`stream=True` 的源会 `next(r.iter_content(4096), b"")`；这里已整体读入，切片即可。"""
+        step = max(1, int(chunk_size or 1024))
+        for i in range(0, len(self.content), step):
+            yield self.content[i:i + step]
+
+    @property
     def text(self):
         try:
             return self.content.decode(self.encoding or "utf-8", errors="replace")
@@ -141,7 +151,10 @@ def _encode_body(data, json):
 
 
 def _decompress(content, headers):
-    enc = (headers.get("content-encoding") or "").lower()
+    # ⚠️ 必须大小写不敏感：urllib 给的键是 `Content-Encoding`（首字母大写），
+    # 旧实现直接 `headers.get("content-encoding")` 恒为 None ⇒ 返回 gzip 原始字节，
+    # 蜘蛛 `r.text` 拿到乱码（红果分类页「有分类没卡片」的根因）。
+    enc = (CaseInsensitiveDict(headers or {}).get("content-encoding") or "").lower()
     if not content:
         return content
     try:
@@ -226,19 +239,36 @@ def post(url, **kwargs):
 
 
 class Session:
-    """只保留蜘蛛常见的 `session.get/post` 调用面；不做连接池。"""
+    """只保留蜘蛛常见的 `session.get/post` 调用面；不做连接池。
+
+    属性对齐 requests.Session：语料里会直接读 `session.proxies` / `session.verify` /
+    `trust_env`（爱美剧 `proxies=self.session.proxies or None` 是高频写法），
+    缺属性会抛 AttributeError 被源自己的 try/except 吞掉 ⇒ 表现为「一直空列表」。
+    代理本身不实现（与纯标准库 urllib 默认行为一致）。
+    """
 
     def __init__(self):
         self.headers = {}
         self.cookies = {}
+        self.params = {}
+        self.proxies = {}
+        self.verify = True
+        self.trust_env = True
+        self.cert = None
 
     def get(self, url, **kwargs):
-        kwargs.setdefault("headers", {}).update(self.headers)
-        return get(url, **kwargs)
+        return self._request("GET", url, **kwargs)
 
     def post(self, url, **kwargs):
-        kwargs.setdefault("headers", {}).update(self.headers)
-        return post(url, **kwargs)
+        return self._request("POST", url, **kwargs)
+
+    def request(self, method, url, **kwargs):
+        return self._request(method, url, **kwargs)
+
+    def _request(self, method, url, **kwargs):
+        merged = dict(self.headers)
+        merged.update(kwargs.pop("headers", None) or {})
+        return request(method, url, headers=merged, **kwargs)
 
     def close(self):
         pass
