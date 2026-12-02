@@ -118,7 +118,16 @@ test('S1 端到端：编译 Demo jar → 常驻 JVM → 行协议取 home/catego
     assert.match(bad.data, /故意失败/);
   } finally {
     sidecar.dispose();
-    rmSync(built.dir, { recursive: true, force: true });
+    // Windows：java 进程退出前仍可能持有 demo.jar 句柄 ⇒ EBUSY。给退出留时间并重试清理。
+    for (let i = 0; ; i += 1) {
+      try {
+        rmSync(built.dir, { recursive: true, force: true });
+        break;
+      } catch (e) {
+        if (i >= 20) throw e;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
   }
 });
 

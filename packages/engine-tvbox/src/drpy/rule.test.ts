@@ -6,7 +6,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import {
@@ -19,9 +20,14 @@ import {
   pdfh,
 } from './rule';
 
-const REAL_RULE = 'F:/yuedu_PC/data/TVBox/TVBox/JS/js/007影视.js';
-test('真实规则文件：能捕获 var rule 与 muban 模板赋值', () => {
-  const text = readFileSync(REAL_RULE, 'utf8');
+const ROOT = path.resolve(import.meta.dirname, '../../../..');
+// 语料随本机自备，目录形态有两种（旧 TVBox/TVBox 与解包后的 TVBox）；都没有时跳过，不让门禁被本机语料绑架。
+const REAL_RULE = [
+  path.join(ROOT, 'data/TVBox/TVBox/JS/js/007影视.js'),
+  path.join(ROOT, 'data/TVBox/JS/js/007影视.js'),
+].find((p) => existsSync(p));
+test('真实规则文件：能捕获 var rule 与 muban 模板赋值', { skip: REAL_RULE ? false : '本地缺 data/TVBox/**/007影视.js 语料' }, () => {
+  const text = readFileSync(REAL_RULE!, 'utf8');
   const r = parseDrpyRule(text);
   assert.equal(r.ok, true, !r.ok ? r.reason : '');
   if (!r.ok) return;
