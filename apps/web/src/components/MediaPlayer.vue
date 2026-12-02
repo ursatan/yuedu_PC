@@ -483,7 +483,27 @@ function mount(): void {
           hls.attachMedia(video);
           return;
         }
-        // 第 1/2 级：列表已代理 ⇒ 自取 + 本地重写相对地址后再喂 hls.js
+        /**
+         * `#927` **直播不能把清单烧成静态 blob**（本轮实测根因）。
+         *
+         * 下面 1/2 级的「自取 + 重写 + `URL.createObjectURL`」对**点播**没问题（清单不会变），
+         * 但直播清单是**滑动窗口**：hls.js 续播时会重新请求 `loadSource()` 的那个 URL，
+         * 而 blob: 内容永远是第一次抓到的那份 ⇒ `#EXT-X-MEDIA-SEQUENCE` 不前进。
+         * 实测（1320dgtv → 代理央卫1 → CCTV-1综合）：2 分钟只发生 **1 次**播放列表请求、
+         * 3 个分片（30s），`currentTime` 停在 29.9s、`readyState` 4→2、buffer 停在 30s，
+         * 之后再无任何网络请求 —— 用户看到的就是「播十几秒后一直转圈」。
+         *
+         * 直播必须把**代理 URL 本身**交给 hls.js，让它每 `targetDuration` 重新请求：
+         * 服务端 `rewriteHlsPlaylist` 已把相对分片补成绝对地址（`#914`），
+         * 子请求再由上面的 `xhrSetup` 转代理（第 2 级）。相对地址兼容旧服务端
+         * 由 `YUEDU_HLS_REWRITE` 兜底，不再靠客户端 blob。
+         */
+        if (props.live === true) {
+          hls.loadSource(src);
+          hls.attachMedia(video);
+          return;
+        }
+        // 第 1/2 级（点播）：列表已代理 ⇒ 自取 + 本地重写相对地址后再喂 hls.js
         void (async () => {
           try {
             const r = await fetch(src);
@@ -505,6 +525,12 @@ function mount(): void {
      * `#914` 直播控件收敛：暂停/进度/时长都不适用于直播流。
      * `isLive` 已经拦掉 progress/time/mini-progress-bar；这里再显式移除暂停键，
      * 只剩音量/静音/全屏（airplay 也保留）。
+     *
+     * ⚠️ `#927` **必须容错**：Artplayer 的 `controls.remove()` 对**不存在**的控件会
+     * 抛 `ArtPlayerError: Can't find [progress] from the [control]`。`isLive` 下
+     * progress/time 本就没创建，旧写法在第一个缺失项上抛错 ⇒ 整个 `mount()` 中断：
+     * 后面的 `started`/`progress`/`error` 监听全部没接上（直播页 15s 看门狗收不到事件、
+     * 播放器报错也不会上报）。逐项 try 掉不存在项即可，行为与「移除了」等价。
      */
     for (const name of [
       'playAndPause',
@@ -516,7 +542,11 @@ function mount(): void {
       'aspectRatio',
       'mini-progress-bar',
     ]) {
-      art.controls.remove(name);
+      try {
+        art.controls.remove(name);
+      } catch {
+        /* 该控件在当前选项（isLive）下本就不存在 —— 无需移除 */
+      }
     }
   }
   // artplayer 的错误事件（非 HLS 路径：mp4 403/404、编码不支持等）
