@@ -15,6 +15,8 @@ import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
 import SiteCustomizeDialog from '../components/SiteCustomizeDialog.vue';
 // `#816` B5 六类缓存治理（分类占用 / 单类清理 / 配额可调）
 import CacheGovernancePanel from '../components/CacheGovernancePanel.vue';
+// `#921` 自定义 EPG 源地址簿（同一时刻只启用一条；不内置任何地址）
+import EpgSourcesPanel from '../components/EpgSourcesPanel.vue';
 import TtsEnginePanel from '../components/TtsEnginePanel.vue';
 import { getTvboxCookies, getTvboxParse, saveTvboxCookies, saveTvboxParse } from '../api';
 import { harvestPanLogin, panLoginStatus, startPanLogin, type PanPlatform } from '../api';
@@ -477,6 +479,8 @@ const SECTIONS = [
   // `#144`：用户全局净化规则（端点与契约早就封好，本轮才接上界面与引擎应用点）
   { id: 'purify', name: '净化' },
   { id: 'playback', name: '播放' },
+  // `#921` 自定义 EPG 节目单源（只认用户自己添加的地址，无内置兜底）
+  { id: 'epg', name: 'EPG' },
   // `#822` B2 在线朗读（HTTP TTS）：总开关默认关，用户自选引擎
   { id: 'tts', name: '朗读' },
   // `#574` 站点定制（per-site CSS/JS + 阅读模式）的批量管理：列表/编辑/删除
@@ -2330,6 +2334,11 @@ watch(section, (s) => {
             </div>
           </div>
         </div>
+      </template>
+
+      <!-- `#921` 自定义 EPG 节目单源 -->
+      <template v-else-if="section === 'epg'">
+        <EpgSourcesPanel />
       </template>
 
       <!-- `#822` 朗读（HTTP TTS） -->

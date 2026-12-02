@@ -164,8 +164,10 @@ import { createSiteCustomizeStore } from './site-customize-store';
 // `#914` 直播源存储 + m3u/txt 频道清单解析（TVBox 配置的 `lives` 段）
 import { createLiveStore } from './live-store';
 import { parseLivePlaylist, type LivePlaylist } from './live-playlist';
-// `#914` EPG 节目单：XMLTV（含 .gz）抓取/解析/匹配，失败一律静默降级
-import { createEpgService } from './live-epg';
+// `#914`/`#921` EPG 节目单：XMLTV（含 .gz）抓取/解析/匹配；只认用户自定义源，无内置兜底
+import { createEpgService, resolveEpgLookup } from './live-epg';
+// `#921` 自定义 EPG 源地址簿（增删改复制 + 单选启用）
+import { createEpgSourcesStore } from './epg-sources';
 // `#820` B2 第一批：HTTP TTS（引擎配置存储 / `@js:` 沙箱 / 合成服务 / 路由；UI 留给后续会话）
 import { createTtsStore } from './tts-store';
 import { createTtsService } from './tts-service';
@@ -437,8 +439,10 @@ const tvboxActiveStore = createTvboxActiveStore(DATA_DIR);
 const TVBOX_LOCAL_ROOT = process.env.YUEDU_TVBOX_ROOT ?? path.join(DATA_DIR, 'TVBox');
 /** `#914` 直播源（TVBox 配置 `lives` 段导入后的落盘位置，独立 JSON） */
 const liveStore = createLiveStore(DATA_DIR);
-/** `#914` EPG：按源缓存解析后的 XMLTV（30 分钟），坏地址短期负缓存 */
+/** `#914` EPG：按「源 + 地址」缓存解析后的 XMLTV（30 分钟），坏地址短期负缓存 */
 const liveEpg = createEpgService();
+/** `#921` 用户自定义 EPG 地址簿（同一时刻只启用一条；不预置任何地址） */
+const epgSourcesStore = createEpgSourcesStore(DATA_DIR);
 // `#891` B2：TVBox 本地资产（用户导入的 .py/.js 蜘蛛文件）
 const tvboxAssets = createTvboxAssetsStore(DATA_DIR);
 const tvboxPackages = createTvboxPackageStore(DATA_DIR);
@@ -4492,6 +4496,63 @@ app.delete<{ Params: { id: string } }>('/api/live/sources/:id', async (req, repl
   return { ok: true };
 });
 
+/* ═══════════════ `#921` 自定义 EPG 源地址簿 ═══════════════
+ * 同一时刻只启用一条（`activeId`）；列表可留多条备用。不预置任何地址、也没有推荐列表，
+ * 全部由用户自行添加。节目单可以是 XMLTV `.xml` 或 gzip `.gz`。
+ */
+app.get('/api/live/epg-sources', async () => epgSourcesStore.view());
+
+app.post<{ Body: { name?: unknown; url?: unknown } }>('/api/live/epg-sources', async (req, reply) => {
+  try {
+    const source = epgSourcesStore.add({
+      ...(typeof req.body?.name === 'string' ? { name: req.body.name } : {}),
+      url: typeof req.body?.url === 'string' ? req.body.url : '',
+    });
+    return { source, ...epgSourcesStore.view() };
+  } catch (e) {
+    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.patch<{ Params: { id: string }; Body: { name?: unknown; url?: unknown } }>(
+  '/api/live/epg-sources/:id',
+  async (req, reply) => {
+    try {
+      const source = epgSourcesStore.update(req.params.id, {
+        ...(typeof req.body?.name === 'string' ? { name: req.body.name } : {}),
+        ...(typeof req.body?.url === 'string' ? { url: req.body.url } : {}),
+      });
+      return { source, ...epgSourcesStore.view() };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return reply.code(msg.includes('不存在') ? 404 : 400).send({ error: msg });
+    }
+  },
+);
+
+app.post<{ Params: { id: string } }>('/api/live/epg-sources/:id/copy', async (req, reply) => {
+  try {
+    const source = epgSourcesStore.copy(req.params.id);
+    return { source, ...epgSourcesStore.view() };
+  } catch (e) {
+    return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post<{ Params: { id: string } }>('/api/live/epg-sources/:id/activate', async (req, reply) => {
+  try {
+    const source = epgSourcesStore.activate(req.params.id);
+    return { source, ...epgSourcesStore.view() };
+  } catch (e) {
+    return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.delete<{ Params: { id: string } }>('/api/live/epg-sources/:id', async (req, reply) => {
+  if (!epgSourcesStore.remove(req.params.id)) return reply.code(404).send({ error: 'EPG 源不存在' });
+  return epgSourcesStore.view();
+});
+
 app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
   '/api/live/playlist/:id',
   async (req, reply) => {
@@ -4543,7 +4604,11 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
  *
  * 为什么用 POST：一次换台可能涉及整屏频道，GET 查询串装不下几百个名字；
  * 服务端匹配后只回节目，不必把整份节目单（动辄几千频道）推给前端。
- * 节目单缺失/超时/解析失败都回 200 + `available:false`——前端静默忽略，播放不受影响。
+ * 节目单缺失/超时/解析失败都回 200 + `available:false`——页面如实提示，播放不受影响。
+ *
+ * `#921` 起**没有内置兜底服务**：地址优先级仍是「直播源/清单显式地址 > 设置页启用的
+ * 自定义 EPG」，后者只在显式地址抓取失败时兜底（`fallbackFrom` 保留原失败原因）；
+ * 两者都没有或都失败时返回 mode='none' 或 'configured'/'custom' 的可读原因。
  */
 app.post<{ Params: { id: string }; Body: { channels?: unknown; epg?: unknown; schedule?: unknown } }>(
   '/api/live/epg/:id',
@@ -4567,23 +4632,18 @@ app.post<{ Params: { id: string }; Body: { channels?: unknown; epg?: unknown; sc
       const tvgId = typeof o['tvgId'] === 'string' ? o['tvgId'].trim() : '';
       return { ...(name ? { name } : {}), ...(tvgId ? { tvgId } : {}) };
     });
-    /**
-     * `#914` 显式地址失败时**回退内置 51zmt**：AVBox 的真实链路就是
-     * 「用户/清单给的地址抓不到 → 按频道名查内置节目单」。纯 txt 源没有地址，
-     * 直接走内置；Guovin 头部地址 404 时也能自动降级出节目。
-     */
-    if (epgUrl) {
-      const configured = await liveEpg.lookup(source.id, epgUrl, channels, undefined, lookupOptions);
-      if (configured.available) return { ...configured, mode: 'configured' as const };
-      const fallback = await liveEpg.lookupDefault(source.id, channels, undefined, lookupOptions);
-      if (fallback.available) return { ...fallback, fallbackFrom: configured.reason };
-      const configuredReason = configured.reason;
-      return {
-        ...fallback,
-        reason: `${configuredReason}；${fallback.reason}`,
-      };
-    }
-    return liveEpg.lookupDefault(source.id, channels, undefined, lookupOptions);
+    const active = epgSourcesStore.active();
+    return resolveEpgLookup(
+      liveEpg,
+      {
+        sourceId: source.id,
+        ...(epgUrl ? { primaryUrl: epgUrl } : {}),
+        ...(active ? { active } : {}),
+      },
+      channels,
+      undefined,
+      lookupOptions,
+    );
   },
 );
 

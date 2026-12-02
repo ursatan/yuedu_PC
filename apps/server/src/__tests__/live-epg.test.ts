@@ -1,8 +1,8 @@
 /**
- * `#914` EPG：XMLTV 解析（含 .gz）、tvg-id/频道名匹配、当前/下一档、缓存与超时。
+ * `#914`/`#921` EPG：XMLTV 解析（含 .gz）、tvg-id/频道名匹配、当前/下一档、缓存与回退链。
  *
  * 这些点任意一条错都会让用户看到「节目单整片空白 / 时间差 8 小时 / 频道播的是别的台」，
- * 而 EPG 失败又必须**静默**，所以全部在纯函数与注入式 fetch 上锁死，不依赖外网。
+ * 而 EPG 失败又不能让页面误报，所以全部在纯函数与注入式 fetch 上锁死，不依赖外网。
  */
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
@@ -10,15 +10,13 @@ import { test } from 'node:test';
 
 import {
   createEpgService,
-  defaultEpgQueryNames,
   fetchXmltvText,
-  gmt8DayText,
   matchEpg,
   normalizeChannelName,
-  normalizeDefaultEpgName,
-  parseJsonEpg,
   parseXmltvGuide,
   parseXmltvTime,
+  resolveEpgLookup,
+  type EpgFallbackSource,
 } from '../live-epg';
 
 const XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -104,7 +102,7 @@ test('抓取：gzip 魔数自动解压（.xml.gz 不带 Content-Encoding 也能�
   assert.match(text, /<programme start="20261201120000 \+0800"/);
 });
 
-test('抓取：超时中止后服务返回 available:false（静默降级），原因可读', async () => {
+test('抓取：超时中止后服务返回 available:false（页面如实提示），原因可读', async () => {
   const hanging: typeof fetch = (_input, init) =>
     new Promise<Response>((_resolve, reject) => {
       init?.signal?.addEventListener('abort', () => {
@@ -119,7 +117,7 @@ test('抓取：超时中止后服务返回 available:false（静默降级），�
   if (!r.available) assert.match(r.reason, /超时/);
 });
 
-test('缓存：成功结果 TTL 内复用；坏地址负缓存；invalidate 立即失效', async () => {
+test('缓存：成功 TTL 内复用；坏地址负缓存；invalidate 立即失效；不同地址互不覆盖', async () => {
   let calls = 0;
   const ok: typeof fetch = async () => {
     calls += 1;
@@ -127,17 +125,22 @@ test('缓存：成功结果 TTL 内复用；坏地址负缓存；invalidate 立�
   };
   const service = createEpgService({ fetchImpl: ok, ttlMs: 10 * 60_000, failTtlMs: 60_000 });
   const t0 = 1_000_000;
-  const first = await service.lookup('s1', 'http://epg.test/e.xml', [{ tvgId: 'cctv1' }], t0);
+  const first = await service.lookup('s1', 'http://epg.test/a.xml', [{ tvgId: 'cctv1' }], t0);
   assert.ok(first.available);
   assert.equal(first.cached, false);
-  const second = await service.lookup('s1', 'http://epg.test/e.xml', [{ tvgId: 'cctv1' }], t0 + 1000);
+  assert.equal(first.matched, 1);
+  const second = await service.lookup('s1', 'http://epg.test/a.xml', [{ tvgId: 'cctv1' }], t0 + 1000);
   assert.ok(second.available);
   assert.equal(second.cached, true);
   assert.equal(calls, 1, 'TTL 内不得重复抓取');
 
+  // 同一源换地址：必须重新抓取，不能被上一个地址的缓存顶掉
+  await service.lookup('s1', 'http://epg.test/b.xml', [{ tvgId: 'cctv1' }], t0 + 1500);
+  assert.equal(calls, 2, '不同地址使用独立缓存');
+
   service.invalidate('s1');
-  await service.lookup('s1', 'http://epg.test/e.xml', [{ tvgId: 'cctv1' }], t0 + 2000);
-  assert.equal(calls, 2);
+  await service.lookup('s1', 'http://epg.test/a.xml', [{ tvgId: 'cctv1' }], t0 + 2000);
+  assert.equal(calls, 3);
 
   let badCalls = 0;
   const bad: typeof fetch = async () => {
@@ -164,111 +167,74 @@ test('没有 EPG 地址时不发请求，直接 available:false', async () => {
   assert.equal(calls, 0);
 });
 
-test('内置默认节目单：51zmt JSON（HH:mm/跨天/水印/占位）解析正确', () => {
-  const now = Date.UTC(2026, 11, 2, 4, 30); // 2026-12-02 12:30 +0800
-  assert.equal(gmt8DayText(now), '2026-12-02');
-
-  const parsed = parseJsonEpg(
-    JSON.stringify({
-      channel_name: 'CCTV-1综合',
-      date: '2026-12-02',
-      epg_data: [
-        { start: '12:00', end: '12:35', title: '新闻30分 --免费使用' },
-        { start: '12:35', end: '13:09', title: '今日说法 --免费使用' },
-        { start: '23:11', end: '00:51', title: '山水间的家 --免费使用' },
-      ],
-    }),
-    now,
-  );
-  assert.equal(parsed?.channelName, 'CCTV-1综合');
-  assert.equal(parsed?.programs[0]?.title, '新闻30分', '标题水印必须剥掉');
-  assert.equal(parsed?.programs[0]?.start, Date.UTC(2026, 11, 2, 4, 0));
-  assert.equal(parsed?.programs[0]?.stop, Date.UTC(2026, 11, 2, 4, 35));
-  const crossDay = parsed?.programs[2];
-  assert.equal((crossDay?.stop ?? 0) - (crossDay?.start ?? 0), 100 * 60 * 1000, '23:11 → 00:51 必须补一天');
-
-  const placeholder = parseJsonEpg(
-    JSON.stringify({
-      channel_name: '未提供',
-      date: '2026-12-02',
-      epg_data: [{ start: '00:00', end: '01:00', title: '精彩节目-暂未提供节目预告信息 --免费使用' }],
-    }),
-    now,
-  );
-  assert.deepEqual(placeholder?.programs, [], '「未提供」整份占位节目单必须丢弃');
-});
-
-test('内置默认节目单：AVBox 同款频道名归一与查询名顺序', () => {
-  assert.equal(normalizeDefaultEpgName('CCTV-1 综合'), 'CCTV1');
-  assert.equal(normalizeDefaultEpgName('cctv5+体育赛事'), 'CCTV5+');
-  assert.equal(normalizeDefaultEpgName('湖南卫视'), '湖南卫视');
-  assert.deepEqual(defaultEpgQueryNames('CCTV1 综合'), ['CCTV1', 'CCTV1 综合']);
-});
-
-test('内置默认节目单：查询到节目后按「当前/下一档」返回，并缓存同频道', async () => {
-  let calls = 0;
-  const fake: typeof fetch = async () => {
-    calls += 1;
-    return new Response(
-      JSON.stringify({
-        channel_name: 'CCTV1',
-        date: '2026-12-02',
-        epg_data: [
-          { start: '12:00', end: '12:35', title: '新闻30分 --免费使用' },
-          { start: '12:35', end: '13:09', title: '今日说法 --免费使用' },
-        ],
-      }),
-      { status: 200 },
-    );
-  };
-  const now = Date.UTC(2026, 11, 2, 4, 30); // 12:30 +0800
-  const service = createEpgService({ fetchImpl: fake, defaultTemplate: 'http://epg.test/{name}/{date}' });
-  const r = await service.lookupDefault('s1', [{ name: 'CCTV1综合' }], now);
-  assert.ok(r.available);
-  assert.equal(r.mode, 'default');
-  assert.equal(r.items[0]?.now?.title, '新闻30分');
-  assert.equal(r.items[0]?.next?.title, '今日说法');
-
-  const again = await service.lookupDefault('s1', [{ name: 'CCTV1综合' }], now + 1000);
-  assert.ok(again.available, 'TTL 内复用缓存');
-  assert.equal(calls, 1, '同一频道当天不得重复请求');
-
-  service.invalidate('s1');
-  await service.lookupDefault('s1', [{ name: 'CCTV1综合' }], now + 2000);
-  assert.equal(calls, 2, 'invalidate 后重新抓取');
-});
-
-test('内置默认节目单：首个查询名无节目时按 AVBox 顺序换名重试', async () => {
-  const seen: string[] = [];
+test('回退链：显式地址成功 → configured；失败 → 用户启用的自定义源 custom + fallbackFrom', async () => {
   const fake: typeof fetch = async (input) => {
     const url = String(input);
-    seen.push(decodeURIComponent(url));
-    if (url.includes('CCTV1%20')) {
-      return new Response(
-        JSON.stringify({ channel_name: 'CCTV1', date: '2026-12-02', epg_data: [{ start: '12:00', end: '13:00', title: '正片' }] }),
-        { status: 200 },
-      );
-    }
-    return new Response(
-      JSON.stringify({ channel_name: '未提供', date: '2026-12-02', epg_data: [{ start: '12:00', end: '13:00', title: '精彩节目-暂未提供节目预告信息' }] }),
-      { status: 200 },
-    );
+    if (url.includes('primary-ok')) return new Response(XML, { status: 200 });
+    if (url.includes('custom-ok')) return new Response(XML, { status: 200 });
+    return new Response('bad', { status: 503 });
   };
-  const now = Date.UTC(2026, 11, 2, 4, 30);
-  const service = createEpgService({ fetchImpl: fake, defaultTemplate: 'http://epg.test/?ch={name}&date={date}' });
-  const r = await service.lookupDefault('s1', [{ name: 'CCTV1 综合' }], now);
-  assert.ok(r.available);
-  assert.deepEqual(seen, ['http://epg.test/?ch=CCTV1&date=2026-12-02', 'http://epg.test/?ch=CCTV1 综合&date=2026-12-02']);
+  const service = createEpgService({ fetchImpl: fake, failTtlMs: 0 });
+  const active: EpgFallbackSource = { id: 'e1', name: '我的 EPG', url: 'http://epg.test/custom-ok.xml' };
+
+  const at = Date.UTC(2026, 11, 1, 4, 30); // 2026-12-01 12:30 +0800
+  const primary = await resolveEpgLookup(
+    service,
+    { sourceId: 's1', primaryUrl: 'http://epg.test/primary-ok.xml', active },
+    [{ tvgId: 'cctv1' }],
+    at,
+  );
+  assert.equal(primary.available, true);
+  assert.equal(primary.mode, 'configured');
+  assert.equal(primary.fallbackFrom, undefined);
+
+  const fallback = await resolveEpgLookup(
+    service,
+    { sourceId: 's2', primaryUrl: 'http://epg.test/primary-bad.xml', active },
+    [{ tvgId: 'cctv1' }],
+    at,
+  );
+  assert.equal(fallback.available, true);
+  assert.equal(fallback.mode, 'custom');
+  if (fallback.available) {
+    assert.equal(fallback.items[0]?.now?.title, '新闻30分 & 天气预报');
+    assert.match(fallback.fallbackFrom ?? '', /HTTP 503/);
+  }
 });
 
-test('内置默认节目单：全部请求失败时准确报失败，而不是「没有配置」', async () => {
-  const fake: typeof fetch = async () => new Response('bad', { status: 503 });
+test('回退链：没有显式地址时直接用启用的自定义源；两者都没有则 mode=none', async () => {
+  const fake: typeof fetch = async () => new Response(XML, { status: 200 });
   const service = createEpgService({ fetchImpl: fake });
-  const r = await service.lookupDefault('s1', [{ name: 'CCTV1' }], Date.UTC(2026, 11, 2, 4, 30));
+  const active: EpgFallbackSource = { id: 'e1', name: '我的 EPG', url: 'http://epg.test/custom.xml' };
+
+  const onlyCustom = await resolveEpgLookup(service, { sourceId: 's1', active }, [{ tvgId: 'cctv1' }]);
+  assert.equal(onlyCustom.available, true);
+  assert.equal(onlyCustom.mode, 'custom');
+
+  const none = await resolveEpgLookup(service, { sourceId: 's2' }, [{ tvgId: 'cctv1' }]);
+  assert.equal(none.available, false);
+  assert.equal(none.mode, 'none');
+  if (!none.available) assert.match(none.reason, /没有可用的 EPG 源/);
+});
+
+test('回退链：显式地址与自定义源都失败时，理由同时包含两层原因', async () => {
+  const fake: typeof fetch = async (input) =>
+    String(input).includes('custom')
+      ? new Response('bad', { status: 502 })
+      : new Response('nope', { status: 503 });
+  const service = createEpgService({ fetchImpl: fake, failTtlMs: 0 });
+  const active: EpgFallbackSource = { id: 'e1', name: '备用 EPG', url: 'http://epg.test/custom.xml' };
+  const r = await resolveEpgLookup(
+    service,
+    { sourceId: 's1', primaryUrl: 'http://epg.test/primary.xml', active },
+    [{ tvgId: 'cctv1' }],
+  );
   assert.equal(r.available, false);
+  assert.equal(r.mode, 'custom');
   if (!r.available) {
-    assert.equal(r.mode, 'default');
-    assert.match(r.reason, /内置节目单（51zmt）请求失败/);
+    assert.match(r.reason, /HTTP 503/);
+    assert.match(r.reason, /备用 EPG/);
+    assert.match(r.reason, /HTTP 502/);
   }
 });
 
@@ -284,40 +250,16 @@ test('整日时间轴：schedule 时附带当天完整节目，默认仍只回�
   assert.equal(full[0]?.programs?.[1]?.title, '电视剧');
 });
 
-test('内置默认节目单：schedule 时同样给出整日列表（按时间排序）', async () => {
-  const fake: typeof fetch = async () =>
-    new Response(
-      JSON.stringify({
-        channel_name: 'CCTV1',
-        date: '2026-12-02',
-        epg_data: [
-          { start: '12:00', end: '12:35', title: '新闻30分' },
-          { start: '12:35', end: '13:09', title: '今日说法' },
-          { start: '13:09', end: '14:00', title: '正大综艺' },
-        ],
-      }),
-      { status: 200 },
-    );
-  const now = Date.UTC(2026, 11, 2, 4, 30);
-  const service = createEpgService({ fetchImpl: fake, defaultTemplate: 'http://epg.test/{name}/{date}' });
-  const r = await service.lookupDefault('s1', [{ name: 'CCTV1' }], now, { includePrograms: true });
-  assert.ok(r.available);
-  assert.deepEqual(
-    r.items[0]?.programs?.map((p) => p.title),
-    ['新闻30分', '今日说法', '正大综艺'],
-  );
-});
-
-test('上游 204 / 空响应：静默降级为 available:false，提示准确而非「未匹配频道」', async () => {
+test('上游 204 / 空响应：如实返回 available:false，原因不是「未匹配频道」', async () => {
   const noContent: typeof fetch = async () => new Response(null, { status: 204 });
   const a = createEpgService({ fetchImpl: noContent });
-  const r204 = await a.lookupDefault('s1', [{ name: 'CCTV1' }], Date.UTC(2026, 11, 2, 4, 30));
+  const r204 = await a.lookup('s1', 'http://epg.test/e.xml', [{ name: 'CCTV1' }], Date.UTC(2026, 11, 2, 4, 30));
   assert.equal(r204.available, false);
   if (!r204.available) assert.match(r204.reason, /HTTP 204/);
 
   const empty: typeof fetch = async () => new Response('', { status: 200 });
   const b = createEpgService({ fetchImpl: empty });
-  const rEmpty = await b.lookupDefault('s1', [{ name: 'CCTV1' }], Date.UTC(2026, 11, 2, 4, 30));
+  const rEmpty = await b.lookup('s1', 'http://epg.test/e.xml', [{ name: 'CCTV1' }], Date.UTC(2026, 11, 2, 4, 30));
   assert.equal(rEmpty.available, false);
-  if (!rEmpty.available) assert.match(rEmpty.reason, /响应为空/);
+  if (!rEmpty.available) assert.match(rEmpty.reason, /EPG 内容为空/);
 });

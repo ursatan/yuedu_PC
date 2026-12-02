@@ -8,7 +8,10 @@
  *  · 匹配：**tvg-id 优先、频道名其次**，算出「当前 / 下一档」。
  *
  * 整条链路都是**尽力而为**：地址缺失、抓取超时、gz 损坏、XML 没有节目，
- * 一律以 `available:false` 返回，由前端静默忽略——绝不能影响播放。
+ * 一律以 `available:false` 返回，由前端如实提示——绝不能影响播放。
+ *
+ * `#921` 起**不再内置任何兜底服务**：没有用户启用自定义 EPG 或抓取失败时，
+ * 直接返回失败原因，不再静默查询第三方节目单。
  */
 import { gunzipSync } from 'node:zlib';
 
@@ -53,8 +56,8 @@ export interface EpgLookupOptions {
   includePrograms?: boolean;
 }
 
-/** 节目单来源：显式配置（lives[].epg / 清单头）或内置默认（51zmt） */
-export type EpgMode = 'configured' | 'default';
+/** 节目单来源：直播源/清单显式地址（configured）或全局启用的自定义源（custom）；none = 无可用源 */
+export type EpgMode = 'configured' | 'custom' | 'none';
 
 const DEFAULT_PROGRAM_MS = 60 * 60 * 1000;
 
@@ -201,191 +204,6 @@ export function normalizeChannelName(name: string): string {
   return String(name ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
 }
 
-/**
- * `#914` 内置默认节目单（AVBox 同款）：纯 txt 清单没有 `lives[].epg`、也没有
- * `x-tvg-url` 时，按频道名向 51zmt 查询当天的 JSON 节目单。
- *
- * 这是 App 端「平台直播」能显示节目单的真实来源，不是从配置推导出来的。
- */
-export const DEFAULT_EPG_TEMPLATE = 'http://epg.51zmt.top:8000/api/diyp/?ch={name}&date={date}';
-export const DEFAULT_EPG_TTL_MS = 6 * 60 * 60 * 1000;
-export const DEFAULT_EPG_FAIL_TTL_MS = 5 * 60 * 1000;
-export const DEFAULT_EPG_MAX_CHANNELS = 300;
-export const DEFAULT_EPG_CONCURRENCY = 8;
-export const DEFAULT_EPG_TIMEOUT_MS = 5_000;
-export const DEFAULT_EPG_BUDGET_MS = 15_000;
-
-/** `YYYY-MM-DD`（固定 GMT+8；节目单日期与电视台所在时区一致） */
-export function gmt8DayText(now = Date.now()): string {
-  return new Date(now + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
-}
-
-function gmt8DayStartMs(dayText: string): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayText);
-  if (!m) return Date.now();
-  return Date.UTC(Number(m[1] ?? ''), Number(m[2] ?? '') - 1, Number(m[3] ?? '')) - 8 * 60 * 60 * 1000;
-}
-
-/** 51zmt JSON 的 `start`/`end`：`HH:mm` 或 `yyyy-MM-dd HH:mm(:ss)`，按 GMT+8 */
-function parseEpgClockTime(dayText: string, raw: string): number | undefined {
-  const text = String(raw ?? '').trim();
-  if (!text) return undefined;
-  const full = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(text);
-  if (full) {
-    const y = Number(full[1] ?? '');
-    const mo = Number(full[2] ?? '');
-    const d = Number(full[3] ?? '');
-    const h = Number(full[4] ?? '');
-    const mi = Number(full[5] ?? '');
-    const sec = Number(full[6] ?? '0');
-    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || sec > 59) return undefined;
-    const check = new Date(Date.UTC(y, mo - 1, d));
-    if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) {
-      return undefined;
-    }
-    return Date.UTC(y, mo - 1, d, h, mi, sec) - 8 * 60 * 60 * 1000;
-  }
-  const hm = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(text);
-  if (!hm) return undefined;
-  const h = Number(hm[1] ?? '');
-  const mi = Number(hm[2] ?? '');
-  const sec = Number(hm[3] ?? '0');
-  if (h > 23 || mi > 59 || sec > 59) return undefined;
-  return gmt8DayStartMs(dayText) + h * 3_600_000 + mi * 60_000 + sec * 1_000;
-}
-
-/** 51zmt 的标题带 ` --免费使用` 水印；部分频道整份都是「暂未提供」占位 */
-export function cleanEpgTitle(raw: string): string {
-  return String(raw ?? '').replace(/\s*-{2,}\s*免费使用/g, '').trim();
-}
-
-function isUnavailableEpgText(text: string): boolean {
-  return text.includes('未提供') || text.includes('暂无');
-}
-
-function findJsonEpgArray(obj: Record<string, unknown>): unknown[] | undefined {
-  for (const key of ['epg_data', 'data', 'list']) {
-    const v = obj[key];
-    if (Array.isArray(v)) return v;
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      const nested = v as Record<string, unknown>;
-      for (const nestedKey of ['epg_data', 'list']) {
-        const arr = nested[nestedKey];
-        if (Array.isArray(arr)) return arr;
-      }
-    }
-  }
-  return undefined;
-}
-
-export interface JsonEpgParseResult {
-  channelName: string;
-  programs: EpgProgram[];
-}
-
-/**
- * 解析 51zmt 的 JSON 节目单。`channel_name` 为「未提供」时整份丢弃——
- * 这时接口仍会返回 24 条「精彩节目-暂未提供节目预告信息」占位，不能当成真节目。
- */
-export function parseJsonEpg(text: string, now = Date.now()): JsonEpgParseResult | undefined {
-  let root: unknown;
-  try {
-    root = JSON.parse(String(text ?? ''));
-  } catch {
-    return undefined;
-  }
-  if (!root || typeof root !== 'object' || Array.isArray(root)) return undefined;
-  const obj = root as Record<string, unknown>;
-  const channelName = typeof obj['channel_name'] === 'string'
-    ? obj['channel_name']
-    : typeof obj['channel'] === 'string' ? obj['channel'] : '';
-  const dayText = typeof obj['date'] === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj['date'])
-    ? obj['date']
-    : gmt8DayText(now);
-
-  const programs: EpgProgram[] = [];
-  if (!isUnavailableEpgText(channelName)) {
-    const arr = findJsonEpgArray(obj);
-    if (arr) {
-      for (const raw of arr) {
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-        const item = raw as Record<string, unknown>;
-        const title = cleanEpgTitle(String(item['title'] ?? item['name'] ?? ''));
-        if (!title || isUnavailableEpgText(title)) continue;
-        const start = parseEpgClockTime(
-          dayText,
-          String(item['start'] ?? item['start_time'] ?? item['starttime'] ?? ''),
-        );
-        if (start === undefined) continue;
-        let stop = parseEpgClockTime(
-          dayText,
-          String(item['end'] ?? item['end_time'] ?? item['endtime'] ?? ''),
-        ) ?? 0;
-        if (stop > 0 && stop <= start) stop += 24 * 60 * 60 * 1000;
-        const p: EpgProgram = { title, start, stop };
-        const desc = typeof item['desc'] === 'string' ? cleanEpgTitle(item['desc']) : '';
-        if (desc) p.desc = desc;
-        const category = typeof item['category'] === 'string' ? cleanEpgTitle(item['category']) : '';
-        if (category) p.category = category;
-        programs.push(p);
-      }
-    }
-  }
-  normalizePrograms(programs);
-  return { channelName, programs };
-}
-
-/** AVBox 同款频道名归一：`CCTV-1综合` / `cctv1 高清` → `CCTV1`，其它频道保持原名 */
-export function normalizeDefaultEpgName(name: string): string {
-  const text = String(name ?? '').normalize('NFKC').replace(/⁺/g, '+').trim();
-  const compact = text.replace(/[-_\s]/g, '');
-  const m = /^(CCTV\d+(?:\+|K)?)(?:[\u4e00-\u9fa5].*|$)/i.exec(compact);
-  if (m?.[1]) return m[1].toUpperCase();
-  if (/^CCTV/i.test(compact)) return compact.toUpperCase();
-  return text;
-}
-
-function firstPartBeforeSpace(text: string): string {
-  const i = text.indexOf(' ');
-  return i < 0 ? text : text.slice(0, i);
-}
-
-/** 查询名顺序与 AVBox 一致：归一后的名字 → 空格前归一 → 空格前原文 → 原始名 */
-export function defaultEpgQueryNames(channelName: string): string[] {
-  const raw = String(channelName ?? '').normalize('NFKC').replace(/⁺/g, '+').trim();
-  const first = firstPartBeforeSpace(raw);
-  const out: string[] = [];
-  const add = (value: string): void => {
-    const text = value.trim();
-    if (text && !out.includes(text)) out.push(text);
-  };
-  add(normalizeDefaultEpgName(raw));
-  add(normalizeDefaultEpgName(first));
-  add(first);
-  add(raw);
-  return out;
-}
-
-export function buildDefaultEpgUrl(template: string, name: string, dayText: string): string {
-  const tpl = String(template ?? '').trim() || DEFAULT_EPG_TEMPLATE;
-  if (tpl.includes('{name}') || tpl.includes('{date}')) {
-    return tpl
-      .replace(/\{name\}/g, encodeURIComponent(name))
-      .replace(/\{date\}/g, encodeURIComponent(dayText));
-  }
-  return `${tpl}${tpl.includes('?') ? '&' : '?'}ch=${encodeURIComponent(name)}&date=${encodeURIComponent(dayText)}`;
-}
-
-function programsForChannelName(guide: EpgGuide, name: string): EpgProgram[] {
-  const target = normalizeDefaultEpgName(name);
-  for (const ch of guide.channels) {
-    if (normalizeDefaultEpgName(ch.id) === target || ch.names.some((n) => normalizeDefaultEpgName(n) === target)) {
-      return guide.programs.get(ch.id) ?? [];
-    }
-  }
-  return [];
-}
-
 function slotAt(
   list: readonly EpgProgram[] | undefined,
   now: number,
@@ -493,11 +311,11 @@ export interface EpgLookupHit {
   items: Array<EpgSlot | null>;
   fetchedAt: number;
   cached: boolean;
-  /** 节目单来源：显式配置 / 内置默认 */
+  /** configured = 直播源/清单地址；custom = 全局启用的自定义源；none = 无可用源 */
   mode?: EpgMode;
   /** 实际匹配到节目的频道数（items 中非 null） */
   matched?: number;
-  /** 显式节目单失败后回退到内置节目单时，带出原失败原因 */
+  /** 直播源自带地址失败、回退到全局自定义源时，带出原失败原因 */
   fallbackFrom?: string;
 }
 
@@ -517,13 +335,7 @@ export interface EpgService {
     now?: number,
     options?: EpgLookupOptions,
   ): Promise<EpgLookup>;
-  /** 没有显式 EPG 地址时，按频道名查询内置 51zmt 节目单 */
-  lookupDefault(
-    sourceId: string,
-    channels: readonly EpgChannelKey[],
-    now?: number,
-    options?: EpgLookupOptions,
-  ): Promise<EpgLookup>;
+  /** 清掉某直播源名下所有地址的缓存 */
   invalidate(sourceId: string): void;
 }
 
@@ -532,27 +344,69 @@ export interface EpgServiceOptions extends XmltvFetchOptions {
   ttlMs?: number;
   /** 失败结果缓存时长（别对坏地址反复重试） */
   failTtlMs?: number;
-  /** 内置默认节目单缓存时长 */
-  defaultTtlMs?: number;
-  /** 内置默认节目单失败负缓存时长 */
-  defaultFailTtlMs?: number;
-  /** 单次自动匹配最多查询多少频道（防止几千频道把上游打爆） */
-  defaultMaxChannels?: number;
-  /** 内置默认节目单并发数 */
-  defaultConcurrency?: number;
-  /** 内置默认节目单总预算；超时后未查的频道留 null */
-  defaultBudgetMs?: number;
-  /** 内置默认节目单地址模板（测试可换） */
-  defaultTemplate?: string;
 }
 
 export const EPG_TTL_MS = 30 * 60 * 1000;
 export const EPG_FAIL_TTL_MS = 60 * 1000;
 
-interface DefaultLoadResult {
-  programs: EpgProgram[];
-  error?: string;
-  sawResponse: boolean;
+/** 回退链里的「全局启用源」最小形状（避免 live-epg 反向依赖 epg-sources） */
+export interface EpgFallbackSource {
+  id: string;
+  name: string;
+  url: string;
+}
+
+export interface EpgResolveInput {
+  /** 直播源 id：仅用于缓存分区 */
+  sourceId: string;
+  /** `lives[].epg` / 清单头 / 请求体带来的显式地址 */
+  primaryUrl?: string;
+  /** 设置页里启用的自定义 EPG 源；没有则为空 */
+  active?: EpgFallbackSource;
+}
+
+/**
+ * `#921` EPG 解析顺序（**没有内置兜底**）：
+ *  1. 直播源/清单自带的显式地址（configured）；
+ *  2. 显式地址抓取失败时，回退到用户在设置页启用的自定义源（custom），
+ *     并在 `fallbackFrom` 里保留原失败原因；
+ *  3. 都没有或都失败 → `available:false` + 可读原因（mode 指出实际走到的层级）。
+ */
+export async function resolveEpgLookup(
+  service: EpgService,
+  input: EpgResolveInput,
+  channels: readonly EpgChannelKey[],
+  now = Date.now(),
+  options: EpgLookupOptions = {},
+): Promise<EpgLookup> {
+  const primary = String(input.primaryUrl ?? '').trim();
+  const active = input.active;
+  if (primary) {
+    const configured = await service.lookup(input.sourceId, primary, channels, now, options);
+    if (configured.available) return { ...configured, mode: 'configured' };
+    if (active && active.url !== primary) {
+      const custom = await service.lookup(input.sourceId, active.url, channels, now, options);
+      if (custom.available) {
+        return { ...custom, mode: 'custom', fallbackFrom: configured.reason };
+      }
+      return {
+        ...custom,
+        mode: 'custom',
+        reason: `${configured.reason}；自定义 EPG「${active.name}」${custom.reason}`,
+      };
+    }
+    return { ...configured, mode: 'configured' };
+  }
+  if (active) {
+    const custom = await service.lookup(input.sourceId, active.url, channels, now, options);
+    if (custom.available) return { ...custom, mode: 'custom' };
+    return { ...custom, mode: 'custom', reason: `自定义 EPG「${active.name}」${custom.reason}` };
+  }
+  return {
+    available: false,
+    mode: 'none',
+    reason: '没有可用的 EPG 源：请先在设置 → EPG 中添加并启用自定义节目单',
+  };
 }
 
 export function createEpgService(options: EpgServiceOptions = {}): EpgService {
@@ -561,113 +415,39 @@ export function createEpgService(options: EpgServiceOptions = {}): EpgService {
   const hits = new Map<string, { at: number; url: string; guide: EpgGuide }>();
   const fails = new Map<string, { at: number; url: string; reason: string }>();
 
-  const defaultTtlMs = options.defaultTtlMs ?? DEFAULT_EPG_TTL_MS;
-  const defaultFailTtlMs = options.defaultFailTtlMs ?? DEFAULT_EPG_FAIL_TTL_MS;
-  const defaultMaxChannels = options.defaultMaxChannels ?? DEFAULT_EPG_MAX_CHANNELS;
-  const defaultConcurrency = options.defaultConcurrency ?? DEFAULT_EPG_CONCURRENCY;
-  const defaultBudgetMs = options.defaultBudgetMs ?? DEFAULT_EPG_BUDGET_MS;
-  const defaultTemplate = options.defaultTemplate ?? DEFAULT_EPG_TEMPLATE;
-  const defaultHits = new Map<string, { at: number; day: string; programs: EpgProgram[] }>();
-  const defaultFails = new Map<string, { at: number; day: string; reason: string }>();
-  const defaultInflight = new Map<string, Promise<DefaultLoadResult>>();
+  /** 缓存按「源 + 地址」分区：同一源的主地址与回退地址互不覆盖 */
+  const cacheKey = (sourceId: string, url: string): string => `${sourceId}\u0000${url}`;
 
-  const defaultKey = (sourceId: string, day: string, name: string): string =>
-    `${sourceId}\u0000${day}\u0000${name}`;
-
-  const loadDefaultChannel = async (
-    sourceId: string,
-    name: string,
-    day: string,
+  const hitOf = (
+    guide: EpgGuide,
+    channels: readonly EpgChannelKey[],
     now: number,
-    deadline: number,
-  ): Promise<DefaultLoadResult> => {
-    const key = defaultKey(sourceId, day, name);
-    const hit = defaultHits.get(key);
-    if (hit && hit.day === day && now - hit.at < defaultTtlMs) {
-      return { programs: hit.programs, sawResponse: true };
-    }
-    const fail = defaultFails.get(key);
-    if (fail && fail.day === day && now - fail.at < defaultFailTtlMs) {
-      return { programs: [], error: fail.reason, sawResponse: true };
-    }
-    const running = defaultInflight.get(key);
-    if (running) return running;
-
-    const pending = (async (): Promise<DefaultLoadResult> => {
-      let lastError = '';
-      let sawResponse = false;
-      for (const queryName of defaultEpgQueryNames(name)) {
-        if (Date.now() > deadline) {
-          lastError = lastError || '查询超时';
-          break;
-        }
-        const url = buildDefaultEpgUrl(defaultTemplate, queryName, day);
-        try {
-          const text = await fetchXmltvText(url, {
-            ...options,
-            timeoutMs: Math.max(
-              1_000,
-              Math.min(options.timeoutMs ?? DEFAULT_EPG_TIMEOUT_MS, deadline - Date.now()),
-            ),
-          });
-          const trimmed = text.trim();
-          if (!trimmed) {
-            // 200 但空 body：上游异常，记录下来而不是误报「未匹配到频道」
-            lastError = lastError || 'EPG 响应为空';
-            continue;
-          }
-          sawResponse = true;
-          let programs: EpgProgram[] = [];
-          if (trimmed.startsWith('{')) {
-            const parsed = parseJsonEpg(trimmed, now);
-            // 「未提供」的响应仍带 24 条占位节目，必须整份丢弃
-            if (!parsed || isUnavailableEpgText(parsed.channelName)) continue;
-            programs = parsed.programs;
-          } else if (trimmed.startsWith('<')) {
-            programs = programsForChannelName(parseXmltvGuide(trimmed), name);
-          } else {
-            continue;
-          }
-          if (programs.length) {
-            defaultHits.set(key, { at: now, day, programs });
-            defaultFails.delete(key);
-            return { programs, sawResponse };
-          }
-        } catch (e) {
-          lastError = e instanceof Error ? e.message : String(e);
-        }
-      }
-      const reason = lastError && !sawResponse
-        ? `内置节目单请求失败：${lastError}`
-        : '内置节目单未匹配到频道';
-      defaultFails.set(key, { at: now, day, reason });
-      return { programs: [], error: reason, sawResponse };
-    })();
-
-    defaultInflight.set(key, pending);
-    try {
-      return await pending;
-    } finally {
-      defaultInflight.delete(key);
-    }
+    lookupOptions: EpgLookupOptions,
+    fetchedAt: number,
+    cached: boolean,
+  ): EpgLookupHit => {
+    const items = matchEpg(guide, channels, now, lookupOptions);
+    return {
+      available: true,
+      items,
+      fetchedAt,
+      cached,
+      matched: items.reduce((n, slot) => (slot ? n + 1 : n), 0),
+    };
   };
 
   return {
     async lookup(sourceId, url, channels, now = Date.now(), lookupOptions = {}) {
       const target = String(url ?? '').trim();
       if (!/^https?:\/\//i.test(target)) return { available: false, reason: '没有配置 EPG 地址' };
+      const key = cacheKey(sourceId, target);
 
-      const hit = hits.get(sourceId);
-      if (hit && hit.url === target && now - hit.at < ttlMs) {
-        return {
-          available: true,
-          items: matchEpg(hit.guide, channels, now, lookupOptions),
-          fetchedAt: hit.at,
-          cached: true,
-        };
+      const hit = hits.get(key);
+      if (hit && now - hit.at < ttlMs) {
+        return hitOf(hit.guide, channels, now, lookupOptions, hit.at, true);
       }
-      const fail = fails.get(sourceId);
-      if (fail && fail.url === target && now - fail.at < failTtlMs) {
+      const fail = fails.get(key);
+      if (fail && now - fail.at < failTtlMs) {
         return { available: false, reason: fail.reason };
       }
 
@@ -675,91 +455,26 @@ export function createEpgService(options: EpgServiceOptions = {}): EpgService {
         const text = await fetchXmltvText(target, options);
         const guide = parseXmltvGuide(text);
         if (!guide.channels.length && guide.programs.size === 0) throw new Error('EPG 内容为空');
-        hits.set(sourceId, { at: now, url: target, guide });
-        fails.delete(sourceId);
-        return {
-          available: true,
-          items: matchEpg(guide, channels, now, lookupOptions),
-          fetchedAt: now,
-          cached: false,
-        };
+        hits.set(key, { at: now, url: target, guide });
+        fails.delete(key);
+        return hitOf(guide, channels, now, lookupOptions, now, false);
       } catch (e) {
         const timeoutMs = options.timeoutMs ?? XMLTV_DEFAULT_TIMEOUT_MS;
         const reason = e instanceof Error && e.name === 'AbortError'
           ? `EPG 抓取超时（${Math.round(timeoutMs / 1000)}s）`
           : e instanceof Error ? e.message : String(e);
-        hits.delete(sourceId);
-        fails.set(sourceId, { at: now, url: target, reason });
+        hits.delete(key);
+        fails.set(key, { at: now, url: target, reason });
         return { available: false, reason };
       }
     },
-    async lookupDefault(sourceId, channels, now = Date.now(), lookupOptions = {}) {
-      if (!channels.length) {
-        return { available: false, reason: '没有可查询的频道', mode: 'default' };
-      }
-      const day = gmt8DayText(now);
-      const limit = Math.min(channels.length, Math.max(0, defaultMaxChannels));
-      const deadline = Date.now() + defaultBudgetMs;
-      const items: Array<EpgSlot | null> = new Array(channels.length).fill(null);
-      const stats = { matched: 0, fetchFailures: 0, empty: 0, lastError: '' };
-      let cursor = 0;
-
-      const worker = async (): Promise<void> => {
-        while (true) {
-          const index = cursor;
-          cursor += 1;
-          if (index >= limit) return;
-          const channel = channels[index];
-          if (!channel) continue;
-          const name = String(channel.name ?? '').trim() || String(channel.tvgId ?? '').trim();
-          if (!name) {
-            stats.empty += 1;
-            continue;
-          }
-          const result = await loadDefaultChannel(sourceId, name, day, now, deadline);
-          if (result.programs.length) {
-            const slot = slotAt(result.programs, now, lookupOptions.includePrograms === true);
-            if (slot) {
-              items[index] = slot;
-              stats.matched += 1;
-            } else {
-              stats.empty += 1;
-            }
-          } else {
-            if (result.error?.includes('请求失败')) stats.fetchFailures += 1;
-            else stats.empty += 1;
-            if (!stats.lastError && result.error) stats.lastError = result.error;
-          }
-        }
-      };
-
-      const workerCount = Math.min(Math.max(1, defaultConcurrency), Math.max(1, limit));
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
-
-      if (stats.matched > 0) {
-        return {
-          available: true,
-          items,
-          fetchedAt: Date.now(),
-          cached: false,
-          mode: 'default',
-          matched: stats.matched,
-        };
-      }
-      const reason = stats.fetchFailures > 0 && stats.empty === 0
-        ? stats.lastError.replace(/^内置节目单请求失败：/, '内置节目单（51zmt）请求失败：')
-        : `内置节目单（51zmt）未匹配到这些频道${stats.fetchFailures > 0 ? '（部分请求失败）' : ''}`;
-      return { available: false, reason, mode: 'default' };
-    },
     invalidate(sourceId) {
-      hits.delete(sourceId);
-      fails.delete(sourceId);
       const prefix = `${sourceId}\u0000`;
-      for (const key of defaultHits.keys()) {
-        if (key.startsWith(prefix)) defaultHits.delete(key);
+      for (const key of [...hits.keys()]) {
+        if (key.startsWith(prefix)) hits.delete(key);
       }
-      for (const key of defaultFails.keys()) {
-        if (key.startsWith(prefix)) defaultFails.delete(key);
+      for (const key of [...fails.keys()]) {
+        if (key.startsWith(prefix)) fails.delete(key);
       }
     },
   };

@@ -1918,11 +1918,11 @@ export interface LiveEpgResult {
   items?: Array<LiveEpgSlot | null>;
   fetchedAt?: number;
   cached?: boolean;
-  /** 节目单来源：显式配置 / 内置 51zmt */
-  mode?: 'configured' | 'default';
+  /** `#921` 节目单来源：直播源/清单地址 configured；全局启用的自定义源 custom；无可用源 none */
+  mode?: 'configured' | 'custom' | 'none';
   /** 实际匹配到节目的频道数 */
   matched?: number;
-  /** 显式节目单失败后回退内置节目单时的原失败原因 */
+  /** 直播源自带地址失败、回退到全局自定义源时的原失败原因（排障用） */
   fallbackFrom?: string;
 }
 
@@ -1946,6 +1946,77 @@ export async function getLiveEpg(
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
   return j as LiveEpgResult;
+}
+
+/* ─────────── `#921` 自定义 EPG 源地址簿（同一时刻只启用一条） ─────────── */
+
+export interface EpgSourceItem {
+  id: string;
+  name: string;
+  /** XMLTV 地址（`.xml` 或 `.gz`） */
+  url: string;
+  addedAt: number;
+  updatedAt: number;
+}
+
+export interface EpgSourcesResult {
+  items: EpgSourceItem[];
+  /** 空串 = 没有启用任何源 */
+  activeId: string;
+  active: EpgSourceItem | null;
+}
+
+export async function getEpgSources(): Promise<EpgSourcesResult> {
+  const r = await fetchOrExplain(`${BASE}/live/epg-sources`, { method: 'GET' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as EpgSourcesResult;
+}
+
+export async function addEpgSource(body: { name?: string; url: string }): Promise<EpgSourcesResult> {
+  const r = await fetchOrExplain(`${BASE}/live/epg-sources`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as EpgSourcesResult;
+}
+
+export async function updateEpgSource(
+  id: string,
+  patch: { name?: string; url?: string },
+): Promise<EpgSourcesResult> {
+  const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as EpgSourcesResult;
+}
+
+export async function copyEpgSource(id: string): Promise<EpgSourcesResult> {
+  const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}/copy`, { method: 'POST' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as EpgSourcesResult;
+}
+
+export async function activateEpgSource(id: string): Promise<EpgSourcesResult> {
+  const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as EpgSourcesResult;
+}
+
+export async function deleteEpgSource(id: string): Promise<EpgSourcesResult> {
+  const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as EpgSourcesResult;
 }
 
 /** `#266` 净化规则导入预览（服务端只负责「text 直传 / URL 抓取」+ 调 core 的解析纯函数） */

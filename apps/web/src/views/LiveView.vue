@@ -43,11 +43,9 @@ const lineIdx = ref(0);
 const lineNotice = ref('');
 /** 频道 key → 当前/下一档；EPG 不可用时保持为空，界面不显示任何节目 */
 const epg = ref<Record<string, LiveEpgSlot>>({});
-/** 最近一次 EPG 的状态提示：准确区分「获取失败 / 未匹配 / 内置节目单」 */
+/** 最近一次 EPG 的状态提示：准确区分「获取失败 / 未匹配 / 未配置」 */
 const epgNotice = ref('');
 const epgLoading = ref(false);
-/** 本次节目单实际来源：显式配置或内置；用于「未匹配」文案 */
-const epgMode = ref<'configured' | 'default' | ''>('');
 /** 换源/刷新时递增，丢弃迟到的旧 EPG 响应 */
 let epgSeq = 0;
 /** `#914` 当前频道的整日节目时间轴（按 start 升序）；空 = 不展示 */
@@ -138,15 +136,13 @@ function logoLetterOf(c: LiveChannelItem): string {
  */
 const epgUrl = computed(() => source.value?.epg || playlist.value?.epg || '');
 /**
- * 没有节目信息时的说明。没有显式 EPG 时服务端会自动查内置 51zmt，
- * 所以不能再显示「没有配置 EPG」——要根据真实请求结果区分失败/未匹配。
+ * `#921` 没有节目信息时的说明。服务端只查用户自己的 EPG（直播源地址或全局启用项），
+ * **没有内置兜底**，所以提示要如实说清是「没配置」还是「抓取失败 / 未匹配」。
  */
 const epgMissingText = computed(() => {
   if (epgLoading.value) return '正在获取节目单…';
   if (epgNotice.value) return epgNotice.value;
-  return epgMode.value === 'default' || !epgUrl.value
-    ? '暂无当前节目信息（内置节目单未匹配到该频道）'
-    : '暂无当前节目信息（节目单未匹配到该频道）';
+  return '暂无当前节目信息（没有可用的自定义 EPG，请在设置 → EPG 中添加并启用）';
 });
 const currentUrls = computed(() => (current.value ? channelUrls(current.value) : []));
 /** 当前线路地址：`src` 只喂这一条，换线由下面的 `switchLine` 显式驱动 */
@@ -249,7 +245,6 @@ async function loadSources(): Promise<void> {
       epgSeq += 1;
       epg.value = {};
       epgNotice.value = '';
-      epgMode.value = '';
       epgLoading.value = false;
       return;
     }
@@ -263,7 +258,7 @@ async function loadSources(): Promise<void> {
 
 /**
  * 拉当前/下一档节目。节目单是**附加信息**：抓取超时、解析失败都不影响播放。
- * 没有显式 EPG 时服务端回退内置 51zmt；这里只记录提示文案，不写入 `err`。
+ * 没有显式 EPG 时服务端使用设置页启用的自定义源；这里只记录提示文案，不写入 `err`。
  */
 async function loadEpg(): Promise<void> {
   const p = playlist.value;
@@ -271,7 +266,6 @@ async function loadEpg(): Promise<void> {
   const seq = (epgSeq += 1);
   epg.value = {};
   epgNotice.value = '';
-  epgMode.value = '';
   epgLoading.value = false;
   if (!p || !id) return;
   const channels = p.groups.flatMap((g) => g.channels);
@@ -286,11 +280,9 @@ async function loadEpg(): Promise<void> {
     // 请求期间换源/刷新过：旧响应直接丢掉
     if (seq !== epgSeq) return;
     if (!r.available || !r.items) {
-      epgMode.value = r.mode === 'default' ? 'default' : 'configured';
       epgNotice.value = `暂无当前节目信息（${r.reason || '节目单获取失败'}）`;
       return;
     }
-    epgMode.value = r.mode === 'default' ? 'default' : 'configured';
     const next: Record<string, LiveEpgSlot> = {};
     r.items.forEach((slot, i) => {
       const c = channels[i];
@@ -298,9 +290,11 @@ async function loadEpg(): Promise<void> {
     });
     epg.value = next;
     if (!Object.keys(next).length) {
-      epgNotice.value = r.mode === 'default'
-        ? '暂无当前节目信息（内置节目单未匹配到这些频道）'
-        : '暂无当前节目信息（节目单未匹配到这些频道）';
+      epgNotice.value = r.mode === 'custom'
+        ? '暂无当前节目信息（自定义节目单未匹配到这些频道）'
+        : r.mode === 'configured'
+          ? '暂无当前节目信息（直播源节目单未匹配到这些频道）'
+          : '暂无当前节目信息（没有可用的自定义 EPG，请在设置 → EPG 中添加并启用）';
     }
   } catch (e) {
     if (seq !== epgSeq) return;
@@ -372,7 +366,6 @@ async function loadPlaylist(force: boolean): Promise<void> {
     epgSeq += 1;
     epg.value = {};
     epgNotice.value = '';
-    epgMode.value = '';
     epgLoading.value = false;
     err.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -871,7 +864,7 @@ onUnmounted(() => {
         </label>
         <label class="lfield">
           <span>EPG</span>
-          <input v-model="editEpg" placeholder="可选：XMLTV 节目单地址" />
+          <input v-model="editEpg" placeholder="可选：XMLTV 地址（.xml / .gz）；留空则用设置 → EPG 中启用的源" />
         </label>
         <p v-if="editErr" class="lerr">{{ editErr }}</p>
         <div class="lcard-foot">
