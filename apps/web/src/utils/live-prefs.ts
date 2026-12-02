@@ -37,6 +37,38 @@ export function saveLiveTimeoutSec(sec: number): boolean {
 }
 
 /**
+ * `#925` 同分组同名频道归并开关（默认开启）。
+ *
+ * 归并本身在服务端做（要跨条目收集线路），这里只存「这台机器上要不要合并」，
+ * 直播页请求 `/api/live/playlist/:id` 时带 `merge=0` 关闭。
+ */
+export const LIVE_MERGE_KEY = 'yuedu-live-merge-channels';
+
+/** 校验存储值：缺省/空 ⇒ 开启；只有明确的关闭值才关（0/false/off/no） */
+export function normalizeLiveMergeChannels(raw: unknown): boolean {
+  if (raw === '' || raw === null || raw === undefined) return true;
+  const s = String(raw).trim().toLowerCase();
+  return !(s === '0' || s === 'false' || s === 'off' || s === 'no');
+}
+
+export function loadLiveMergeChannels(): boolean {
+  try {
+    return normalizeLiveMergeChannels(localStorage.getItem(LIVE_MERGE_KEY));
+  } catch {
+    return true;
+  }
+}
+
+export function saveLiveMergeChannels(on: boolean): boolean {
+  try {
+    localStorage.setItem(LIVE_MERGE_KEY, on ? '1' : '0');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 收藏存储键：**按源隔离** —— 不同直播源的频道列表毫不相干，
  * 混存会导致「换了源还看到别的源收藏的频道」。
  */

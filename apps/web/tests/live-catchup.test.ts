@@ -14,6 +14,7 @@ import {
   liveChannelKey,
   liveFavoritesKey,
   normalizeFavoriteKeys,
+  normalizeLiveMergeChannels,
   normalizeLiveTimeoutSec,
 } from '../src/utils/live-prefs';
 
@@ -79,6 +80,16 @@ test('超时偏好：默认 15 秒、0 合法、非法回落默认、超上限�
   assert.equal(normalizeLiveTimeoutSec('20'), 20);
   assert.equal(normalizeLiveTimeoutSec(-5), 0);
   assert.equal(normalizeLiveTimeoutSec(9999), LIVE_TIMEOUT_MAX_SEC);
+});
+
+test('归并偏好：默认开启，只有明确的关闭值才关', () => {
+  assert.equal(normalizeLiveMergeChannels(null), true);
+  assert.equal(normalizeLiveMergeChannels(''), true);
+  assert.equal(normalizeLiveMergeChannels('1'), true);
+  assert.equal(normalizeLiveMergeChannels('true'), true);
+  assert.equal(normalizeLiveMergeChannels('0'), false);
+  assert.equal(normalizeLiveMergeChannels('false'), false);
+  assert.equal(normalizeLiveMergeChannels('OFF'), false);
 });
 
 test('收藏：按源隔离的键名 + 收藏键校验（去重/去非字符串/限量）', () => {

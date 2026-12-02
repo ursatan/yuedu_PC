@@ -109,6 +109,79 @@ class GroupBag {
   }
 }
 
+/**
+ * `#925` 频道名归一键：全半角、大小写、空白差异不参与同名判定。
+ *
+ * 只抹平用户明确要求的三类差异（NFKC 抹平全半角，小写，去掉所有空白），
+ * **不**像 EPG 匹配那样连字符/点也去掉 —— 归并会直接改变左栏条目，
+ * 口径过宽容易把「CCTV-1」之外的近似台名误并成一条。
+ */
+export function liveChannelNameKey(name: string): string {
+  return String(name ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+}
+
+/** 频道自身线路（`urls[]` 优先，旧数据只有 `url` 时兜底），去空去重且保持原顺序 */
+function channelLineUrls(channel: LiveChannel): string[] {
+  const list = (channel.urls?.length ? channel.urls : [channel.url]).map((u) => u.trim()).filter(Boolean);
+  return [...new Set(list)];
+}
+
+/**
+ * `#925` 同一份清单、同一分组内**同名频道归并成一条多线路频道**。
+ *
+ * 规则（用户口径）：
+ *  · 只在同组内合并，跨分组不合并；组内保留首次出现位置；
+ *  · 名称按 `liveChannelNameKey` 归一后判同名，显示名保留第一条的原始写法；
+ *  · 线路按清单原顺序收集，重复地址只留一条；
+ *  · 台标取第一条非空（第一条没有就顺延到下一条）；
+ *  · 只有一条线路时仍只写 `url`，多线路才写 `urls`（与 `#914` 模型一致）。
+ *
+ * `parseLivePlaylist` 保持**原始清单**输出（缓存也存原始数据），由路由层按
+ * 用户偏好决定是否调用本函数；关掉归并时每个条目独立显示。
+ */
+export function mergeLivePlaylist(playlist: LivePlaylist): LivePlaylist {
+  const groups: LiveGroup[] = [];
+  let total = 0;
+
+  for (const group of playlist.groups) {
+    const merged: LiveChannel[] = [];
+    const byName = new Map<string, LiveChannel>();
+
+    for (const channel of group.channels) {
+      const key = liveChannelNameKey(channel.name);
+      const hit = key ? byName.get(key) : undefined;
+      const urls = channelLineUrls(channel);
+
+      if (!hit) {
+        const copy: LiveChannel = { ...channel };
+        const first = urls[0] ?? channel.url;
+        copy.url = first;
+        if (urls.length > 1) copy.urls = urls;
+        else delete copy.urls;
+        merged.push(copy);
+        if (key) byName.set(key, copy);
+        total += 1;
+        continue;
+      }
+
+      const lineUrls = hit.urls ?? [hit.url];
+      for (const url of urls) {
+        if (!lineUrls.includes(url)) lineUrls.push(url);
+      }
+      if (lineUrls.length > 1) hit.urls = lineUrls;
+      // 台标取第一条非空；其余元信息同样在首条缺失时由后续条目补齐
+      if (!hit.logo && channel.logo) hit.logo = channel.logo;
+      if (!hit.tvgId && channel.tvgId) hit.tvgId = channel.tvgId;
+      if (!hit.tvgName && channel.tvgName) hit.tvgName = channel.tvgName;
+      if (!hit.catchup && channel.catchup) hit.catchup = channel.catchup;
+    }
+
+    groups.push({ name: group.name, channels: merged });
+  }
+
+  return { ...playlist, groups, total };
+}
+
 /** 取 `#EXTINF` 行尾的频道名：属性之后的第一个**引号外**逗号，其后即名称 */
 function channelNameOf(line: string): string {
   let inQuote = false;

@@ -163,7 +163,7 @@ import { normalizeNavUrl } from './nav-url';
 import { createSiteCustomizeStore } from './site-customize-store';
 // `#914` 直播源存储 + m3u/txt 频道清单解析（TVBox 配置的 `lives` 段）
 import { createLiveStore } from './live-store';
-import { parseLivePlaylist, type LivePlaylist } from './live-playlist';
+import { mergeLivePlaylist, parseLivePlaylist, type LivePlaylist } from './live-playlist';
 // `#914`/`#921` EPG 节目单：XMLTV（含 .gz）抓取/解析/匹配；只认用户自定义源，无内置兜底
 import { createEpgService, resolveEpgLookup } from './live-epg';
 // `#921` 自定义 EPG 源地址簿（增删改复制 + 单选启用）
@@ -4577,17 +4577,21 @@ app.delete<{ Params: { id: string } }>('/api/live/epg-sources/:id', async (req, 
   return epgSourcesStore.view();
 });
 
-app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
+app.get<{ Params: { id: string }; Querystring: { refresh?: string; merge?: string } }>(
   '/api/live/playlist/:id',
   async (req, reply) => {
     const source = liveStore.list().find((s) => s.id === req.params.id);
     if (!source) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
 
+    /** `#925` 同组同名频道归并默认开启；`?merge=0` 时每个条目独立返回 */
+    const merge = req.query.merge !== '0';
+    const view = (playlist: LivePlaylist): LivePlaylist => (merge ? mergeLivePlaylist(playlist) : playlist);
+
     const now = Date.now();
     const refresh = req.query.refresh === '1';
     const hit = livePlaylistCache.get(source.id);
     if (hit && hit.url === source.url && !refresh && now - hit.at < LIVE_PLAYLIST_TTL_MS) {
-      return { source, ...hit.playlist, fetchedAt: hit.at, cached: true, ...(source.kind === 'local' ? { local: true } : {}) };
+      return { source, ...view(hit.playlist), fetchedAt: hit.at, cached: true, ...(source.kind === 'local' ? { local: true } : {}) };
     }
 
     // 本地文件源：永远读服务端保存的清单，不发网络请求
@@ -4596,7 +4600,7 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
       if (!text) return reply.code(410).send({ error: '本地直播清单已丢失，请重新导入', source });
       const playlist = parseLivePlaylist(text);
       livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
-      return { source, ...playlist, fetchedAt: now, cached: true, local: true };
+      return { source, ...view(playlist), fetchedAt: now, cached: true, local: true };
     }
 
     const started = Date.now();
@@ -4606,7 +4610,7 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
       // `#920` 在线清单也保存一份快照：断网/上游挂掉时还能看上次的频道
       const updated = liveStore.cachePlaylist(source.id, fetched.text, playlist.format) ?? source;
       livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
-      return { source: updated, ...playlist, fetchedAt: now, cached: false, elapsedMs: Date.now() - started };
+      return { source: updated, ...view(playlist), fetchedAt: now, cached: false, elapsedMs: Date.now() - started };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       // 抓取失败但有快照 ⇒ 用上次保存的频道降级（页面能看到数据，同时提示 stale）
@@ -4614,7 +4618,7 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
       if (text) {
         const playlist = parseLivePlaylist(text);
         livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
-        return { source, ...playlist, fetchedAt: source.fetchedAt ?? now, cached: true, stale: true, warning: msg };
+        return { source, ...view(playlist), fetchedAt: source.fetchedAt ?? now, cached: true, stale: true, warning: msg };
       }
       return reply.code(502).send({ error: `直播清单抓取失败：${msg}`, source });
     }

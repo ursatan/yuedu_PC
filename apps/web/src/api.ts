@@ -1881,9 +1881,17 @@ export async function getLiveSources(): Promise<LiveSourceItem[]> {
   return (j.items ?? []) as LiveSourceItem[];
 }
 
-export async function getLivePlaylist(id: string, refresh = false): Promise<LivePlaylistResult> {
+/**
+ * `#925` 拉直播清单。`merge` 默认开启（服务端同组同名频道归并成多线路）；
+ * 关闭时每个频道条目独立返回。
+ */
+export async function getLivePlaylist(id: string, refresh = false, merge = true): Promise<LivePlaylistResult> {
+  const params = new URLSearchParams();
+  if (refresh) params.set('refresh', '1');
+  if (!merge) params.set('merge', '0');
+  const qs = params.toString();
   const r = await fetchOrExplain(
-    `${BASE}/live/playlist/${encodeURIComponent(id)}${refresh ? '?refresh=1' : ''}`,
+    `${BASE}/live/playlist/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`,
     { method: 'GET' },
   );
   const j = await r.json();

@@ -29,6 +29,7 @@ import {
 import { buildCatchupUrl, catchupDayCount } from '../utils/live-catchup';
 import {
   loadLiveFavorites,
+  loadLiveMergeChannels,
   loadLiveTimeoutSec,
   liveChannelKey,
   saveLiveFavorites,
@@ -563,7 +564,7 @@ async function loadPlaylist(force: boolean): Promise<void> {
   refreshing.value = force;
   err.value = '';
   try {
-    const r = await getLivePlaylist(id, force);
+    const r = await getLivePlaylist(id, force, loadLiveMergeChannels());
     playlist.value = r;
     ensureOpenGroup(r.groups);
     // 换源/刷新后旧频道可能已不存在：仍按名字+地址重新定位，定位不到就清空

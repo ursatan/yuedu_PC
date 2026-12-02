@@ -77,8 +77,14 @@ import {
 import { PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
 // B8 屏幕常亮：与阅读界面「更多 → 样式 → 动画」共用 `utils/keep-awake.ts` 的同一个 ref
 import { keepAwakePref, keepAwakeSupported, setKeepAwakePref } from '../utils/keep-awake';
-// `#923` 直播多线路超时自动换线（秒；0 = 关闭）
-import { loadLiveTimeoutSec, normalizeLiveTimeoutSec, saveLiveTimeoutSec } from '../utils/live-prefs';
+// `#923` 直播多线路超时自动换线（秒；0 = 关闭）+ `#925` 同组同名频道归并开关
+import {
+  loadLiveMergeChannels,
+  loadLiveTimeoutSec,
+  normalizeLiveTimeoutSec,
+  saveLiveMergeChannels,
+  saveLiveTimeoutSec,
+} from '../utils/live-prefs';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
@@ -1122,6 +1128,13 @@ function onLiveTimeoutChange(): void {
   const v = normalizeLiveTimeoutSec(liveTimeoutSec.value);
   liveTimeoutSec.value = v;
   saveLiveTimeoutSec(v);
+}
+
+/** `#925` 同分组同名频道归并（默认开）；关闭后直播页每个频道条目独立显示 */
+const liveMergeChannels = ref(loadLiveMergeChannels());
+function onLiveMergeChange(): void {
+  liveMergeChannels.value = !liveMergeChannels.value;
+  saveLiveMergeChannels(liveMergeChannels.value);
 }
 
 function clearShelf() {
@@ -2289,6 +2302,19 @@ watch(section, (s) => {
               style="width: 110px"
               @change="onLiveTimeoutChange"
             />
+          </div>
+        </div>
+        <!-- `#925` 同一播放源、同一分组内同名频道归并成一条多线路频道 -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>直播同名频道归并</b>
+            <span>同一播放源、同一分组里的同名频道合并成一条，地址依次作为多条线路（默认开启）</span>
+          </div>
+          <div class="setting-input">
+            <label class="rr-global" data-rr-global>
+              <input type="checkbox" :checked="liveMergeChannels" @change="onLiveMergeChange" />
+              {{ liveMergeChannels ? '已启用' : '已关闭' }}
+            </label>
           </div>
         </div>
         <div class="setting-row">

@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { parseLivePlaylist } from '../live-playlist';
+import { liveChannelNameKey, mergeLivePlaylist, parseLivePlaylist } from '../live-playlist';
 
 test('m3u：按 group-title 分组、保留 tvg-logo / tvg-id、相对地址补全', () => {
   const text = [
@@ -273,4 +273,69 @@ test('JSON：catchup 字符串 / 对象与平铺 timeshift 三种写法', () => 
 test('txt：两段式不带任何回看字段（前端据此隐藏入口）', () => {
   const r = parseLivePlaylist(['央视频道,#genre#', 'CCTV-1,https://cdn.test/1.m3u8'].join('\n'));
   assert.equal(r.groups[0]?.channels[0]?.catchup, undefined);
+});
+
+test('归并：同组同名合并为多线路，地址去重保序，显示名/台标取首条非空', () => {
+  const text = [
+    '#EXTM3U',
+    '#EXTINF:-1 group-title="📺央视频道",CCTV-1',
+    'https://cdn.test/1a.m3u8',
+    '#EXTINF:-1 group-title="📺央视频道" tvg-logo="https://img.test/cctv1.png",ＣＣＴＶ－１',
+    'https://cdn.test/1b.m3u8',
+    '#EXTINF:-1 group-title="📺央视频道",cctv-1',
+    'https://cdn.test/1c.m3u8',
+    '#EXTINF:-1 group-title="📺央视频道",CCTV-2',
+    'https://cdn.test/2.m3u8',
+    '#EXTINF:-1 group-title="卫视",CCTV-1',
+    'https://cdn.test/hn.m3u8',
+  ].join('\n');
+  const raw = parseLivePlaylist(text);
+  assert.equal(raw.total, 5, '解析层保持原始条目，缓存/关闭归并时都用它');
+  assert.equal(raw.groups[0]?.channels.length, 4);
+
+  const merged = mergeLivePlaylist(raw);
+  assert.equal(merged.total, 3);
+  assert.equal(raw.groups[0]?.channels.length, 4, '归并不修改原始清单');
+
+  const cctv1 = merged.groups[0]?.channels[0];
+  assert.equal(cctv1?.name, 'CCTV-1', '显示名保留第一条原始写法');
+  assert.equal(cctv1?.url, 'https://cdn.test/1a.m3u8', '主线路 = 第一条地址');
+  assert.deepEqual(
+    cctv1?.urls,
+    ['https://cdn.test/1a.m3u8', 'https://cdn.test/1b.m3u8', 'https://cdn.test/1c.m3u8'],
+    '线路按清单原顺序收集',
+  );
+  assert.equal(cctv1?.logo, 'https://img.test/cctv1.png', '台标取第一条非空');
+  assert.deepEqual(merged.groups[0]?.channels.map((c) => c.name), ['CCTV-1', 'CCTV-2'], '组内保留首次出现顺序');
+  assert.equal(merged.groups[1]?.name, '卫视');
+  assert.equal(merged.groups[1]?.channels[0]?.urls, undefined, '跨分组不合并，单线路不写 urls');
+});
+
+test('归并：JSON 已有 urls[] 时按原顺序拼接并跨条目去重', () => {
+  const raw = parseLivePlaylist(
+    JSON.stringify({
+      group: '央视',
+      channels: [
+        { name: 'CCTV-1', urls: ['https://cdn.test/a.m3u8', 'https://cdn.test/b.m3u8'] },
+        { name: 'CCTV-1', urls: ['https://cdn.test/b.m3u8', 'https://cdn.test/c.m3u8'], logo: 'https://img.test/1.png' },
+        { name: 'CCTV-1', url: 'https://cdn.test/a.m3u8' },
+      ],
+    }),
+  );
+  const merged = mergeLivePlaylist(raw);
+  const cctv1 = merged.groups[0]?.channels[0];
+  assert.equal(merged.groups[0]?.channels.length, 1);
+  assert.deepEqual(cctv1?.urls, [
+    'https://cdn.test/a.m3u8',
+    'https://cdn.test/b.m3u8',
+    'https://cdn.test/c.m3u8',
+  ]);
+  assert.equal(cctv1?.url, 'https://cdn.test/a.m3u8');
+  assert.equal(cctv1?.logo, 'https://img.test/1.png');
+});
+
+test('归并：名称归一仅抹平空白/全半角/大小写，不改动其他字符', () => {
+  assert.equal(liveChannelNameKey('ＣＣＴＶ－１'), liveChannelNameKey('cctv-1'));
+  assert.equal(liveChannelNameKey(' CCTV-1 '), liveChannelNameKey('CCTV - 1'));
+  assert.notEqual(liveChannelNameKey('CCTV-1'), liveChannelNameKey('CCTV-1综合'), '不同名称不合并');
 });
