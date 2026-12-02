@@ -1675,6 +1675,8 @@ export interface LiveEpgProgram {
 export interface LiveEpgSlot {
   now?: LiveEpgProgram;
   next?: LiveEpgProgram;
+  /** `#914` 当天完整节目（按时间升序）；仅请求带 `schedule` 时返回 */
+  programs?: LiveEpgProgram[];
 }
 
 export interface LiveEpgResult {
@@ -1701,11 +1703,13 @@ export async function getLiveEpg(
   channels: Array<{ name?: string; tvgId?: string }>,
   /** `#914` 清单头 EPG（`source.epg` 缺失时服务端优先用缓存，这里作为兜底） */
   epg?: string,
+  /** `#914` `schedule:true` 时返回当天完整节目（整日时间轴）；默认只回当前/下一档 */
+  options?: { schedule?: boolean },
 ): Promise<LiveEpgResult> {
   const r = await fetchOrExplain(`${BASE}/live/epg/${encodeURIComponent(sourceId)}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ channels, ...(epg ? { epg } : {}) }),
+    body: JSON.stringify({ channels, ...(epg ? { epg } : {}), ...(options?.schedule ? { schedule: true } : {}) }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));

@@ -4009,18 +4009,21 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
 
 /**
  * `#914` 直播 EPG：按源抓取 XMLTV（含 `.xml.gz`），与传入频道按 tvg-id / 频道名匹配，
- * 返回与 `channels` **同下标**的「当前 / 下一档」。
+ * 返回与 `channels` **同下标**的「当前 / 下一档」；body 带 `schedule:true` 时
+ * 每个槽位额外带当天完整节目（`programs`，直播页整日时间轴用）。
  *
  * 为什么用 POST：一次换台可能涉及整屏频道，GET 查询串装不下几百个名字；
  * 服务端匹配后只回节目，不必把整份节目单（动辄几千频道）推给前端。
  * 节目单缺失/超时/解析失败都回 200 + `available:false`——前端静默忽略，播放不受影响。
  */
-app.post<{ Params: { id: string }; Body: { channels?: unknown; epg?: unknown } }>(
+app.post<{ Params: { id: string }; Body: { channels?: unknown; epg?: unknown; schedule?: unknown } }>(
   '/api/live/epg/:id',
   async (req, reply) => {
     const source = liveStore.list().find((s) => s.id === req.params.id);
     if (!source) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
     const raw = Array.isArray(req.body?.channels) ? req.body.channels : [];
+    /** `#914` 整日时间轴：`schedule:true` 时在匹配结果里附带当天完整节目，默认仍只回当前/下一档 */
+    const lookupOptions = { includePrograms: req.body?.schedule === true };
     /**
      * `#914` EPG 地址优先级：`lives[].epg`（配置显式）> 清单头 `x-tvg-url`（服务端已解析并缓存）
      * > 前端随请求带上的清单头地址（缓存被清/过期时兜底）。
@@ -4041,9 +4044,9 @@ app.post<{ Params: { id: string }; Body: { channels?: unknown; epg?: unknown } }
      * 直接走内置；Guovin 头部地址 404 时也能自动降级出节目。
      */
     if (epgUrl) {
-      const configured = await liveEpg.lookup(source.id, epgUrl, channels);
+      const configured = await liveEpg.lookup(source.id, epgUrl, channels, undefined, lookupOptions);
       if (configured.available) return { ...configured, mode: 'configured' as const };
-      const fallback = await liveEpg.lookupDefault(source.id, channels);
+      const fallback = await liveEpg.lookupDefault(source.id, channels, undefined, lookupOptions);
       if (fallback.available) return { ...fallback, fallbackFrom: configured.reason };
       const configuredReason = configured.reason;
       return {
@@ -4051,7 +4054,7 @@ app.post<{ Params: { id: string }; Body: { channels?: unknown; epg?: unknown } }
         reason: `${configuredReason}；${fallback.reason}`,
       };
     }
-    return liveEpg.lookupDefault(source.id, channels);
+    return liveEpg.lookupDefault(source.id, channels, undefined, lookupOptions);
   },
 );
 

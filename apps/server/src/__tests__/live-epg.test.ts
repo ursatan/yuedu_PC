@@ -271,3 +271,53 @@ test('内置默认节目单：全部请求失败时准确报失败，而不是�
     assert.match(r.reason, /内置节目单（51zmt）请求失败/);
   }
 });
+
+test('整日时间轴：schedule 时附带当天完整节目，默认仍只回当前/下一档', async () => {
+  const guide = parseXmltvGuide(XML);
+  const now = Date.UTC(2026, 11, 1, 4, 30); // 12:30 +0800
+  const plain = matchEpg(guide, [{ tvgId: 'cctv1' }], now);
+  assert.equal(plain[0]?.programs, undefined, '默认不带整日列表');
+
+  const full = matchEpg(guide, [{ tvgId: 'cctv1' }], now, { includePrograms: true });
+  assert.equal(full[0]?.programs?.length, 2, '整日列表按 start 升序完整返回');
+  assert.equal(full[0]?.programs?.[0]?.title, '新闻30分 & 天气预报');
+  assert.equal(full[0]?.programs?.[1]?.title, '电视剧');
+});
+
+test('内置默认节目单：schedule 时同样给出整日列表（按时间排序）', async () => {
+  const fake: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({
+        channel_name: 'CCTV1',
+        date: '2026-12-02',
+        epg_data: [
+          { start: '12:00', end: '12:35', title: '新闻30分' },
+          { start: '12:35', end: '13:09', title: '今日说法' },
+          { start: '13:09', end: '14:00', title: '正大综艺' },
+        ],
+      }),
+      { status: 200 },
+    );
+  const now = Date.UTC(2026, 11, 2, 4, 30);
+  const service = createEpgService({ fetchImpl: fake, defaultTemplate: 'http://epg.test/{name}/{date}' });
+  const r = await service.lookupDefault('s1', [{ name: 'CCTV1' }], now, { includePrograms: true });
+  assert.ok(r.available);
+  assert.deepEqual(
+    r.items[0]?.programs?.map((p) => p.title),
+    ['新闻30分', '今日说法', '正大综艺'],
+  );
+});
+
+test('上游 204 / 空响应：静默降级为 available:false，提示准确而非「未匹配频道」', async () => {
+  const noContent: typeof fetch = async () => new Response(null, { status: 204 });
+  const a = createEpgService({ fetchImpl: noContent });
+  const r204 = await a.lookupDefault('s1', [{ name: 'CCTV1' }], Date.UTC(2026, 11, 2, 4, 30));
+  assert.equal(r204.available, false);
+  if (!r204.available) assert.match(r204.reason, /HTTP 204/);
+
+  const empty: typeof fetch = async () => new Response('', { status: 200 });
+  const b = createEpgService({ fetchImpl: empty });
+  const rEmpty = await b.lookupDefault('s1', [{ name: 'CCTV1' }], Date.UTC(2026, 11, 2, 4, 30));
+  assert.equal(rEmpty.available, false);
+  if (!rEmpty.available) assert.match(rEmpty.reason, /响应为空/);
+});

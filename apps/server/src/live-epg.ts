@@ -44,6 +44,13 @@ export interface EpgChannelKey {
 export interface EpgSlot {
   now?: EpgProgram;
   next?: EpgProgram;
+  /** 当天完整节目（按 start 升序）；仅在请求带 `schedule` 时附带 */
+  programs?: EpgProgram[];
+}
+
+/** `#914` 整日时间轴：可选附带当天完整节目，默认仍只回当前/下一档 */
+export interface EpgLookupOptions {
+  includePrograms?: boolean;
 }
 
 /** 节目单来源：显式配置（lives[].epg / 清单头）或内置默认（51zmt） */
@@ -379,7 +386,11 @@ function programsForChannelName(guide: EpgGuide, name: string): EpgProgram[] {
   return [];
 }
 
-function slotAt(list: readonly EpgProgram[] | undefined, now: number): EpgSlot | null {
+function slotAt(
+  list: readonly EpgProgram[] | undefined,
+  now: number,
+  includePrograms = false,
+): EpgSlot | null {
   if (!list || !list.length) return null;
   let nowProgram: EpgProgram | undefined;
   let next: EpgProgram | undefined;
@@ -394,6 +405,7 @@ function slotAt(list: readonly EpgProgram[] | undefined, now: number): EpgSlot |
   return {
     ...(nowProgram ? { now: nowProgram } : {}),
     ...(next ? { next } : {}),
+    ...(includePrograms ? { programs: list as EpgProgram[] } : {}),
   };
 }
 
@@ -402,7 +414,9 @@ export function matchEpg(
   guide: EpgGuide,
   channels: readonly EpgChannelKey[],
   now = Date.now(),
+  options: EpgLookupOptions = {},
 ): Array<EpgSlot | null> {
+  const includePrograms = options.includePrograms === true;
   const byName = new Map<string, string>();
   for (const ch of guide.channels) {
     for (const name of ch.names) {
@@ -418,7 +432,7 @@ export function matchEpg(
       if (key) id = byName.get(key) ?? '';
     }
     if (!id) return null;
-    return slotAt(guide.programs.get(id), now);
+    return slotAt(guide.programs.get(id), now, includePrograms);
   });
 }
 
@@ -453,6 +467,8 @@ export async function fetchXmltvText(url: string, options: XmltvFetchOptions = {
       signal: ac.signal,
     });
     if (!res.ok) throw new Error(`EPG 抓取失败：HTTP ${res.status}`);
+    // 204 / 空响应：上游明确表示「今天没有节目单」，不能当成「未匹配频道」
+    if (res.status === 204) throw new Error('EPG 响应为空（HTTP 204）');
     // `content-length` 是**线上字节**（可能已被 gzip 压缩）；解压后另按 64MB 上限兜底
     const declared = Number(res.headers.get('content-length') ?? 0);
     if (declared > maxBytes) throw new Error('EPG 文件过大');
@@ -494,9 +510,20 @@ export interface EpgLookupMiss {
 export type EpgLookup = EpgLookupHit | EpgLookupMiss;
 
 export interface EpgService {
-  lookup(sourceId: string, url: string, channels: readonly EpgChannelKey[], now?: number): Promise<EpgLookup>;
+  lookup(
+    sourceId: string,
+    url: string,
+    channels: readonly EpgChannelKey[],
+    now?: number,
+    options?: EpgLookupOptions,
+  ): Promise<EpgLookup>;
   /** 没有显式 EPG 地址时，按频道名查询内置 51zmt 节目单 */
-  lookupDefault(sourceId: string, channels: readonly EpgChannelKey[], now?: number): Promise<EpgLookup>;
+  lookupDefault(
+    sourceId: string,
+    channels: readonly EpgChannelKey[],
+    now?: number,
+    options?: EpgLookupOptions,
+  ): Promise<EpgLookup>;
   invalidate(sourceId: string): void;
 }
 
@@ -583,9 +610,13 @@ export function createEpgService(options: EpgServiceOptions = {}): EpgService {
               Math.min(options.timeoutMs ?? DEFAULT_EPG_TIMEOUT_MS, deadline - Date.now()),
             ),
           });
-          sawResponse = true;
           const trimmed = text.trim();
-          if (!trimmed) continue;
+          if (!trimmed) {
+            // 200 但空 body：上游异常，记录下来而不是误报「未匹配到频道」
+            lastError = lastError || 'EPG 响应为空';
+            continue;
+          }
+          sawResponse = true;
           let programs: EpgProgram[] = [];
           if (trimmed.startsWith('{')) {
             const parsed = parseJsonEpg(trimmed, now);
@@ -622,7 +653,7 @@ export function createEpgService(options: EpgServiceOptions = {}): EpgService {
   };
 
   return {
-    async lookup(sourceId, url, channels, now = Date.now()) {
+    async lookup(sourceId, url, channels, now = Date.now(), lookupOptions = {}) {
       const target = String(url ?? '').trim();
       if (!/^https?:\/\//i.test(target)) return { available: false, reason: '没有配置 EPG 地址' };
 
@@ -630,7 +661,7 @@ export function createEpgService(options: EpgServiceOptions = {}): EpgService {
       if (hit && hit.url === target && now - hit.at < ttlMs) {
         return {
           available: true,
-          items: matchEpg(hit.guide, channels, now),
+          items: matchEpg(hit.guide, channels, now, lookupOptions),
           fetchedAt: hit.at,
           cached: true,
         };
@@ -648,7 +679,7 @@ export function createEpgService(options: EpgServiceOptions = {}): EpgService {
         fails.delete(sourceId);
         return {
           available: true,
-          items: matchEpg(guide, channels, now),
+          items: matchEpg(guide, channels, now, lookupOptions),
           fetchedAt: now,
           cached: false,
         };
@@ -662,7 +693,7 @@ export function createEpgService(options: EpgServiceOptions = {}): EpgService {
         return { available: false, reason };
       }
     },
-    async lookupDefault(sourceId, channels, now = Date.now()) {
+    async lookupDefault(sourceId, channels, now = Date.now(), lookupOptions = {}) {
       if (!channels.length) {
         return { available: false, reason: '没有可查询的频道', mode: 'default' };
       }
@@ -687,7 +718,7 @@ export function createEpgService(options: EpgServiceOptions = {}): EpgService {
           }
           const result = await loadDefaultChannel(sourceId, name, day, now, deadline);
           if (result.programs.length) {
-            const slot = slotAt(result.programs, now);
+            const slot = slotAt(result.programs, now, lookupOptions.includePrograms === true);
             if (slot) {
               items[index] = slot;
               stats.matched += 1;

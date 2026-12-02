@@ -7,7 +7,7 @@
  * 数据来自 TVBox 配置的 `lives` 段：导入时服务端落盘（`/api/live/sources`），
  * 页面再按源抓取并解析 m3u/txt 清单（`/api/live/playlist/:id`）。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import MediaPlayer from '../components/MediaPlayer.vue';
 import {
@@ -16,6 +16,7 @@ import {
   getLivePlaylist,
   getLiveSources,
   type LiveChannelItem,
+  type LiveEpgProgram,
   type LiveEpgSlot,
   type LiveGroupItem,
   type LivePlaylistResult,
@@ -41,6 +42,14 @@ const epgLoading = ref(false);
 const epgMode = ref<'configured' | 'default' | ''>('');
 /** 换源/刷新时递增，丢弃迟到的旧 EPG 响应 */
 let epgSeq = 0;
+/** `#914` 当前频道的整日节目时间轴（按 start 升序）；空 = 不展示 */
+const timeline = ref<LiveEpgProgram[]>([]);
+const timelineEl = ref<HTMLElement | null>(null);
+/** 当前时刻：驱动「正在播」高亮与进度条，30s 前进一次 */
+const nowTs = ref(Date.now());
+/** 换台时递增，丢弃迟到的旧时间轴响应 */
+let timelineSeq = 0;
+let nowTimer: ReturnType<typeof setInterval> | undefined;
 
 function chKey(c: LiveChannelItem): string {
   return `${c.name}\u0000${c.url}`;
@@ -57,6 +66,28 @@ function hhmm(ts?: number): string {
 }
 
 const currentEpg = computed(() => (current.value ? epgOf(current.value) : undefined));
+
+/** 某一档是否正在播出（start ≤ now < stop） */
+function isNowProgram(p: LiveEpgProgram): boolean {
+  return nowTs.value >= p.start && nowTs.value < p.stop;
+}
+/** 正在播那一档的下标；没有（未开播/已结束/空档）= -1 */
+const timelineNowIndex = computed(() => timeline.value.findIndex((p) => isNowProgram(p)));
+/**
+ * 当前时间指示的插入位置：只有当 now 不落在任何一档里时，才在列表间插入
+ * 一条「现在 HH:MM」标线；落在某档里就由该档的高亮 + 进度条指示。
+ */
+const timelineNowInsertAt = computed(() => {
+  if (timelineNowIndex.value >= 0) return -1;
+  const i = timeline.value.findIndex((p) => p.start > nowTs.value);
+  return i < 0 ? timeline.value.length : i;
+});
+/** 当前档已播百分比（用于时间轴里那条当前时间进度） */
+function nowProgressPct(p: LiveEpgProgram): number {
+  const span = p.stop - p.start;
+  if (span <= 0) return 0;
+  return Math.max(0, Math.min(100, ((nowTs.value - p.start) / span) * 100));
+}
 
 const source = computed(() => sources.value.find((s) => s.id === sourceId.value) ?? null);
 /**
@@ -171,6 +202,42 @@ async function loadEpg(): Promise<void> {
   }
 }
 
+/**
+ * `#914` 拉当前频道的整日节目时间轴。只请求这一个频道（带 `schedule`），
+ * 服务端节目单已缓存，开销很小；失败**静默**——时间轴是附加信息，绝不影响播放。
+ */
+async function loadTimeline(c: LiveChannelItem | null): Promise<void> {
+  const seq = (timelineSeq += 1);
+  const id = sourceId.value;
+  timeline.value = [];
+  if (!c || !id) return;
+  try {
+    const r = await getLiveEpg(
+      id,
+      [{ name: c.name, ...(c.tvgId ? { tvgId: c.tvgId } : {}) }],
+      epgUrl.value || undefined,
+      { schedule: true },
+    );
+    if (seq !== timelineSeq) return;
+    const programs = r.available && r.items ? r.items[0]?.programs : undefined;
+    if (!programs?.length) return;
+    timeline.value = programs;
+    await nextTick();
+    if (seq === timelineSeq) scrollTimelineToNow();
+  } catch {
+    // 节目单缺失/上游异常：静默降级，面板仍显示当前/下一档
+  }
+}
+
+/** 时间轴默认滚到「正在播」附近，用户打开频道就能看到当前节目 */
+function scrollTimelineToNow(): void {
+  const box = timelineEl.value;
+  if (!box) return;
+  const target = box.querySelector<HTMLElement>('.tl-row.on') ?? box.querySelector<HTMLElement>('.tl-now');
+  if (!target) return;
+  box.scrollTop = Math.max(0, target.offsetTop - box.clientHeight / 2 + target.offsetHeight / 2);
+}
+
 async function loadPlaylist(force: boolean): Promise<void> {
   const id = sourceId.value;
   if (!id) return;
@@ -226,7 +293,19 @@ async function removeSource(): Promise<void> {
   }
 }
 
-onMounted(() => void loadSources());
+/** 换台/刷新后重新拉当前频道的整日节目 */
+watch(current, (c) => void loadTimeline(c));
+
+onMounted(() => {
+  nowTimer = setInterval(() => {
+    nowTs.value = Date.now();
+  }, 30_000);
+  void loadSources();
+});
+
+onUnmounted(() => {
+  if (nowTimer) clearInterval(nowTimer);
+});
 </script>
 
 <template>
@@ -353,6 +432,27 @@ onMounted(() => void loadSources());
             <span class="epg-next-label">下一档：</span>
             <b class="epg-next-title" :title="currentEpg.next.title">{{ currentEpg.next.title }}</b>
             <span class="epg-next-time">{{ hhmm(currentEpg.next.start) }} - {{ hhmm(currentEpg.next.stop) }}</span>
+          </div>
+          <!-- `#914` 整日节目时间轴：按时间升序，高亮正在播，带当前时间指示；多时内部滚动 -->
+          <div v-if="timeline.length" ref="timelineEl" class="epg-timeline">
+            <template v-for="(p, i) in timeline" :key="i">
+              <div v-if="timelineNowInsertAt === i" class="tl-now">
+                <span class="tl-now-dot"></span>
+                <span>现在 {{ hhmm(nowTs) }}</span>
+              </div>
+              <div class="tl-row" :class="{ on: isNowProgram(p) }">
+                <span class="tl-time">{{ hhmm(p.start) }}</span>
+                <span class="tl-title" :title="p.desc || p.title">{{ p.title }}</span>
+                <span v-if="isNowProgram(p)" class="tl-live">正在播</span>
+                <span v-if="isNowProgram(p)" class="tl-bar">
+                  <i :style="{ width: nowProgressPct(p) + '%' }"></i>
+                </span>
+              </div>
+            </template>
+            <div v-if="timelineNowInsertAt === timeline.length" class="tl-now">
+              <span class="tl-now-dot"></span>
+              <span>现在 {{ hhmm(nowTs) }}</span>
+            </div>
           </div>
         </section>
 
@@ -516,6 +616,42 @@ onMounted(() => void loadSources());
   font-weight: 600; color: var(--text-1);
 }
 .epg-next-time { margin-left: auto; flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+
+/* `#914` 整日节目时间轴：内部滚动，最多 180px，不挤压上方播放区 */
+.epg-timeline {
+  margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line);
+  max-height: 180px; overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 1px;
+}
+.tl-row {
+  position: relative; display: flex; align-items: center; gap: 8px;
+  padding: 5px 9px; border-radius: 6px; min-width: 0;
+  font-size: 12px; color: var(--text-1);
+}
+.tl-row:hover { background: var(--bg-3); }
+.tl-row.on { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.tl-time { flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+.tl-row.on .tl-time { color: var(--brand); }
+.tl-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-live {
+  margin-left: auto; flex: none; font-size: 10px; padding: 1px 7px;
+  border-radius: 999px; background: var(--brand); color: #fff;
+}
+/* 正在播这一档的底部进度条 = 当前时间指示 */
+.tl-bar {
+  position: absolute; left: 9px; right: 9px; bottom: 0; height: 2px;
+  border-radius: 2px; background: var(--bg-3); overflow: hidden;
+}
+.tl-bar i { display: block; height: 100%; background: var(--brand); }
+.tl-now {
+  display: flex; align-items: center; gap: 6px; padding: 3px 9px;
+  font-size: 10.5px; color: var(--brand);
+}
+.tl-now::after { content: ''; flex: 1; height: 1px; background: var(--brand); opacity: 0.45; }
+.tl-now-dot {
+  flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft);
+}
 
 .main-empty {
   flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
