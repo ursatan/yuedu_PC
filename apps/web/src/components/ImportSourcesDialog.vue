@@ -22,6 +22,7 @@ import {
   type ImportFormatHint, type ImportJobProgress, type ImportPreview, type ImportPreviewItem,
   type PreviewJob,
 } from '../api';
+import TvboxSubscriptionsPanel from './TvboxSubscriptionsPanel.vue';
 
 const props = defineProps<{
   defaultGroup?: string;
@@ -43,7 +44,7 @@ const FORMATS: Array<{ v: ImportFormatHint; label: string; icon: string }> = [
   { v: 'tvbox', label: 'TVBox 站点源', icon: '📺' },
 ];
 
-type Mode = 'text' | 'file' | 'url';
+type Mode = 'text' | 'file' | 'url' | 'tvbox';
 const mode = ref<Mode>('text');
 const formatHint = ref<ImportFormatHint>('auto');
 const group = ref(props.defaultGroup ?? '');
@@ -315,13 +316,39 @@ async function retryFailed(): Promise<void> {
 }
 
 function switchMode(m: Mode): void {
+  if (m === 'tvbox') {
+    mode.value = 'tvbox';
+    formatHint.value = 'tvbox';
+    preview.value = null;
+    err.value = '';
+    return;
+  }
+  // 从 TVBox 订阅页回到普通导入时，把仅用于该页的 tvbox 格式提示还原
+  if (mode.value === 'tvbox' && formatHint.value === 'tvbox') formatHint.value = 'auto';
   mode.value = m;
   preview.value = null;
   err.value = '';
 }
 
+/**
+ * `#918` 点击格式条里的「TVBox 站点源」= 切到独立订阅管理页；
+ * 其它格式仍是普通导入的识别提示。
+ */
+function selectFormat(v: ImportFormatHint): void {
+  if (v === 'tvbox') {
+    switchMode('tvbox');
+    return;
+  }
+  formatHint.value = v;
+  if (mode.value === 'tvbox') {
+    mode.value = 'text';
+    preview.value = null;
+    err.value = '';
+  }
+}
+
 watch([formatHint, group], () => {
-  if (mode.value !== 'url') schedulePreview(200);
+  if (mode.value !== 'url' && mode.value !== 'tvbox') schedulePreview(200);
 });
 watch(mode, (m) => {
   if (m === 'text' && text.value.trim()) schedulePreview(150);
@@ -368,7 +395,7 @@ onBeforeUnmount(() => {
             <button
               v-for="f in FORMATS" :key="f.v"
               class="chip" :class="{ on: formatHint === f.v }"
-              @click="formatHint = f.v"
+              @click="selectFormat(f.v)"
             >{{ f.icon }} {{ f.label }}</button>
           </div>
           <span class="hint">「自动识别」按内容特征判断，认错时可手动指定</span>
@@ -379,8 +406,13 @@ onBeforeUnmount(() => {
           <button class="tab" :class="{ on: mode === 'text' }" @click="switchMode('text')">粘贴文本</button>
           <button class="tab" :class="{ on: mode === 'file' }" @click="switchMode('file')">上传文件</button>
           <button class="tab" :class="{ on: mode === 'url' }" @click="switchMode('url')">粘贴 URL</button>
+          <button class="tab" :class="{ on: mode === 'tvbox' }" @click="switchMode('tvbox')">📺 TVBox 站点源</button>
         </div>
 
+        <!-- `#918` TVBox 站点源独立页：只管理订阅链接（导入列表），不做站点启用/切换 -->
+        <TvboxSubscriptionsPanel v-if="mode === 'tvbox'" />
+
+        <template v-else>
         <!-- 粘贴文本 -->
         <template v-if="mode === 'text'">
           <textarea
@@ -537,9 +569,14 @@ onBeforeUnmount(() => {
             <button class="btn sm" :disabled="committing" @click="retryFailed">重试失败 {{ failedRows.length }} 条</button>
           </div>
         </div>
+        </template>
       </div>
 
       <div class="dlg-foot">
+        <template v-if="mode === 'tvbox'">
+          <button class="btn sm ghost" @click="emit('close')">关闭</button>
+        </template>
+        <template v-else>
         <button class="btn sm ghost" @click="emit('close')">取消</button>
         <button
           class="btn sm primary"
@@ -548,6 +585,7 @@ onBeforeUnmount(() => {
         >
           {{ committing ? '⟳ 导入中…' : checkedCount ? `导入已选 ${checkedCount} 条` : `导入 ${preview?.lives?.length ?? 0} 条直播源` }}
         </button>
+        </template>
       </div>
     </div>
   </div>

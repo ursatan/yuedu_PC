@@ -26,6 +26,8 @@ import type { BatchLoginResult } from './batch-protocol';
 import { runImportInChunks, type ImportRowsBatch } from './import-job';
 // `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
 import { createSourceSubsStore } from './source-subscriptions';
+// `#918` TVBox 订阅链接地址簿（独立文件，允许 clan:// / file:// 本地包地址）
+import { createTvboxSubsStore, previewTvboxSubscriptions, resolveTvboxSubscription } from './tvbox-subscriptions';
 import { createTvboxAssetsStore } from './tvbox-assets';
 import { createCatvodModuleLoader } from './tvbox-catvod-modules';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
@@ -425,6 +427,10 @@ function legacySourceDirs(): string[] {
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 /** `B21` 源订阅地址簿（独立 JSON；内容不缓存） */
 const sourceSubsStore = createSourceSubsStore(DATA_DIR);
+/** `#918` TVBox 订阅链接地址簿（独立 JSON；允许 clan:// / file:// 本地包地址） */
+const tvboxSubsStore = createTvboxSubsStore(DATA_DIR);
+/** `#918` TVBox 本地包根：默认 `<DATA_DIR>/TVBox`，可用 YUEDU_TVBOX_ROOT 覆盖 */
+const TVBOX_LOCAL_ROOT = process.env.YUEDU_TVBOX_ROOT ?? path.join(DATA_DIR, 'TVBox');
 /** `#914` 直播源（TVBox 配置 `lives` 段导入后的落盘位置，独立 JSON） */
 const liveStore = createLiveStore(DATA_DIR);
 /** `#914` EPG：按源缓存解析后的 XMLTV（30 分钟），坏地址短期负缓存 */
@@ -3934,6 +3940,76 @@ app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, 
     return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
   }
 });
+
+/**
+ * `#918` TVBox 订阅链接（源管理 →「导入源」→ TVBox 站点源）。
+ *
+ * ★ 与 B21 地址簿分开存：这里允许 `clan://` / `file://`，且「导入」会把多仓自动拆成单仓。
+ * 本轮只维护列表；启用/切换/清理不在本接口。
+ */
+app.get('/api/tvbox/subscriptions', async () => ({ items: tvboxSubsStore.list() }));
+
+app.put<{ Body: { items?: unknown } }>('/api/tvbox/subscriptions', async (req, reply) => {
+  try {
+    return { items: tvboxSubsStore.replace(req.body?.items ?? []) };
+  } catch (e) {
+    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post<{ Body: { name?: unknown; url?: unknown } }>(
+  '/api/tvbox/subscriptions/preview',
+  async (req, reply) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name : '';
+    const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const resolved = await resolveTvboxSubscription(
+      { name, url },
+      {
+        root: TVBOX_LOCAL_ROOT,
+        fetchText: async (u) => {
+          const got = await fetchImportText(u);
+          return got.ok ? { ok: true, text: got.text } : { ok: false, error: got.error };
+        },
+      },
+    );
+    if (!resolved.ok) return reply.code(400).send({ error: resolved.error });
+    // 与「导入源」一致：先预览（新增 / 重复 / 更新 + 勾选），用户确认后再落盘
+    return {
+      kind: resolved.kind,
+      warnings: resolved.warnings,
+      entries: previewTvboxSubscriptions(resolved.entries, tvboxSubsStore.list()),
+    };
+  },
+);
+
+/**
+ * `#918` 确认导入：只写用户勾中的条目。
+ * `entries` 用预览返回的候选（含 verdict），`selected` 是候选下标；缺省 = 全选。
+ */
+app.post<{ Body: { entries?: unknown; selected?: unknown } }>(
+  '/api/tvbox/subscriptions/commit',
+  async (req, reply) => {
+    const raw = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const entries = raw
+      .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && !Array.isArray(x))
+      .map((x) => ({
+        name: typeof x['name'] === 'string' ? x['name'] : '',
+        url: typeof x['url'] === 'string' ? x['url'] : '',
+        ...(typeof x['parentUrl'] === 'string' && x['parentUrl'].trim()
+          ? { parentUrl: x['parentUrl'] }
+          : {}),
+      }));
+    if (!entries.length) return reply.code(400).send({ error: '没有可导入的条目' });
+    const selected = Array.isArray(req.body?.selected)
+      ? (req.body.selected as unknown[]).filter((n): n is number => typeof n === 'number')
+      : undefined;
+    try {
+      return tvboxSubsStore.merge(entries, selected);
+    } catch (e) {
+      return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  },
+);
 
 /* ---------------------------------------------------------------------------
  * `#914` 直播 / IPTV（第一个切片）

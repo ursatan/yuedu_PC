@@ -1599,6 +1599,93 @@ export async function putSourceSubscriptions(items: SourceSubscription[]): Promi
   return (j.items ?? []) as SourceSubscription[];
 }
 
+// ---- `#918` TVBox 订阅链接：源管理 →「导入源」→ TVBox 站点源（独立地址簿） ----
+export interface TvboxSubscription {
+  id: string;
+  name: string;
+  url: string;
+  /** 多仓展开出的子仓指回父清单地址 */
+  parentUrl?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type TvboxSubVerdict = 'new' | 'dup' | 'update';
+
+export interface TvboxSubCandidate {
+  name: string;
+  url: string;
+  parentUrl?: string;
+}
+
+export interface TvboxSubPreviewEntry extends TvboxSubCandidate {
+  verdict: TvboxSubVerdict;
+  existingId?: string;
+}
+
+export interface TvboxSubscriptionPreview {
+  kind: 'single' | 'multi';
+  entries: TvboxSubPreviewEntry[];
+  warnings: string[];
+}
+
+export interface TvboxSubscriptionCommitResult {
+  items: TvboxSubscription[];
+  added: number;
+  updated: number;
+  skipped: number;
+}
+
+/**
+ * 导入预览：多仓自动拆成单仓，并逐项标出「新增 / 重复 / 更新」。
+ * 只读，不写地址簿；用户确认后再调 `commitTvboxSubscription`。
+ */
+export async function previewTvboxSubscription(body: {
+  name?: string;
+  url: string;
+}): Promise<TvboxSubscriptionPreview> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions/preview`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as TvboxSubscriptionPreview;
+}
+
+/** 确认导入：只提交勾中的候选下标（缺省 = 全选） */
+export async function commitTvboxSubscription(body: {
+  entries: TvboxSubCandidate[];
+  selected: number[];
+}): Promise<TvboxSubscriptionCommitResult> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions/commit`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as TvboxSubscriptionCommitResult;
+}
+export async function getTvboxSubscriptions(): Promise<TvboxSubscription[]> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions`, { method: 'GET' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return (j.items ?? []) as TvboxSubscription[];
+}
+
+export async function putTvboxSubscriptions(items: TvboxSubscription[]): Promise<TvboxSubscription[]> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ items }),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return (j.items ?? []) as TvboxSubscription[];
+}
+
 // ---- `#914` 直播 / IPTV：TVBox `lives` 导入后的清单与频道播放列表 ----
 export interface LiveSourceItem {
   id: string;
@@ -1615,10 +1702,15 @@ export interface LiveSourceItem {
 
 export interface LiveChannelItem {
   name: string;
+  /** 主线路（= `urls[0]`） */
   url: string;
+  /** 同一频道的多条线路：播放默认第一条，失败按顺序切换 */
+  urls?: string[];
   logo?: string;
   /** m3u 的 `tvg-id`：EPG 匹配首选键 */
   tvgId?: string;
+  /** m3u 的 `tvg-name` / JSON 的 `tvgName`：EPG 名称匹配辅助键 */
+  tvgName?: string;
 }
 
 export interface LiveGroupItem {
@@ -1702,15 +1794,10 @@ export async function getLiveEpg(
   sourceId: string,
   channels: Array<{ name?: string; tvgId?: string }>,
   /** `#914` 清单头 EPG（`source.epg` 缺失时服务端优先用缓存，这里作为兜底） */
-  /** 主线路（= `urls[0]`） */
   epg?: string,
-  /** 同一频道的多条线路：播放默认第一条，失败按顺序切换 */
-  urls?: string[];
   /** `#914` `schedule:true` 时返回当天完整节目（整日时间轴）；默认只回当前/下一档 */
   options?: { schedule?: boolean },
 ): Promise<LiveEpgResult> {
-  /** m3u 的 `tvg-name` / JSON 的 `tvgName`：EPG 名称匹配辅助键 */
-  tvgName?: string;
   const r = await fetchOrExplain(`${BASE}/live/epg/${encodeURIComponent(sourceId)}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
