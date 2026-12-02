@@ -67,8 +67,10 @@ function normalizeRecord(raw: unknown): LiveSourceRecord | undefined {
     addedAt: typeof o['addedAt'] === 'number' && Number.isFinite(o['addedAt']) ? o['addedAt'] : 0,
     updatedAt: typeof o['updatedAt'] === 'number' && Number.isFinite(o['updatedAt']) ? o['updatedAt'] : 0,
   };
+  // `#914` 旧数据里 group 可能是归一化默认名「未命名配置」——它对用户没有信息量，
+  // 读回时直接当空处理；重新导入时会写入来源标签（URL 主机名 / 文件名）。
   const group = str(o['group']);
-  if (group) rec.group = group;
+  if (group && group !== '未命名配置') rec.group = group;
   const ua = str(o['ua']);
   if (ua) rec.ua = ua;
   // 旧数据/手工编辑可能写 `epgUrl` / `epgurl`，读回时统一落到 `epg`
@@ -128,7 +130,7 @@ export function createLiveStore(dir: string): LiveStore {
         };
         // 导入值优先；源配置里没写就保留旧值（避免二次导入把 ua/epg/logo 清掉）
         const group = str(it.group);
-        if (group) rec.group = group;
+        if (group && group !== '未命名配置') rec.group = group;
         const ua = str(it.ua);
         if (ua) rec.ua = ua;
         const epg = str(it.epg);

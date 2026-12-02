@@ -27,6 +27,13 @@ export interface LivePlaylist {
   groups: LiveGroup[];
   /** 解析出的频道总数（去重后） */
   total: number;
+  /**
+   * `#EXTM3U` 头部自带的节目单地址（`x-tvg-url` / `url-tvg`）。
+   *
+   * `#914`：真实源（如 Guovin 的 result.m3u）EPG 不在 `lives[].epg`，而在清单头；
+   * txt 清单没有这个字段。页面/接口用它作为 `source.epg` 缺失时的兜底。
+   */
+  epg?: string;
 }
 
 /** 单份清单的频道上限：恶意/超长清单不能把界面和服务端内存拖死 */
@@ -93,6 +100,21 @@ function attrOf(line: string, name: string): string {
   const re = new RegExp(`(?:^|[\\s,])${name}="([^"]*)"`, 'i');
   const m = re.exec(line);
   return m?.[1]?.trim() ?? '';
+}
+
+/**
+ * `#EXTM3U` 头部的 EPG 地址。三种写法在真实清单里都出现过：
+ * `x-tvg-url`（Guovin 等主流生成器）、`url-tvg`（老版 m3u 扩展）、`tvg-url`。
+ * 值可能是逗号/空格分隔的多个地址，只取第一个 http(s) 的。
+ */
+function headerEpgOf(headerLine: string): string | undefined {
+  for (const key of ['x-tvg-url', 'url-tvg', 'tvg-url']) {
+    const raw = attrOf(headerLine, key);
+    if (!raw) continue;
+    const first = raw.split(/[\s,;]+/).find(isHttpUrl);
+    if (first) return first;
+  }
+  return undefined;
 }
 
 function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: number } {
@@ -162,5 +184,8 @@ export function parseLivePlaylist(text: string, baseUrl?: string): LivePlaylist 
   const body = String(text ?? '').replace(/^\uFEFF/, '');
   const isM3u = /^\s*#EXTM3U\b/i.test(body) || /^\s*#EXTINF\b/im.test(body);
   const parsed = isM3u ? parseM3u(body, baseUrl) : parseTxt(body, baseUrl);
-  return { format: isM3u ? 'm3u' : 'txt', ...parsed };
+  // `#914` EPG 藏在清单头部时（真实源很常见）带出来；没有就保持缺省
+  const header = isM3u ? /^[ \t]*#EXTM3U([^\r\n]*)/im.exec(body) : null;
+  const epg = header ? headerEpgOf(header[1] ?? '') : undefined;
+  return { format: isM3u ? 'm3u' : 'txt', ...parsed, ...(epg ? { epg } : {}) };
 }

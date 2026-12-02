@@ -431,6 +431,7 @@ function tryCmsLines(text: string): Array<Record<string, unknown>> | null {
 function expandTvBox(
   input: unknown,
   push: (raw: Record<string, unknown>, kind: string) => void,
+  sourceLabel?: string,
 ): {
   parsedTotal: number;
   errors: Array<{ index: number; reason: string }>;
@@ -449,6 +450,13 @@ function expandTvBox(
       };
     }
     const cfg = normalizeConfig(input);
+    /**
+     * `#914` 分组口径：warehouse（多仓线路名）优先，其次配置名。
+     * 配置没写 `name` 时归一化会给「未命名配置」——这不是一条能给用户看的「来源」，
+     * 所以用调用方给的来源标签（URL 主机名 / 文件名 / 「手动粘贴的配置」）兜底。
+     */
+    const fallbackLabel = str(sourceLabel) || '未命名配置';
+    const configLabel = cfg.name && cfg.name !== '未命名配置' ? cfg.name : fallbackLabel;
     const triage = countTriage(cfg.sites);
     let blocked = 0;
     for (const site of cfg.sites) {
@@ -463,10 +471,10 @@ function expandTvBox(
       if (cms) {
         // `#892` warehouse 要跟着走：CMS 投影行也按线路分组（丢了会进「未分组」）
         // 单仓导入时 site.warehouse 不存在 ⇒ 用配置名兜底（与 tvbox 分支同一语义）
-        push({ ...cms, name: site.name, warehouse: site.warehouse || cfg.name }, 'maccms');
+        push({ ...cms, name: site.name, warehouse: site.warehouse || configLabel }, 'maccms');
       } else {
         // warehouse 记到派生源上：多仓展开后按仓库分组/折叠要用
-        push(cfg.name && !site.warehouse ? { ...site, warehouse: cfg.name } : { ...site }, 'tvbox');
+        push(!site.warehouse ? { ...site, warehouse: configLabel } : { ...site }, 'tvbox');
       }
     }
 
@@ -490,7 +498,7 @@ function expandTvBox(
         ...(l.ua ? { ua: l.ua } : {}),
         ...(l.epg ? { epg: l.epg } : {}),
         ...(l.logo ? { logo: l.logo } : {}),
-        ...(l.warehouse || cfg.name ? { group: l.warehouse || cfg.name } : {}),
+        ...(l.warehouse || configLabel ? { group: l.warehouse || configLabel } : {}),
       }));
     }
     if (blocked) out.hint = `${blocked} 条不支持，未导入（原因见下方）`;
@@ -524,7 +532,7 @@ function expandTvBox(
 
 export function parseImportText(
   input: string | unknown,
-  opts: { format?: ImportFormatHint; defaultGroup?: string } = {},
+  opts: { format?: ImportFormatHint; defaultGroup?: string; sourceLabel?: string } = {},
 ): ImportParseResult {
   const preview = typeof input === 'string' ? input.trim().slice(0, 140) : JSON.stringify(input ?? '').slice(0, 140);
   const errors: Array<{ index: number; reason: string }> = [];
@@ -631,7 +639,7 @@ export function parseImportText(
 
   if (Array.isArray(parsed)) {
     if (format === 'tvbox') {
-      const r = expandTvBox(parsed, push);
+      const r = expandTvBox(parsed, push, opts.sourceLabel);
       parsedTotal = r.parsedTotal;
       errors.push(...r.errors);
       triageOut = r.triage;
@@ -671,7 +679,7 @@ export function parseImportText(
     const o = parsed as Record<string, unknown>;
     parsedTotal = 1;
     if (format === 'tvbox') {
-      const r = expandTvBox(o, push);
+      const r = expandTvBox(o, push, opts.sourceLabel);
       parsedTotal = r.parsedTotal;
       errors.push(...r.errors);
       triageOut = r.triage;

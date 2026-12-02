@@ -85,6 +85,20 @@ test('EPG 字段兼容：读回 epgUrl / epgurl 统一落成 epg，二次导入�
   });
 });
 
+test('旧数据的「未命名配置」分组读回时当空（`#914`）', () => {
+  withStore((store, dir) => {
+    fs.writeFileSync(
+      path.join(dir, 'live-sources.json'),
+      JSON.stringify([{ name: '平台直播', url: 'https://x/a.txt', type: 0, group: '未命名配置' }]),
+      'utf8',
+    );
+    assert.equal(store.list()[0]?.group, undefined, '无信息量的默认名不对外暴露');
+
+    store.applyImported([{ name: '平台直播', url: 'https://x/a.txt', type: 0, group: '影视仓.com' }]);
+    assert.equal(store.list()[0]?.group, '影视仓.com', '重新导入后写入真实来源标签');
+  });
+});
+
 test('remove：按 id 删除，未知 id 返回 false', () => {
   withStore((store) => {
     store.applyImported([{ name: 'A', url: 'https://x/a.m3u', type: 0 }]);

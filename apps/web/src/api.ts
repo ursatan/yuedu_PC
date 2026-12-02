@@ -1631,6 +1631,8 @@ export interface LivePlaylistResult {
   format: 'm3u' | 'txt';
   groups: LiveGroupItem[];
   total: number;
+  /** `#914` m3u 头部自带的 EPG（`x-tvg-url` / `url-tvg`），txt 清单没有 */
+  epg?: string;
   fetchedAt: number;
   cached?: boolean;
   elapsedMs?: number;
@@ -1682,6 +1684,12 @@ export interface LiveEpgResult {
   items?: Array<LiveEpgSlot | null>;
   fetchedAt?: number;
   cached?: boolean;
+  /** 节目单来源：显式配置 / 内置 51zmt */
+  mode?: 'configured' | 'default';
+  /** 实际匹配到节目的频道数 */
+  matched?: number;
+  /** 显式节目单失败后回退内置节目单时的原失败原因 */
+  fallbackFrom?: string;
 }
 
 /**
@@ -1691,11 +1699,13 @@ export interface LiveEpgResult {
 export async function getLiveEpg(
   sourceId: string,
   channels: Array<{ name?: string; tvgId?: string }>,
+  /** `#914` 清单头 EPG（`source.epg` 缺失时服务端优先用缓存，这里作为兜底） */
+  epg?: string,
 ): Promise<LiveEpgResult> {
   const r = await fetchOrExplain(`${BASE}/live/epg/${encodeURIComponent(sourceId)}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ channels }),
+    body: JSON.stringify({ channels, ...(epg ? { epg } : {}) }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));

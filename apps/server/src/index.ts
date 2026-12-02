@@ -10,7 +10,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { domainToUnicode, fileURLToPath } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
 import Fastify from 'fastify';
 import type { FastifyReply } from 'fastify';
@@ -3585,6 +3585,22 @@ async function expandTvBoxRepo(
 }
 
 /** 导入入参：text 优先；否则 url 抓取。format 为空/'auto' = 自动识别 */
+/**
+ * `#914` 导入来源标签：配置没写 `name` 时，用它替代「未命名配置」。
+ * URL 导入取主机名（解码 IDN，去掉 `www.`）；粘贴文本没有来源可考，如实说「手动粘贴」。
+ */
+function importSourceLabel(body: { text?: string; url?: string } | undefined): string | undefined {
+  if (typeof body?.text === 'string' && body.text.trim()) return '手动粘贴的配置';
+  const url = String(body?.url ?? '').trim();
+  if (!url) return undefined;
+  try {
+    const host = domainToUnicode(new URL(url).hostname).replace(/^www\./i, '');
+    return host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function resolveImportInput(
   body: { text?: string; url?: string } | undefined,
   onProgress?: RepoProgress,
@@ -3665,6 +3681,7 @@ app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: 
     const preview = hub.previewImport(got.text, {
       format: (req.body?.format ?? 'auto') as ImportFormatHint,
       defaultGroup: req.body?.defaultGroup,
+      sourceLabel: importSourceLabel(req.body),
     });
     const noteParts = [preview.note, got.note].filter((x): x is string => !!x);
     return {
@@ -3731,6 +3748,7 @@ app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: 
         const preview = hub.previewImport(got.text, {
           format: (req.body?.format ?? 'auto') as ImportFormatHint,
           defaultGroup: req.body?.defaultGroup,
+          sourceLabel: importSourceLabel(req.body),
         });
         const noteParts = [preview.note, got.note].filter((x): x is string => !!x);
         rec.preview = {
@@ -3792,7 +3810,7 @@ app.post<{
   const format = (req.body?.format ?? 'auto') as ImportFormatHint;
   const defaultGroup = req.body?.defaultGroup;
   const selectedRows = Array.isArray(req.body?.selectedRows) ? req.body.selectedRows : undefined;
-  const parsed = parseImportText(got.text, { format, defaultGroup });
+  const parsed = parseImportText(got.text, { format, defaultGroup, sourceLabel: importSourceLabel(req.body) });
   if (req.body?.async === true) {
     // ---- `D5` 异步 job：立即返回 jobId，后台分片入库 ----
     const total = selectedRows
@@ -3997,19 +4015,43 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
  * 服务端匹配后只回节目，不必把整份节目单（动辄几千频道）推给前端。
  * 节目单缺失/超时/解析失败都回 200 + `available:false`——前端静默忽略，播放不受影响。
  */
-app.post<{ Params: { id: string }; Body: { channels?: unknown } }>(
+app.post<{ Params: { id: string }; Body: { channels?: unknown; epg?: unknown } }>(
   '/api/live/epg/:id',
   async (req, reply) => {
     const source = liveStore.list().find((s) => s.id === req.params.id);
     if (!source) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
     const raw = Array.isArray(req.body?.channels) ? req.body.channels : [];
+    /**
+     * `#914` EPG 地址优先级：`lives[].epg`（配置显式）> 清单头 `x-tvg-url`（服务端已解析并缓存）
+     * > 前端随请求带上的清单头地址（缓存被清/过期时兜底）。
+     */
+    const cached = livePlaylistCache.get(source.id);
+    const playlistEpg = cached && cached.url === source.url ? cached.playlist.epg : undefined;
+    const bodyEpg = typeof req.body?.epg === 'string' ? req.body.epg.trim() : '';
+    const epgUrl = source.epg || playlistEpg || bodyEpg || '';
     const channels = raw.slice(0, 5000).map((x) => {
       const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
       const name = typeof o['name'] === 'string' ? o['name'].trim() : '';
       const tvgId = typeof o['tvgId'] === 'string' ? o['tvgId'].trim() : '';
       return { ...(name ? { name } : {}), ...(tvgId ? { tvgId } : {}) };
     });
-    return liveEpg.lookup(source.id, source.epg ?? '', channels);
+    /**
+     * `#914` 显式地址失败时**回退内置 51zmt**：AVBox 的真实链路就是
+     * 「用户/清单给的地址抓不到 → 按频道名查内置节目单」。纯 txt 源没有地址，
+     * 直接走内置；Guovin 头部地址 404 时也能自动降级出节目。
+     */
+    if (epgUrl) {
+      const configured = await liveEpg.lookup(source.id, epgUrl, channels);
+      if (configured.available) return { ...configured, mode: 'configured' as const };
+      const fallback = await liveEpg.lookupDefault(source.id, channels);
+      if (fallback.available) return { ...fallback, fallbackFrom: configured.reason };
+      const configuredReason = configured.reason;
+      return {
+        ...fallback,
+        reason: `${configuredReason}；${fallback.reason}`,
+      };
+    }
+    return liveEpg.lookupDefault(source.id, channels);
   },
 );
 

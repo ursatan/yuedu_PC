@@ -52,6 +52,17 @@ const props = defineProps<{
    * 直播页传 true 后直接从第 2 档开始；点播保持「能直连就直连」的旧阶梯。
    */
   preferProxy?: boolean;
+  /**
+   * `#914` 直播模式：隐藏进度条 / 时长 / 暂停等点播控件（Artplayer `isLive`），
+   * 只保留音量、静音、全屏等直播需要的控件。
+   */
+  live?: boolean;
+  /**
+   * `#914` 画面适配口径：
+   *  · `contain`（默认）—— 宽高双向夹取，保证不溢出舞台（点播浮层沿用）；
+   *  · `width` —— **横向铺满**，高度按视频比例自适应（直播页，不允许左右黑边）。
+   */
+  fit?: 'contain' | 'width';
 }>();
 
 const emit = defineEmits<{
@@ -94,6 +105,12 @@ function relayout(): void {
     return;
   }
   const ratio = nature.value > 0.1 ? nature.value : 16 / 9;
+  if (props.fit === 'width') {
+    // 直播：宽度是硬约束（左右不能留黑边），高度完全由画面比例决定
+    const w = availW;
+    fitStyle.value = { width: `${Math.floor(w)}px`, height: `${Math.floor(w / ratio)}px`, 'aspect-ratio': 'auto' };
+    return;
+  }
   let h = availH;
   let w = h * ratio;
   if (w > availW) {
@@ -368,19 +385,22 @@ function mount(): void {
   destroy();
   errMsg.value = '';
   watchStage();
+  const live = props.live === true;
   art = new Artplayer({
     container,
     url: u,
     type: isHls(current.value) ? 'm3u8' : 'mp4',
     volume: 0.8,
     autoplay: true,
-    playbackRate: true,
-    aspectRatio: true,
-    setting: true,
+    /** `#914` `isLive` 让 Artplayer 不生成进度条/时长；其余点播控件在下面 remove */
+    isLive: live,
+    playbackRate: !live,
+    aspectRatio: !live,
+    setting: !live,
     fullscreen: true,
     fullscreenWeb: true,
-    pip: true,
-    miniProgressBar: true,
+    pip: !live,
+    miniProgressBar: !live,
     airplay: true,
     customType: {
       m3u8: (video: HTMLVideoElement, src: string) => {
@@ -474,6 +494,25 @@ function mount(): void {
       },
     },
   });
+  if (live) {
+    /**
+     * `#914` 直播控件收敛：暂停/进度/时长都不适用于直播流。
+     * `isLive` 已经拦掉 progress/time/mini-progress-bar；这里再显式移除暂停键，
+     * 只剩音量/静音/全屏（airplay 也保留）。
+     */
+    for (const name of [
+      'playAndPause',
+      'progress',
+      'time',
+      'setting',
+      'pip',
+      'playbackRate',
+      'aspectRatio',
+      'mini-progress-bar',
+    ]) {
+      art.controls.remove(name);
+    }
+  }
   // artplayer 的错误事件（非 HLS 路径：mp4 403/404、编码不支持等）
   // `#893g` 网页全屏（fullscreenWeb）esc 退出后黑屏且界面残留全屏——
   // ArtPlayer 的 fullscreenWeb 是 CSS 全屏，浏览器原生 fullscreenchange / resize
@@ -550,7 +589,7 @@ watch(
 </script>
 
 <template>
-  <div class="mp-shell" ref="shell" :style="fitStyle">
+  <div class="mp-shell" :class="{ 'is-live': live }" ref="shell" :style="fitStyle">
     <div v-if="errMsg" class="mp-err">{{ errMsg }}</div>
   </div>
 </template>
@@ -563,6 +602,21 @@ watch(
   background: #000;
   border-radius: 10px;
   overflow: hidden;
+}
+/*
+ * `#914` 直播兜底：Artplayer 的 `art-progress` 模板节点即使不挂 control 也会留在 DOM 里，
+ * 这里按直播态整体隐藏进度/时间/暂停一类的点播控件，只留音量与全屏。
+ */
+.mp-shell.is-live :deep(.art-progress),
+.mp-shell.is-live :deep(.art-time),
+.mp-shell.is-live :deep(.art-control-time),
+.mp-shell.is-live :deep(.art-control-progress),
+.mp-shell.is-live :deep(.art-control-playAndPause),
+.mp-shell.is-live :deep(.art-control-playbackRate),
+.mp-shell.is-live :deep(.art-control-setting),
+.mp-shell.is-live :deep(.art-control-pip),
+.mp-shell.is-live :deep(.art-mini-progress-bar) {
+  display: none !important;
 }
 /* 错误提示浮在画面上（artplayer 也会往容器里插 DOM，不能挤占布局） */
 .mp-err {

@@ -224,6 +224,20 @@ test('lives-only 配置能识别、能解析（0 条站点 + N 条直播）', ()
   assert.equal(r.lives?.length, 1);
 });
 
+test('配置没 name 时，分组用导入来源标签兜底（不再显示「未命名配置」）（`#914`）', () => {
+  const text = JSON.stringify({
+    lives: [{ name: '平台直播', url: 'https://example.test/zb.php' }],
+    sites: [{ key: 'a', name: 'A', type: 1, api: 'https://a.test/api.php/provide/vod/' }],
+  });
+  const withLabel = parseImportText(text, { format: 'tvbox', sourceLabel: '影视仓.com' });
+  assert.equal(withLabel.lives?.[0]?.group, '影视仓.com');
+  assert.equal(withLabel.rows[0]?.group, '影视仓.com', '站点分组与直播源同一口径');
+
+  const noLabel = parseImportText(text, { format: 'tvbox' });
+  assert.equal(noLabel.lives?.[0]?.group, '未命名配置', '没有来源可考时才退回内部默认名');
+  assert.equal(noLabel.rows[0]?.group, '未命名配置');
+});
+
 test('多仓合并后的 lives 带 warehouse（按线路名分组）', () => {
   const r = parseImportText(
     JSON.stringify({

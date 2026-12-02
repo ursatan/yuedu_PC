@@ -82,6 +82,35 @@ test('txt：没有分组标记的通道落到「未分组」，无效行跳过',
   assert.deepEqual(r.groups[0]?.channels.map((c) => c.name), ['频道A', '频道C']);
 });
 
+test('m3u：头部 x-tvg-url / url-tvg 带出 EPG 地址（`#914`）', () => {
+  const x = parseLivePlaylist(
+    [
+      '#EXTM3U x-tvg-url="https://epg.test/pp.xml"',
+      '#EXTINF:-1 group-title="央视",CCTV-1',
+      'https://cdn.test/1.m3u8',
+    ].join('\n'),
+  );
+  assert.equal(x.epg, 'https://epg.test/pp.xml');
+
+  const legacy = parseLivePlaylist(
+    [
+      '#EXTM3U url-tvg="https://epg.test/a.xml,https://epg.test/b.xml"',
+      '#EXTINF:-1,CCTV-1',
+      'https://cdn.test/1.m3u8',
+    ].join('\n'),
+  );
+  assert.equal(legacy.epg, 'https://epg.test/a.xml', '多地址取第一个 http(s)');
+
+  const noEpg = parseLivePlaylist(['#EXTM3U', '#EXTINF:-1,CCTV-1', 'https://cdn.test/1.m3u8'].join('\n'));
+  assert.equal(noEpg.epg, undefined, '头部没写 EPG 时不凭空生成');
+});
+
+test('txt：没有清单头 EPG（txt 清单格式本身不带）（`#914`）', () => {
+  const r = parseLivePlaylist(['央视频道,#genre#', 'CCTV-1,https://cdn.test/1.m3u8'].join('\n'));
+  assert.equal(r.format, 'txt');
+  assert.equal(r.epg, undefined);
+});
+
 test('空清单不抛错', () => {
   const r = parseLivePlaylist('');
   assert.equal(r.total, 0);

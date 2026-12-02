@@ -34,6 +34,11 @@ const filter = ref('');
 const current = ref<LiveChannelItem | null>(null);
 /** 频道 key → 当前/下一档；EPG 不可用时保持为空，界面不显示任何节目 */
 const epg = ref<Record<string, LiveEpgSlot>>({});
+/** 最近一次 EPG 的状态提示：准确区分「获取失败 / 未匹配 / 内置节目单」 */
+const epgNotice = ref('');
+const epgLoading = ref(false);
+/** 本次节目单实际来源：显式配置或内置；用于「未匹配」文案 */
+const epgMode = ref<'configured' | 'default' | ''>('');
 /** 换源/刷新时递增，丢弃迟到的旧 EPG 响应 */
 let epgSeq = 0;
 
@@ -54,6 +59,22 @@ function hhmm(ts?: number): string {
 const currentEpg = computed(() => (current.value ? epgOf(current.value) : undefined));
 
 const source = computed(() => sources.value.find((s) => s.id === sourceId.value) ?? null);
+/**
+ * `#914` EPG 地址有两个来源：`lives[].epg`（配置显式）与 m3u 清单头 `x-tvg-url`。
+ * 页面统一用这个 computed 判断「有没有配置 EPG」，避免明明清单头带了节目单却提示没有。
+ */
+const epgUrl = computed(() => source.value?.epg || playlist.value?.epg || '');
+/**
+ * 没有节目信息时的说明。没有显式 EPG 时服务端会自动查内置 51zmt，
+ * 所以不能再显示「没有配置 EPG」——要根据真实请求结果区分失败/未匹配。
+ */
+const epgMissingText = computed(() => {
+  if (epgLoading.value) return '正在获取节目单…';
+  if (epgNotice.value) return epgNotice.value;
+  return epgMode.value === 'default' || !epgUrl.value
+    ? '暂无当前节目信息（内置节目单未匹配到该频道）'
+    : '暂无当前节目信息（节目单未匹配到该频道）';
+});
 const playFormat = computed(() => {
   const u = current.value?.url ?? '';
   return /\.mp4(\?|#|$)/i.test(u) ? 'mp4' : 'm3u8';
@@ -88,6 +109,9 @@ async function loadSources(): Promise<void> {
       current.value = null;
       epgSeq += 1;
       epg.value = {};
+      epgNotice.value = '';
+      epgMode.value = '';
+      epgLoading.value = false;
       return;
     }
     const keep = sources.value.some((s) => s.id === sourceId.value);
@@ -99,32 +123,51 @@ async function loadSources(): Promise<void> {
 }
 
 /**
- * 拉当前/下一档节目。节目单是**附加信息**：地址缺失、抓取超时、解析失败都静默忽略，
- * 既不写入 `err`、也不影响播放（服务端同样以 `available:false` 回 200）。
+ * 拉当前/下一档节目。节目单是**附加信息**：抓取超时、解析失败都不影响播放。
+ * 没有显式 EPG 时服务端回退内置 51zmt；这里只记录提示文案，不写入 `err`。
  */
 async function loadEpg(): Promise<void> {
   const p = playlist.value;
   const id = sourceId.value;
   const seq = (epgSeq += 1);
   epg.value = {};
+  epgNotice.value = '';
+  epgMode.value = '';
+  epgLoading.value = false;
   if (!p || !id) return;
   const channels = p.groups.flatMap((g) => g.channels);
   if (!channels.length) return;
+  epgLoading.value = true;
   try {
     const r = await getLiveEpg(
       id,
       channels.map((c) => ({ name: c.name, ...(c.tvgId ? { tvgId: c.tvgId } : {}) })),
+      epgUrl.value || undefined,
     );
     // 请求期间换源/刷新过：旧响应直接丢掉
-    if (seq !== epgSeq || !r.available || !r.items) return;
+    if (seq !== epgSeq) return;
+    if (!r.available || !r.items) {
+      epgMode.value = r.mode === 'default' ? 'default' : 'configured';
+      epgNotice.value = `暂无当前节目信息（${r.reason || '节目单获取失败'}）`;
+      return;
+    }
+    epgMode.value = r.mode === 'default' ? 'default' : 'configured';
     const next: Record<string, LiveEpgSlot> = {};
     r.items.forEach((slot, i) => {
       const c = channels[i];
       if (c && slot) next[chKey(c)] = slot;
     });
     epg.value = next;
-  } catch {
-    // 静默降级：节目单拿不到就不显示
+    if (!Object.keys(next).length) {
+      epgNotice.value = r.mode === 'default'
+        ? '暂无当前节目信息（内置节目单未匹配到这些频道）'
+        : '暂无当前节目信息（节目单未匹配到这些频道）';
+    }
+  } catch (e) {
+    if (seq !== epgSeq) return;
+    epgNotice.value = `暂无当前节目信息（节目单获取失败：${e instanceof Error ? e.message : String(e)}）`;
+  } finally {
+    if (seq === epgSeq) epgLoading.value = false;
   }
 }
 
@@ -149,6 +192,9 @@ async function loadPlaylist(force: boolean): Promise<void> {
     current.value = null;
     epgSeq += 1;
     epg.value = {};
+    epgNotice.value = '';
+    epgMode.value = '';
+    epgLoading.value = false;
     err.value = e instanceof Error ? e.message : String(e);
   } finally {
     loading.value = false;
@@ -275,6 +321,8 @@ onMounted(() => void loadSources());
             :src="current.url"
             :format="playFormat"
             :ua="source?.ua || undefined"
+            live
+            fit="width"
             prefer-proxy
           />
         </div>
@@ -298,7 +346,7 @@ onMounted(() => void loadSources());
             <p v-if="currentEpg.now.desc" class="epg-now-desc">{{ currentEpg.now.desc }}</p>
           </template>
           <p v-else class="epg-now-desc muted">
-            {{ source?.epg ? '暂无当前节目信息（节目单获取失败或未匹配到频道）' : '该直播源没有配置 EPG 节目单' }}
+            {{ epgMissingText }}
           </p>
           <div v-if="currentEpg?.next" class="epg-next">
             <span class="epg-next-arrow">▸</span>
@@ -414,14 +462,15 @@ onMounted(() => void loadSources());
   flex: 1; min-width: 0; display: flex; flex-direction: column;
   padding: 14px; overflow: hidden;
 }
-/* 播放区高度收一些：不再吃满整栏，把下方空间留给 EPG 信息面板 */
+/* 直播画面：横向铺满整栏，高度由视频比例决定（不留左右黑边，不再钉固定高度） */
 .player-stage {
   flex: none;
-  height: clamp(240px, 56vh, 520px);
-  display: flex; align-items: center; justify-content: center;
+  width: 100%;
+  height: auto;
+  display: block;
   background: #000; border-radius: 10px; overflow: hidden;
 }
-.player-stage :deep(.mp-shell) { max-width: 100%; max-height: 100%; }
+.player-stage :deep(.mp-shell) { max-width: 100%; }
 .player-foot {
   display: flex; align-items: center; gap: 12px; padding: 9px 2px 0;
   font-size: 11px; color: var(--faint); min-width: 0;
@@ -484,6 +533,5 @@ onMounted(() => void loadSources());
 
 @media (max-width: 900px) {
   .live-side { width: 220px; }
-  .player-stage { height: clamp(200px, 48vh, 420px); }
 }
 </style>

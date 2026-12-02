@@ -10,9 +10,13 @@ import { test } from 'node:test';
 
 import {
   createEpgService,
+  defaultEpgQueryNames,
   fetchXmltvText,
+  gmt8DayText,
   matchEpg,
   normalizeChannelName,
+  normalizeDefaultEpgName,
+  parseJsonEpg,
   parseXmltvGuide,
   parseXmltvTime,
 } from '../live-epg';
@@ -158,4 +162,112 @@ test('没有 EPG 地址时不发请求，直接 available:false', async () => {
   const r = await service.lookup('s1', '', [{ name: 'CCTV1' }]);
   assert.equal(r.available, false);
   assert.equal(calls, 0);
+});
+
+test('内置默认节目单：51zmt JSON（HH:mm/跨天/水印/占位）解析正确', () => {
+  const now = Date.UTC(2026, 11, 2, 4, 30); // 2026-12-02 12:30 +0800
+  assert.equal(gmt8DayText(now), '2026-12-02');
+
+  const parsed = parseJsonEpg(
+    JSON.stringify({
+      channel_name: 'CCTV-1综合',
+      date: '2026-12-02',
+      epg_data: [
+        { start: '12:00', end: '12:35', title: '新闻30分 --免费使用' },
+        { start: '12:35', end: '13:09', title: '今日说法 --免费使用' },
+        { start: '23:11', end: '00:51', title: '山水间的家 --免费使用' },
+      ],
+    }),
+    now,
+  );
+  assert.equal(parsed?.channelName, 'CCTV-1综合');
+  assert.equal(parsed?.programs[0]?.title, '新闻30分', '标题水印必须剥掉');
+  assert.equal(parsed?.programs[0]?.start, Date.UTC(2026, 11, 2, 4, 0));
+  assert.equal(parsed?.programs[0]?.stop, Date.UTC(2026, 11, 2, 4, 35));
+  const crossDay = parsed?.programs[2];
+  assert.equal((crossDay?.stop ?? 0) - (crossDay?.start ?? 0), 100 * 60 * 1000, '23:11 → 00:51 必须补一天');
+
+  const placeholder = parseJsonEpg(
+    JSON.stringify({
+      channel_name: '未提供',
+      date: '2026-12-02',
+      epg_data: [{ start: '00:00', end: '01:00', title: '精彩节目-暂未提供节目预告信息 --免费使用' }],
+    }),
+    now,
+  );
+  assert.deepEqual(placeholder?.programs, [], '「未提供」整份占位节目单必须丢弃');
+});
+
+test('内置默认节目单：AVBox 同款频道名归一与查询名顺序', () => {
+  assert.equal(normalizeDefaultEpgName('CCTV-1 综合'), 'CCTV1');
+  assert.equal(normalizeDefaultEpgName('cctv5+体育赛事'), 'CCTV5+');
+  assert.equal(normalizeDefaultEpgName('湖南卫视'), '湖南卫视');
+  assert.deepEqual(defaultEpgQueryNames('CCTV1 综合'), ['CCTV1', 'CCTV1 综合']);
+});
+
+test('内置默认节目单：查询到节目后按「当前/下一档」返回，并缓存同频道', async () => {
+  let calls = 0;
+  const fake: typeof fetch = async () => {
+    calls += 1;
+    return new Response(
+      JSON.stringify({
+        channel_name: 'CCTV1',
+        date: '2026-12-02',
+        epg_data: [
+          { start: '12:00', end: '12:35', title: '新闻30分 --免费使用' },
+          { start: '12:35', end: '13:09', title: '今日说法 --免费使用' },
+        ],
+      }),
+      { status: 200 },
+    );
+  };
+  const now = Date.UTC(2026, 11, 2, 4, 30); // 12:30 +0800
+  const service = createEpgService({ fetchImpl: fake, defaultTemplate: 'http://epg.test/{name}/{date}' });
+  const r = await service.lookupDefault('s1', [{ name: 'CCTV1综合' }], now);
+  assert.ok(r.available);
+  assert.equal(r.mode, 'default');
+  assert.equal(r.items[0]?.now?.title, '新闻30分');
+  assert.equal(r.items[0]?.next?.title, '今日说法');
+
+  const again = await service.lookupDefault('s1', [{ name: 'CCTV1综合' }], now + 1000);
+  assert.ok(again.available, 'TTL 内复用缓存');
+  assert.equal(calls, 1, '同一频道当天不得重复请求');
+
+  service.invalidate('s1');
+  await service.lookupDefault('s1', [{ name: 'CCTV1综合' }], now + 2000);
+  assert.equal(calls, 2, 'invalidate 后重新抓取');
+});
+
+test('内置默认节目单：首个查询名无节目时按 AVBox 顺序换名重试', async () => {
+  const seen: string[] = [];
+  const fake: typeof fetch = async (input) => {
+    const url = String(input);
+    seen.push(decodeURIComponent(url));
+    if (url.includes('CCTV1%20')) {
+      return new Response(
+        JSON.stringify({ channel_name: 'CCTV1', date: '2026-12-02', epg_data: [{ start: '12:00', end: '13:00', title: '正片' }] }),
+        { status: 200 },
+      );
+    }
+    return new Response(
+      JSON.stringify({ channel_name: '未提供', date: '2026-12-02', epg_data: [{ start: '12:00', end: '13:00', title: '精彩节目-暂未提供节目预告信息' }] }),
+      { status: 200 },
+    );
+  };
+  const now = Date.UTC(2026, 11, 2, 4, 30);
+  const service = createEpgService({ fetchImpl: fake, defaultTemplate: 'http://epg.test/?ch={name}&date={date}' });
+  const r = await service.lookupDefault('s1', [{ name: 'CCTV1 综合' }], now);
+  assert.ok(r.available);
+  assert.deepEqual(seen, ['http://epg.test/?ch=CCTV1&date=2026-12-02', 'http://epg.test/?ch=CCTV1 综合&date=2026-12-02']);
+});
+
+test('内置默认节目单：全部请求失败时准确报失败，而不是「没有配置」', async () => {
+  const fake: typeof fetch = async () => new Response('bad', { status: 503 });
+  const service = createEpgService({ fetchImpl: fake });
+  const r = await service.lookupDefault('s1', [{ name: 'CCTV1' }], Date.UTC(2026, 11, 2, 4, 30));
+  assert.equal(r.available, false);
+  if (!r.available) {
+    assert.equal(r.mode, 'default');
+    assert.match(r.reason, /内置节目单（51zmt）请求失败/);
+  }
 });

@@ -598,7 +598,7 @@ export class EngineHub {
    */
   previewImport(
     input: string | unknown,
-    opts: { format?: ImportFormatHint; defaultGroup?: string } = {},
+    opts: { format?: ImportFormatHint; defaultGroup?: string; sourceLabel?: string } = {},
   ): ImportPreview {
     const parsed: ImportParseResult = parseImportText(input, opts);
     const valid: ImportPreviewItem[] = [];
