@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useSourcesStore } from '../stores/sources';
 import SourcePinButton from '../components/SourcePinButton.vue';
@@ -160,6 +160,41 @@ const doctorOn = computed(() => doctorIds.value.size > 0);
 const shownList = computed(() =>
   doctorOn.value ? st.shownSources.filter((s) => doctorIds.value.has(s.id)) : st.shownSources,
 );
+
+/* ---------------- `#919` 分页渲染（源 800~900 条时的卡顿治理） ---------------- */
+/**
+ * 为什么是分页而不是虚拟滚动：本页每行有 4 个开关、置顶按钮和 fixed 定位操作菜单，
+ * 虚拟滚动还要处理吸顶表头/菜单锚点/选中态；分页把渲染量从 884 行降到 100 行，
+ * 改动面小、行为可解释。接口耗时与渲染量实测见本轮 rounds。
+ */
+const PAGE_SIZES = [50, 100, 200] as const;
+const pageSize = ref<number>(100);
+const page = ref(1);
+const totalPages = computed(() => Math.max(1, Math.ceil(shownList.value.length / pageSize.value)));
+/** 当前页的行（只渲染这些；筛选/全选/批量仍基于完整 `shownList`） */
+const pagedList = computed(() => {
+  const start = (page.value - 1) * pageSize.value;
+  return shownList.value.slice(start, start + pageSize.value);
+});
+const pageStart = computed(() => (shownList.value.length ? (page.value - 1) * pageSize.value + 1 : 0));
+const pageEnd = computed(() => Math.min(shownList.value.length, page.value * pageSize.value));
+const listEl = ref<HTMLElement | null>(null);
+
+function goPage(n: number): void {
+  page.value = Math.min(totalPages.value, Math.max(1, n));
+  listEl.value?.scrollTo({ top: 0 });
+}
+// 筛选条件变化 ⇒ 回到第 1 页（否则会停在一个空页上）
+watch(
+  [() => st.srcQuery, () => st.srcKind, () => st.srcGroup, () => st.srcSourceType,
+    () => st.srcOnlyEnabled, () => st.srcOnlyError, () => st.srcSort, doctorOn, pageSize],
+  () => { page.value = 1; },
+);
+// 源数变少（删除/切换仓库）⇒ 当前页越界时夹回最后一页
+watch(totalPages, (n) => {
+  if (page.value > n) page.value = n;
+});
+
 function clearDoctorFilter(): void {
   doctorIds.value = new Set();
   void router.replace({ name: 'source-mgr' });
@@ -783,6 +818,18 @@ function startEdit(s: SourceInfo) {
         <label class="chk"><input type="checkbox" v-model="st.srcOnlyEnabled" /> 仅启用</label>
         <label class="chk"><input type="checkbox" v-model="st.srcOnlyError" /> 仅失败标记</label>
       </div>
+      <!-- `#919` 分页：只影响渲染量；全选/批量操作仍作用于当前筛选的全部源 -->
+      <div v-if="shownList.length" class="pager-row" data-source-pager>
+        <span class="pager-info">
+          第 <b>{{ page }}</b> / {{ totalPages }} 页 · 显示 {{ pageStart }}–{{ pageEnd }} / 共 {{ shownList.length }} 条
+        </span>
+        <button class="btn mini ghost" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
+        <button class="btn mini ghost" :disabled="page >= totalPages" @click="goPage(page + 1)">下一页</button>
+        <select v-model.number="pageSize" class="pager-size" aria-label="每页条数">
+          <option v-for="n in PAGE_SIZES" :key="n" :value="n">每页 {{ n }} 条</option>
+        </select>
+        <span class="hint">全选/批量操作仍作用于筛选出的 {{ shownList.length }} 条</span>
+      </div>
     </div>
 
     <!-- 导入结果提示 -->
@@ -884,7 +931,7 @@ function startEdit(s: SourceInfo) {
       @close="varFor = null"
     />
 
-    <div class="card sm-list">
+    <div ref="listEl" class="card sm-list">
       <table class="tbl">
         <thead>
           <tr>
@@ -899,7 +946,7 @@ function startEdit(s: SourceInfo) {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="s in shownList" :key="s.id" :title="(s.comment || '') + '\n' + s.id">
+          <tr v-for="s in pagedList" :key="s.id" :title="(s.comment || '') + '\n' + s.id">
             <td><input type="checkbox" :checked="selected.has(s.id)" @change="toggleSel(s.id)" /></td>
             <td>{{ s.name || s.id }}<span v-if="(s.comment || '').includes('//error')" class="src-err" title="校验失败标记">⚠</span></td>
             <td class="src-group" :title="s.group">{{ s.group || '—' }}</td>
@@ -1078,6 +1125,15 @@ function startEdit(s: SourceInfo) {
  */
 .sm-root { height: 100%; min-height: 0; display: flex; flex-direction: column; }
 .sm-root > :not(.sm-list) { flex: none; }
+/* `#919` 分页条：放在筛选卡内部，不随列表滚动 */
+.pager-row {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.pager-info { font-size: 12px; color: var(--muted); }
+.pager-info b { color: var(--text); }
+.pager-size { width: auto; max-width: 130px; }
 .sm-list {
   flex: 1 1 auto; min-height: 260px;
   overflow: auto; padding: 4px 12px 10px;

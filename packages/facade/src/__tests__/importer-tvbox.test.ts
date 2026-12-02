@@ -157,6 +157,25 @@ test('用户显式 defaultGroup 会让位给线路分组（用户口径：按线
   assert.equal(r.rows[0]?.group, '某线路', 'warehouse/配置名优先于 defaultGroup');
 });
 
+test('`#919` 启用仓库的强制分组：线路名覆盖配置名，并写进 raw', () => {
+  const r = parseImportText(
+    JSON.stringify({ name: '配置里的名字', sites: [{ key: 'a', name: 'A', type: 3, api: 'csp_A' }] }),
+    { format: 'tvbox', group: '影视仓' },
+  );
+  assert.equal(r.rows[0]?.group, '影视仓');
+  const raw = r.rows[0]?.raw as Record<string, unknown>;
+  assert.equal(raw['group'], '影视仓', '分组必须落 raw，否则源管理页看不到');
+});
+
+test('`#919` 强制分组同样覆盖 CMS 投影行', () => {
+  const r = parseImportText(
+    JSON.stringify({ name: '配置里的名字', sites: [{ key: 'c', name: 'CMS', type: 1, api: 'https://c.example/api.php/provide/vod/' }] }),
+    { format: 'tvbox', group: '影视仓2' },
+  );
+  assert.equal(r.rows[0]?.group, '影视仓2');
+  assert.equal((r.rows[0]?.raw as Record<string, unknown>)['group'], '影视仓2');
+});
+
 test('CMS 投影行也按线路分组（warehouse 不丢）', () => {
   const r = parseImportText(
     JSON.stringify({

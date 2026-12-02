@@ -15,12 +15,21 @@ import {
   previewTvboxSubscription,
   commitTvboxSubscription,
   putTvboxSubscriptions,
+  activateTvboxSubscription,
+  type TvboxActiveRepo,
   type TvboxSubPreviewEntry,
   type TvboxSubscription,
   type TvboxSubscriptionPreview,
 } from '../api';
+import { useSourcesStore } from '../stores/sources';
+
+const sourcesStore = useSourcesStore();
 
 const items = ref<TvboxSubscription[]>([]);
+/** `#919` 当前启用的仓库（服务端台账） */
+const active = ref<TvboxActiveRepo | null>(null);
+/** 正在启用的订阅 id（按钮/行显示进度） */
+const activatingId = ref('');
 const loading = ref(true);
 const busy = ref(false);
 const err = ref('');
@@ -78,7 +87,9 @@ async function load(): Promise<void> {
   loading.value = true;
   err.value = '';
   try {
-    items.value = await getTvboxSubscriptions();
+    const r = await getTvboxSubscriptions();
+    items.value = r.items;
+    active.value = r.active;
   } catch (e) {
     fail(e, '订阅列表加载失败：');
   } finally {
@@ -143,6 +154,47 @@ async function doCommit(): Promise<void> {
     fail(e, '导入失败：');
   } finally {
     busy.value = false;
+  }
+}
+
+/**
+ * `#919` 点击订阅项 = 启用该仓。
+ *
+ * 切换仓库会清理上一仓导入的源：台账只记「上次导入的 id + 当时 raw 指纹」，
+ * 用户手动添加的源不在台账里；改过的源指纹变了会保留 —— 所以确认文案只说
+ * 「台账内且未改动的源」，不承诺「全部删除」。
+ */
+async function activate(s: TvboxSubscription): Promise<void> {
+  if (busy.value || activatingId.value) return;
+  if (active.value && active.value.subscriptionId !== s.id) {
+    const ok = confirm(
+      `切换到「${s.name}」？\n\n` +
+      `上次启用「${active.value.name}」时台账里记了 ${active.value.sourceCount} 条源；\n` +
+      '只清理其中未被你手动改过、且新仓也不包含的源，不会动你自己添加的源。',
+    );
+    if (!ok) return;
+  }
+  activatingId.value = s.id;
+  err.value = '';
+  notice.value = '';
+  try {
+    const r = await activateTvboxSubscription(s.id);
+    const g = await getTvboxSubscriptions();
+    items.value = g.items;
+    active.value = g.active ?? r.active;
+    // 源管理页/发现页共用 store：启用后立即刷新，关掉对话框就能看到新列表
+    await sourcesStore.loadMeta(true);
+    const lineText = r.lines.length > 1 ? ` · ${r.lines.length} 条线路` : '';
+    notice.value =
+      `已启用「${s.name}」${lineText} · 导入 ${r.inserted} · 更新 ${r.updated}` +
+      (r.skipped ? ` · 跳过 ${r.skipped}` : '') +
+      (r.failed ? ` · 失败 ${r.failed}` : '') +
+      (r.removed ? ` · 清理上一仓 ${r.removed} 条` : '') +
+      (r.kept ? ` · 保留改动过的 ${r.kept} 条` : '');
+  } catch (e) {
+    fail(e, '启用失败：');
+  } finally {
+    activatingId.value = '';
   }
 }
 
@@ -256,6 +308,9 @@ onMounted(() => void load());
         支持多仓（自动拆成多个单仓，名称取子仓名）、单仓、单线路。
         本地地址以 <code>data\TVBox</code> 为根解析 <code>clan://localhost/TVBox/…</code> 与 <code>file://TVBox/…</code>。
         点「导入」先出预览（新增 / 重复 / 更新），确认后才写入列表。
+        <br />
+        <b>点击列表项即启用该仓</b>：按线路名建分组导入站源；切换到别的仓时，会清理上一仓导入且未被你改过的源，
+        不会影响你手动添加的源。
       </div>
     </div>
 
@@ -313,7 +368,12 @@ onMounted(() => void load());
       还没有 TVBox 订阅。填入名称与地址后点「导入」；多仓地址会自动拆成可编辑的单仓列表。
     </div>
     <ul v-else class="subs">
-      <li v-for="s in items" :key="s.id" class="sub-item" :data-tvbox-sub-id="s.id">
+      <li
+        v-for="s in items" :key="s.id"
+        class="sub-item"
+        :class="{ on: active?.subscriptionId === s.id, activating: activatingId === s.id }"
+        :data-tvbox-sub-id="s.id"
+      >
         <template v-if="editId === s.id">
           <div class="edit">
             <input v-model="editName" class="inp" placeholder="名称" />
@@ -326,16 +386,29 @@ onMounted(() => void load());
         </template>
         <template v-else>
           <!-- 地址默认不显示：只放在 title（hover tooltip）里，避免列表被长链接撑爆 -->
-          <div class="sub-main" :title="s.url">
-            <div class="sub-name">{{ s.name }}</div>
+          <div
+            class="sub-main" :title="`${s.url}\n点击启用这个仓`"
+            :data-tvbox-sub-activate="s.id"
+            @click="activate(s)"
+          >
+            <div class="sub-name">
+              {{ s.name }}
+              <span v-if="active?.subscriptionId === s.id" class="tag green">使用中</span>
+            </div>
             <div class="sub-meta">
               {{ s.parentUrl ? '多仓子项' : '单仓 / 线路' }}
+              <span v-if="activatingId === s.id"> · ⟳ 启用中…</span>
+              <span v-else> · 点击启用</span>
             </div>
           </div>
-          <div class="ops">
-            <button class="btn mini ghost" :disabled="busy" @click="startEdit(s)">编辑</button>
-            <button class="btn mini ghost" :disabled="busy" @click="copy(s)">复制</button>
-            <button class="btn mini ghost" :disabled="busy" @click="remove(s)">删除</button>
+          <div class="ops" @click.stop>
+            <button
+              class="btn mini" :class="{ primary: !active || active.subscriptionId !== s.id }"
+              :disabled="busy || !!activatingId" data-tvbox-sub-enable @click="activate(s)"
+            >{{ activatingId === s.id ? '⟳ 启用中…' : '▶ 启用' }}</button>
+            <button class="btn mini ghost" :disabled="busy || !!activatingId" @click="startEdit(s)">编辑</button>
+            <button class="btn mini ghost" :disabled="busy || !!activatingId" @click="copy(s)">复制</button>
+            <button class="btn mini ghost" :disabled="busy || !!activatingId" @click="remove(s)">删除</button>
           </div>
         </template>
       </li>
@@ -378,8 +451,14 @@ onMounted(() => void load());
   border: 1px solid var(--border); border-radius: 10px;
   padding: 9px 12px; background: var(--bg-0);
 }
-.sub-main { flex: 1; min-width: 0; cursor: default; }
+/* `#919` 当前启用的仓 / 启用中：左侧色条 + 轻微底色，和普通项区分开 */
+.sub-item.on { border-color: var(--acc-dim); box-shadow: inset 3px 0 0 var(--acc); }
+.sub-item.activating { opacity: 0.7; }
+.sub-main { flex: 1; min-width: 0; cursor: pointer; }
+.sub-main:hover .sub-name { color: var(--acc); }
+.tag.green { color: var(--green); border-color: var(--green); }
 .sub-name {
+  display: flex; align-items: center; gap: 6px;
   font-size: 13px; color: var(--text);
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
