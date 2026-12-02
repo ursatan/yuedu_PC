@@ -1,6 +1,6 @@
 {
   "name": "@yuedu/desktop",
-  "version": "1.0.26120201",
+  "version": "1.0.26120202",
   "private": true,
   "main": "main.js",
   "scripts": {
