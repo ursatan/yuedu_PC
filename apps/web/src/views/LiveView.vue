@@ -28,6 +28,14 @@ import {
 } from '../api';
 import { buildCatchupUrl, catchupDayCount } from '../utils/live-catchup';
 import {
+  buildTimelineTicks,
+  epgDayLabel,
+  epgDurationText,
+  epgProgramStatus,
+  epgStatusText,
+  type EpgProgramStatus,
+} from '../utils/live-timeline';
+import {
   loadLiveFavorites,
   loadLiveMergeChannels,
   loadLiveTimeoutSec,
@@ -61,6 +69,11 @@ const replayLabel = ref('');
 const replayOpen = ref(false);
 const replayDate = ref('');
 const replayNotice = ref('');
+/** `#926` 回看提示所需：起止时间、标题与日期标签（明显提示 + 时间轴点击回看） */
+const replayStart = ref(0);
+const replayStop = ref(0);
+const replayTitle = ref('');
+const replayDayText = ref('');
 /** 频道 key → 当前/下一档；EPG 不可用时保持为空，界面不显示任何节目 */
 const epg = ref<Record<string, LiveEpgSlot>>({});
 /** 最近一次 EPG 的状态提示：准确区分「获取失败 / 未匹配 / 未配置」 */
@@ -73,6 +86,18 @@ const timeline = ref<LiveEpgProgram[]>([]);
 /** `#923` 回看弹层打开时是否正在拉节目单 */
 const timelineLoading = ref(false);
 const timelineEl = ref<HTMLElement | null>(null);
+/** `#926` 时间轴选中态 / 自动跟随 / 悬停浮层 */
+const selectedKey = ref('');
+const followNow = ref(true);
+let suppressScrollUntil = 0;
+interface TimelineHover {
+  p: LiveEpgProgram;
+  status: EpgProgramStatus;
+  left: number;
+  top: number;
+  above: boolean;
+}
+const hover = ref<TimelineHover | null>(null);
 /** 当前时刻：驱动「正在播」高亮与进度条，30s 前进一次 */
 const nowTs = ref(Date.now());
 /** 换台时递增，丢弃迟到的旧时间轴响应 */
@@ -133,7 +158,19 @@ function tlX(ts: number): number {
 }
 /** 一整天宽度 + 右侧留白（最后一个 24:00 刻度不被裁掉） */
 const timelineWidth = computed(() => tlX(timelineDayEnd.value) + 48);
-const timelineBlocks = computed(() =>
+interface TimelineBlockView {
+  key: string;
+  p: LiveEpgProgram;
+  left: number;
+  width: number;
+  isNow: boolean;
+  isPast: boolean;
+  showTime: boolean;
+  progress: number;
+  status: EpgProgramStatus;
+  duration: string;
+}
+const timelineBlocks = computed<TimelineBlockView[]>(() =>
   timelinePrograms.value.map((p, i) => {
     const start = Math.max(p.start, timelineDayStart.value);
     const stop = Math.min(p.stop, timelineDayEnd.value);
@@ -148,16 +185,98 @@ const timelineBlocks = computed(() =>
       isPast: p.stop <= nowTs.value,
       showTime: width >= 58,
       progress: nowProgressPct(p),
+      status: epgProgramStatus(p.start, p.stop, nowTs.value),
+      duration: epgDurationText(p.start, p.stop),
     };
   }),
 );
-const hourTicks = computed(() =>
-  Array.from({ length: 25 }, (_, h) => ({ h, left: h * 60 * TL_PX_PER_MIN })),
+/** `#926` 30 分钟主刻度 + 10 分钟次刻度（整点额外强调） */
+const timelineTicks = computed(() => buildTimelineTicks(TL_PX_PER_MIN));
+const selectedBlock = computed<TimelineBlockView | null>(
+  () => timelineBlocks.value.find((b) => b.key === selectedKey.value) ?? null,
 );
 const nowInDay = computed(
   () => nowTs.value >= timelineDayStart.value && nowTs.value < timelineDayEnd.value,
 );
 const nowX = computed(() => tlX(nowTs.value));
+
+function statusTextOf(status: EpgProgramStatus): string {
+  return epgStatusText(status);
+}
+function durationOf(p: LiveEpgProgram): string {
+  return epgDurationText(p.start, p.stop);
+}
+
+/**
+ * `#926` 平滑滚动：统一夹在可滚动范围内，并在接下来 700ms 内忽略 scroll 事件，
+ * 避免程序化滚动被误判成「用户手动拖拽」而暂停跟随。
+ */
+function scrollTimelineTo(left: number, smooth = true): void {
+  const box = timelineEl.value;
+  if (!box) return;
+  const max = Math.max(0, box.scrollWidth - box.clientWidth);
+  const target = Math.max(0, Math.min(max, left));
+  suppressScrollUntil = Date.now() + 700;
+  box.scrollTo({ left: target, behavior: smooth ? 'smooth' : 'auto' });
+}
+function scrollBlockToCenter(b: TimelineBlockView): void {
+  const box = timelineEl.value;
+  if (!box) return;
+  scrollTimelineTo(b.left + b.width / 2 - box.clientWidth / 2);
+}
+function nowVisibleInViewport(): boolean {
+  const box = timelineEl.value;
+  if (!box || !nowInDay.value) return true;
+  const margin = 24;
+  return nowX.value >= box.scrollLeft + margin && nowX.value <= box.scrollLeft + box.clientWidth - margin;
+}
+/** 自动跟随：只在「现在」红线离开视口时校正，不打断用户查看其他时段 */
+function keepNowVisible(): void {
+  if (!followNow.value || nowVisibleInViewport()) return;
+  scrollTimelineToNow(true);
+}
+function pauseFollow(): void {
+  followNow.value = false;
+}
+function onTimelineScroll(): void {
+  if (Date.now() < suppressScrollUntil) return;
+  followNow.value = false;
+}
+function backToNow(): void {
+  followNow.value = true;
+  selectedKey.value = '';
+  hover.value = null;
+  scrollTimelineToNow(true);
+}
+
+/** 悬停浮层：用鼠标/块位置计算 fixed 坐标，不会被横向滚动容器裁掉 */
+function showHover(e: MouseEvent, b: TimelineBlockView): void {
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const width = 260;
+  const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.left + rect.width / 2 - width / 2));
+  const above = rect.top > 150;
+  hover.value = {
+    p: b.p,
+    status: b.status,
+    left,
+    top: above ? rect.top - 10 : rect.bottom + 10,
+    above,
+  };
+}
+function hideHover(): void {
+  hover.value = null;
+}
+
+/** 点击节目块：选中 + 平滑居中；过去节目在有 catchup 时直接进入回看 */
+function selectTimelineBlock(b: TimelineBlockView): void {
+  selectedKey.value = b.key;
+  followNow.value = false;
+  hover.value = null;
+  scrollBlockToCenter(b);
+  if (b.isPast && current.value?.catchup) {
+    beginReplay(b.p, epgDayLabel(b.p.start, nowTs.value));
+  }
+}
 
 const source = computed(() => sources.value.find((s) => s.id === sourceId.value) ?? null);
 
@@ -399,6 +518,13 @@ const playFormat = computed(() => {
   const u = activeUrl.value;
   return /\.mp4(\?|#|$)/i.test(u) ? 'mp4' : 'm3u8';
 });
+/** `#926` 回看明显提示：今天只显示时段，其他日期带上「昨天 / M月D日」 */
+const replayBannerText = computed(() => {
+  if (!replayUrl.value || !replayStart.value) return '';
+  const range = `${hhmm(replayStart.value)}–${hhmm(replayStop.value)}`;
+  const day = replayDayText.value && replayDayText.value !== '今天' ? `${replayDayText.value} ` : '';
+  return `正在回看 ${day}${range}`;
+});
 
 async function loadSources(): Promise<void> {
   try {
@@ -488,6 +614,9 @@ async function loadTimeline(c: LiveChannelItem | null): Promise<void> {
   const id = sourceId.value;
   timeline.value = [];
   timelineLoading.value = false;
+  selectedKey.value = '';
+  hover.value = null;
+  followNow.value = true;
   if (!c || !id) return;
   timelineLoading.value = true;
   try {
@@ -525,8 +654,11 @@ function openReplay(): void {
   if (!timeline.value.length && !timelineLoading.value) void loadTimeline(current.value);
 }
 
-/** 按选中的节目生成回看地址并交给播放器；没有可播放地址时如实提示 */
-function playReplay(p: LiveEpgProgram): void {
+/**
+ * `#923`/`#926` 生成回看地址并交给播放器。时间轴点击与回看弹层共用；
+ * `dayLabel` 决定提示里是否带「昨天 / M月D日」。
+ */
+function beginReplay(p: LiveEpgProgram, dayLabel: string): void {
   const c = current.value;
   const info = c?.catchup;
   if (!c || !info) return;
@@ -538,23 +670,37 @@ function playReplay(p: LiveEpgProgram): void {
   clearLineTimer();
   lineNotice.value = '';
   replayUrl.value = url;
-  replayLabel.value = `${replayDateLabel.value} ${hhmm(p.start)}-${hhmm(p.stop)} ${p.title}`;
+  replayLabel.value = `${dayLabel} ${hhmm(p.start)}-${hhmm(p.stop)} ${p.title}`;
+  replayDayText.value = dayLabel;
+  replayStart.value = p.start;
+  replayStop.value = p.stop;
+  replayTitle.value = p.title;
   replayOpen.value = false;
+}
+
+/** 回看弹层里选节目：日期标签取当前选中的那天 */
+function playReplay(p: LiveEpgProgram): void {
+  beginReplay(p, replayDateLabel.value);
 }
 
 /** 从回看切回直播 */
 function exitReplay(): void {
   replayUrl.value = '';
   replayLabel.value = '';
+  replayDayText.value = '';
+  replayStart.value = 0;
+  replayStop.value = 0;
+  replayTitle.value = '';
+  selectedKey.value = '';
   if (current.value && currentUrl.value) armLineTimer();
 }
 
-/** 横向时间轴默认滚到「现在」附近（约视口 40% 处），用户打开频道就能看到当前节目 */
-function scrollTimelineToNow(): void {
+/** 横向时间轴滚到「现在」附近（约视口 40% 处）；`smooth` 用于跟随校正 */
+function scrollTimelineToNow(smooth = false): void {
   const box = timelineEl.value;
   if (!box) return;
-  const target = nowInDay.value ? nowX.value : 0;
-  box.scrollLeft = Math.max(0, target - box.clientWidth * 0.4);
+  const target = nowInDay.value ? nowX.value - box.clientWidth * 0.4 : 0;
+  scrollTimelineTo(target, smooth);
 }
 
 async function loadPlaylist(force: boolean): Promise<void> {
@@ -801,6 +947,9 @@ watch(replayUrl, (url) => {
   if (!url && current.value && currentUrl.value) armLineTimer();
 });
 
+/** `#926` 智能跟随：当前时刻红线离开视口才校正；用户手动滚动后由 `followNow` 关闭 */
+watch(nowTs, () => keepNowVisible());
+
 onMounted(() => {
   nowTimer = setInterval(() => {
     nowTs.value = Date.now();
@@ -974,6 +1123,14 @@ onUnmounted(() => {
           />
         </div>
 
+        <!-- `#926` 回看明显提示 + 回到直播（不覆盖播放区，位于播放器与 EPG 之间） -->
+        <div v-if="replayUrl" class="replay-banner">
+          <span class="rb-dot" aria-hidden="true"></span>
+          <b class="rb-text">{{ replayBannerText }}</b>
+          <span v-if="replayTitle" class="rb-title">· {{ replayTitle }}</span>
+          <button class="rb-btn" type="button" @click="exitReplay">回到直播</button>
+        </div>
+
         <section class="epg-panel">
           <div class="epg-head">
             <span class="epg-logo" aria-hidden="true">
@@ -1014,32 +1171,71 @@ onUnmounted(() => {
           <p v-else class="epg-now-desc muted">
             {{ epgMissingText }}
           </p>
-          <div v-if="currentEpg?.next" class="epg-next">
+          <div v-if="currentEpg?.next && !selectedBlock" class="epg-next">
             <span class="epg-next-arrow">▸</span>
             <span class="epg-next-label">下一档：</span>
             <b class="epg-next-title" :title="currentEpg.next.title">{{ currentEpg.next.title }}</b>
             <span class="epg-next-time">{{ hhmm(currentEpg.next.start) }} - {{ hhmm(currentEpg.next.stop) }}</span>
           </div>
-          <!-- `#924` 横向时间轴：横轴时间、当前时刻指示线、正在播高亮；可左右滚动，不挤压播放区 -->
+          <!-- `#926` 选中节目详情：时间 / 时长 / 简介与分类（有才显示，不占位） -->
+          <div v-if="selectedBlock" class="epg-selected">
+            <div class="es-top">
+              <span class="es-status" :class="selectedBlock.status">
+                {{ statusTextOf(selectedBlock.status) }}
+              </span>
+              <b class="es-title" :title="selectedBlock.p.title">{{ selectedBlock.p.title }}</b>
+              <button class="es-close" type="button" title="关闭节目详情" @click="selectedKey = ''">✕</button>
+            </div>
+            <div class="es-meta">
+              <span class="es-time">{{ hhmm(selectedBlock.p.start) }} - {{ hhmm(selectedBlock.p.stop) }}</span>
+              <span class="es-dur">{{ selectedBlock.duration }}</span>
+              <span v-if="selectedBlock.p.category" class="es-cat">分类 · {{ selectedBlock.p.category }}</span>
+            </div>
+            <p v-if="selectedBlock.p.desc" class="es-desc">{{ selectedBlock.p.desc }}</p>
+          </div>
+          <!-- `#924`/`#926` 横向时间轴：30/10 分钟刻度、当前时刻线、选中/悬停/自动跟随 -->
           <div v-if="timelinePrograms.length" class="epg-timeline">
-            <div ref="timelineEl" class="tl-scroll">
+            <div class="tl-bar">
+              <span class="tl-follow" :class="{ on: followNow }">
+                {{ followNow ? '自动跟随当前时刻' : '已暂停跟随' }}
+              </span>
+              <button class="tl-now-btn" type="button" :class="{ on: followNow }" @click="backToNow">
+                回到现在
+              </button>
+            </div>
+            <div
+              ref="timelineEl"
+              class="tl-scroll"
+              @scroll.passive="onTimelineScroll"
+              @wheel.passive="pauseFollow"
+              @pointerdown="pauseFollow"
+              @touchstart.passive="pauseFollow"
+            >
               <div class="tl-inner" :style="{ width: timelineWidth + 'px' }">
                 <div class="tl-ruler" aria-hidden="true">
                   <span
-                    v-for="t in hourTicks"
-                    :key="t.h"
+                    v-for="t in timelineTicks"
+                    :key="t.minute"
                     class="tl-tick"
+                    :class="{ major: t.major, hour: t.hour }"
                     :style="{ left: t.left + 'px' }"
-                  >{{ String(t.h).padStart(2, '0') }}:00</span>
+                  >
+                    <span v-if="t.major" class="tl-tick-label">{{ t.label }}</span>
+                  </span>
                 </div>
                 <div class="tl-track">
                   <div
                     v-for="b in timelineBlocks"
                     :key="b.key"
                     class="tl-block"
-                    :class="{ on: b.isNow, past: b.isPast }"
+                    :class="{ on: b.isNow, past: b.isPast, selected: selectedKey === b.key }"
                     :style="{ left: b.left + 'px', width: b.width + 'px' }"
-                    :title="`${hhmm(b.p.start)}-${hhmm(b.p.stop)} ${b.p.title}${b.p.desc ? ' · ' + b.p.desc : ''}`"
+                    role="button"
+                    tabindex="0"
+                    @click="selectTimelineBlock(b)"
+                    @keydown.enter="selectTimelineBlock(b)"
+                    @mouseenter="showHover($event, b)"
+                    @mouseleave="hideHover"
                   >
                     <span v-if="b.showTime" class="tl-b-time">{{ hhmm(b.p.start) }}</span>
                     <span class="tl-b-title">{{ b.p.title }}</span>
@@ -1064,7 +1260,6 @@ onUnmounted(() => {
           <template v-if="replayUrl">
             <span class="replay-tag">回看</span>
             <span class="replay-label" :title="replayLabel">{{ replayLabel }}</span>
-            <button class="line-btn" type="button" title="返回直播" @click="exitReplay">返回直播</button>
           </template>
           <template v-else>
             <span v-if="currentUrls.length > 1" class="line-state">
@@ -1228,6 +1423,26 @@ onUnmounted(() => {
         <p v-if="replayNotice" class="lerr">{{ replayNotice }}</p>
       </div>
     </div>
+
+    <!-- `#926` 节目块悬停浮层：fixed 定位，不被横向滚动容器裁切 -->
+    <div
+      v-if="hover"
+      class="tl-tip"
+      :class="{ above: hover.above }"
+      :style="{ left: hover.left + 'px', top: hover.top + 'px' }"
+      role="tooltip"
+    >
+      <div class="tl-tip-head">
+        <b class="tl-tip-title">{{ hover.p.title }}</b>
+        <span class="tl-tip-status" :class="hover.status">{{ statusTextOf(hover.status) }}</span>
+      </div>
+      <div class="tl-tip-meta">
+        <span>{{ hhmm(hover.p.start) }} - {{ hhmm(hover.p.stop) }}</span>
+        <span class="tl-tip-dur">{{ durationOf(hover.p) }}</span>
+      </div>
+      <div v-if="hover.p.category" class="tl-tip-cat">分类 · {{ hover.p.category }}</div>
+      <p v-if="hover.p.desc" class="tl-tip-desc">{{ hover.p.desc }}</p>
+    </div>
   </div>
 </template>
 
@@ -1373,6 +1588,28 @@ onUnmounted(() => {
   background: #000; border-radius: 10px; overflow: hidden;
 }
 .player-stage :deep(.mp-shell) { max-width: 100%; }
+/* `#926` 回看状态条：明显提示 + 回到直播；夹在播放器与 EPG 之间，不遮挡画面 */
+.replay-banner {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  margin-top: 8px; padding: 7px 12px; border-radius: 8px;
+  background: var(--brand-soft); border: 1px solid var(--acc-dim);
+  color: var(--brand); font-size: 12px;
+}
+.rb-dot {
+  flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft);
+}
+.rb-text { flex: none; }
+.rb-title {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-1); font-weight: 400;
+}
+.rb-btn {
+  margin-left: auto; flex: none; padding: 3px 10px; border-radius: 6px; cursor: pointer;
+  font-size: 11.5px; font-family: var(--font); color: #fff;
+  background: var(--brand); border: 1px solid var(--brand);
+}
+.rb-btn:hover { filter: brightness(1.08); }
 .player-foot {
   display: flex; align-items: center; gap: 12px; padding: 9px 2px 0;
   font-size: 11px; color: var(--faint); min-width: 0;
@@ -1452,6 +1689,39 @@ onUnmounted(() => {
   font-weight: 600; color: var(--text-1);
 }
 .epg-next-time { margin-left: auto; flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+/* `#926` 选中节目详情：时间/时长/简介/分类，有才显示；内容多时自身滚动 */
+.epg-selected {
+  flex: none; margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+  background: var(--bg-3); border: 1px solid var(--line);
+  max-height: 112px; overflow-y: auto; overscroll-behavior: contain;
+}
+.es-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.es-status {
+  flex: none; font-size: 10px; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--line2); background: var(--bg-2); color: var(--muted);
+}
+.es-status.now { color: var(--brand); background: var(--brand-soft); border-color: var(--acc-dim); }
+.es-status.past { color: var(--faint); }
+.es-title {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; color: var(--text-0);
+}
+.es-close {
+  margin-left: auto; flex: none; border: none; background: none;
+  color: var(--faint); cursor: pointer; font-size: 11px; padding: 2px 3px;
+}
+.es-close:hover { color: var(--text-1); }
+.es-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 3px; font-size: 11px; color: var(--muted); }
+.es-time { font-family: var(--mono); }
+.es-dur { color: var(--faint); }
+.es-cat {
+  padding: 0 6px; border-radius: 999px; background: var(--bg-2);
+  border: 1px solid var(--line); color: var(--muted);
+}
+.es-desc {
+  margin: 5px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--muted);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
 
 /* `#924` 横向节目时间轴：横轴铺开一整天，超出可左右滚动；不占纵向空间、不遮挡播放区 */
 .epg-timeline {
@@ -1467,28 +1737,52 @@ onUnmounted(() => {
 .tl-scroll::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 999px; }
 .tl-scroll::-webkit-scrollbar-track { background: transparent; }
 .tl-inner { position: relative; height: 100%; min-height: 92px; }
-/* 时间刻度：每小时一条，横轴与节目块共用同一套像素坐标 */
+/* `#926` 工具栏：跟随状态 + 回到现在 */
+.tl-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 2px 4px; }
+.tl-follow { font-size: 11px; color: var(--faint); }
+.tl-follow.on { color: var(--brand); }
+.tl-now-btn {
+  margin-left: auto; flex: none; padding: 2px 9px; border-radius: 6px; cursor: pointer;
+  font-size: 11px; font-family: var(--font);
+  color: var(--text-1); background: var(--bg-3); border: 1px solid var(--line2);
+}
+.tl-now-btn:hover { color: var(--brand); border-color: var(--brand); }
+.tl-now-btn.on { color: var(--brand); background: var(--brand-soft); border-color: var(--acc-dim); }
+/* 刻度：10 分钟次刻度、30 分钟主刻度带文字、整点最强 */
 .tl-ruler { position: relative; height: 20px; }
-.tl-tick {
-  position: absolute; top: 0; transform: translateX(1px);
+.tl-tick { position: absolute; top: 0; bottom: 0; width: 1px; }
+.tl-tick::after {
+  content: ''; position: absolute; left: 0; bottom: 0;
+  width: 1px; height: 4px; background: var(--line2);
+}
+.tl-tick.major::after { height: 7px; background: var(--muted); }
+.tl-tick.hour::after { height: 11px; background: var(--text-1); }
+.tl-tick-label {
+  position: absolute; top: 0; left: 0; transform: translateX(-50%);
   font-family: var(--mono); font-size: 9.5px; color: var(--faint); white-space: nowrap;
 }
-.tl-tick::after {
-  content: ''; position: absolute; left: 1px; top: 14px;
-  width: 1px; height: 5px; background: var(--line2);
-}
+.tl-tick.hour .tl-tick-label { color: var(--text-1); font-weight: 600; }
 .tl-track { position: relative; height: 64px; margin-top: 2px; }
 .tl-block {
   position: absolute; top: 0; height: 60px; box-sizing: border-box;
   display: flex; flex-direction: column; gap: 3px;
   padding: 7px 8px; border-radius: 8px; overflow: hidden;
   border: 1px solid var(--line); background: var(--bg-3); color: var(--text-1);
+  cursor: pointer; outline: none;
 }
+.tl-block:hover { border-color: var(--acc-dim); background: var(--bg-2); }
+.tl-block:focus-visible { box-shadow: 0 0 0 2px var(--acc-dim); }
 .tl-block.past { opacity: 0.55; }
 .tl-block.on {
   background: var(--brand-soft); border-color: var(--acc-dim);
   color: var(--brand); font-weight: 700;
 }
+/* `#926` 选中态：品牌描边；过去节目保留可见度 */
+.tl-block.selected {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 1px var(--brand) inset;
+}
+.tl-block.past.selected { opacity: 0.85; }
 .tl-b-time { flex: none; font-family: var(--mono); font-size: 9.5px; color: var(--faint); white-space: nowrap; }
 .tl-block.on .tl-b-time { color: var(--brand); }
 .tl-b-title {
@@ -1510,6 +1804,36 @@ onUnmounted(() => {
   position: absolute; top: -15px; left: -1px; transform: translateX(-50%);
   padding: 1px 6px; border-radius: 999px; white-space: nowrap;
   background: var(--brand); color: #fff; font-size: 9.5px; font-weight: 600;
+}
+/* `#926` 节目块悬停浮层（fixed 定位，不被滚动容器裁切） */
+.tl-tip {
+  position: fixed; z-index: 1400; width: 260px; max-width: calc(100vw - 16px);
+  padding: 9px 11px; border-radius: 9px;
+  background: var(--bg-2); border: 1px solid var(--line2);
+  box-shadow: var(--shadow); color: var(--text-1);
+  pointer-events: none; transform: translateY(-100%);
+}
+.tl-tip:not(.above) { transform: none; }
+.tl-tip-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tl-tip-title {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12.5px; color: var(--text-0);
+}
+.tl-tip-status {
+  flex: none; font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  border: 1px solid var(--line2); background: var(--bg-3); color: var(--muted);
+}
+.tl-tip-status.now { color: var(--brand); background: var(--brand-soft); border-color: var(--acc-dim); }
+.tl-tip-status.past { color: var(--faint); }
+.tl-tip-meta {
+  display: flex; align-items: center; gap: 10px; margin-top: 4px;
+  font-family: var(--mono); font-size: 10.5px; color: var(--muted);
+}
+.tl-tip-dur { font-family: var(--font); color: var(--faint); }
+.tl-tip-cat { margin-top: 3px; font-size: 11px; color: var(--muted); }
+.tl-tip-desc {
+  margin: 5px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--muted);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
 
 .main-empty {
