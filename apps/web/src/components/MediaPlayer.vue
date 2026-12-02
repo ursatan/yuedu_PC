@@ -68,6 +68,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'error', msg: string): void;
   (e: 'ready'): void;
+  /** `#923` 真正出画面/有数据（首次 playing/loadeddata）；直播据此停掉起播超时计时 */
+  (e: 'started'): void;
   /** 播放进度（秒）—— 上层落盘为影视库进度条 / 续播定位（见 reader.recordProgress） */
   (e: 'progress', sec: number, dur: number): void;
   /** `#689` 本集播完 —— 上层据此决定要不要自动连播下一集 */
@@ -137,6 +139,8 @@ function watchStage(): void {
 const errMsg = ref('');
 /** 当前试到第几条候选（0 = 主地址） */
 const tryIdx = ref(0);
+/** `#923` 本次 mount 是否已上报过「真正开始播放」 */
+let startedOnce = false;
 let art: Artplayer | null = null;
 let hls: Hls | null = null;
 
@@ -161,12 +165,13 @@ function reportProgress(force = false): void {
   if (!art) return;
   const d = Number(art.duration);
   const c = Number(art.currentTime);
-  if (!(d > 0) || !Number.isFinite(c)) return;
+  // 直播的 duration 可能是 Infinity/NaN：只要有有效进度就上报（`#923` 看门狗依赖它）
+  if (!Number.isFinite(c) || (!(d > 0) && props.live !== true)) return;
   lastPos = c;
   const now = Date.now();
   if (!force && now - lastProgAt < 4000) return;
   lastProgAt = now;
-  emit('progress', c, d);
+  emit('progress', c, Number.isFinite(d) ? d : 0);
 }
 
 /** 候选表：主地址 + 备选（去重、去空） */
@@ -382,6 +387,7 @@ function mount(): void {
   // 重建前记下位置（`destroy()` 之后 video 元素就没了）
   pendingResume = lastPos > 5 ? lastPos : 0;
   softTries = 0;
+  startedOnce = false;
   destroy();
   errMsg.value = '';
   watchStage();
@@ -525,6 +531,14 @@ function mount(): void {
   document.addEventListener('fullscreenchange', onFsChange);
 
   art.on('error', () => fail('播放失败：地址无法加载或格式不支持'));
+  /** `#923` 首次真正出画面/有数据：只在本次 mount 报一次，供直播页停掉起播超时 */
+  const markStarted = (): void => {
+    if (startedOnce) return;
+    startedOnce = true;
+    emit('started');
+  };
+  art.on('video:playing', markStarted);
+  art.on('video:loadeddata', markStarted);
   art.on('ready', () => {
     /**
      * `#684` 拿到真实画面比例后重算盒子：竖屏短剧（9:16）与横屏（16:9）的盒子完全不同，

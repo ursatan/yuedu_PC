@@ -219,7 +219,11 @@ function slotAt(
     }
     if (!nowProgram && now < p.stop) nowProgram = p;
   }
-  if (!nowProgram && !next) return null;
+  if (!nowProgram && !next) {
+    // 回看场景：当天节目已全部结束（或节目单只有过去日期）时，仍把完整列表带出去，
+    // 否则前端拿不到节目就无法按节目回看；只有「不请求节目单」时才等同未匹配。
+    return includePrograms ? { programs: list as EpgProgram[] } : null;
+  }
   return {
     ...(nowProgram ? { now: nowProgram } : {}),
     ...(next ? { next } : {}),

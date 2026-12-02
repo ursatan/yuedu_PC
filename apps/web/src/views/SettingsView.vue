@@ -77,6 +77,8 @@ import {
 import { PAGE_ANIM_OPTIONS } from '../utils/reader-view-mode';
 // B8 屏幕常亮：与阅读界面「更多 → 样式 → 动画」共用 `utils/keep-awake.ts` 的同一个 ref
 import { keepAwakePref, keepAwakeSupported, setKeepAwakePref } from '../utils/keep-awake';
+// `#923` 直播多线路超时自动换线（秒；0 = 关闭）
+import { loadLiveTimeoutSec, normalizeLiveTimeoutSec, saveLiveTimeoutSec } from '../utils/live-prefs';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
@@ -1113,6 +1115,15 @@ function clearWatch() {
   // 只清本地 `watch-history` 的话，下次启动 `hydrateShelf` 会把这些行回填 ⇒ 删除后复活。
   reader.clearHistory();
 }
+
+/** `#923` 直播超时换线时长（秒；0 = 关闭），与直播页共用同一份 localStorage 偏好 */
+const liveTimeoutSec = ref(loadLiveTimeoutSec());
+function onLiveTimeoutChange(): void {
+  const v = normalizeLiveTimeoutSec(liveTimeoutSec.value);
+  liveTimeoutSec.value = v;
+  saveLiveTimeoutSec(v);
+}
+
 function clearShelf() {
   if (!confirm('清空整个书架（含影视收藏）？')) return;
   reader.shelf.length = 0;
@@ -2261,6 +2272,24 @@ watch(section, (s) => {
         <div class="setting-row">
           <div class="setting-info"><b>观影历史</b><span>开始播放时自动记录，可在影视页删除单条</span></div>
           <button class="btn sm danger" @click="clearWatch">清空观影历史</button>
+        </div>
+        <!-- `#923` 直播多线路：到点未出画面/长时间无数据时自动切下一条 -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>直播超时自动换线</b>
+            <span>多线路频道在指定时间内没有画面/数据时自动切下一条；0 = 关闭（默认 15 秒）</span>
+          </div>
+          <div class="setting-input">
+            <input
+              v-model.number="liveTimeoutSec"
+              type="number"
+              min="0"
+              max="300"
+              step="5"
+              style="width: 110px"
+              @change="onLiveTimeoutChange"
+            />
+          </div>
         </div>
         <div class="setting-row">
           <div class="setting-info"><b>播放内核</b><span>m3u8/mp4 直链（video 标签）；播放页管道待接入 play action</span></div>

@@ -11,6 +11,21 @@
  * 只保留 http(s) 地址：rtmp/rtsp 浏览器与 hls.js 都放不了，收进来只会变成死频道。
  */
 
+/**
+ * 回看（catchup / timeshift）能力。**清单明确写了才存在**：
+ * txt 两段式没有任何字段，绝不凭空生成（否则前端会露出一个必然失败的回看入口）。
+ */
+export interface LiveCatchup {
+  /** 回看协议：`append` / `default` / `shift` …（缺省按 `append` 处理） */
+  type: string;
+  /** `catchup-source` 模板，占位符见 Web 端 `buildCatchupUrl` */
+  source?: string;
+  /** 可回看天数（`catchup-days` / `timeshift`） */
+  days?: number;
+  /** 秒级修正（`catchup-correction`） */
+  correction?: number;
+}
+
 export interface LiveChannel {
   name: string;
   /** 主线路（= `urls[0]`，保留单地址兼容旧数据/旧前端） */
@@ -25,6 +40,8 @@ export interface LiveChannel {
   tvgId?: string;
   /** m3u 的 `tvg-name` / JSON 的 `tvgName`：EPG 按名称匹配的辅助键 */
   tvgName?: string;
+  /** 回看信息；清单没写时为 undefined（前端据此隐藏回看入口） */
+  catchup?: LiveCatchup;
 }
 
 export interface LiveGroup {
@@ -112,6 +129,43 @@ function attrOf(line: string, name: string): string {
   return m?.[1]?.trim() ?? '';
 }
 
+/** 正整数字段（`catchup-days` / `timeshift`）；非法/0 视为没写 */
+function positiveIntOf(raw: unknown): number | undefined {
+  const n = Number(String(raw ?? '').trim());
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
+/** 秒级修正：允许 0 与负数（部分源的时区差是负的） */
+function correctionOf(raw: unknown): number | undefined {
+  const s = String(raw ?? '').trim();
+  if (!s) return undefined;
+  const n = Number(s);
+  return Number.isFinite(n) ? Math.trunc(n) : undefined;
+}
+
+/**
+ * 归一化回看信息。**三个字段都没有就返回 undefined** —— 这是「隐藏入口」的唯一判据。
+ * 只写了 `timeshift`（真实清单常见）也算有回看能力，按最通用的 append 方式拼地址。
+ */
+function catchupOf(
+  typeRaw: unknown,
+  sourceRaw: unknown,
+  daysRaw: unknown,
+  correctionRaw: unknown,
+): LiveCatchup | undefined {
+  const type = typeof typeRaw === 'string' ? typeRaw.trim() : '';
+  const source = typeof sourceRaw === 'string' ? sourceRaw.trim() : '';
+  const days = positiveIntOf(daysRaw);
+  const correction = correctionOf(correctionRaw);
+  if (!type && !source && days === undefined) return undefined;
+  return {
+    type: type || 'append',
+    ...(source ? { source } : {}),
+    ...(days !== undefined ? { days } : {}),
+    ...(correction !== undefined ? { correction } : {}),
+  };
+}
+
 /**
  * `#EXTM3U` 头部的 EPG 地址。三种写法在真实清单里都出现过：
  * `x-tvg-url`（Guovin 等主流生成器）、`url-tvg`（老版 m3u 扩展）、`tvg-url`。
@@ -130,7 +184,14 @@ function headerEpgOf(headerLine: string): string | undefined {
 function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: number } {
   const bag = new GroupBag();
   let group = DEFAULT_GROUP;
-  let pending: { name: string; logo?: string; tvgId?: string; tvgName?: string; group: string } | null = null;
+  let pending: {
+    name: string;
+    logo?: string;
+    tvgId?: string;
+    tvgName?: string;
+    catchup?: LiveCatchup;
+    group: string;
+  } | null = null;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -141,12 +202,19 @@ function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: nu
       const logo = attrOf(line, 'tvg-logo');
       const tvgId = attrOf(line, 'tvg-id');
       const tvgName = attrOf(line, 'tvg-name');
+      const catchup = catchupOf(
+        attrOf(line, 'catchup'),
+        attrOf(line, 'catchup-source'),
+        attrOf(line, 'catchup-days') || attrOf(line, 'timeshift'),
+        attrOf(line, 'catchup-correction'),
+      );
       const name = channelNameOf(line);
       pending = {
         name,
         ...(logo ? { logo } : {}),
         ...(tvgId ? { tvgId } : {}),
         ...(tvgName ? { tvgName } : {}),
+        ...(catchup ? { catchup } : {}),
         group,
       };
       continue;
@@ -166,6 +234,7 @@ function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: nu
       ...(pending?.logo ? { logo: pending.logo } : {}),
       ...(pending?.tvgId ? { tvgId: pending.tvgId } : {}),
       ...(pending?.tvgName ? { tvgName: pending.tvgName } : {}),
+      ...(pending?.catchup ? { catchup: pending.catchup } : {}),
     });
     pending = null;
   }
@@ -236,6 +305,27 @@ function jsonUrlsOf(o: Record<string, unknown>, base?: string): string[] {
   return [...new Set(out)];
 }
 
+/**
+ * JSON 频道的回看字段。真实配置里 `catchup` 可能是字符串（协议名）或对象
+ * `{type, source, days}`；也见过平铺的 `catchupSource` / `catchupDays` / `timeshift`。
+ * 三处都没有就返回 undefined，前端不显示回看入口。
+ */
+function jsonCatchupOf(o: Record<string, unknown>): LiveCatchup | undefined {
+  const raw = o['catchup'];
+  const nested = asRecord(raw);
+  return catchupOf(
+    typeof raw === 'string' ? raw : firstStr(nested?.['type'], nested?.['mode']),
+    firstStr(nested?.['source'], nested?.['url'], o['catchupSource'], o['catchup-source']),
+    nested?.['days'] ??
+      nested?.['catchupDays'] ??
+      o['catchupDays'] ??
+      o['catchup-days'] ??
+      o['timeshift'] ??
+      o['timeShift'],
+    nested?.['correction'] ?? o['catchupCorrection'] ?? o['catchup-correction'],
+  );
+}
+
 function jsonChannelOf(raw: unknown, base?: string): LiveChannel | undefined {
   const o = asRecord(raw);
   if (!o) return undefined;
@@ -246,6 +336,7 @@ function jsonChannelOf(raw: unknown, base?: string): LiveChannel | undefined {
   const name = firstStr(o['name'], tvgName) || first.split('/').pop()?.split('?')[0] || '未命名频道';
   const logo = firstStr(o['logo'], o['tvgLogo'], o['tvg_logo'], o['tvg-logo']);
   const tvgId = firstStr(o['tvgId'], o['tvg_id'], o['tvg-id']);
+  const catchup = jsonCatchupOf(o);
   return {
     name,
     url: first,
@@ -253,6 +344,7 @@ function jsonChannelOf(raw: unknown, base?: string): LiveChannel | undefined {
     ...(logo ? { logo } : {}),
     ...(tvgId ? { tvgId } : {}),
     ...(tvgName ? { tvgName } : {}),
+    ...(catchup ? { catchup } : {}),
   };
 }
 

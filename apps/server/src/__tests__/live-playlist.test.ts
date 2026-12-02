@@ -214,3 +214,63 @@ test('JSON：格式损坏时按空 JSON 清单返回，不误当 txt', () => {
   assert.equal(r.format, 'json');
   assert.equal(r.total, 0);
 });
+
+test('m3u：catchup / catchup-source / catchup-days / timeshift 带出回看信息', () => {
+  const text = [
+    '#EXTM3U',
+    '#EXTINF:-1 group-title="央视" catchup="append" catchup-days="7" catchup-source="https://cdn.test/t/{utc}/{utcend}.m3u8",CCTV-1',
+    'https://cdn.test/1.m3u8',
+    '#EXTINF:-1 group-title="央视" timeshift="2",CCTV-2',
+    'https://cdn.test/2.m3u8',
+    '#EXTINF:-1 group-title="央视",CCTV-3',
+    'https://cdn.test/3.m3u8',
+  ].join('\n');
+  const r = parseLivePlaylist(text);
+  const [cctv1, cctv2, cctv3] = r.groups[0]!.channels;
+  assert.deepEqual(cctv1?.catchup, {
+    type: 'append',
+    source: 'https://cdn.test/t/{utc}/{utcend}.m3u8',
+    days: 7,
+  });
+  assert.deepEqual(cctv2?.catchup, { type: 'append', days: 2 }, '只有 timeshift 也视为可回看');
+  assert.equal(cctv3?.catchup, undefined, '没有回看字段就不生成入口');
+});
+
+test('m3u：catchup-correction 允许 0/负数；catchup-days 优先于 timeshift', () => {
+  const r = parseLivePlaylist(
+    [
+      '#EXTM3U',
+      '#EXTINF:-1 catchup="shift" catchup-days="3" timeshift="9" catchup-correction="-60",CCTV-1',
+      'https://cdn.test/1.m3u8',
+    ].join('\n'),
+  );
+  assert.deepEqual(r.groups[0]?.channels[0]?.catchup, { type: 'shift', days: 3, correction: -60 });
+});
+
+test('JSON：catchup 字符串 / 对象与平铺 timeshift 三种写法', () => {
+  const r = parseLivePlaylist(
+    JSON.stringify({
+      group: '央视',
+      channel: [
+        {
+          name: 'CCTV-1',
+          urls: ['https://cdn.test/1.m3u8'],
+          catchup: { type: 'append', source: 'https://cdn.test/c/{utc}', days: 5 },
+        },
+        { name: 'CCTV-2', urls: ['https://cdn.test/2.m3u8'], catchup: 'default' },
+        { name: 'CCTV-3', urls: ['https://cdn.test/3.m3u8'], timeshift: 3 },
+        { name: 'CCTV-4', urls: ['https://cdn.test/4.m3u8'], catchupSource: 'https://cdn.test/{start}' },
+      ],
+    }),
+  );
+  const [c1, c2, c3, c4] = r.groups[0]!.channels;
+  assert.deepEqual(c1?.catchup, { type: 'append', source: 'https://cdn.test/c/{utc}', days: 5 });
+  assert.deepEqual(c2?.catchup, { type: 'default' });
+  assert.deepEqual(c3?.catchup, { type: 'append', days: 3 });
+  assert.deepEqual(c4?.catchup, { type: 'append', source: 'https://cdn.test/{start}' });
+});
+
+test('txt：两段式不带任何回看字段（前端据此隐藏入口）', () => {
+  const r = parseLivePlaylist(['央视频道,#genre#', 'CCTV-1,https://cdn.test/1.m3u8'].join('\n'));
+  assert.equal(r.groups[0]?.channels[0]?.catchup, undefined);
+});

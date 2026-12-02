@@ -7,6 +7,8 @@ import { requestVerification } from './utils/verification-gate';
 import type { DirectLinkUploadRule, ImportResult as SnapshotImportResult, SourceHealth } from '@yuedu/core/contract';
 // `#740` 纯 Web 端验证码浮层的类型（认领 consumer / pending 元数据）
 import type { VerifyCodeConsumer, VerifyCodeMeta } from './utils/verify-code';
+// `#923` 直播回看信息（服务端清单解析后带出；纯 txt 没有）
+import type { LiveCatchupInfo } from './utils/live-catchup';
 
 export interface EngineInfo {
   kind: string;
@@ -1797,6 +1799,8 @@ export interface LiveChannelItem {
   tvgId?: string;
   /** m3u 的 `tvg-name` / JSON 的 `tvgName`：EPG 名称匹配辅助键 */
   tvgName?: string;
+  /** `#923` 回看信息；清单没写时为 undefined（页面据此隐藏回看入口） */
+  catchup?: LiveCatchupInfo;
 }
 
 export interface LiveGroupItem {

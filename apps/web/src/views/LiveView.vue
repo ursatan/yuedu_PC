@@ -26,6 +26,13 @@ import {
   type LivePlaylistResult,
   type LiveSourceItem,
 } from '../api';
+import { buildCatchupUrl, catchupDayCount } from '../utils/live-catchup';
+import {
+  loadLiveFavorites,
+  loadLiveTimeoutSec,
+  liveChannelKey,
+  saveLiveFavorites,
+} from '../utils/live-prefs';
 
 const router = useRouter();
 
@@ -41,6 +48,18 @@ const current = ref<LiveChannelItem | null>(null);
 const lineIdx = ref(0);
 /** 线路切换状态回报（失败自动切换 / 手动换线 / 超时） */
 const lineNotice = ref('');
+/** `#923` 左栏 tab：频道列表 / 收藏（收藏按直播源独立） */
+const tab = ref<'list' | 'favorites'>('list');
+/** 当前源的收藏键集合（`liveChannelKey`）；换源/刷新时重新读取 */
+const favorites = ref<Set<string>>(new Set());
+/** `#923` 分组手风琴：只展开一个；空串 = 全部折叠；搜索时临时全部展开 */
+const openGroup = ref('');
+/** `#923` 回看：当前播放的节目地址（空 = 正常直播） */
+const replayUrl = ref('');
+const replayLabel = ref('');
+const replayOpen = ref(false);
+const replayDate = ref('');
+const replayNotice = ref('');
 /** 频道 key → 当前/下一档；EPG 不可用时保持为空，界面不显示任何节目 */
 const epg = ref<Record<string, LiveEpgSlot>>({});
 /** 最近一次 EPG 的状态提示：准确区分「获取失败 / 未匹配 / 未配置」 */
@@ -50,6 +69,8 @@ const epgLoading = ref(false);
 let epgSeq = 0;
 /** `#914` 当前频道的整日节目时间轴（按 start 升序）；空 = 不展示 */
 const timeline = ref<LiveEpgProgram[]>([]);
+/** `#923` 回看弹层打开时是否正在拉节目单 */
+const timelineLoading = ref(false);
 const timelineEl = ref<HTMLElement | null>(null);
 /** 当前时刻：驱动「正在播」高亮与进度条，30s 前进一次 */
 const nowTs = ref(Date.now());
@@ -147,17 +168,12 @@ const epgMissingText = computed(() => {
 const currentUrls = computed(() => (current.value ? channelUrls(current.value) : []));
 /** 当前线路地址：`src` 只喂这一条，换线由下面的 `switchLine` 显式驱动 */
 const currentUrl = computed(() => currentUrls.value[lineIdx.value] ?? '');
-const playFormat = computed(() => {
-  const u = currentUrl.value;
-  return /\.mp4(\?|#|$)/i.test(u) ? 'mp4' : 'm3u8';
-});
 
 /**
- * 单线路起播超时（毫秒），0 = 关闭。
- * 为后续「超时自动换线」预留：设置项只要改这个值，下面的计时器就会启用；
- * 现在默认关闭，失败仍由播放器的 error 事件即时触发换线。
+ * `#923` 单线路起播/无数据超时（毫秒），0 = 关闭；默认 15 秒（设置 → 播放可改）。
+ * 多线路频道到点仍未出画面或长时间没有数据时，自动切下一条线路。
  */
-const lineTimeoutMs = ref(0);
+const lineTimeoutMs = ref(loadLiveTimeoutSec() * 1000);
 let lineTimer: ReturnType<typeof setTimeout> | undefined;
 
 function clearLineTimer(): void {
@@ -167,16 +183,19 @@ function clearLineTimer(): void {
 
 function armLineTimer(): void {
   clearLineTimer();
+  if (replayUrl.value) return;
   if (lineTimeoutMs.value <= 0 || !current.value || !currentUrl.value) return;
   if (currentUrls.value.length <= 1) return;
   lineTimer = setTimeout(() => {
+    lineTimer = undefined;
+    // 切成功才继续计时；已是最后一条就停，避免无限循环
     if (switchLine('timeout')) armLineTimer();
   }, lineTimeoutMs.value);
 }
 
 /**
  * 切换当前频道的线路。`error` 由播放器失败触发，`manual` 是「换线」按钮，
- * `timeout` 预留给超时自动换线。返回是否真的切到了下一条。
+ * `timeout` 是起播/无数据超时。返回是否真的切到了下一条。
  */
 function switchLine(reason: 'error' | 'manual' | 'timeout'): boolean {
   const total = currentUrls.value.length;
@@ -186,21 +205,29 @@ function switchLine(reason: 'error' | 'manual' | 'timeout'): boolean {
     lineNotice.value =
       reason === 'error'
         ? `全部 ${total} 条线路均无法播放`
-        : `已是最后一条线路（${total}/${total}）`;
+        : reason === 'timeout'
+          ? `全部 ${total} 条线路均超时/无数据`
+          : `已是最后一条线路（${total}/${total}）`;
     return false;
   }
   lineIdx.value = next;
+  const timeoutSec = Math.max(1, Math.round(lineTimeoutMs.value / 1000));
   lineNotice.value =
     reason === 'error'
       ? `线路播放失败，已自动切换（${next + 1}/${total}）`
       : reason === 'timeout'
-        ? `线路超时，已自动切换（${next + 1}/${total}）`
+        ? `线路 ${timeoutSec}s 超时，已自动切换（${next + 1}/${total}）`
         : `已切换到线路（${next + 1}/${total}）`;
   return true;
 }
 
 function onPlayerError(msg: string): void {
   clearLineTimer();
+  // 回看地址是固定节目，不参与直播线路轮换
+  if (replayUrl.value) {
+    lineNotice.value = msg;
+    return;
+  }
   // 多线路频道：统一由 switchLine 回报「已切换 / 全部失败」；单线路才直接显示播放器错误
   if (currentUrls.value.length > 1) {
     switchLine('error');
@@ -209,8 +236,15 @@ function onPlayerError(msg: string): void {
   lineNotice.value = msg;
 }
 
-function onPlayerReady(): void {
+/** 真正开始出画面（MediaPlayer 的 started）后才停掉起播计时 */
+function onPlayerStarted(): void {
   clearLineTimer();
+  armLineTimer();
+}
+
+/** 长时间无数据看门狗：每来一次进度就重新计时 */
+function onPlayerProgress(): void {
+  if (!replayUrl.value) armLineTimer();
 }
 /** 过滤后仍按原分组结构展示；搜索命中「分组名」时保留整组 */
 const shownGroups = computed(() => {
@@ -230,8 +264,103 @@ const shownGroups = computed(() => {
   }
   return out;
 });
-const shownCount = computed(() => shownGroups.value.reduce((n, g) => n + g.channels.length, 0));
+/** 收藏 tab：按收藏顺序把键解析回当前清单里的频道（清单刷新后已消失的自动隐藏） */
+const favoriteChannels = computed(() => {
+  const byKey = new Map<string, LiveChannelItem>();
+  for (const g of playlist.value?.groups ?? []) {
+    for (const c of g.channels) byKey.set(chKey(c), c);
+  }
+  const kw = filter.value.trim().toLowerCase();
+  const out: LiveChannelItem[] = [];
+  for (const key of favorites.value) {
+    const c = byKey.get(key);
+    if (!c) continue;
+    if (kw && !c.name.toLowerCase().includes(kw) && !c.url.toLowerCase().includes(kw)) continue;
+    out.push(c);
+  }
+  return out;
+});
+/** 左栏实际渲染的组：收藏 tab 固定一个「收藏」组；列表 tab 按分组手风琴 */
+const visibleGroups = computed<LiveGroupItem[]>(() => {
+  if (tab.value === 'favorites') {
+    return favoriteChannels.value.length ? [{ name: '收藏', channels: favoriteChannels.value }] : [];
+  }
+  return shownGroups.value;
+});
+const shownCount = computed(() => visibleGroups.value.reduce((n, g) => n + g.channels.length, 0));
 const groupCount = computed(() => playlist.value?.groups.length ?? 0);
+
+/** 分组是否展开：收藏 tab 恒展开；搜索时全部展开，便于跨组看命中 */
+function isGroupOpen(g: LiveGroupItem): boolean {
+  if (tab.value === 'favorites') return true;
+  if (filter.value.trim()) return true;
+  return openGroup.value === g.name;
+}
+function toggleGroup(g: LiveGroupItem): void {
+  if (tab.value === 'favorites' || filter.value.trim()) return;
+  openGroup.value = openGroup.value === g.name ? '' : g.name;
+}
+/** 新清单/换源后默认展开第一个分组（当前展开的组不存在时也回落到第一个） */
+function ensureOpenGroup(groups: readonly LiveGroupItem[]): void {
+  if (!groups.length) {
+    openGroup.value = '';
+    return;
+  }
+  if (!groups.some((g) => g.name === openGroup.value)) openGroup.value = groups[0]!.name;
+}
+
+/** 收藏操作（按源独立持久化） */
+function isFavorite(c: LiveChannelItem): boolean {
+  return favorites.value.has(liveChannelKey(c));
+}
+function toggleFavorite(c: LiveChannelItem): void {
+  const key = liveChannelKey(c);
+  const next = new Set(favorites.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  favorites.value = next;
+  saveLiveFavorites(sourceId.value, next);
+}
+function loadFavoritesFor(id: string): void {
+  favorites.value = new Set(loadLiveFavorites(id));
+}
+
+/** `#923` 回看的日期与节目；只有清单带 catchup 时才有值 */
+const currentCatchup = computed(() => current.value?.catchup);
+const replayDayCount = computed(() => catchupDayCount(currentCatchup.value));
+const replayDates = computed(() => {
+  if (!currentCatchup.value) return [];
+  const base = new Date();
+  base.setHours(0, 0, 0, 0);
+  const out: Array<{ value: string; label: string }> = [];
+  for (let i = 0; i < replayDayCount.value; i += 1) {
+    const d = new Date(base);
+    d.setDate(d.getDate() - i);
+    out.push({
+      value: ymdOf(d.getTime()),
+      label: i === 0 ? '今天' : i === 1 ? '昨天' : `${d.getMonth() + 1}月${d.getDate()}日`,
+    });
+  }
+  return out;
+});
+/** 选中日期的节目（按本地自然日过滤；没有节目就如实显示空，不伪造） */
+const replayDayPrograms = computed(() => {
+  if (!replayDate.value) return [];
+  const [y, m, d] = replayDate.value.split('-').map(Number);
+  if (!y || !m || !d) return [];
+  const start = new Date(y, m - 1, d).getTime();
+  const end = start + 24 * 60 * 60 * 1000;
+  return timeline.value.filter((p) => p.start < end && p.stop > start);
+});
+const replayDateLabel = computed(
+  () => replayDates.value.find((d) => d.value === replayDate.value)?.label ?? replayDate.value,
+);
+/** 播放器实际地址：回看优先，否则当前直播线路 */
+const activeUrl = computed(() => replayUrl.value || currentUrl.value);
+const playFormat = computed(() => {
+  const u = activeUrl.value;
+  return /\.mp4(\?|#|$)/i.test(u) ? 'mp4' : 'm3u8';
+});
 
 async function loadSources(): Promise<void> {
   try {
@@ -242,6 +371,12 @@ async function loadSources(): Promise<void> {
       current.value = null;
       lineIdx.value = 0;
       lineNotice.value = '';
+      favorites.value = new Set();
+      tab.value = 'list';
+      openGroup.value = '';
+      replayUrl.value = '';
+      replayLabel.value = '';
+      replayOpen.value = false;
       epgSeq += 1;
       epg.value = {};
       epgNotice.value = '';
@@ -250,6 +385,7 @@ async function loadSources(): Promise<void> {
     }
     const keep = sources.value.some((s) => s.id === sourceId.value);
     if (!keep) sourceId.value = sources.value[0]!.id;
+    loadFavoritesFor(sourceId.value);
     await loadPlaylist(false);
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e);
@@ -312,7 +448,9 @@ async function loadTimeline(c: LiveChannelItem | null): Promise<void> {
   const seq = (timelineSeq += 1);
   const id = sourceId.value;
   timeline.value = [];
+  timelineLoading.value = false;
   if (!c || !id) return;
+  timelineLoading.value = true;
   try {
     const r = await getLiveEpg(
       id,
@@ -328,7 +466,48 @@ async function loadTimeline(c: LiveChannelItem | null): Promise<void> {
     if (seq === timelineSeq) scrollTimelineToNow();
   } catch {
     // 节目单缺失/上游异常：静默降级，面板仍显示当前/下一档
+  } finally {
+    if (seq === timelineSeq) timelineLoading.value = false;
   }
+}
+
+/** 本地自然日 `YYYY-MM-DD`（回看日期键） */
+function ymdOf(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** 打开回看弹层：默认选今天，并确保当前频道的时间轴已加载 */
+function openReplay(): void {
+  if (!current.value?.catchup) return;
+  replayOpen.value = true;
+  replayNotice.value = '';
+  replayDate.value = replayDates.value[0]?.value ?? '';
+  if (!timeline.value.length && !timelineLoading.value) void loadTimeline(current.value);
+}
+
+/** 按选中的节目生成回看地址并交给播放器；没有可播放地址时如实提示 */
+function playReplay(p: LiveEpgProgram): void {
+  const c = current.value;
+  const info = c?.catchup;
+  if (!c || !info) return;
+  const url = buildCatchupUrl(currentUrl.value || c.url, info, p.start, p.stop);
+  if (!url) {
+    replayNotice.value = '该清单的回看模板无法生成播放地址';
+    return;
+  }
+  clearLineTimer();
+  lineNotice.value = '';
+  replayUrl.value = url;
+  replayLabel.value = `${replayDateLabel.value} ${hhmm(p.start)}-${hhmm(p.stop)} ${p.title}`;
+  replayOpen.value = false;
+}
+
+/** 从回看切回直播 */
+function exitReplay(): void {
+  replayUrl.value = '';
+  replayLabel.value = '';
+  if (current.value && currentUrl.value) armLineTimer();
 }
 
 /** 时间轴默认滚到「正在播」附近，用户打开频道就能看到当前节目 */
@@ -349,6 +528,7 @@ async function loadPlaylist(force: boolean): Promise<void> {
   try {
     const r = await getLivePlaylist(id, force);
     playlist.value = r;
+    ensureOpenGroup(r.groups);
     // 换源/刷新后旧频道可能已不存在：仍按名字+地址重新定位，定位不到就清空
     const old = current.value;
     if (old) {
@@ -357,12 +537,21 @@ async function loadPlaylist(force: boolean): Promise<void> {
       // 新清单线路可能变少：把下标夹回有效范围
       if (current.value) lineIdx.value = Math.min(lineIdx.value, Math.max(0, currentUrls.value.length - 1));
     }
+    if (!current.value) {
+      replayUrl.value = '';
+      replayLabel.value = '';
+      replayOpen.value = false;
+    }
     void loadEpg();
   } catch (e) {
     playlist.value = null;
     current.value = null;
     lineIdx.value = 0;
     lineNotice.value = '';
+    openGroup.value = '';
+    replayUrl.value = '';
+    replayLabel.value = '';
+    replayOpen.value = false;
     epgSeq += 1;
     epg.value = {};
     epgNotice.value = '';
@@ -381,6 +570,12 @@ function selectSource(id: string): void {
   lineIdx.value = 0;
   lineNotice.value = '';
   filter.value = '';
+  tab.value = 'list';
+  openGroup.value = '';
+  replayUrl.value = '';
+  replayLabel.value = '';
+  replayOpen.value = false;
+  loadFavoritesFor(id);
   void loadPlaylist(false);
 }
 
@@ -388,6 +583,10 @@ function play(channel: LiveChannelItem): void {
   current.value = channel;
   lineIdx.value = 0;
   lineNotice.value = '';
+  replayUrl.value = '';
+  replayLabel.value = '';
+  replayOpen.value = false;
+  replayNotice.value = '';
 }
 
 async function removeSource(): Promise<void> {
@@ -552,10 +751,16 @@ async function copySource(): Promise<void> {
 /** 换台/刷新后重新拉当前频道的整日节目 */
 watch(current, (c) => void loadTimeline(c));
 
-/** 换线/换台后重新计时：起播成功会清掉，超时（启用时）自动切下一条 */
+/** 换线/换台后重新计时：真正出画面（started）后停，超时（启用时）自动切下一条 */
 watch(currentUrl, () => {
   clearLineTimer();
-  if (current.value && currentUrl.value) armLineTimer();
+  if (current.value && currentUrl.value && !replayUrl.value) armLineTimer();
+});
+
+/** 进入回看时停掉直播换线计时；退回直播时重新计时 */
+watch(replayUrl, (url) => {
+  clearLineTimer();
+  if (!url && current.value && currentUrl.value) armLineTimer();
 });
 
 onMounted(() => {
@@ -614,9 +819,18 @@ onUnmounted(() => {
         </button>
       </div>
 
+      <!-- `#923` 频道列表 / 收藏（收藏按直播源独立保存） -->
+      <div class="side-tabs">
+        <button type="button" :class="{ on: tab === 'list' }" @click="tab = 'list'">列表</button>
+        <button type="button" :class="{ on: tab === 'favorites' }" @click="tab = 'favorites'">
+          收藏<span v-if="favorites.size" class="tab-n">{{ favorites.size }}</span>
+        </button>
+      </div>
+
       <div class="side-meta">
         <span v-if="source?.kind === 'local'" class="local-badge">本地</span>
-        <span v-if="playlist">{{ groupCount }} 个分组 · {{ playlist.total }} 个频道</span>
+        <span v-if="tab === 'favorites'">{{ favoriteChannels.length }} 个收藏</span>
+        <span v-else-if="playlist">{{ groupCount }} 个分组 · {{ playlist.total }} 个频道</span>
         <span v-else-if="loading">读取频道清单…</span>
         <span v-else-if="source">等待读取</span>
       </div>
@@ -626,46 +840,73 @@ onUnmounted(() => {
           <div>{{ err }}</div>
           <button class="link-btn" :disabled="loading" @click="loadPlaylist(true)">重试</button>
         </div>
-        <template v-else-if="shownGroups.length">
-          <div v-for="g in shownGroups" :key="g.name" class="group">
-            <div class="group-head">
+        <template v-else-if="visibleGroups.length">
+          <div v-for="g in visibleGroups" :key="(tab === 'favorites' ? 'fav:' : '') + g.name" class="group">
+            <button
+              type="button"
+              class="group-head"
+              :class="{ static: tab === 'favorites' }"
+              :aria-expanded="isGroupOpen(g)"
+              @click="toggleGroup(g)"
+            >
+              <span class="group-caret">{{ isGroupOpen(g) ? '▾' : '▸' }}</span>
               <span class="group-name" :title="g.name">{{ g.name }}</span>
               <span class="group-n">{{ g.channels.length }}</span>
-            </div>
-            <button
-              v-for="c in g.channels"
-              :key="g.name + '|' + c.url"
-              type="button"
-              class="channel"
-              :class="{ on: current && current.url === c.url && current.name === c.name }"
-              :title="c.name"
-              @click="play(c)"
-            >
-              <span class="ch-logo" aria-hidden="true">
-                <img
-                  v-if="logoUsable(c)"
-                  :src="logoSrcOf(c)"
-                  alt=""
-                  loading="lazy"
-                  decoding="async"
-                  @error="noteLogoError(c)"
-                />
-                <span v-else class="ch-logo-text">{{ logoLetterOf(c) }}</span>
-              </span>
-              <span class="ch-body">
-                <span class="ch-name">{{ c.name }}</span>
-                <span v-if="epgOf(c)?.now" class="ch-now" :title="epgOf(c)?.now?.title">
-                  {{ epgOf(c)?.now?.title }}
-                </span>
-              </span>
-              <span v-if="current && current.url === c.url && current.name === c.name" class="ch-playing">播放中</span>
             </button>
+            <template v-if="isGroupOpen(g)">
+              <div
+                v-for="c in g.channels"
+                :key="g.name + '|' + c.url"
+                class="channel"
+                :class="{ on: current && current.url === c.url && current.name === c.name }"
+                :title="c.name"
+                role="button"
+                tabindex="0"
+                @click="play(c)"
+                @keydown.enter="play(c)"
+              >
+                <span class="ch-logo" aria-hidden="true">
+                  <img
+                    v-if="logoUsable(c)"
+                    :src="logoSrcOf(c)"
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    @error="noteLogoError(c)"
+                  />
+                  <span v-else class="ch-logo-text">{{ logoLetterOf(c) }}</span>
+                </span>
+                <span class="ch-body">
+                  <span class="ch-name">{{ c.name }}</span>
+                  <span v-if="epgOf(c)?.now" class="ch-now" :title="epgOf(c)?.now?.title">
+                    {{ epgOf(c)?.now?.title }}
+                  </span>
+                </span>
+                <button
+                  class="ch-fav"
+                  type="button"
+                  :class="{ on: isFavorite(c) }"
+                  :title="isFavorite(c) ? '取消收藏' : '收藏频道'"
+                  @click.stop="toggleFavorite(c)"
+                >
+                  {{ isFavorite(c) ? '★' : '☆' }}
+                </button>
+                <span v-if="current && current.url === c.url && current.name === c.name" class="ch-playing">播放中</span>
+              </div>
+            </template>
           </div>
         </template>
         <div v-else-if="!loading && !sources.length" class="side-empty">
           <p>还没有直播源。</p>
           <p class="sub">导入含 <code>lives</code> 的 TVBox 配置后，这里会出现频道。</p>
           <button class="link-btn" @click="router.push('/source-mgr')">去源管理导入 →</button>
+        </div>
+        <div v-else-if="!loading && tab === 'favorites' && filter && !favoriteChannels.length" class="side-empty">
+          <p>没有匹配「{{ filter }}」的收藏频道。</p>
+        </div>
+        <div v-else-if="!loading && tab === 'favorites'" class="side-empty">
+          <p>还没有收藏频道。</p>
+          <p class="sub">在「列表」里点亮频道右侧的星标即可收藏；收藏按直播源独立保存。</p>
         </div>
         <div v-else-if="!loading && filter && !shownCount" class="side-empty">
           <p>没有匹配「{{ filter }}」的频道。</p>
@@ -682,14 +923,15 @@ onUnmounted(() => {
       <template v-if="current">
         <div class="player-stage">
           <MediaPlayer
-            :key="currentUrl"
-            :src="currentUrl"
+            :key="activeUrl"
+            :src="activeUrl"
             :format="playFormat"
             :ua="source?.ua || undefined"
             live
             fit="width"
             prefer-proxy
-            @ready="onPlayerReady"
+            @started="onPlayerStarted"
+            @progress="onPlayerProgress"
             @error="onPlayerError"
           />
         </div>
@@ -711,6 +953,15 @@ onUnmounted(() => {
             <span v-if="currentEpg?.now" class="epg-live">
               正在播出 · {{ hhmm(currentEpg.now.start) }} - {{ hhmm(currentEpg.now.stop) }}
             </span>
+            <button
+              v-if="currentCatchup"
+              class="replay-btn"
+              type="button"
+              title="选择日期与节目回看"
+              @click="openReplay"
+            >
+              回看
+            </button>
             <span class="epg-tags">
               <span class="ph-tag">{{ playFormat.toUpperCase() }}</span>
               <span v-if="source?.group" class="ph-tag ghost">{{ source.group }}</span>
@@ -755,19 +1006,26 @@ onUnmounted(() => {
         </section>
 
         <div class="player-foot">
-          <span class="url" :title="currentUrl">{{ currentUrl }}</span>
-          <span v-if="currentUrls.length > 1" class="line-state">
-            线路 {{ lineIdx + 1 }}/{{ currentUrls.length }}
-          </span>
-          <button
-            v-if="currentUrls.length > 1"
-            class="line-btn"
-            type="button"
-            title="切换到下一条线路"
-            @click="switchLine('manual')"
-          >
-            换线
-          </button>
+          <span class="url" :title="activeUrl">{{ activeUrl }}</span>
+          <template v-if="replayUrl">
+            <span class="replay-tag">回看</span>
+            <span class="replay-label" :title="replayLabel">{{ replayLabel }}</span>
+            <button class="line-btn" type="button" title="返回直播" @click="exitReplay">返回直播</button>
+          </template>
+          <template v-else>
+            <span v-if="currentUrls.length > 1" class="line-state">
+              线路 {{ lineIdx + 1 }}/{{ currentUrls.length }}
+            </span>
+            <button
+              v-if="currentUrls.length > 1"
+              class="line-btn"
+              type="button"
+              title="切换到下一条线路"
+              @click="switchLine('manual')"
+            >
+              换线
+            </button>
+          </template>
           <span v-if="lineNotice" class="line-notice" :title="lineNotice">{{ lineNotice }}</span>
         </div>
       </template>
@@ -875,6 +1133,47 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+
+    <!-- `#923` 回看：只有清单带 catchup/timeshift 时入口才出现 -->
+    <div v-if="replayOpen && current" class="lmask" @click.self="replayOpen = false">
+      <div class="lcard replay-card">
+        <div class="lcard-head">
+          <b>回看 · {{ current.name }}</b>
+          <button class="lclose" type="button" @click="replayOpen = false">✕</button>
+        </div>
+        <div class="replay-dates">
+          <button
+            v-for="d in replayDates"
+            :key="d.value"
+            type="button"
+            :class="{ on: replayDate === d.value }"
+            @click="replayDate = d.value"
+          >
+            {{ d.label }}
+          </button>
+        </div>
+        <p class="lhint">
+          按清单提供的 catchup / timeshift 能力回看；节目单没有该日期时不会伪造节目。
+        </p>
+        <div class="replay-programs">
+          <div v-if="timelineLoading" class="replay-empty">正在加载节目单…</div>
+          <template v-else-if="replayDayPrograms.length">
+            <button
+              v-for="(p, i) in replayDayPrograms"
+              :key="i"
+              type="button"
+              class="replay-item"
+              @click="playReplay(p)"
+            >
+              <span class="rp-time">{{ hhmm(p.start) }} - {{ hhmm(p.stop) }}</span>
+              <span class="rp-title" :title="p.desc || p.title">{{ p.title }}</span>
+            </button>
+          </template>
+          <div v-else class="replay-empty">暂无该日节目单，无法选择节目回看。</div>
+        </div>
+        <p v-if="replayNotice" class="lerr">{{ replayNotice }}</p>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -920,6 +1219,18 @@ onUnmounted(() => {
 .side-meta { display: flex; align-items: center; gap: 7px; }
 .side-tools { display: flex; gap: 6px; }
 .side-tools :deep(.el-input) { flex: 1; }
+/* `#923` 列表 / 收藏 tab */
+.side-tabs { display: flex; gap: 2px; margin-top: 8px; border-bottom: 1px solid var(--line); }
+.side-tabs button {
+  flex: 1; padding: 6px 4px; border: none; background: transparent; cursor: pointer;
+  color: var(--muted); font-size: 12px; font-family: var(--font);
+  border-bottom: 2px solid transparent;
+}
+.side-tabs button.on { color: var(--text-0); border-bottom-color: var(--brand); font-weight: 600; }
+.tab-n {
+  margin-left: 4px; font-family: var(--mono); font-size: 10px; padding: 0 5px;
+  border-radius: 999px; background: var(--bg-3); color: var(--faint);
+}
 .refresh-btn {
   flex: none; padding: 0 10px; border-radius: 7px; cursor: pointer;
   border: 1px solid var(--line2); background: var(--bg-3); color: var(--text-1);
@@ -936,10 +1247,14 @@ onUnmounted(() => {
 .group { margin-bottom: 6px; }
 .group-head {
   position: sticky; top: 0; z-index: 1;
-  display: flex; align-items: center; gap: 6px;
-  padding: 6px 4px; background: var(--nav-bg);
-  font-size: 11.5px; color: var(--muted); letter-spacing: 0.5px;
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 6px 4px; background: var(--nav-bg); border: none; cursor: pointer;
+  font-size: 11.5px; color: var(--muted); letter-spacing: 0.5px; text-align: left;
+  font-family: var(--font);
 }
+.group-head:hover { color: var(--text-1); }
+.group-head.static { cursor: default; }
+.group-caret { flex: none; width: 10px; font-size: 10px; color: var(--faint); }
 .group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-n {
   margin-left: auto; font-family: var(--mono); font-size: 10px;
@@ -971,6 +1286,13 @@ onUnmounted(() => {
   font-size: 10.5px; font-weight: 400; color: var(--faint);
 }
 .channel.on .ch-now { color: var(--brand); opacity: 0.75; }
+/* `#923` 收藏星标：独立按钮，不触发播放 */
+.ch-fav {
+  flex: none; border: none; background: none; cursor: pointer;
+  color: var(--faint); font-size: 13px; line-height: 1; padding: 2px 3px;
+}
+.ch-fav:hover { color: var(--brand); }
+.ch-fav.on { color: #f0a020; }
 .ch-playing { margin-left: auto; flex: none; font-size: 10px; opacity: 0.8; }
 
 .side-err { padding: 12px 6px; color: var(--red); font-size: 12px; line-height: 1.6; }
@@ -1008,6 +1330,20 @@ onUnmounted(() => {
   font-size: 11px; color: var(--text); background: var(--bg-2); border: 1px solid var(--line);
 }
 .line-btn:hover { border-color: var(--brand); color: var(--brand); }
+.replay-tag {
+  flex: none; font-size: 10px; padding: 1px 7px; border-radius: 999px;
+  background: var(--brand-soft); color: var(--brand); border: 1px solid var(--acc-dim);
+}
+.replay-label {
+  flex: none; max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-1);
+}
+.replay-btn {
+  flex: none; padding: 2px 9px; border-radius: 6px; cursor: pointer;
+  font-size: 11px; color: var(--brand); background: var(--brand-soft);
+  border: 1px solid var(--acc-dim);
+}
+.replay-btn:hover { border-color: var(--brand); }
 .line-notice {
   flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--red);
@@ -1149,6 +1485,28 @@ onUnmounted(() => {
 .lhint { margin: 0; font-size: 11.5px; color: var(--faint); line-height: 1.6; }
 .lerr { margin: 0; font-size: 12px; color: var(--red); line-height: 1.6; }
 .lcard-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+/* `#923` 回看弹层 */
+.replay-card { width: min(540px, 94vw); }
+.replay-dates { display: flex; flex-wrap: wrap; gap: 6px; }
+.replay-dates button {
+  padding: 5px 10px; border-radius: 999px; cursor: pointer; font-size: 12px;
+  font-family: var(--font); border: 1px solid var(--line2); background: var(--bg-3); color: var(--text-1);
+}
+.replay-dates button.on { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
+.replay-programs {
+  max-height: 46vh; overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 1px;
+  padding: 2px; border-radius: 9px; background: var(--bg-0); border: 1px solid var(--line);
+}
+.replay-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 8px 10px; border: none; border-radius: 7px; background: transparent;
+  color: var(--text-1); font-size: 12.5px; font-family: var(--font); cursor: pointer; text-align: left;
+}
+.replay-item:hover { background: var(--bg-3); color: var(--brand); }
+.rp-time { flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+.rp-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.replay-empty { padding: 18px 10px; text-align: center; color: var(--faint); font-size: 12.5px; }
 .lbtn {
   padding: 6px 14px; border-radius: 8px; cursor: pointer; font-size: 12.5px; font-family: var(--font);
   border: 1px solid var(--line2); background: var(--bg-3); color: var(--text-1);
