@@ -10,6 +10,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import MediaPlayer from '../components/MediaPlayer.vue';
+import { imgSrc } from '../utils/img';
 import {
   deleteLiveSource,
   getLiveEpg,
@@ -90,6 +91,34 @@ function nowProgressPct(p: LiveEpgProgram): number {
 }
 
 const source = computed(() => sources.value.find((s) => s.id === sourceId.value) ?? null);
+
+/**
+ * `#914` 频道台标：m3u 的 `tvg-logo`（频道级）优先，其次 TVBox `lives[].logo`（源级）。
+ * 两者都没有（txt 清单常见）时由模板退回频道名首字，不渲染 `<img>`。
+ */
+function logoUrlOf(c: LiveChannelItem): string {
+  return (c.logo || source.value?.logo || '').trim();
+}
+/** 已经加载失败的台标地址：同一张坏图只记一次，之后直接文字占位（不出现破图） */
+const failedLogos = ref<Set<string>>(new Set());
+/** 台标最终 `<img src>`：统一走既有图片代理（跨域/Referer/缓存都由 `/api/proxy` 处理） */
+function logoSrcOf(c: LiveChannelItem): string {
+  const raw = logoUrlOf(c);
+  return raw ? imgSrc(raw, { ua: source.value?.ua || undefined }) : '';
+}
+function logoUsable(c: LiveChannelItem): boolean {
+  const src = logoSrcOf(c);
+  return !!src && !failedLogos.value.has(src);
+}
+function noteLogoError(c: LiveChannelItem): void {
+  const src = logoSrcOf(c);
+  if (src) failedLogos.value.add(src);
+}
+/** 文字占位取频道名首个字（按 code point，生僻字/emoji 不会被截成半个） */
+function logoLetterOf(c: LiveChannelItem): string {
+  return Array.from(c.name.trim())[0] ?? '?';
+}
+
 /**
  * `#914` EPG 地址有两个来源：`lives[].epg`（配置显式）与 m3u 清单头 `x-tvg-url`。
  * 页面统一用这个 computed 判断「有没有配置 EPG」，避免明明清单头带了节目单却提示没有。
@@ -366,6 +395,17 @@ onUnmounted(() => {
               :title="c.name"
               @click="play(c)"
             >
+              <span class="ch-logo" aria-hidden="true">
+                <img
+                  v-if="logoUsable(c)"
+                  :src="logoSrcOf(c)"
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  @error="noteLogoError(c)"
+                />
+                <span v-else class="ch-logo-text">{{ logoLetterOf(c) }}</span>
+              </span>
               <span class="ch-body">
                 <span class="ch-name">{{ c.name }}</span>
                 <span v-if="epgOf(c)?.now" class="ch-now" :title="epgOf(c)?.now?.title">
@@ -408,6 +448,16 @@ onUnmounted(() => {
 
         <section class="epg-panel">
           <div class="epg-head">
+            <span class="epg-logo" aria-hidden="true">
+              <img
+                v-if="logoUsable(current)"
+                :src="logoSrcOf(current)"
+                alt=""
+                decoding="async"
+                @error="noteLogoError(current)"
+              />
+              <span v-else class="epg-logo-text">{{ logoLetterOf(current) }}</span>
+            </span>
             <span class="epg-ch" :title="current.name">{{ current.name }}</span>
             <span v-if="source" class="epg-source">{{ source.name }}</span>
             <span v-if="currentEpg?.now" class="epg-live">
@@ -538,6 +588,16 @@ onUnmounted(() => {
 }
 .channel:hover { background: var(--bg-3); }
 .channel.on { background: var(--brand-soft); border-color: var(--acc-dim); color: var(--brand); font-weight: 600; }
+/* `#914` 频道台标：固定小方块；无图/加载失败时显示频道名首字（模板已切走 <img>，不会破图） */
+.ch-logo {
+  flex: none; width: 20px; height: 20px; border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  overflow: hidden; background: var(--bg-3); border: 1px solid var(--line);
+}
+.ch-logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.ch-logo-text { font-size: 10.5px; font-weight: 600; line-height: 1; color: var(--muted); }
+.channel.on .ch-logo { background: var(--bg-2); border-color: var(--acc-dim); }
+.channel.on .ch-logo-text { color: var(--brand); }
 .ch-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .ch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-now {
@@ -583,6 +643,14 @@ onUnmounted(() => {
   border-radius: 10px; background: var(--bg-2); border: 1px solid var(--line);
 }
 .epg-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
+/* `#914` 播放区信息台标（与左栏同一套 src/占位逻辑） */
+.epg-logo {
+  flex: none; width: 30px; height: 30px; border-radius: 7px;
+  display: inline-flex; align-items: center; justify-content: center;
+  overflow: hidden; background: var(--bg-3); border: 1px solid var(--line);
+}
+.epg-logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.epg-logo-text { font-size: 14px; font-weight: 700; line-height: 1; color: var(--muted); }
 .epg-ch {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-weight: 700; color: var(--text-0);
