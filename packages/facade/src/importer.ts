@@ -30,8 +30,19 @@ import {
   type TriageCount,
 } from '@yuedu/engine-tvbox';
 
-export type ImportFormat = 'legado' | 'maccms' | 'rss' | 'tvbox';
+export type ImportFormat = 'legado' | 'maccms' | 'rss' | 'tvbox' | 'live';
 export type ImportFormatHint = 'auto' | ImportFormat;
+
+/** `#920` 直播清单：整份 txt / m3u 只算**一个**直播源，不再展开成站点源 */
+export type LivePlaylistFormat = 'm3u' | 'txt' | 'json';
+export interface ImportLivePlaylist {
+  format: LivePlaylistFormat;
+  /** 建议名称（文件名 / URL 主机名），服务端落库时优先用它 */
+  name?: string;
+  /** 频道总数与分组数由服务端解析后补充（facade 不做清单解析） */
+  total?: number;
+  groups?: number;
+}
 
 /** 解析出的单条待导入源（还没有进 hub） */
 export interface ImportRow {
@@ -110,6 +121,8 @@ export interface ImportPreview {
    * 预览里只给客户端展示数量/名称，真正落库在导入提交时由服务端做。
    */
   lives?: ImportLiveRow[];
+  /** `#920` 整份内容被判定为**单一**直播清单（txt / m3u） */
+  live?: ImportLivePlaylist;
 }
 
 export interface ImportParseResult {
@@ -129,6 +142,8 @@ export interface ImportParseResult {
   triage?: TriageCount;
   /** `#914` 同 `ImportPreview.lives`（仅 tvbox 有） */
   lives?: ImportLiveRow[];
+  /** `#920` 同 `ImportPreview.live`（内容被判定为单一直播清单） */
+  live?: ImportLivePlaylist;
 }
 
 /**
@@ -329,7 +344,9 @@ export function formatLabel(f: ImportFormat): string {
       ? 'RSS 订阅源'
       : f === 'tvbox'
         ? 'TVBox 站点源'
-        : 'CMS 影视源';
+        : f === 'live'
+          ? '直播清单'
+          : 'CMS 影视源';
 }
 
 /**
@@ -371,14 +388,30 @@ function groupOf(raw: Record<string, unknown>): string {
   return str(raw['bookSourceGroup']) || str(raw['sourceGroup']) || str(raw['group']);
 }
 
+/** 写分组字段（每种引擎读的键不同：写错键 = 分组静默失效） */
+function withGroupField(raw: Record<string, unknown>, kind: string, group: string): Record<string, unknown> {
+  if (kind === 'legado') return { ...raw, bookSourceGroup: group };
+  if (kind === 'rss') return { ...raw, sourceGroup: group };
+  return { ...raw, group };
+}
+
 /** 把默认分组写进 raw（仅在源自身没有分组时；id 保持稳定不受分组影响） */
 function withDefaultGroup(raw: Record<string, unknown>, kind: string, defaultGroup?: string): Record<string, unknown> {
   const g = defaultGroup?.trim();
   if (!g || groupOf(raw)) return raw;
-  // 每种引擎读的分组字段不同：写错键 = 默认分组静默失效
-  if (kind === 'legado') return { ...raw, bookSourceGroup: g };
-  if (kind === 'rss') return { ...raw, sourceGroup: g };
-  return { ...raw, group: g };
+  return withGroupField(raw, kind, g);
+}
+
+/**
+ * `#919` 强制分组：启用 TVBox 仓库时，源必须落在「线路名」分组下。
+ *
+ * 与 `withDefaultGroup` 的区别：它**覆盖**源自带的分组（TVBox 站点可能带 `group`，
+ * 但用户启用某条线路时，分组口径应以线路名为准），并且会写入 raw —— 只在 `row.group`
+ * 上生效的话，源管理页读 raw 仍然看不到分组。
+ */
+function withForcedGroup(raw: Record<string, unknown>, kind: string, group?: string): Record<string, unknown> {
+  const g = group?.trim();
+  return g ? withGroupField(raw, kind, g) : raw;
 }
 
 /**
@@ -406,6 +439,43 @@ function tryCmsLines(text: string): Array<Record<string, unknown>> | null {
   }
   if (matched === 0 || matched < Math.ceil(data.length * 0.5)) return null;
   return rows;
+}
+
+/**
+ * `#920` 内容嗅探：整份文本是不是**直播清单**。
+ *
+ * 为什么必须在 CMS 文本清单之前判：直播 txt 与 CMS 批量清单长得几乎一样（都是
+ * `名称,http(s)地址`）。旧实现先跑 `tryCmsLines` ⇒ `1320dgtv.txt` 的 1200+ 个频道
+ * 被当成 1200+ 条 CMS 站源导入，预览/入库全错。判据优先级：
+ *   ① `#EXTM3U` / `#EXTINF` ⇒ m3u；
+ *   ② 行尾 `,#genre#` / `,#group#`（TVBox/CatVod 分组标记）⇒ txt；
+ *   ③ 纯 `名称,地址` 行且地址多数是流媒体（m3u8/flv/ts/…）⇒ txt。
+ * 只有都不满足才回落旧路径；CMS 的 `api.php/provide/vod` 不会被 ③ 命中。
+ */
+export function detectLivePlaylistText(input: string): LivePlaylistFormat | null {
+  const body = String(input ?? '').replace(/^\uFEFF/, '');
+  if (/^[ \t]*#EXTM3U\b/im.test(body) || /^[ \t]*#EXTINF\b/im.test(body)) return 'm3u';
+  // 分组标记是最强信号：真实语料首行也可能写成 `咪咕频道,#group#`
+  if (/^[^\r\n#]*,\s*#(?:genre|group)#[ \t]*$/im.test(body)) return 'txt';
+
+  const streamExt = /\.(?:m3u8?|flv|f4v|ts|mp4|mpd)(?:[?#]|$)/i;
+  const streamHint = /\/(?:live|hls|iptv|playlist|channel|tv)(?:[/?#]|$)/i;
+  let data = 0;
+  let http = 0;
+  let stream = 0;
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    data += 1;
+    const idx = line.indexOf(',');
+    if (idx <= 0) continue;
+    const url = line.slice(idx + 1).trim();
+    if (!/^https?:\/\//i.test(url)) continue;
+    http += 1;
+    if (streamExt.test(url) || streamHint.test(url)) stream += 1;
+  }
+  if (data >= 2 && http >= 2 && stream >= Math.ceil(http * 0.6)) return 'txt';
+  return null;
 }
 
 /**
@@ -532,7 +602,7 @@ function expandTvBox(
 
 export function parseImportText(
   input: string | unknown,
-  opts: { format?: ImportFormatHint; defaultGroup?: string; sourceLabel?: string } = {},
+  opts: { format?: ImportFormatHint; defaultGroup?: string; sourceLabel?: string; sourceName?: string; group?: string } = {},
 ): ImportParseResult {
   const preview = typeof input === 'string' ? input.trim().slice(0, 140) : JSON.stringify(input ?? '').slice(0, 140);
   const errors: Array<{ index: number; reason: string }> = [];
@@ -553,6 +623,23 @@ export function parseImportText(
         rows: [],
         errors: [{ index: 0, reason: '这是 XML / RSS / HTML 文本（网页或订阅内容本身），不是源配置 JSON；导入 Legado 订阅源请提供含 sourceUrl 字段的订阅源 JSON' }],
         preview,
+      };
+    }
+    /**
+     * `#920` 直播清单必须在 JSON / CMS 文本清单之前判定：
+     * `.m3u` 靠内容或扩展名，直播 `.txt` 靠 `#genre#` 等标记与流媒体地址比例。
+     * 整份内容只算**一个**直播源，`rows` 保持为空（不进入任何站点引擎）。
+     */
+    const liveFormat = detectLivePlaylistText(t)
+      ?? (/\.m3u8?$/i.test(opts.sourceName ?? '') ? 'm3u' : null);
+    if (liveFormat) {
+      return {
+        format: 'live',
+        parsedTotal: 1,
+        rows: [],
+        errors: [],
+        preview,
+        live: { format: liveFormat, ...(opts.sourceLabel ? { name: opts.sourceLabel } : {}) },
       };
     }
     try {
@@ -598,6 +685,16 @@ export function parseImportText(
 
   const explicitFormat: ImportFormat | null = opts.format && opts.format !== 'auto' ? opts.format : null;
   const format: ImportFormat = forcedFormat ?? explicitFormat ?? detectImportFormat(parsed);
+  // `#920` 显式选了「直播清单」但内容不满足直播判据：不能继续走站点解析
+  if (format === 'live') {
+    return {
+      format: 'live',
+      parsedTotal: 0,
+      rows: [],
+      errors: [{ index: 0, reason: '内容不是直播清单（没有 #EXTM3U / #EXTINF / #genre#，也不像 txt 频道列表）' }],
+      preview,
+    };
+  }
 
   /**
    * 显式指定的格式与内容实际特征不符 ⇒ 给一句整体提示（逐条 errors 只说明缺哪个字段，
@@ -613,7 +710,10 @@ export function parseImportText(
   }
 
   const push = (raw: Record<string, unknown>, kind: string): void => {
-    const withGroup = withDefaultGroup(raw, kind, opts.defaultGroup);
+    const forced = opts.group?.trim();
+    const withGroup = forced
+      ? withForcedGroup(raw, kind, forced)
+      : withDefaultGroup(raw, kind, opts.defaultGroup);
     const id = deriveId(withGroup, kind);
     const name =
       str(withGroup['bookSourceName']) || str(withGroup['sourceName']) || str(withGroup['name']) || str(withGroup['apiUrl']) || str(withGroup['api']) || id;
@@ -621,7 +721,8 @@ export function parseImportText(
     // （`expandTvBox` 的兜底），TVBox 站点本身没有 group 字段。
     // 用户口径（2026-11-30）：导入后自动按线路生成分组，线路下的网站都进该分组。
     // warehouse 只存在于 tvbox 派生行（含投影成 maccms 的），所以不需要按 kind 分支
-    const group = str(withGroup['warehouse']) || groupOf(withGroup) || undefined;
+    // `#919` 强制分组（启用仓库时 = 订阅的线路名）优先于 warehouse
+    const group = forced || str(withGroup['warehouse']) || groupOf(withGroup) || undefined;
     rows.push({ id, kind, name, group, raw: withGroup });
   };
 

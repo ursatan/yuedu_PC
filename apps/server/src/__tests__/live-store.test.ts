@@ -1,4 +1,4 @@
-/**
+﻿/**
  * `#914` 直播源存储：按 url 合并（重复导入不新增）、更新字段、删除。
  */
 import assert from 'node:assert/strict';
@@ -106,5 +106,51 @@ test('remove：按 id 删除，未知 id 返回 false', () => {
     assert.equal(store.remove('live-nope'), false);
     assert.equal(store.remove(id), true);
     assert.equal(store.list().length, 0);
+  });
+});
+
+test('`#920` saveLocal：清单落盘、同名重复导入不新增、可读取原文', () => {
+  withStore((store, dir) => {
+    const text = ['央视,#genre#', 'CCTV1,https://cdn.test/1.m3u8'].join('\n');
+    const first = store.saveLocal({ name: '直播源1320dgtv', text, format: 'txt', sourceName: '直播源1320dgtv.txt' }, 1000);
+    assert.equal(first.added, true);
+    assert.equal(first.record.kind, 'local');
+    assert.equal(first.record.url, `local:${first.record.file}`);
+    assert.equal(store.readPlaylist(first.record), text);
+    assert.ok(fs.existsSync(path.join(dir, 'live-playlists', first.record.file!)));
+
+    const second = store.saveLocal({ name: '直播源1320dgtv', text: text + '\nCCTV2,https://cdn.test/2.m3u8', format: 'txt' }, 2000);
+    assert.equal(second.added, false, '同名本地源重复导入必须更新而不是新增');
+    assert.equal(store.list().length, 1);
+    assert.equal(store.readPlaylist(second.record), text + '\nCCTV2,https://cdn.test/2.m3u8');
+  });
+});
+
+test('`#920` saveRemote：保存清单快照；copy 复制内容；remove 清掉快照', () => {
+  withStore((store, dir) => {
+    const saved = store.saveRemote(
+      { name: '在线清单', url: 'https://x/live.m3u', text: '#EXTM3U\n#EXTINF:-1,A\nhttps://x/a.m3u8', format: 'm3u' },
+      1000,
+    );
+    assert.equal(saved.record.kind, 'remote');
+    assert.ok(store.readPlaylist(saved.record)?.includes('#EXTM3U'));
+
+    const copied = store.copy(saved.record.id, 2000);
+    assert.ok(copied);
+    assert.notEqual(copied!.id, saved.record.id);
+    assert.equal(store.readPlaylist(copied!), store.readPlaylist(saved.record));
+
+    assert.equal(store.remove(copied!.id), true);
+    assert.equal(fs.existsSync(path.join(dir, 'live-playlists', copied!.file!)), false);
+  });
+});
+
+test('`#920` update：改名/清空分组；本地源地址保持不变', () => {
+  withStore((store) => {
+    const { record } = store.saveLocal({ name: '本地', text: 'A,https://x/a.m3u8', format: 'txt', group: '旧组' }, 1000);
+    const next = store.update(record.id, { name: '新名字', group: null }, 2000);
+    assert.equal(next?.name, '新名字');
+    assert.equal(next?.group, undefined);
+    assert.equal(next?.url, `local:${next?.file}`);
   });
 });

@@ -598,7 +598,7 @@ export class EngineHub {
    */
   previewImport(
     input: string | unknown,
-    opts: { format?: ImportFormatHint; defaultGroup?: string; sourceLabel?: string } = {},
+    opts: { format?: ImportFormatHint; defaultGroup?: string; sourceLabel?: string; sourceName?: string; group?: string } = {},
   ): ImportPreview {
     const parsed: ImportParseResult = parseImportText(input, opts);
     const valid: ImportPreviewItem[] = [];
@@ -662,6 +662,8 @@ export class EngineHub {
       ...(parsed.triage ? { triage: parsed.triage } : {}),
       // `#914` 直播源随配置导入：预览里给数量，UI 才能提示「另有 N 条直播源」
       ...(parsed.lives?.length ? { lives: parsed.lives } : {}),
+      // `#920` 整份 txt/m3u 直播清单：一个源，不展开成站点行
+      ...(parsed.live ? { live: parsed.live } : {}),
     };
   }
 

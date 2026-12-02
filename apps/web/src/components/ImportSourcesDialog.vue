@@ -42,6 +42,8 @@ const FORMATS: Array<{ v: ImportFormatHint; label: string; icon: string }> = [
   { v: 'rss', label: 'RSS 订阅源', icon: '📰' },
   // `#891` TVBox：一份配置展开成 N 条（CMS 型转 maccms 源，其余入 tvbox 源）
   { v: 'tvbox', label: 'TVBox 站点源', icon: '📺' },
+  // `#920` 直播清单：整份 txt / m3u 只导入成一个直播源
+  { v: 'live', label: '直播清单', icon: '📡' },
 ];
 
 type Mode = 'text' | 'file' | 'url' | 'tvbox';
@@ -119,6 +121,13 @@ function toggleAll(): void {
 
 /** 当前通道要提交的文本 */
 const payload = computed(() => (mode.value === 'text' ? text.value : fileContent.value));
+/** `#920` 直播清单预览也是可导入的（没有逐行站点行） */
+const canImport = computed(() =>
+  !!preview.value
+  && (preview.value.format === 'live'
+    ? !!preview.value.live && (preview.value.live.total ?? 0) > 0
+    : checkedCount.value > 0 || (preview.value.lives?.length ?? 0) > 0),
+);
 
 /** `#351` 三种判定 */
 type RowKind = 'new' | 'update' | 'dup';
@@ -138,7 +147,9 @@ const allRows = computed<Row[]>(() => {
 /** 提交用的勾选集（就是 `checked` 本身，保留此别名让模板/提交处语义清晰） */
 const checkedIds = checked;
 
-const FMT_LABEL: Record<string, string> = { legado: 'Legado 书源', maccms: 'CMS 影视源', rss: 'RSS 订阅源', tvbox: 'TVBox 站点源' };
+const FMT_LABEL: Record<string, string> = {
+  legado: 'Legado 书源', maccms: 'CMS 影视源', rss: 'RSS 订阅源', tvbox: 'TVBox 站点源', live: '直播清单',
+};
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 function schedulePreview(delay = 400): void {
@@ -162,6 +173,7 @@ async function runPreview(): Promise<void> {
     preview.value = await importPreview({
       text: payload.value,
       format: formatHint.value,
+      ...(mode.value === 'file' && fileName.value ? { sourceName: fileName.value } : {}),
       ...(group.value.trim() ? { defaultGroup: group.value.trim() } : {}),
     });
     seedChecked();
@@ -226,7 +238,7 @@ async function pollPreviewJob(id: string): Promise<PreviewJob> {
   }
 }
 
-const ACCEPT = '.json,.txt,.csv,.js';
+const ACCEPT = '.json,.txt,.csv,.js,.m3u,.m3u8';
 function pickFile(): void {
   fileInput.value?.click();
 }
@@ -259,8 +271,8 @@ function onDrop(e: DragEvent): void {
 }
 
 async function doImport(): Promise<void> {
-  // `#914` lives-only 配置（0 条影视/书源、只有直播源）也要能提交
-  if (!preview.value || (checkedCount.value === 0 && !preview.value.lives?.length)) return;
+  // `#914` lives-only 配置（0 条影视/书源、只有直播源）与 `#920` 单一直播清单也要能提交
+  if (!canImport.value) return;
   committing.value = true;
   err.value = '';
   progress.value = null;
@@ -272,6 +284,7 @@ async function doImport(): Promise<void> {
       format: formatHint.value,
       // `#351` 只提交勾中的行（按**行下标**）：「勾了的新增」条数 = inserted，「勾了的已存在」= updated（覆盖）
       selectedRows: [...checkedIds.value],
+      ...(mode.value === 'file' && fileName.value ? { sourceName: fileName.value } : {}),
       ...(group.value.trim() ? { defaultGroup: group.value.trim() } : {}),
     };
     lastCommitBody.value = commitBody;
@@ -433,7 +446,7 @@ onBeforeUnmount(() => {
           >
             <div class="drop-icon">⬆</div>
             <div class="drop-t">拖入文件到此处，或点击选择</div>
-            <div class="drop-s">.json / .txt / .csv　最大 60MB（Legado 书源 / RSS 订阅源 / MacCMS 影视源 含「name,apiUrl」清单）</div>
+            <div class="drop-s">.json / .txt / .csv / .m3u / .m3u8　最大 60MB（书源 / RSS / MacCMS 清单 / 直播清单）</div>
             <input ref="fileInput" type="file" :accept="ACCEPT" style="display: none" @change="onFileChange" />
           </div>
           <div v-if="fileName" class="picked">
@@ -469,10 +482,25 @@ onBeforeUnmount(() => {
         <div v-if="preview" class="pv">
           <div class="pv-head">
             <span class="tag acc">{{ FMT_LABEL[preview.format] ?? preview.format }}</span>
-            <span>共解析 <b>{{ preview.parsedTotal }}</b> 条<span v-if="preview.bytes"> · {{ (preview.bytes / 1024).toFixed(1) }} KB</span></span>
+            <span v-if="preview.format === 'live'">
+              识别为直播清单<span v-if="preview.bytes"> · {{ (preview.bytes / 1024).toFixed(1) }} KB</span>
+            </span>
+            <span v-else>共解析 <b>{{ preview.parsedTotal }}</b> 条<span v-if="preview.bytes"> · {{ (preview.bytes / 1024).toFixed(1) }} KB</span></span>
             <span class="pv-snip">{{ preview.preview }}</span>
           </div>
-          <div class="stats">
+          <!-- `#920` 直播清单：整份内容 = 一个直播源，不再显示「新增/更新/重复」站点统计 -->
+          <div v-if="preview.format === 'live'" class="live-pv">
+            <div class="live-pv-icon">📡</div>
+            <div>
+              <b>{{ preview.live?.name || fileName || '直播清单' }}</b>
+              <div class="hint">
+                将作为一个直播源导入（{{ preview.live?.format?.toUpperCase() || 'TXT' }} ·
+                {{ preview.live?.groups ?? 0 }} 个分组 ·
+                {{ preview.live?.total ?? 0 }} 个频道），导入后可在「直播」页选择。
+              </div>
+            </div>
+          </div>
+          <div v-else class="stats">
             <div class="stat green">新增 <b>{{ preview.valid.length }}</b></div>
             <div class="stat blue">更新 <b>{{ preview.updatable.length }}</b></div>
             <div class="stat orange">重复 <b>{{ preview.duplicates.length }}</b></div>
@@ -494,7 +522,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="preview.note" class="hint" style="margin-top: 8px">{{ preview.note }}</div>
 
-          <div v-if="allRows.length" class="tbl-wrap">
+          <div v-if="allRows.length && preview.format !== 'live'" class="tbl-wrap">
             <div class="tbl-bar">
               <label class="pick">
                 <input type="checkbox" :checked="allChecked" :indeterminate="someChecked" @change="toggleAll" />
@@ -580,10 +608,15 @@ onBeforeUnmount(() => {
         <button class="btn sm ghost" @click="emit('close')">取消</button>
         <button
           class="btn sm primary"
-          :disabled="!preview || (checkedCount === 0 && !preview.lives?.length) || committing"
+          :disabled="!canImport || committing"
           @click="doImport"
         >
-          {{ committing ? '⟳ 导入中…' : checkedCount ? `导入已选 ${checkedCount} 条` : `导入 ${preview?.lives?.length ?? 0} 条直播源` }}
+          {{
+            committing ? '⟳ 导入中…'
+              : preview?.format === 'live' ? '导入这个直播源'
+                : checkedCount ? `导入已选 ${checkedCount} 条`
+                  : `导入 ${preview?.lives?.length ?? 0} 条直播源`
+          }}
         </button>
         </template>
       </div>
@@ -660,6 +693,9 @@ onBeforeUnmount(() => {
 .pv { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg-0); }
 .pv-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--text-1); }
 .pv-snip { color: var(--muted); font-family: var(--mono); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
+/* `#920` 直播清单预览：一条源，不显示站点三分类 */
+.live-pv { display: flex; align-items: center; gap: 12px; margin: 10px 0 8px; padding: 10px 12px; border-radius: 8px; background: var(--bg-2); border: 1px solid var(--border); }
+.live-pv-icon { font-size: 22px; }
 .stats { display: flex; gap: 10px; margin: 10px 0 8px; }
 .stat {
   flex: 1; text-align: center; padding: 7px 0; border-radius: 8px;

@@ -26,14 +26,17 @@ export {
   deriveId,
   safeSourceId,
   detectImportFormat,
+  detectLivePlaylistText,
   parseImportText,
   type ImportFormat,
   type ImportFormatHint,
+  type ImportLivePlaylist,
   type ImportRow,
   type ImportLiveRow,
   type ImportParseResult,
   type ImportPreview,
   type ImportPreviewItem,
+  type LivePlaylistFormat,
 } from './importer';
 export { noopSandbox } from './sandbox';
 // `#208` 直链上传（规则模型在 @yuedu/core；这里是执行层：multipart 组装 + 规则求值）

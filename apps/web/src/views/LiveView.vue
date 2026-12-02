@@ -12,10 +12,13 @@ import { useRouter } from 'vue-router';
 import MediaPlayer from '../components/MediaPlayer.vue';
 import { imgSrc } from '../utils/img';
 import {
+  copyLiveSource,
   deleteLiveSource,
   getLiveEpg,
   getLivePlaylist,
   getLiveSources,
+  importLiveSource,
+  updateLiveSource,
   type LiveChannelItem,
   type LiveEpgProgram,
   type LiveEpgSlot,
@@ -397,9 +400,156 @@ function play(channel: LiveChannelItem): void {
 async function removeSource(): Promise<void> {
   const s = source.value;
   if (!s) return;
-  if (!window.confirm(`删除直播源「${s.name}」？\n\n只会移除本地的这份清单地址，不影响源文件。`)) return;
+  const local = s.kind === 'local';
+  if (!window.confirm(
+    `删除直播源「${s.name}」？\n\n${local
+      ? '会删除服务端保存的这份本地清单副本，不影响你磁盘上的原文件。'
+      : '只会移除本地的清单地址与快照，不影响上游站点。'}`,
+  )) return;
   try {
     await deleteLiveSource(s.id);
+    await loadSources();
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * `#920` 直播源导入 / 编辑 / 复制
+ *  · 在线链接：服务端立即抓取并保存一份快照，之后「刷新清单」可重新拉取；
+ *  · 本地文件：整份 txt / m3u 落成一条源，源下拉带「本地」标识；
+ *  · 本地源与原在线源都支持编辑 / 复制 / 删除。
+ * ------------------------------------------------------------------ */
+const importOpen = ref(false);
+const importMode = ref<'url' | 'file'>('url');
+const importUrl = ref('');
+const importName = ref('');
+const importGroup = ref('');
+const importFileName = ref('');
+const importFileText = ref('');
+const importBusy = ref(false);
+const importErr = ref('');
+const importFileInput = ref<HTMLInputElement | null>(null);
+
+const editOpen = ref(false);
+const editName = ref('');
+const editUrl = ref('');
+const editGroup = ref('');
+const editUa = ref('');
+const editEpg = ref('');
+const editBusy = ref(false);
+const editErr = ref('');
+
+function openImport(mode: 'url' | 'file'): void {
+  importMode.value = mode;
+  importUrl.value = '';
+  importName.value = '';
+  importGroup.value = '';
+  importFileName.value = '';
+  importFileText.value = '';
+  importErr.value = '';
+  importBusy.value = false;
+  importOpen.value = true;
+  if (mode === 'file') nextTick(() => importFileInput.value?.click());
+}
+
+function pickImportFile(): void {
+  importFileInput.value?.click();
+}
+
+async function onImportFileChange(e: Event): Promise<void> {
+  const f = (e.target as HTMLInputElement).files?.[0];
+  if (!f) return;
+  if (f.size > 60 * 1024 * 1024) {
+    importErr.value = `文件 ${(f.size / 1024 / 1024).toFixed(1)} MB 超过 60MB 上限`;
+    return;
+  }
+  try {
+    importFileText.value = await f.text();
+    importFileName.value = f.name;
+    if (!importName.value.trim()) importName.value = f.name.replace(/\.[^.]+$/, '');
+    importErr.value = '';
+  } catch (err2) {
+    importErr.value = '读取文件失败：' + (err2 instanceof Error ? err2.message : String(err2));
+  }
+}
+
+async function submitImport(): Promise<void> {
+  importErr.value = '';
+  if (importMode.value === 'url' && !/^https?:\/\//i.test(importUrl.value.trim())) {
+    importErr.value = '请输入 http(s) 开头的直播清单地址';
+    return;
+  }
+  if (importMode.value === 'file' && !importFileText.value.trim()) {
+    importErr.value = '请选择一个 .txt / .m3u / .m3u8 文件';
+    return;
+  }
+  importBusy.value = true;
+  try {
+    const r = await importLiveSource({
+      ...(importName.value.trim() ? { name: importName.value.trim() } : {}),
+      ...(importGroup.value.trim() ? { group: importGroup.value.trim() } : {}),
+      ...(importMode.value === 'url'
+        ? { url: importUrl.value.trim() }
+        : { text: importFileText.value, sourceName: importFileName.value }),
+    });
+    importOpen.value = false;
+    // 导入后立即切到新源（loadSources 会保留当前 id 并加载频道）
+    sourceId.value = r.source.id;
+    current.value = null;
+    lineIdx.value = 0;
+    lineNotice.value = '';
+    filter.value = '';
+    await loadSources();
+  } catch (e) {
+    importErr.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    importBusy.value = false;
+  }
+}
+
+function openEdit(): void {
+  const s = source.value;
+  if (!s) return;
+  editName.value = s.name;
+  editUrl.value = s.url.startsWith('local:') ? '' : s.url;
+  editGroup.value = s.group ?? '';
+  editUa.value = s.ua ?? '';
+  editEpg.value = s.epg ?? '';
+  editErr.value = '';
+  editBusy.value = false;
+  editOpen.value = true;
+}
+
+async function saveEdit(): Promise<void> {
+  const s = source.value;
+  if (!s) return;
+  editBusy.value = true;
+  editErr.value = '';
+  try {
+    await updateLiveSource(s.id, {
+      name: editName.value.trim() || s.name,
+      ...(s.kind === 'local' ? {} : { url: editUrl.value.trim() }),
+      group: editGroup.value.trim() || null,
+      ua: editUa.value.trim() || null,
+      epg: editEpg.value.trim() || null,
+    });
+    editOpen.value = false;
+    await loadSources();
+  } catch (e) {
+    editErr.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    editBusy.value = false;
+  }
+}
+
+async function copySource(): Promise<void> {
+  const s = source.value;
+  if (!s) return;
+  try {
+    const rec = await copyLiveSource(s.id);
+    sourceId.value = rec.id;
+    current.value = null;
     await loadSources();
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e);
@@ -439,8 +589,16 @@ onUnmounted(() => {
         </div>
         <div class="side-actions">
           <button class="icon-btn" title="重新读取源列表" @click="loadSources">⟳</button>
+          <button v-if="source" class="icon-btn" title="编辑当前直播源" @click="openEdit">✎</button>
+          <button v-if="source" class="icon-btn" title="复制当前直播源" @click="copySource">⧉</button>
           <button v-if="source" class="icon-btn danger" title="删除当前直播源" @click="removeSource">✕</button>
         </div>
+      </div>
+
+      <!-- `#920` 标题与源下拉之间：直播源导入入口（在线链接 / 本地文件） -->
+      <div class="side-import">
+        <button class="import-btn" type="button" @click="openImport('url')">＋ 在线链接</button>
+        <button class="import-btn" type="button" @click="openImport('file')">＋ 本地文件</button>
       </div>
 
       <el-select
@@ -450,7 +608,10 @@ onUnmounted(() => {
         placeholder="选择直播源"
         @change="selectSource"
       >
-        <el-option v-for="s in sources" :key="s.id" :label="s.name" :value="s.id" />
+        <el-option v-for="s in sources" :key="s.id" :label="s.name" :value="s.id">
+          <span class="opt-name">{{ s.name }}</span>
+          <span v-if="s.kind === 'local'" class="opt-local">本地</span>
+        </el-option>
       </el-select>
 
       <div class="side-tools">
@@ -461,6 +622,7 @@ onUnmounted(() => {
       </div>
 
       <div class="side-meta">
+        <span v-if="source?.kind === 'local'" class="local-badge">本地</span>
         <span v-if="playlist">{{ groupCount }} 个分组 · {{ playlist.total }} 个频道</span>
         <span v-else-if="loading">读取频道清单…</span>
         <span v-else-if="source">等待读取</span>
@@ -624,11 +786,102 @@ onUnmounted(() => {
           左栏列出「{{ source.name }}」的频道；点击频道即可在右侧播放。
         </p>
         <p v-else>
-          直播源来自 TVBox 配置的 <code>lives</code> 段。导入配置后，这里会按 m3u / txt 清单列出频道。
+          导入 TVBox 配置的 <code>lives</code>，或用左栏「在线链接 / 本地文件」导入 txt、m3u 直播清单。
         </p>
-        <button class="main-empty-btn" @click="router.push('/source-mgr')">去源管理导入 →</button>
+        <div class="main-empty-actions">
+          <button class="main-empty-btn" @click="openImport('url')">＋ 在线链接</button>
+          <button class="main-empty-btn" @click="openImport('file')">＋ 本地文件</button>
+          <button class="main-empty-btn" @click="router.push('/source-mgr')">去源管理导入 →</button>
+        </div>
       </div>
     </main>
+
+    <!-- `#920` 导入直播源：在线链接 / 本地 txt、m3u -->
+    <div v-if="importOpen" class="lmask" @click.self="importOpen = false">
+      <div class="lcard">
+        <div class="lcard-head">
+          <b>导入直播源</b>
+          <button class="lclose" type="button" @click="importOpen = false">✕</button>
+        </div>
+        <div class="lcard-tabs">
+          <button type="button" :class="{ on: importMode === 'url' }" @click="importMode = 'url'">在线链接</button>
+          <button type="button" :class="{ on: importMode === 'file' }" @click="importMode = 'file'">本地文件</button>
+        </div>
+
+        <template v-if="importMode === 'url'">
+          <label class="lfield">
+            <span>清单地址</span>
+            <input v-model="importUrl" placeholder="https://…/live.m3u 或 /channels.txt" @keyup.enter="submitImport" />
+          </label>
+          <p class="lhint">服务端会立即抓取并保存一份到本地；之后可用左栏「刷新清单」重新拉取。</p>
+        </template>
+        <template v-else>
+          <div class="ldrop" @click="pickImportFile">
+            <div class="ldrop-icon">⬆</div>
+            <div>{{ importFileName || '选择 .txt / .m3u / .m3u8 文件' }}</div>
+            <div class="lhint">整份清单会导入成一个直播源；不会改动你磁盘上的原文件。</div>
+          </div>
+          <input
+            ref="importFileInput" type="file" accept=".txt,.m3u,.m3u8,.json"
+            style="display: none" @change="onImportFileChange"
+          />
+        </template>
+
+        <label class="lfield">
+          <span>名称</span>
+          <input v-model="importName" placeholder="可选：默认取文件名 / 地址" />
+        </label>
+        <label class="lfield">
+          <span>分组</span>
+          <input v-model="importGroup" placeholder="可选：例如 央视 / 地方" />
+        </label>
+        <p v-if="importErr" class="lerr">{{ importErr }}</p>
+        <div class="lcard-foot">
+          <button class="lbtn" type="button" @click="importOpen = false">取消</button>
+          <button class="lbtn primary" type="button" :disabled="importBusy" @click="submitImport">
+            {{ importBusy ? '导入中…' : '导入' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- `#920` 编辑直播源 -->
+    <div v-if="editOpen && source" class="lmask" @click.self="editOpen = false">
+      <div class="lcard">
+        <div class="lcard-head">
+          <b>编辑直播源</b>
+          <button class="lclose" type="button" @click="editOpen = false">✕</button>
+        </div>
+        <label class="lfield">
+          <span>名称</span>
+          <input v-model="editName" />
+        </label>
+        <label v-if="source.kind !== 'local'" class="lfield">
+          <span>清单地址</span>
+          <input v-model="editUrl" placeholder="https://…" />
+        </label>
+        <p v-else class="lhint">本地文件：{{ source.sourceName || source.file || '—' }}</p>
+        <label class="lfield">
+          <span>分组</span>
+          <input v-model="editGroup" placeholder="可选" />
+        </label>
+        <label class="lfield">
+          <span>UA</span>
+          <input v-model="editUa" placeholder="可选：抓取/播放时使用的 User-Agent" />
+        </label>
+        <label class="lfield">
+          <span>EPG</span>
+          <input v-model="editEpg" placeholder="可选：XMLTV 节目单地址" />
+        </label>
+        <p v-if="editErr" class="lerr">{{ editErr }}</p>
+        <div class="lcard-foot">
+          <button class="lbtn" type="button" @click="editOpen = false">取消</button>
+          <button class="lbtn primary" type="button" :disabled="editBusy" @click="saveEdit">
+            {{ editBusy ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -657,7 +910,21 @@ onUnmounted(() => {
 .icon-btn:hover { color: var(--text-0); border-color: var(--brand); }
 .icon-btn.danger:hover { color: var(--red); border-color: var(--red); }
 
+/* `#920` 标题与源下拉之间的导入入口 */
+.side-import { display: flex; gap: 6px; margin-bottom: 8px; }
+.import-btn {
+  flex: 1; min-width: 0; padding: 5px 6px; border-radius: 7px; cursor: pointer;
+  border: 1px dashed var(--line2); background: transparent; color: var(--muted);
+  font-size: 11.5px; font-family: var(--font); white-space: nowrap;
+}
+.import-btn:hover { color: var(--brand); border-color: var(--brand); background: var(--brand-soft); }
 .source-select { width: 100%; margin-bottom: 8px; }
+.opt-name { margin-right: 6px; }
+.opt-local, .local-badge {
+  font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  color: var(--brand); background: var(--brand-soft); border: 1px solid var(--acc-dim);
+}
+.side-meta { display: flex; align-items: center; gap: 7px; }
 .side-tools { display: flex; gap: 6px; }
 .side-tools :deep(.el-input) { flex: 1; }
 .refresh-btn {
@@ -845,11 +1112,56 @@ onUnmounted(() => {
 .main-empty h2 { margin: 0 0 8px; font-size: 17px; color: var(--text-0); }
 .main-empty p { max-width: 520px; margin: 0 0 16px; font-size: 13px; line-height: 1.7; }
 .main-empty code { font-family: var(--mono); font-size: 12px; }
+.main-empty-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .main-empty-btn {
   padding: 8px 16px; border-radius: 9px; border: 1px solid var(--line2);
   background: var(--bg-3); color: var(--text-1); font-size: 12.5px; cursor: pointer;
 }
 .main-empty-btn:hover { color: var(--brand); border-color: var(--brand); }
+
+/* `#920` 导入 / 编辑直播源弹层（固定定位，悬在直播页之上） */
+.lmask {
+  position: fixed; inset: 0; z-index: 1500; background: rgba(0, 0, 0, 0.55);
+  display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px; overflow: auto;
+}
+.lcard {
+  width: min(460px, 94vw); padding: 14px 16px; border-radius: 12px;
+  background: var(--bg-2); border: 1px solid var(--line2); box-shadow: var(--shadow);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.lcard-head { display: flex; align-items: center; }
+.lcard-head b { font-size: 14px; }
+.lclose {
+  margin-left: auto; border: none; background: none; color: var(--muted);
+  cursor: pointer; font-size: 13px;
+}
+.lcard-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); }
+.lcard-tabs button {
+  border: none; background: transparent; color: var(--muted); cursor: pointer;
+  padding: 7px 12px; font-size: 13px; font-family: var(--font); border-bottom: 2px solid transparent;
+}
+.lcard-tabs button.on { color: var(--text-0); border-bottom-color: var(--brand); }
+.lfield { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
+.lfield input {
+  background: var(--bg-0); color: var(--text); border: 1px solid var(--line2);
+  border-radius: 8px; padding: 7px 9px; outline: none; font-size: 13px; font-family: var(--font);
+}
+.lfield input:focus { border-color: var(--brand); }
+.ldrop {
+  padding: 18px 12px; border: 1px dashed var(--line2); border-radius: 10px;
+  background: var(--bg-0); text-align: center; color: var(--text-1); font-size: 12.5px; cursor: pointer;
+}
+.ldrop:hover { border-color: var(--brand); }
+.ldrop-icon { font-size: 22px; color: var(--muted); margin-bottom: 4px; }
+.lhint { margin: 0; font-size: 11.5px; color: var(--faint); line-height: 1.6; }
+.lerr { margin: 0; font-size: 12px; color: var(--red); line-height: 1.6; }
+.lcard-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+.lbtn {
+  padding: 6px 14px; border-radius: 8px; cursor: pointer; font-size: 12.5px; font-family: var(--font);
+  border: 1px solid var(--line2); background: var(--bg-3); color: var(--text-1);
+}
+.lbtn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.lbtn:disabled { opacity: 0.55; cursor: default; }
 
 @media (max-width: 900px) {
   .live-side { width: 220px; }

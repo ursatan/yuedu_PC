@@ -27,7 +27,9 @@ import { runImportInChunks, type ImportRowsBatch } from './import-job';
 // `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
 import { createSourceSubsStore } from './source-subscriptions';
 // `#918` TVBox 订阅链接地址簿（独立文件，允许 clan:// / file:// 本地包地址）
-import { createTvboxSubsStore, previewTvboxSubscriptions, resolveTvboxSubscription } from './tvbox-subscriptions';
+import { createTvboxSubsStore, previewTvboxSubscriptions, readLocalTvboxFile, resolveTvboxSubscription } from './tvbox-subscriptions';
+// `#919` 当前启用仓库台账：切换仓库时只清理上一仓导入且未被用户改过的源
+import { createTvboxActiveStore, sourceSignature, staleSourceIds, type ActiveTvboxRepo } from './tvbox-active';
 import { createTvboxAssetsStore } from './tvbox-assets';
 import { createCatvodModuleLoader } from './tvbox-catvod-modules';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
@@ -429,6 +431,8 @@ const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
 const sourceSubsStore = createSourceSubsStore(DATA_DIR);
 /** `#918` TVBox 订阅链接地址簿（独立 JSON；允许 clan:// / file:// 本地包地址） */
 const tvboxSubsStore = createTvboxSubsStore(DATA_DIR);
+/** `#919` 当前启用仓库台账（独立 JSON；切换时按它精确清理上一仓的源） */
+const tvboxActiveStore = createTvboxActiveStore(DATA_DIR);
 /** `#918` TVBox 本地包根：默认 `<DATA_DIR>/TVBox`，可用 YUEDU_TVBOX_ROOT 覆盖 */
 const TVBOX_LOCAL_ROOT = process.env.YUEDU_TVBOX_ROOT ?? path.join(DATA_DIR, 'TVBox');
 /** `#914` 直播源（TVBox 配置 `lives` 段导入后的落盘位置，独立 JSON） */
@@ -3595,7 +3599,10 @@ async function expandTvBoxRepo(
  * `#914` 导入来源标签：配置没写 `name` 时，用它替代「未命名配置」。
  * URL 导入取主机名（解码 IDN，去掉 `www.`）；粘贴文本没有来源可考，如实说「手动粘贴」。
  */
-function importSourceLabel(body: { text?: string; url?: string } | undefined): string | undefined {
+function importSourceLabel(body: { text?: string; url?: string; sourceName?: string } | undefined): string | undefined {
+  // `#920` 文件导入：文件名就是直播源名称（上传端只传 basename）
+  const sourceName = typeof body?.sourceName === 'string' ? path.basename(body.sourceName.trim()) : '';
+  if (sourceName) return sourceName;
   if (typeof body?.text === 'string' && body.text.trim()) return '手动粘贴的配置';
   const url = String(body?.url ?? '').trim();
   if (!url) return undefined;
@@ -3605,6 +3612,24 @@ function importSourceLabel(body: { text?: string; url?: string } | undefined): s
   } catch {
     return undefined;
   }
+}
+
+/** `#920` 直播源显示名：文件名去扩展名 / URL 主机名优先，避免把整条 URL 当名称 */
+function liveSourceName(label: string | undefined, url?: string): string {
+  const raw = String(label ?? '').trim();
+  if (raw && raw !== '手动粘贴的配置') {
+    return path.basename(raw).replace(/\.(?:m3u8?|txt|json)$/i, '') || raw;
+  }
+  if (url) {
+    try {
+      const u = new URL(url);
+      const base = path.posix.basename(u.pathname).replace(/\.(?:m3u8?|txt|json)$/i, '');
+      return base || domainToUnicode(u.hostname).replace(/^www\./i, '') || url;
+    } catch {
+      return url;
+    }
+  }
+  return '直播源';
 }
 
 async function resolveImportInput(
@@ -3660,6 +3685,8 @@ interface ImportJobRecord {
     results: ImportRowsBatch['results'];
     /** `#914` 随配置导入的直播源（没有 lives 段时不出现） */
     lives?: { added: number; updated: number; total: number };
+    /** `#920` 整份直播清单（txt / m3u）落成单一源 */
+    live?: { id: string; name: string; added: boolean; total: number; groups: number };
   };
 }
 let importJobSeq = 0;
@@ -3675,7 +3702,7 @@ function pruneImportJobs(): void {
 }
 
 /** 导入预览：识别格式 / 解析条数 / 新增·重复·错误统计（**不写任何状态**） */
-app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: string } }>(
+app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: string; sourceName?: string } }>(
   '/api/sources/import-preview',
   async (req, reply) => {
     const got = await resolveImportInput(req.body);
@@ -3688,10 +3715,12 @@ app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: 
       format: (req.body?.format ?? 'auto') as ImportFormatHint,
       defaultGroup: req.body?.defaultGroup,
       sourceLabel: importSourceLabel(req.body),
+      ...(req.body?.sourceName ? { sourceName: req.body.sourceName } : {}),
     });
     const noteParts = [preview.note, got.note].filter((x): x is string => !!x);
     return {
       ...preview,
+      ...(preview.format === 'live' && preview.live ? { live: livePreviewOf(got.text, preview.live) } : {}),
       bytes: Buffer.byteLength(got.text, 'utf-8'),
       ...(noteParts.length ? { note: noteParts.join('；') } : {}),
     };
@@ -3731,7 +3760,7 @@ function prunePreviewJobs(): void {
   }
 }
 
-app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: string } }>(
+app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: string; sourceName?: string } }>(
   '/api/sources/import-preview-job',
   async (req) => {
     const id = `pv${++previewJobSeq}`;
@@ -3755,10 +3784,12 @@ app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: 
           format: (req.body?.format ?? 'auto') as ImportFormatHint,
           defaultGroup: req.body?.defaultGroup,
           sourceLabel: importSourceLabel(req.body),
+          ...(req.body?.sourceName ? { sourceName: req.body.sourceName } : {}),
         });
         const noteParts = [preview.note, got.note].filter((x): x is string => !!x);
         rec.preview = {
           ...preview,
+          ...(preview.format === 'live' && preview.live ? { live: livePreviewOf(got.text, preview.live) } : {}),
           bytes: Buffer.byteLength(got.text, 'utf-8'),
           ...(noteParts.length ? { note: noteParts.join('；') } : {}),
         };
@@ -3798,6 +3829,8 @@ app.post<{
     format?: string;
     defaultGroup?: string;
     dedupe?: 'skip' | 'overwrite';
+    /** `#920` 直播清单文件名（导入源时作为来源标签） */
+    sourceName?: string;
     /**
      * `#351` 自选导入：只处理**解析结果里这些下标**的行（预览页复选框选中的行）。
      * 不传 = 全量。★ 用下标不用 id —— 同一份文本里可以有两条同 id 的源（合集文件常见），
@@ -3816,12 +3849,34 @@ app.post<{
   const format = (req.body?.format ?? 'auto') as ImportFormatHint;
   const defaultGroup = req.body?.defaultGroup;
   const selectedRows = Array.isArray(req.body?.selectedRows) ? req.body.selectedRows : undefined;
-  const parsed = parseImportText(got.text, { format, defaultGroup, sourceLabel: importSourceLabel(req.body) });
+  const parsed = parseImportText(got.text, {
+    format,
+    defaultGroup,
+    sourceLabel: importSourceLabel(req.body),
+    ...(req.body?.sourceName ? { sourceName: req.body.sourceName } : {}),
+  });
+  /** `#920` 单一直播清单：不经源库，直接落成一条直播源 */
+  const livePlaylist = parsed.format === 'live' && parsed.live ? parseLivePlaylist(got.text) : undefined;
+  if (parsed.format === 'live' && parsed.live && !livePlaylist?.total) {
+    return reply.code(400).send({ error: '直播清单里没有可用频道（只支持 http(s) 频道地址）' });
+  }
+  const saveLive = () => {
+    if (!livePlaylist) return undefined;
+    return liveStore.saveLocal({
+      name: liveSourceName(importSourceLabel(req.body), req.body?.url),
+      text: got.text,
+      format: livePlaylist.format,
+      ...(defaultGroup ? { group: defaultGroup } : {}),
+      ...(req.body?.sourceName ? { sourceName: req.body.sourceName } : {}),
+    });
+  };
   if (req.body?.async === true) {
     // ---- `D5` 异步 job：立即返回 jobId，后台分片入库 ----
-    const total = selectedRows
-      ? new Set(selectedRows.filter((i) => Number.isInteger(i) && i >= 0 && i < parsed.rows.length)).size
-      : parsed.rows.length;
+    const total = livePlaylist
+      ? 1
+      : selectedRows
+        ? new Set(selectedRows.filter((i) => Number.isInteger(i) && i >= 0 && i < parsed.rows.length)).size
+        : parsed.rows.length;
     const job: ImportJobRecord = {
       id: `imp-${Date.now().toString(36)}-${++importJobSeq}`,
       state: 'running', stage: 'import', total, done: 0, failed: [], startedAt: Date.now(),
@@ -3830,6 +3885,34 @@ app.post<{
     pruneImportJobs();
     void (async () => {
       try {
+        if (livePlaylist) {
+          const saved = saveLive();
+          if (!saved) throw new Error('直播清单解析结果为空');
+          job.done = 1;
+          job.total = 1;
+          job.stage = 'persist';
+          job.result = {
+            format: 'live',
+            parsedTotal: 1,
+            parseErrors: [],
+            inserted: saved.added ? 1 : 0,
+            updated: saved.added ? 0 : 1,
+            skipped: 0,
+            failed: 0,
+            results: [],
+            live: {
+              id: saved.record.id,
+              name: saved.record.name,
+              added: saved.added,
+              total: livePlaylist.total,
+              groups: livePlaylist.groups.length,
+            },
+          };
+          job.stage = 'done';
+          job.state = 'done';
+          job.endedAt = Date.now();
+          return;
+        }
         const out = await runImportInChunks({
           rows: parsed.rows,
           ...(selectedRows ? { selectedRows } : {}),
@@ -3877,6 +3960,27 @@ app.post<{
       }
     })();
     return reply.code(202).send({ jobId: job.id, total });
+  }
+  if (livePlaylist) {
+    const saved = saveLive();
+    if (!saved) throw new Error('直播清单解析结果为空');
+    return {
+      format: 'live',
+      parsedTotal: 1,
+      parseErrors: [],
+      inserted: saved.added ? 1 : 0,
+      updated: saved.added ? 0 : 1,
+      skipped: 0,
+      failed: 0,
+      results: [],
+      live: {
+        id: saved.record.id,
+        name: saved.record.name,
+        added: saved.added,
+        total: livePlaylist.total,
+        groups: livePlaylist.groups.length,
+      },
+    };
   }
   const res = hub.importRows(parsed.rows, {
     dedupe: req.body?.dedupe ?? 'skip',
@@ -3945,9 +4049,12 @@ app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, 
  * `#918` TVBox 订阅链接（源管理 →「导入源」→ TVBox 站点源）。
  *
  * ★ 与 B21 地址簿分开存：这里允许 `clan://` / `file://`，且「导入」会把多仓自动拆成单仓。
- * 本轮只维护列表；启用/切换/清理不在本接口。
+ * `#919` 起额外下发 `active`：当前启用的是哪个仓（前端据此标「使用中」）。
  */
-app.get('/api/tvbox/subscriptions', async () => ({ items: tvboxSubsStore.list() }));
+app.get('/api/tvbox/subscriptions', async () => ({
+  items: tvboxSubsStore.list(),
+  active: publicActiveRepo(tvboxActiveStore.get()),
+}));
 
 app.put<{ Body: { items?: unknown } }>('/api/tvbox/subscriptions', async (req, reply) => {
   try {
@@ -4011,6 +4118,225 @@ app.post<{ Body: { entries?: unknown; selected?: unknown } }>(
   },
 );
 
+/**
+ * `#919` TVBox 订阅启用（源管理 → 导入源 → TVBox 站点源 → 点订阅项）。
+ *
+ * 口径：
+ *  · 一条订阅可能指向单线路或多仓清单 —— 多仓按**线路名**拆开，每个线路的站源
+ *    都以该线路名作为分组名导入（`parseImportText` 的强制分组）；
+ *  · 复用现有导入路径与判定：`parseImportText` + `hub.previewImport` / `hub.importRows`；
+ *  · 启用新仓后，按上一份台账精确清理上一仓的源（`staleSourceIds`：新一批没有、
+ *    且 raw 指纹未变；用户手动添加/修改过的源不删）。
+ */
+function publicActiveRepo(rec: ActiveTvboxRepo | null) {
+  if (!rec) return null;
+  return {
+    subscriptionId: rec.subscriptionId,
+    name: rec.name,
+    url: rec.url,
+    importedAt: rec.importedAt,
+    sourceCount: rec.sources.length,
+  };
+}
+
+/** 读一条订阅/线路地址：本地包走 `data/TVBox`，远程走导入链路（TVBox UA → 浏览器 UA） */
+async function readTvboxLineText(url: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  if (/^(clan|file):\/\//i.test(url)) {
+    const local = readLocalTvboxFile(url, TVBOX_LOCAL_ROOT);
+    return local.ok ? { ok: true, text: local.text } : { ok: false, error: local.error };
+  }
+  const got = await fetchImportText(url);
+  return got.ok ? { ok: true, text: got.text } : { ok: false, error: got.error };
+}
+
+/**
+ * 把一条订阅展开成「线路 → 配置原文」。
+ * 单线路直接返回自身；多仓递归拆（最多 2 层，与导入链路的 `TVBOX_REPO_DEPTH` 同口径）。
+ */
+async function walkTvboxLines(
+  name: string,
+  url: string,
+  depth: number,
+): Promise<{ lines: Array<{ name: string; url: string; text: string }>; errors: Array<{ name: string; error: string }> }> {
+  const got = await readTvboxLineText(url);
+  if (!got.ok) return { lines: [], errors: [{ name, error: got.error }] };
+
+  const shell = unwrapConfigShell(got.text);
+  const scope = shell.ok && shell.json !== undefined ? detectRepoScope(shell.json) : undefined;
+  if (scope !== 'multi') return { lines: [{ name, url, text: got.text }], errors: [] };
+  if (depth >= 2) return { lines: [], errors: [{ name, error: '多仓嵌套超过 2 层，已停止展开' }] };
+
+  const resolved = await resolveTvboxSubscription(
+    { name, url },
+    {
+      root: TVBOX_LOCAL_ROOT,
+      fetchText: async (u) => {
+        const r = await fetchImportText(u);
+        return r.ok ? { ok: true, text: r.text } : { ok: false, error: r.error };
+      },
+    },
+  );
+  if (!resolved.ok) return { lines: [], errors: [{ name, error: resolved.error }] };
+
+  const lines: Array<{ name: string; url: string; text: string }> = [];
+  const errors: Array<{ name: string; error: string }> = [];
+  for (const child of resolved.entries) {
+    const sub = await walkTvboxLines(child.name, child.url, depth + 1);
+    lines.push(...sub.lines);
+    errors.push(...sub.errors);
+  }
+  return { lines, errors };
+}
+
+app.post<{ Params: { id: string } }>(
+  '/api/tvbox/subscriptions/:id/activate',
+  async (req, reply) => {
+    const sub = tvboxSubsStore.list().find((s) => s.id === req.params.id);
+    if (!sub) return reply.code(404).send({ error: '订阅不存在（可能已被删除）' });
+
+    const walked = await walkTvboxLines(sub.name, sub.url, 0);
+    if (!walked.lines.length) {
+      return reply.code(400).send({
+        error: walked.errors[0]?.error || '没有可导入的线路',
+        lines: [],
+        errors: walked.errors,
+      });
+    }
+
+    const lines: Array<{
+      name: string;
+      url: string;
+      inserted: number;
+      updated: number;
+      skipped: number;
+      failed: number;
+      preview: { new: number; update: number; dup: number; errors: number };
+      error?: string;
+    }> = [];
+    const nextRefs: Array<{ id: string; sig: string }> = [];
+    /** 同一共享站可能被多条线路先后导入（后者覆盖前者）⇒ 台账按 id 只留最后一次指纹 */
+    const nextById = new Map<string, string>();
+    let inserted = 0;
+    let updated = 0;
+    let skipped = 0;
+    let failed = 0;
+
+    for (const line of walked.lines) {
+      const preview = hub.previewImport(line.text, {
+        format: 'tvbox',
+        group: line.name,
+        sourceLabel: line.name,
+      });
+      const parsed = parseImportText(line.text, {
+        format: 'tvbox',
+        group: line.name,
+        sourceLabel: line.name,
+      });
+      const res = parsed.rows.length
+        ? hub.importRows(parsed.rows, { dedupe: 'overwrite' })
+        : { inserted: 0, updated: 0, skipped: 0, failed: 0, results: [] as Array<{ id: string; ok: boolean; action?: string }> };
+      inserted += res.inserted;
+      updated += res.updated;
+      skipped += res.skipped;
+      failed += res.failed;
+      for (const r of res.results) {
+        if (!r.ok || r.action === 'skipped') continue;
+        const src = hub.sources.get(r.id);
+        if (src) nextById.set(r.id, sourceSignature(src.raw));
+      }
+      lines.push({
+        name: line.name,
+        url: line.url,
+        inserted: res.inserted,
+        updated: res.updated,
+        skipped: res.skipped,
+        failed: res.failed,
+        preview: {
+          new: preview.valid.length,
+          update: preview.updatable.length,
+          dup: preview.duplicates.length,
+          errors: preview.errors.length,
+        },
+        ...(!parsed.rows.length
+          ? { error: parsed.hint || parsed.errors[0]?.reason || '这份配置里没有可导入的站点' }
+          : {}),
+      });
+    }
+
+    for (const [id, sig] of nextById) nextRefs.push({ id, sig });
+
+    if (!nextRefs.length) {
+      return reply.code(400).send({
+        error: '没有成功导入任何站点源，已保持原仓库不变',
+        lines,
+        errors: walked.errors,
+      });
+    }
+
+    for (const ref of nextRefs) sourceLayer.remember(ref.id);
+    sourceLayer.persist();
+    await sourceLayer.whenIdle();
+
+    // ---- 清理上一仓：只删「台账里有、新一批没有、raw 指纹未变」的源 ----
+    const prev = tvboxActiveStore.get();
+    const nextIds = new Set(nextRefs.map((r) => r.id));
+    const stale = staleSourceIds(prev, nextIds, (id) => {
+      const src = hub.sources.get(id);
+      return src ? sourceSignature(src.raw) : undefined;
+    });
+    const removedIds: string[] = [];
+    for (const id of stale) {
+      const r = await deleteSourceCascade(id);
+      if (r.ok) removedIds.push(id);
+    }
+    if (removedIds.length) {
+      sourceLayer.persist();
+      persistDeleteArtifacts();
+      markSourcesChanged('切换 TVBox 仓库');
+    }
+    const removedSet = new Set(removedIds);
+    const prevIds = new Set((prev?.sources ?? []).map((r) => r.id));
+    let kept = 0;
+    for (const id of prevIds) {
+      if (nextIds.has(id) || removedSet.has(id)) continue;
+      if (hub.sources.get(id)) kept += 1;
+    }
+
+    const now = Date.now();
+    const active: ActiveTvboxRepo = {
+      subscriptionId: sub.id,
+      name: sub.name,
+      url: sub.url,
+      sources: nextRefs,
+      importedAt: now,
+    };
+    tvboxActiveStore.set(active);
+    try {
+      tvboxSubsStore.replace(
+        tvboxSubsStore.list().map((s) => (s.id === sub.id ? { ...s, updatedAt: now } : s)),
+      );
+    } catch {
+      /* 地址簿时间回写失败不影响启用结果 */
+    }
+    markSourcesChanged('启用 TVBox 仓库');
+
+    return {
+      ok: true,
+      subscriptionId: sub.id,
+      inserted,
+      updated,
+      skipped,
+      failed,
+      removed: removedIds.length,
+      kept,
+      totalSources: nextRefs.length,
+      lines,
+      errors: walked.errors,
+      active: publicActiveRepo(active),
+    };
+  },
+);
+
 /* ---------------------------------------------------------------------------
  * `#914` 直播 / IPTV（第一个切片）
  *
@@ -4018,6 +4344,17 @@ app.post<{ Body: { entries?: unknown; selected?: unknown } }>(
  * 播放列表在服务端抓取 + 解析成「分组 → 频道」：跨域与 UA 都由服务端控制，
  * 前端只拿结构化数据；用户地址里的 UA 随源存储（`lives[].ua`）。
  * ------------------------------------------------------------------------- */
+/** `#920` 预览里的直播清单摘要：facade 只负责识别，频道数/分组数由这里解析补充 */
+function livePreviewOf(text: string, base?: { format?: string; name?: string }) {
+  const p = parseLivePlaylist(text);
+  return {
+    format: p.format,
+    total: p.total,
+    groups: p.groups.length,
+    ...(base?.name ? { name: base.name } : {}),
+  };
+}
+
 /** 播放列表缓存：同一源 5 分钟内复用（换台/切回不必反复抓清单） */
 const LIVE_PLAYLIST_TTL_MS = 5 * 60 * 1000;
 const livePlaylistCache = new Map<string, { at: number; url: string; playlist: LivePlaylist }>();
@@ -4025,6 +4362,128 @@ const livePlaylistCache = new Map<string, { at: number; url: string; playlist: L
 const LIVE_PLAYLIST_MAX_BYTES = 8 * 1024 * 1024;
 
 app.get('/api/live/sources', async () => ({ items: liveStore.list() }));
+
+/** `#920` 抓取在线清单（15s 超时、8MB 上限、GBK 兼容） */
+async function fetchLivePlaylistText(url: string, ua?: string): Promise<{ text: string; finalUrl: string }> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 15_000);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        // TVBox 客户端默认 okhttp；源配置里写了 ua 就用源的
+        'user-agent': ua || 'okhttp/3.12.0',
+        accept: '*/*',
+      },
+      redirect: 'follow',
+      signal: ac.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const len = Number(res.headers.get('content-length') ?? 0);
+    if (len > LIVE_PLAYLIST_MAX_BYTES) throw new Error(`清单过大（${(len / 1024 / 1024).toFixed(1)} MB）`);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength > LIVE_PLAYLIST_MAX_BYTES) throw new Error('清单过大（超过 8MB）');
+    // 中文老清单不少是 GBK：按 Content-Type → meta → UTF-8 的既有口径解码
+    return { text: decodeText(buf, res.headers.get('content-type') ?? ''), finalUrl: res.url || url };
+  } catch (e) {
+    if (e instanceof Error && e.name === 'AbortError') throw new Error('抓取超时（15s）');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * `#920` 直播页导入入口：在线链接（立即抓取并保存快照，之后可重新拉取）
+ * 或本地 txt / m3u（整份清单落成一条源）。返回解析摘要，前端可立即切换并显示频道。
+ */
+app.post<{
+  Body: { name?: string; url?: string; text?: string; group?: string; ua?: string; epg?: string; sourceName?: string };
+}>('/api/live/sources', async (req, reply) => {
+  const b = req.body ?? {};
+  const text = typeof b.text === 'string' ? b.text : '';
+  const url = typeof b.url === 'string' ? b.url.trim() : '';
+  const group = typeof b.group === 'string' ? b.group.trim() : '';
+  const ua = typeof b.ua === 'string' ? b.ua.trim() : '';
+  const epg = typeof b.epg === 'string' ? b.epg.trim() : '';
+  const nameHint = typeof b.name === 'string' ? b.name.trim() : '';
+  const sourceName = typeof b.sourceName === 'string' ? path.basename(b.sourceName.trim()) : '';
+
+  if (text.trim()) {
+    const playlist = parseLivePlaylist(text);
+    if (!playlist.total) return reply.code(400).send({ error: '没有解析到频道：请确认文件是 txt / m3u 直播清单' });
+    const saved = liveStore.saveLocal({
+      name: liveSourceName(nameHint || sourceName),
+      text,
+      format: playlist.format,
+      ...(group ? { group } : {}),
+      ...(ua ? { ua } : {}),
+      ...(epg ? { epg } : {}),
+      ...(sourceName ? { sourceName } : {}),
+    });
+    return {
+      source: saved.record,
+      added: saved.added,
+      playlist: { format: playlist.format, total: playlist.total, groups: playlist.groups.length },
+    };
+  }
+
+  if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: '请输入 http(s) 开头的直播清单地址' });
+  try {
+    const fetched = await fetchLivePlaylistText(url, ua);
+    const playlist = parseLivePlaylist(fetched.text, fetched.finalUrl);
+    if (!playlist.total) return reply.code(400).send({ error: '没有解析到频道：请确认地址指向 txt / m3u 直播清单' });
+    const saved = liveStore.saveRemote({
+      name: liveSourceName(nameHint, url),
+      url,
+      text: fetched.text,
+      format: playlist.format,
+      ...(group ? { group } : {}),
+      ...(ua ? { ua } : {}),
+      ...(epg ? { epg } : {}),
+      ...(sourceName ? { sourceName } : {}),
+    });
+    livePlaylistCache.set(saved.record.id, { at: saved.record.fetchedAt ?? Date.now(), url, playlist });
+    return {
+      source: saved.record,
+      added: saved.added,
+      playlist: { format: playlist.format, total: playlist.total, groups: playlist.groups.length },
+    };
+  } catch (e) {
+    return reply.code(502).send({ error: `直播清单抓取失败：${e instanceof Error ? e.message : String(e)}` });
+  }
+});
+
+/** `#920` 编辑直播源：名称 / 地址 / 分组 / UA / EPG（本地源地址只读） */
+app.put<{
+  Params: { id: string };
+  Body: { name?: string; url?: string; group?: string | null; ua?: string | null; epg?: string | null; logo?: string | null };
+}>('/api/live/sources/:id', async (req, reply) => {
+  const current = liveStore.list().find((s) => s.id === req.params.id);
+  if (!current) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
+  const b = req.body ?? {};
+  if (b.url !== undefined && current.kind !== 'local' && !/^https?:\/\//i.test(String(b.url).trim())) {
+    return reply.code(400).send({ error: '在线直播源地址必须是 http(s)' });
+  }
+  const rec = liveStore.update(req.params.id, {
+    ...(b.name !== undefined ? { name: String(b.name) } : {}),
+    ...(b.url !== undefined && current.kind !== 'local' ? { url: String(b.url) } : {}),
+    ...(b.group !== undefined ? { group: b.group } : {}),
+    ...(b.ua !== undefined ? { ua: b.ua } : {}),
+    ...(b.epg !== undefined ? { epg: b.epg } : {}),
+    ...(b.logo !== undefined ? { logo: b.logo } : {}),
+  });
+  if (!rec) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
+  livePlaylistCache.delete(req.params.id);
+  liveEpg.invalidate(req.params.id);
+  return { source: rec };
+});
+
+/** `#920` 复制直播源（快照一并复制，id 独立） */
+app.post<{ Params: { id: string } }>('/api/live/sources/:id/copy', async (req, reply) => {
+  const rec = liveStore.copy(req.params.id);
+  if (!rec) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
+  return { source: rec };
+});
 
 app.delete<{ Params: { id: string } }>('/api/live/sources/:id', async (req, reply) => {
   if (!liveStore.remove(req.params.id)) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
@@ -4040,45 +4499,39 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
     if (!source) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
 
     const now = Date.now();
+    const refresh = req.query.refresh === '1';
     const hit = livePlaylistCache.get(source.id);
-    if (hit && hit.url === source.url && req.query.refresh !== '1' && now - hit.at < LIVE_PLAYLIST_TTL_MS) {
-      return { source, ...hit.playlist, fetchedAt: hit.at, cached: true };
+    if (hit && hit.url === source.url && !refresh && now - hit.at < LIVE_PLAYLIST_TTL_MS) {
+      return { source, ...hit.playlist, fetchedAt: hit.at, cached: true, ...(source.kind === 'local' ? { local: true } : {}) };
     }
 
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 15_000);
+    // 本地文件源：永远读服务端保存的清单，不发网络请求
+    if (source.kind === 'local') {
+      const text = liveStore.readPlaylist(source);
+      if (!text) return reply.code(410).send({ error: '本地直播清单已丢失，请重新导入', source });
+      const playlist = parseLivePlaylist(text);
+      livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
+      return { source, ...playlist, fetchedAt: now, cached: true, local: true };
+    }
+
     const started = Date.now();
     try {
-      const res = await fetch(source.url, {
-        headers: {
-          // TVBox 客户端默认 okhttp；源配置里写了 ua 就用源的
-          'user-agent': source.ua || 'okhttp/3.12.0',
-          accept: '*/*',
-        },
-        redirect: 'follow',
-        signal: ac.signal,
-      });
-      if (!res.ok) return reply.code(502).send({ error: `直播清单抓取失败：HTTP ${res.status}`, source });
-      const len = Number(res.headers.get('content-length') ?? 0);
-      if (len > LIVE_PLAYLIST_MAX_BYTES) {
-        return reply.code(413).send({ error: `直播清单过大（${(len / 1024 / 1024).toFixed(1)} MB）`, source });
-      }
-      const buf = new Uint8Array(await res.arrayBuffer());
-      if (buf.byteLength > LIVE_PLAYLIST_MAX_BYTES) {
-        return reply.code(413).send({ error: '直播清单过大（超过 8MB）', source });
-      }
-      // 中文老清单不少是 GBK：按 Content-Type → meta → UTF-8 的既有口径解码
-      const text = decodeText(buf, res.headers.get('content-type') ?? '');
-      const playlist = parseLivePlaylist(text, res.url || source.url);
+      const fetched = await fetchLivePlaylistText(source.url, source.ua);
+      const playlist = parseLivePlaylist(fetched.text, fetched.finalUrl);
+      // `#920` 在线清单也保存一份快照：断网/上游挂掉时还能看上次的频道
+      const updated = liveStore.cachePlaylist(source.id, fetched.text, playlist.format) ?? source;
       livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
-      return { source, ...playlist, fetchedAt: now, cached: false, elapsedMs: Date.now() - started };
+      return { source: updated, ...playlist, fetchedAt: now, cached: false, elapsedMs: Date.now() - started };
     } catch (e) {
-      const msg = e instanceof Error && e.name === 'AbortError'
-        ? '直播清单抓取超时（15s）'
-        : `直播清单抓取失败：${e instanceof Error ? e.message : String(e)}`;
-      return reply.code(502).send({ error: msg, source });
-    } finally {
-      clearTimeout(timer);
+      const msg = e instanceof Error ? e.message : String(e);
+      // 抓取失败但有快照 ⇒ 用上次保存的频道降级（页面能看到数据，同时提示 stale）
+      const text = liveStore.readPlaylist(source);
+      if (text) {
+        const playlist = parseLivePlaylist(text);
+        livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
+        return { source, ...playlist, fetchedAt: source.fetchedAt ?? now, cached: true, stale: true, warning: msg };
+      }
+      return reply.code(502).send({ error: `直播清单抓取失败：${msg}`, source });
     }
   },
 );
@@ -5098,24 +5551,36 @@ app.delete<{ Params: { id: string } }>('/api/sources/:id/login', async (req, rep
  * 走 body 没有长度问题；路径版保留给短 id 与旧前端。
  */
 async function removeSourceById(id: string, reply: FastifyReply) {
+  const r = await deleteSourceCascade(id);
+  if (!r.ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  sourceLayer.persist();
+  markSourcesChanged('删除源');
+  persistDeleteArtifacts();
+  return { removed: id, softDeleted: true, clearedKeys: r.clearedKeys };
+}
+
+/**
+ * `#919` 删源级联（供单源删除与「切换 TVBox 仓库」批量清理共用）。
+ *
+ * 只做**内存态 / 源库搬回收站 / 运行时数据清理**，不落盘、不改登录导出文件
+ * —— 批量删几百条时逐条写盘会慢一个数量级，调用方在循环结束后统一收尾。
+ */
+async function deleteSourceCascade(id: string): Promise<{ ok: boolean; clearedKeys: string[] }> {
   /**
    * `#645`/`#651` **删除前先取快照**：`hub.removeSource` 之后 hub 里就没有这个源了。
    * 库里还有整行（正常路径都由 `forget` 从库里取），快照是「刚 import 还没落库就删」时的兜底。
    */
   const before = hub.sources.get(id);
-  const snap = before
-    ? { kind: before.kind, name: before.name, raw: before.raw, state: before.state, addedAt: before.addedAt }
-    : undefined;
+  if (!before) return { ok: false, clearedKeys: [] };
+  const snap = { kind: before.kind, name: before.name, raw: before.raw, state: before.state, addedAt: before.addedAt };
   const ok = hub.removeSource(id);
-  if (!ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  if (!ok) return { ok: false, clearedKeys: [] };
   // `B6` 体检记录随源删除一起清掉（否则同 id 重新导入会继承旧的 dead 标记）
   sourceHealthStore.remove(id);
   // `#238` 置顶名单里不能留悬空 id（它会一直占着一个排序位，且 applyPinOrder 会跳过它）
   cleanupPins();
   // `#645`/`#651`：整行进回收站（raw 一起存）⇒ 任何源都可恢复，不再分「文件源/用户源」
   sourceLayer.forget(id, snap);
-  sourceLayer.persist();
-  markSourcesChanged('删除源');
   /**
    * **清理该源的运行时数据**（登录信息 / 登录头 / Cookie / 源变量 / 源级 KV / 源缓存）。
    *
@@ -5134,16 +5599,22 @@ async function removeSourceById(id: string, reply: FastifyReply) {
    *  · `verificationPopupAt`：弹窗冷却时间戳 —— 留着会让新导入的源 2 分钟内点不开验证窗。
    */
   sessionUaBySource.delete(id);
-  persistSessionUa(); // `#731` 落盘同步（否则重启后已删源的 UA 又「复活」）
   verificationPopupAt.delete(id);
-  /**
-   * ⚠️ **必须同步刷新这两份「全量导出」文件** —— 登录信息与 Cookie 各有**两条独立落盘路径**：
-   *   ① `hub.storage`（`login-info:<id>` / 源 Cookie，走 kv/DB）
-   *   ② 这两个 JSON 文件（`exportSourceLoginInfo()` / `exportSourceCookies()` 全量导出），
-   *      且**启动时会被载入**（见文件头部的 `if (fs.existsSync(...))`）。
-   * 只清 ① 的话，重启后 ② 会把已删源的登录态**载回来** —— 这就是「删源后旧登录态复活」的另一半根因。
-   * 清理已在 hub 内存态做过，这里直接按当前内存态重写文件即可。
-   */
+  return { ok: true, clearedKeys: cleared };
+}
+
+/**
+ * 删源后的落盘收尾：UA 文件 + 登录信息/Cookie 全量导出文件。
+ *
+ * ⚠️ **必须同步刷新这两份「全量导出」文件** —— 登录信息与 Cookie 各有**两条独立落盘路径**：
+ *   ① `hub.storage`（`login-info:<id>` / 源 Cookie，走 kv/DB）
+ *   ② 这两个 JSON 文件（`exportSourceLoginInfo()` / `exportSourceCookies()` 全量导出），
+ *      且**启动时会被载入**（见文件头部的 `if (fs.existsSync(...))`）。
+ * 只清 ① 的话，重启后 ② 会把已删源的登录态**载回来** —— 这就是「删源后旧登录态复活」的另一半根因。
+ * 清理已在 hub 内存态做过，这里直接按当前内存态重写文件即可。
+ */
+function persistDeleteArtifacts(): void {
+  persistSessionUa(); // `#731` 落盘同步（否则重启后已删源的 UA 又「复活」）
   try {
     fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
     persistSourceCookies();
@@ -5151,7 +5622,6 @@ async function removeSourceById(id: string, reply: FastifyReply) {
   } catch {
     /* 落盘失败不影响内存态（与其它端点同口径） */
   }
-  return { removed: id, softDeleted: true, clearedKeys: cleared };
 }
 
 /** `#647` 删除源（body 版）：`POST /api/sources/delete { id }` —— 超长 id 不再撞 URL 长度。 */

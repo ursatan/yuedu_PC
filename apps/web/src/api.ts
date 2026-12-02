@@ -1133,8 +1133,16 @@ export async function getSourceHealth(): Promise<Array<SourceHealth & { id: stri
 }
 
 // ---- 导入源（格式识别 + 预览 + 提交）：解析在服务端做一份权威实现 ----
-export type ImportFormat = 'legado' | 'maccms' | 'rss' | 'tvbox';
+export type ImportFormat = 'legado' | 'maccms' | 'rss' | 'tvbox' | 'live';
 export type ImportFormatHint = 'auto' | ImportFormat;
+
+/** `#920` 整份 txt / m3u 被识别为一条直播源 */
+export interface ImportLivePlaylist {
+  format: 'm3u' | 'txt' | 'json';
+  name?: string;
+  total?: number;
+  groups?: number;
+}
 
 export interface ImportPreviewItem {
   /**
@@ -1168,6 +1176,8 @@ export interface ImportPreview {
   triage?: ImportTriageCount;
   /** `#914` TVBox 配置附带的直播源（会随配置一并导入） */
   lives?: ImportLiveItem[];
+  /** `#920` 整份内容被识别为单个直播清单 */
+  live?: ImportLivePlaylist;
 }
 
 /** `#914` 预览里的直播源（服务端 `ImportLiveRow` 的展示子集） */
@@ -1269,6 +1279,8 @@ export interface ImportInput {
   url?: string;
   format?: ImportFormatHint;
   defaultGroup?: string;
+  /** `#920` 上传文件名（直播清单用它当源名称） */
+  sourceName?: string;
 }
 
 /**
@@ -1318,6 +1330,8 @@ export interface ImportResult {
   results: Array<{ id: string; ok: boolean; name?: string; error?: string; action?: 'inserted' | 'updated' | 'skipped' }>;
   /** `#914` 随配置导入的直播源统计（没有 lives 段时不出现） */
   lives?: { added: number; updated: number; total: number };
+  /** `#920` 整份直播清单落成单一源 */
+  live?: { id: string; name: string; added: boolean; total: number; groups: number };
 }
 
 /** `D5` 导入进度：失败行带**原始行下标**（前端「重试失败行」按它二次提交） */
@@ -1503,6 +1517,7 @@ export async function startPreviewJob(body: {
   url?: string;
   format?: ImportFormatHint;
   defaultGroup?: string;
+  sourceName?: string;
 }): Promise<string> {
   const r = await fetchOrExplain(`${BASE}/sources/import-preview-job`, {
     method: 'POST',
@@ -1636,6 +1651,43 @@ export interface TvboxSubscriptionCommitResult {
   skipped: number;
 }
 
+/** `#919` 当前启用仓库（服务端台账摘要） */
+export interface TvboxActiveRepo {
+  subscriptionId: string;
+  name: string;
+  url: string;
+  importedAt: number;
+  sourceCount: number;
+}
+
+export interface TvboxActivationLine {
+  name: string;
+  url: string;
+  inserted: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  preview: { new: number; update: number; dup: number; errors: number };
+  error?: string;
+}
+
+export interface TvboxActivationResult {
+  ok: boolean;
+  subscriptionId: string;
+  inserted: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  /** 本次清理的上一仓源数 */
+  removed: number;
+  /** 上一仓里有、但被用户改过而保留的源数 */
+  kept: number;
+  totalSources: number;
+  lines: TvboxActivationLine[];
+  errors: Array<{ name: string; error: string }>;
+  active: TvboxActiveRepo | null;
+}
+
 /**
  * 导入预览：多仓自动拆成单仓，并逐项标出「新增 / 重复 / 更新」。
  * 只读，不写地址簿；用户确认后再调 `commitTvboxSubscription`。
@@ -1668,11 +1720,37 @@ export async function commitTvboxSubscription(body: {
   if (!r.ok) throw new Error(String(j.error ?? r.status));
   return j as TvboxSubscriptionCommitResult;
 }
-export async function getTvboxSubscriptions(): Promise<TvboxSubscription[]> {
+export async function getTvboxSubscriptions(): Promise<{
+  items: TvboxSubscription[];
+  active: TvboxActiveRepo | null;
+}> {
   const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions`, { method: 'GET' });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
-  return (j.items ?? []) as TvboxSubscription[];
+  return {
+    items: (j.items ?? []) as TvboxSubscription[],
+    active: (j.active ?? null) as TvboxActiveRepo | null,
+  };
+}
+
+/**
+ * `#919` 启用一条订阅（点击订阅项）。
+ * 多仓按线路名拆分，每个线路的站源以线路名为分组导入；成功后清理上一仓的源。
+ */
+export async function activateTvboxSubscription(id: string): Promise<TvboxActivationResult> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions/${encodeURIComponent(id)}/activate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  const j = await r.json();
+  if (!r.ok) {
+    const detail = Array.isArray(j.lines) && j.lines.length
+      ? `（${j.lines.map((x: TvboxActivationLine) => `${x.name}：${x.error ?? '无站点'}`).join('；')}）`
+      : '';
+    throw new Error(String(j.error ?? r.status) + detail);
+  }
+  return j as TvboxActivationResult;
 }
 
 export async function putTvboxSubscriptions(items: TvboxSubscription[]): Promise<TvboxSubscription[]> {
@@ -1698,6 +1776,14 @@ export interface LiveSourceItem {
   logo?: string;
   addedAt: number;
   updatedAt: number;
+  /** `#920` local = 用户导入的本地 txt/m3u；缺省/remote = 在线链接 */
+  kind?: 'local' | 'remote';
+  /** 清单快照文件名（服务端 `live-playlists/`） */
+  file?: string;
+  format?: 'm3u' | 'txt' | 'json';
+  /** 导入时的原始文件名 */
+  sourceName?: string;
+  fetchedAt?: number;
 }
 
 export interface LiveChannelItem {
@@ -1728,6 +1814,60 @@ export interface LivePlaylistResult {
   fetchedAt: number;
   cached?: boolean;
   elapsedMs?: number;
+  /** `#920` 来自服务端保存的本地清单 */
+  local?: boolean;
+  /** 在线抓取失败、回退到上次快照 */
+  stale?: boolean;
+  warning?: string;
+}
+
+export interface LiveSourceImportResult {
+  source: LiveSourceItem;
+  added: boolean;
+  playlist: { format: 'm3u' | 'txt' | 'json'; total: number; groups: number };
+}
+
+/** `#920` 导入直播源：在线链接（服务端抓取并保存快照）或本地文件（直接传文本） */
+export async function importLiveSource(body: {
+  name?: string;
+  url?: string;
+  text?: string;
+  group?: string;
+  ua?: string;
+  epg?: string;
+  sourceName?: string;
+}): Promise<LiveSourceImportResult> {
+  const r = await fetchOrExplain(`${BASE}/live/sources`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as LiveSourceImportResult;
+}
+
+/** `#920` 编辑直播源（本地源地址只读） */
+export async function updateLiveSource(
+  id: string,
+  patch: { name?: string; url?: string; group?: string | null; ua?: string | null; epg?: string | null },
+): Promise<LiveSourceItem> {
+  const r = await fetchOrExplain(`${BASE}/live/sources/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j.source as LiveSourceItem;
+}
+
+/** `#920` 复制直播源（快照一并复制，id 独立） */
+export async function copyLiveSource(id: string): Promise<LiveSourceItem> {
+  const r = await fetchOrExplain(`${BASE}/live/sources/${encodeURIComponent(id)}/copy`, { method: 'POST' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j.source as LiveSourceItem;
 }
 
 export async function getLiveSources(): Promise<LiveSourceItem[]> {
