@@ -1,26 +1,28 @@
 <script setup lang="ts">
 /**
- * `#921` 自定义 EPG 节目单源管理（设置 → EPG）。
+ * `#921`/`#924` 自定义 EPG 节目单源管理（设置 → EPG）。
  *
  * 只管理**用户自己添加**的地址（XMLTV `.xml` / gzip `.gz`）：
- *  - 同一时刻只启用一条（单选），其余留作备用；
- *  - 每行可启用 / 编辑 / 复制 / 删除；
+ *  - 可同时启用多条；列表顺序 = 优先级，查询时靠前的先试；
+ *  - 每行可启用/停用、调整优先级、编辑、复制、删除；
  *  - 本组件与源码**不内置任何 EPG 地址**，列表为空时提示用户自行添加。
  */
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 
 import {
   activateEpgSource,
   addEpgSource,
   copyEpgSource,
+  deactivateEpgSource,
   deleteEpgSource,
   getEpgSources,
+  moveEpgSource,
   updateEpgSource,
   type EpgSourceItem,
 } from '../api';
 
 const items = ref<EpgSourceItem[]>([]);
-const activeId = ref('');
+const enabledIds = ref<string[]>([]);
 const loading = ref(true);
 const busy = ref(false);
 const err = ref('');
@@ -33,13 +35,34 @@ const editId = ref('');
 const editName = ref('');
 const editUrl = ref('');
 
+const enabledRank = computed(() => {
+  const out = new Map<string, number>();
+  enabledIds.value.forEach((id, i) => out.set(id, i + 1));
+  return out;
+});
+
 function fail(e: unknown, prefix: string): void {
   err.value = prefix + (e instanceof Error ? e.message : String(e));
 }
 
-function apply(r: { items: EpgSourceItem[]; activeId: string }): void {
+function apply(r: { items: EpgSourceItem[]; enabledIds: string[] }): void {
   items.value = r.items;
-  activeId.value = r.activeId;
+  enabledIds.value = r.enabledIds;
+}
+
+function isEnabled(s: EpgSourceItem): boolean {
+  return enabledRank.value.has(s.id);
+}
+
+function rankOf(s: EpgSourceItem): number {
+  return enabledRank.value.get(s.id) ?? 0;
+}
+
+/** 已启用项里是否还有更高优先级的（用于禁用「上移」按钮） */
+function canMove(s: EpgSourceItem, dir: 'up' | 'down'): boolean {
+  const rank = rankOf(s);
+  if (!rank) return false;
+  return dir === 'up' ? rank > 1 : rank < enabledIds.value.length;
 }
 
 async function load(): Promise<void> {
@@ -113,16 +136,32 @@ async function saveEdit(): Promise<void> {
   }
 }
 
-async function activate(s: EpgSourceItem): Promise<void> {
-  if (busy.value || activeId.value === s.id) return;
+async function toggle(s: EpgSourceItem): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  err.value = '';
+  notice.value = '';
+  const wasEnabled = isEnabled(s);
+  try {
+    apply(wasEnabled ? await deactivateEpgSource(s.id) : await activateEpgSource(s.id));
+    notice.value = wasEnabled ? `已停用「${s.name}」` : `已启用「${s.name}」`;
+  } catch (e) {
+    fail(e, wasEnabled ? '停用失败：' : '启用失败：');
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function move(s: EpgSourceItem, dir: 'up' | 'down'): Promise<void> {
+  if (busy.value || !canMove(s, dir)) return;
   busy.value = true;
   err.value = '';
   notice.value = '';
   try {
-    apply(await activateEpgSource(s.id));
-    notice.value = `已启用「${s.name}」`;
+    apply(await moveEpgSource(s.id, dir));
+    notice.value = `已调整「${s.name}」的优先级`;
   } catch (e) {
-    fail(e, '启用失败：');
+    fail(e, '调整优先级失败：');
   } finally {
     busy.value = false;
   }
@@ -169,8 +208,8 @@ onMounted(() => void load());
       添加你自己的 XMLTV 节目单地址（标准 <code>.xml</code> 或 gzip 压缩的 <code>.gz</code>）。
       本软件<b>不内置任何 EPG 服务</b>；没有可用地址或抓取失败时，直播页会如实提示。
       <br />
-      <b>同一时刻只启用一个</b>：多个地址只做备用，不合并——避免同一频道两份节目互相覆盖。
-      直播源自带的 EPG 地址优先；它抓取失败时才回退到这里的启用项。
+      <b>可同时启用多条，列表顺序就是优先级</b>：查询时靠前的先试，第一个真正匹配到频道的源胜出；
+      不同源之间<b>不合并</b>节目，避免同一频道两份节目互相覆盖。直播源自带的 EPG 地址优先。
     </div>
 
     <div class="epgs-form">
@@ -193,12 +232,12 @@ onMounted(() => void load());
 
     <div v-if="loading" class="hint">⟳ 加载 EPG 列表…</div>
     <div v-else-if="!items.length" class="empty">
-      还没有自定义 EPG。填入地址后点「添加」；添加第一条会自动启用，之后可随时切换。
+      还没有自定义 EPG。填入地址后点「添加」；添加第一条会自动启用，之后可随时启停或调整优先级。
     </div>
     <ul v-else class="list">
       <li
         v-for="s in items" :key="s.id"
-        class="item" :class="{ on: activeId === s.id }"
+        class="item" :class="{ on: isEnabled(s) }"
         :data-epg-id="s.id"
       >
         <template v-if="editId === s.id">
@@ -214,16 +253,28 @@ onMounted(() => void load());
         <template v-else>
           <div class="main" :title="s.url">
             <div class="name">
-              <span class="tag" :class="activeId === s.id ? 'green' : ''">{{ activeId === s.id ? '已启用' : '未启用' }}</span>
+              <span class="tag" :class="isEnabled(s) ? 'green' : ''">
+                {{ isEnabled(s) ? `已启用 · 优先级 ${rankOf(s)}` : '未启用' }}
+              </span>
               <span class="text">{{ s.name }}</span>
             </div>
             <div class="meta">{{ s.url }}</div>
           </div>
           <div class="ops">
             <button
-              class="btn mini" :class="{ primary: activeId !== s.id }"
-              :disabled="busy" data-epg-enable @click="activate(s)"
-            >{{ activeId === s.id ? '使用中' : '启用' }}</button>
+              class="btn mini" :class="{ primary: !isEnabled(s) }"
+              :disabled="busy" data-epg-enable @click="toggle(s)"
+            >{{ isEnabled(s) ? '停用' : '启用' }}</button>
+            <template v-if="isEnabled(s)">
+              <button
+                class="btn mini ghost" :disabled="busy || !canMove(s, 'up')"
+                title="提高优先级" data-epg-up @click="move(s, 'up')"
+              >↑</button>
+              <button
+                class="btn mini ghost" :disabled="busy || !canMove(s, 'down')"
+                title="降低优先级" data-epg-down @click="move(s, 'down')"
+              >↓</button>
+            </template>
             <button class="btn mini ghost" :disabled="busy" data-epg-edit @click="startEdit(s)">编辑</button>
             <button class="btn mini ghost" :disabled="busy" data-epg-copy @click="copy(s)">复制</button>
             <button class="btn mini danger" :disabled="busy" data-epg-remove @click="remove(s)">删除</button>

@@ -76,7 +76,39 @@ test('匹配：tvg-id 优先，其次频道名；全角/空白归一后可命中
   assert.equal(slots[1]?.now?.title, '新闻30分 & 天气预报', '大小写/空白差异仍按名字命中');
   assert.equal(slots[2], null);
   assert.equal(slots[3]?.now?.title, '午间新闻');
-  assert.equal(normalizeChannelName(' ＣＣＴＶ-１ '), 'cctv-1', 'NFKC 抹平全角');
+  assert.equal(normalizeChannelName(' ＣＣＴＶ-１ '), 'cctv1', 'NFKC 抹平全角，连字符/空白一并去掉');
+});
+
+test('真实写法归一：CCTV-1 / CCTV1 / 综合 / 中央1套 能互相命中，且歧义号不误配', () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <channel id="CCTV1"><display-name>CCTV-1 综合</display-name><display-name>CCTV1</display-name><display-name>中央1套</display-name></channel>
+  <channel id="america"><display-name>CCTV4美洲</display-name></channel>
+  <channel id="europe"><display-name>CCTV4欧洲</display-name></channel>
+  <programme start="20261202120000 +0800" stop="20261202130000 +0800" channel="CCTV1"><title>综合频道节目</title></programme>
+  <programme start="20261202120000 +0800" stop="20261202130000 +0800" channel="america"><title>美洲节目</title></programme>
+  <programme start="20261202120000 +0800" stop="20261202130000 +0800" channel="europe"><title>欧洲节目</title></programme>
+</tv>`;
+  const guide = parseXmltvGuide(xml);
+  const at = Date.UTC(2026, 11, 2, 4, 30); // 12:30 +0800
+  const slots = matchEpg(
+    guide,
+    [
+      { name: 'CCTV1综合' },
+      { name: 'CCTV-1' },
+      { name: 'CCTV 1 综合' },
+      { name: 'CCTV4' }, // 4 号有美洲/欧洲两条，核心号有歧义，不能瞎配
+      { name: 'CCTV4欧洲' },
+      { tvgId: 'CCTV-1' }, // tvg-id 归一后命中节目单 id CCTV1
+    ],
+    at,
+  );
+  assert.equal(slots[0]?.now?.title, '综合频道节目', 'CCTV1综合 ↔ CCTV-1 综合');
+  assert.equal(slots[1]?.now?.title, '综合频道节目');
+  assert.equal(slots[2]?.now?.title, '综合频道节目');
+  assert.equal(slots[3], null, 'CCTV4 有歧义时不得猜一个');
+  assert.equal(slots[4]?.now?.title, '欧洲节目', '完整名称仍应精确命中');
+  assert.equal(slots[5]?.now?.title, '综合频道节目', 'tvg-id CCTV-1 ↔ 节目单 id CCTV1');
 });
 
 test('当前/下一档：上一档结束时刻由下一档接棒；开播前只给 next；全天结束后为 null', () => {
@@ -214,7 +246,58 @@ test('回退链：没有显式地址时直接用启用的自定义源；两者�
   const none = await resolveEpgLookup(service, { sourceId: 's2' }, [{ tvgId: 'cctv1' }]);
   assert.equal(none.available, false);
   assert.equal(none.mode, 'none');
-  if (!none.available) assert.match(none.reason, /没有可用的 EPG 源/);
+  if (!none.available) assert.match(none.reason, /还没有添加 EPG 源/);
+});
+
+test('无可用源时区分「未添加」与「已添加但未启用」，不落到同一句提示', async () => {
+  const fake: typeof fetch = async () => new Response(XML, { status: 200 });
+  const service = createEpgService({ fetchImpl: fake });
+
+  const notAdded = await resolveEpgLookup(service, { sourceId: 's1', sourceCount: 0 }, [{ name: 'CCTV1' }]);
+  assert.equal(notAdded.available, false);
+  if (!notAdded.available) assert.match(notAdded.reason, /还没有添加 EPG 源/);
+
+  const addedDisabled = await resolveEpgLookup(service, { sourceId: 's1', sourceCount: 3 }, [{ name: 'CCTV1' }]);
+  assert.equal(addedDisabled.available, false);
+  if (!addedDisabled.available) {
+    assert.match(addedDisabled.reason, /已添加 3 个/);
+    assert.match(addedDisabled.reason, /都没有启用/);
+  }
+});
+
+test('多条启用：按优先级依次尝试，第一个真正匹配到频道的源胜出', async () => {
+  const fake: typeof fetch = async (input) => {
+    const url = String(input);
+    // 第一条只提供湖南卫视，第二条才提供 CCTV1
+    if (url.includes('hunan')) {
+      return new Response(
+        `<tv><channel id="hunan"><display-name>湖南卫视</display-name></channel>
+         <programme start="20261202120000 +0800" stop="20261202130000 +0800" channel="hunan"><title>湖南节目</title></programme></tv>`,
+        { status: 200 },
+      );
+    }
+    return new Response(XML, { status: 200 });
+  };
+  const service = createEpgService({ fetchImpl: fake });
+  const r = await resolveEpgLookup(
+    service,
+    {
+      sourceId: 's1',
+      actives: [
+        { id: 'e1', name: '只有湖南', url: 'http://epg.test/hunan.xml' },
+        { id: 'e2', name: '央视全', url: 'http://epg.test/cctv.xml' },
+      ],
+      sourceCount: 2,
+    },
+    [{ name: 'CCTV1综合' }],
+    Date.UTC(2026, 11, 1, 4, 30),
+  );
+  assert.equal(r.available, true);
+  assert.equal(r.mode, 'custom');
+  if (r.available) {
+    assert.equal(r.matched, 1);
+    assert.equal(r.items[0]?.now?.title, '新闻30分 & 天气预报', '第一条没匹配到时应继续试下一条');
+  }
 });
 
 test('回退链：显式地址与自定义源都失败时，理由同时包含两层原因', async () => {
@@ -262,4 +345,47 @@ test('上游 204 / 空响应：如实返回 available:false，原因不是「未
   const rEmpty = await b.lookup('s1', 'http://epg.test/e.xml', [{ name: 'CCTV1' }], Date.UTC(2026, 11, 2, 4, 30));
   assert.equal(rEmpty.available, false);
   if (!rEmpty.available) assert.match(rEmpty.reason, /EPG 内容为空/);
+});
+
+test('地址返回网页（文件名写错常见）：提示不是 XMLTV，而不是「未匹配频道」', async () => {
+  const html: typeof fetch = async () =>
+    new Response('<!DOCTYPE html><html><body>404 Not Found</body></html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    });
+  const service = createEpgService({ fetchImpl: html });
+  const r = await service.lookup('s1', 'http://epg.test/epg_CN.gz', [{ name: 'CCTV1' }], Date.UTC(2026, 11, 2, 4, 30));
+  assert.equal(r.available, false);
+  if (!r.available) {
+    assert.match(r.reason, /网页而不是 XMLTV/);
+    assert.match(r.reason, /\.xml/);
+  }
+});
+
+test('已启用多条且全部抓取失败：原因逐条列出源名与 HTTP 状态', async () => {
+  const fake: typeof fetch = async (input) =>
+    String(input).includes('a.xml')
+      ? new Response('bad', { status: 404 })
+      : new Response('bad', { status: 503 });
+  const service = createEpgService({ fetchImpl: fake, failTtlMs: 0 });
+  const r = await resolveEpgLookup(
+    service,
+    {
+      sourceId: 's1',
+      actives: [
+        { id: 'e1', name: '源A', url: 'http://epg.test/a.xml' },
+        { id: 'e2', name: '源B', url: 'http://epg.test/b.xml' },
+      ],
+      sourceCount: 2,
+    },
+    [{ name: 'CCTV1' }],
+  );
+  assert.equal(r.available, false);
+  assert.equal(r.mode, 'custom');
+  if (!r.available) {
+    assert.match(r.reason, /源A/);
+    assert.match(r.reason, /HTTP 404/);
+    assert.match(r.reason, /源B/);
+    assert.match(r.reason, /HTTP 503/);
+  }
 });

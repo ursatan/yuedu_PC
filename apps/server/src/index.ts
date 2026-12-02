@@ -4496,9 +4496,9 @@ app.delete<{ Params: { id: string } }>('/api/live/sources/:id', async (req, repl
   return { ok: true };
 });
 
-/* ═══════════════ `#921` 自定义 EPG 源地址簿 ═══════════════
- * 同一时刻只启用一条（`activeId`）；列表可留多条备用。不预置任何地址、也没有推荐列表，
- * 全部由用户自行添加。节目单可以是 XMLTV `.xml` 或 gzip `.gz`。
+/* ═══════════════ `#921`/`#924` 自定义 EPG 源地址簿 ═══════════════
+ * 可同时启用多条，列表顺序 = 优先级；查询时靠前的先试，命中频道的第一个胜出。
+ * 不预置任何地址、也没有推荐列表，全部由用户自行添加。节目单可以是 XMLTV `.xml` 或 gzip `.gz`。
  */
 app.get('/api/live/epg-sources', async () => epgSourcesStore.view());
 
@@ -4539,6 +4539,7 @@ app.post<{ Params: { id: string } }>('/api/live/epg-sources/:id/copy', async (re
   }
 });
 
+/** 启用（可多条同时启用）；停用走 `deactivate` */
 app.post<{ Params: { id: string } }>('/api/live/epg-sources/:id/activate', async (req, reply) => {
   try {
     const source = epgSourcesStore.activate(req.params.id);
@@ -4547,6 +4548,29 @@ app.post<{ Params: { id: string } }>('/api/live/epg-sources/:id/activate', async
     return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
   }
 });
+
+app.post<{ Params: { id: string } }>('/api/live/epg-sources/:id/deactivate', async (req, reply) => {
+  try {
+    const source = epgSourcesStore.setEnabled(req.params.id, false);
+    return { source, ...epgSourcesStore.view() };
+  } catch (e) {
+    return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+/** 调整已启用源之间的优先级（列表顺序） */
+app.post<{ Params: { id: string }; Body: { direction?: unknown } }>(
+  '/api/live/epg-sources/:id/move',
+  async (req, reply) => {
+    const direction = req.body?.direction === 'down' ? 'down' : 'up';
+    try {
+      const source = epgSourcesStore.move(req.params.id, direction);
+      return { source, ...epgSourcesStore.view() };
+    } catch (e) {
+      return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  },
+);
 
 app.delete<{ Params: { id: string } }>('/api/live/epg-sources/:id', async (req, reply) => {
   if (!epgSourcesStore.remove(req.params.id)) return reply.code(404).send({ error: 'EPG 源不存在' });
@@ -4606,9 +4630,10 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
  * 服务端匹配后只回节目，不必把整份节目单（动辄几千频道）推给前端。
  * 节目单缺失/超时/解析失败都回 200 + `available:false`——页面如实提示，播放不受影响。
  *
- * `#921` 起**没有内置兜底服务**：地址优先级仍是「直播源/清单显式地址 > 设置页启用的
- * 自定义 EPG」，后者只在显式地址抓取失败时兜底（`fallbackFrom` 保留原失败原因）；
- * 两者都没有或都失败时返回 mode='none' 或 'configured'/'custom' 的可读原因。
+ * `#921`/`#924` 起**没有内置兜底服务**：地址优先级是「直播源/清单显式地址 > 设置页启用的
+ * 自定义 EPG（可多条，按用户设定优先级依次尝试）」，第一个真正匹配到频道的源胜出；
+ * 都没有或都失败时返回 mode='none' 或 'configured'/'custom' 的可读原因，并区分
+ * 「未添加」「已添加但未启用」「已启用但抓取失败」。
  */
 app.post<{ Params: { id: string }; Body: { channels?: unknown; epg?: unknown; schedule?: unknown } }>(
   '/api/live/epg/:id',
@@ -4632,13 +4657,14 @@ app.post<{ Params: { id: string }; Body: { channels?: unknown; epg?: unknown; sc
       const tvgId = typeof o['tvgId'] === 'string' ? o['tvgId'].trim() : '';
       return { ...(name ? { name } : {}), ...(tvgId ? { tvgId } : {}) };
     });
-    const active = epgSourcesStore.active();
+    const view = epgSourcesStore.view();
     return resolveEpgLookup(
       liveEpg,
       {
         sourceId: source.id,
         ...(epgUrl ? { primaryUrl: epgUrl } : {}),
-        ...(active ? { active } : {}),
+        actives: view.items.filter((x) => x.enabled),
+        sourceCount: view.items.length,
       },
       channels,
       undefined,

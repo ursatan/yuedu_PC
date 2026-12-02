@@ -1952,20 +1952,24 @@ export async function getLiveEpg(
   return j as LiveEpgResult;
 }
 
-/* ─────────── `#921` 自定义 EPG 源地址簿（同一时刻只启用一条） ─────────── */
+/* ─────────── `#921`/`#924` 自定义 EPG 源地址簿（可多条启用，列表顺序 = 优先级） ─────────── */
 
 export interface EpgSourceItem {
   id: string;
   name: string;
   /** XMLTV 地址（`.xml` 或 `.gz`） */
   url: string;
+  /** 是否参与查询；可同时启用多条 */
+  enabled: boolean;
   addedAt: number;
   updatedAt: number;
 }
 
 export interface EpgSourcesResult {
   items: EpgSourceItem[];
-  /** 空串 = 没有启用任何源 */
+  /** 已启用的 id，按优先级从高到低 */
+  enabledIds: string[];
+  /** 兼容字段：优先级最高的启用项 id；空串 = 没有启用任何源 */
   activeId: string;
   active: EpgSourceItem | null;
 }
@@ -2011,6 +2015,25 @@ export async function copyEpgSource(id: string): Promise<EpgSourcesResult> {
 
 export async function activateEpgSource(id: string): Promise<EpgSourcesResult> {
   const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as EpgSourcesResult;
+}
+
+export async function deactivateEpgSource(id: string): Promise<EpgSourcesResult> {
+  const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}/deactivate`, { method: 'POST' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as EpgSourcesResult;
+}
+
+/** 调整已启用源之间的优先级（列表顺序） */
+export async function moveEpgSource(id: string, direction: 'up' | 'down'): Promise<EpgSourcesResult> {
+  const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}/move`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ direction }),
+  });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
   return j as EpgSourcesResult;
