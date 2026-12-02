@@ -202,7 +202,11 @@ function switchLine(reason: 'error' | 'manual' | 'timeout'): boolean {
 
 function onPlayerError(msg: string): void {
   clearLineTimer();
-  if (switchLine('error')) return;
+  // 多线路频道：统一由 switchLine 回报「已切换 / 全部失败」；单线路才直接显示播放器错误
+  if (currentUrls.value.length > 1) {
+    switchLine('error');
+    return;
+  }
   lineNotice.value = msg;
 }
 
