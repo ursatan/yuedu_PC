@@ -60,10 +60,11 @@ test('#780 ⑧ 接线锁：主请求与桌面 UA 补发都用同一档；体预�
   assert.match(src, /const headerTimeoutMs = proxyHeaderTimeoutMs\(\{ \.\.\.req\.query, image: imageRequest \}, !!range\)/);
   assert.match(src, /const imageRequest = isImageProxyRequest\(req\.query, acceptHeader\)/);
   const uses = [...src.matchAll(/timeout: headerTimeoutMs,/g)].length;
-  assert.equal(uses, 2, `主请求与桌面 UA 补发都应使用 headerTimeoutMs，实际出现 ${uses} 次`);
-  // 封面请求必须豁免熔断计数、熔断中照常发出；两处 request 都要带
+  // `#928` 起多一发「上游 5xx 有限重试」，同样必须沿用同一档响应头预算
+  assert.equal(uses, 3, `主请求 / 桌面 UA 补发 / 5xx 重试都应使用 headerTimeoutMs，实际出现 ${uses} 次`);
+  // 封面请求必须豁免熔断计数、熔断中照常发出；三处 request 都要带
   const exempts = [...src.matchAll(/countBreaker: false, bypassBreaker: true/g)].length;
-  assert.equal(exempts, 2, `封面的主请求与补发都应豁免熔断，实际出现 ${exempts} 次`);
+  assert.equal(exempts, 3, `封面的主请求 / 补发 / 5xx 重试都应豁免熔断，实际出现 ${exempts} 次`);
   // 响应体预算（#747）必须原样保留：cover/图片 10s，文本/清单不设限
   const deadline = src.split(/\r?\n/).find((l) => l.includes('const imageDeadline'));
   assert.ok(deadline, '未找到 imageDeadline（响应体预算）');

@@ -8,7 +8,13 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction } from '../proxy-status';
+import {
+  RETRY_5XX_STATUS,
+  UA_RETRY_STATUS,
+  isRateLimited,
+  proxyStatusAction,
+  shouldRetryUpstream5xx,
+} from '../proxy-status';
 
 test('proxyStatusAction：4xx 透传（不再伪装成 502）', () => {
   for (const code of [400, 401, 403, 404, 410, 429, 451]) {
@@ -47,6 +53,19 @@ test('isRateLimited：400/404/500 不因限流头而变（判定只看 429 或 r
   assert.equal(isRateLimited(400, { 'x-ratelimit-remaining': '0' }), true); // 头为准
   assert.equal(isRateLimited(404, {}), false);
   assert.equal(isRateLimited(500, {}), false);
+});
+
+/**
+ * `#928` 上游 5xx 有限重试：只收「临时故障」四类，501/505 属确定性拒绝不重试。
+ */
+test('#928 5xx 有限重试：500/502/503/504 重试，其余不重试', () => {
+  for (const code of [500, 502, 503, 504]) {
+    assert.equal(shouldRetryUpstream5xx(code), true, `${code} 应重试一次`);
+    assert.equal(RETRY_5XX_STATUS.has(code), true);
+  }
+  for (const code of [200, 400, 403, 404, 429, 501, 505]) {
+    assert.equal(shouldRetryUpstream5xx(code), false, `${code} 不应重试`);
+  }
 });
 
 test('UA_RETRY_STATUS：400/403/429 值得换 UA 补发；404 等不属于', () => {

@@ -107,6 +107,24 @@ export function rewriteHlsPlaylist(text: string, base: string): string {
  * 也只能靠回源校验，直接不缓存最稳。分片 / 图片 / 其它资源保持长缓存。
  * 判据唯一实现（回归锁：`__tests__/hls-playlist.test.ts`）。
  */
-export function hlsPlaylistCacheControl(isPlaylist: boolean): string {
-  return isPlaylist ? 'no-store' : 'public, max-age=3600';
+export function hlsPlaylistCacheControl(isPlaylist: boolean, url?: string): string {
+  // `#928` 短时效鉴权地址同样不缓存：即便它不是清单（或没识别成清单），
+  // 签名/时间戳过期后复用旧字节只会让播放器一直拿失效窗口。
+  return isPlaylist || isShortLivedUrl(url) ? 'no-store' : 'public, max-age=3600';
+}
+
+/**
+ * `#928` 地址是否带**短时效鉴权**参数（auth/token/expires/sign/…）。
+ *
+ * 只认明确的签名键名，不拿 `t=`/`k=` 这类过宽的短键（大量普通 CDN 地址也用它们，
+ * 误判会把所有分片都变成 no-store）。真实直播源常见形态：
+ *   · `?auth=test20251009`（473 的 gslb）
+ *   · `&jsbt=…&jsbk=…`（migu 中转）
+ *   · `?timestamp=…&encrypt=…&SecurityKey=…`（migu 最终清单）
+ */
+export function isShortLivedUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  return /[?&](?:auth|token|expires?|signature|sign|wssecret|wstime|jsbt|jsbk|securitykey|encrypt|md5|playauth)=/i.test(
+    url,
+  );
 }

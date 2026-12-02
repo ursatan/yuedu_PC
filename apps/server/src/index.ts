@@ -79,6 +79,7 @@ import {
 import {
   createHttpClient,
   decodeText,
+  describeNetworkError,
   importSnapshot,
   importLocalBook,
   listArchiveBooks,
@@ -185,14 +186,21 @@ import { migrateLegacySources } from './source-migrate';
 import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage, sourceTypeOf } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist, staticCacheControl } from './web-dist';
-import { hlsPlaylistBase, hlsPlaylistCacheControl, isHlsPlaylist, looksLikeHlsBody, rewriteHlsPlaylist } from './hls';
+import {
+  hlsPlaylistBase,
+  hlsPlaylistCacheControl,
+  isHlsPlaylist,
+  isShortLivedUrl,
+  looksLikeHlsBody,
+  rewriteHlsPlaylist,
+} from './hls';
 /** `#435`：代理回传 HTML 文档时的两道修补（`<base>` + 还原 `location.search`）—— 见该文件头注 */
 import { injectProxiedDocPatches } from './proxy-doc';
 // `#394` 解析云二级解析（jx 播放页 → 可播直链）—— 可测模块，index 只做接线
 import { resolveMediaPage } from './media-resolve';
 import { REFERER_RETRY_STATUS, originOf, refererChain } from './proxy-referer';
 // `#378` 代理状态码判据（上游 4xx 透传 / 5xx→502；限流与换 UA 判定）—— 唯一实现
-import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction } from './proxy-status';
+import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction, shouldRetryUpstream5xx } from './proxy-status';
 // `#780` ③：封面失败**采样**日志（只补 status/超时证据，不改行为）
 import { coverFailureSampler, hostOf, isTimeoutLikeError, shouldNoteCoverFailure } from './proxy-failure-log';
 // `#780` ①：上游**响应头**预算分档（图片类 10s / 普通 20s / range 60s）—— 唯一实现
@@ -4367,33 +4375,50 @@ const LIVE_PLAYLIST_MAX_BYTES = 8 * 1024 * 1024;
 
 app.get('/api/live/sources', async () => ({ items: liveStore.list() }));
 
-/** `#920` 抓取在线清单（15s 超时、8MB 上限、GBK 兼容） */
+/**
+ * `#920` 抓取在线清单（15s 超时、8MB 上限、GBK 兼容）。
+ *
+ * `#928` 对上游 **5xx 做一次有限重试**：清单是整页数据、重放成本低，
+ * 单机瞬时 5xx 很常见；旧实现直接把可恢复错误判死。只重试一次、250ms 退避。
+ */
 async function fetchLivePlaylistText(url: string, ua?: string): Promise<{ text: string; finalUrl: string }> {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 15_000);
-  try {
-    const res = await fetch(url, {
-      headers: {
-        // TVBox 客户端默认 okhttp；源配置里写了 ua 就用源的
-        'user-agent': ua || 'okhttp/3.12.0',
-        accept: '*/*',
-      },
-      redirect: 'follow',
-      signal: ac.signal,
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const len = Number(res.headers.get('content-length') ?? 0);
-    if (len > LIVE_PLAYLIST_MAX_BYTES) throw new Error(`清单过大（${(len / 1024 / 1024).toFixed(1)} MB）`);
-    const buf = new Uint8Array(await res.arrayBuffer());
-    if (buf.byteLength > LIVE_PLAYLIST_MAX_BYTES) throw new Error('清单过大（超过 8MB）');
-    // 中文老清单不少是 GBK：按 Content-Type → meta → UTF-8 的既有口径解码
-    return { text: decodeText(buf, res.headers.get('content-type') ?? ''), finalUrl: res.url || url };
-  } catch (e) {
-    if (e instanceof Error && e.name === 'AbortError') throw new Error('抓取超时（15s）');
-    throw e;
-  } finally {
-    clearTimeout(timer);
+  const attempt = async (): Promise<Response> => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 15_000);
+    try {
+      return await fetch(url, {
+        headers: {
+          // TVBox 客户端默认 okhttp；源配置里写了 ua 就用源的
+          'user-agent': ua || 'okhttp/3.12.0',
+          accept: '*/*',
+        },
+        redirect: 'follow',
+        signal: ac.signal,
+      });
+    } catch (e) {
+      if (e instanceof Error && e.name === 'AbortError') throw new Error('抓取超时（15s）');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  let res = await attempt();
+  if (shouldRetryUpstream5xx(res.status)) {
+    try {
+      await res.body?.cancel();
+    } catch {
+      /* 忽略 */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    res = await attempt();
   }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const len = Number(res.headers.get('content-length') ?? 0);
+  if (len > LIVE_PLAYLIST_MAX_BYTES) throw new Error(`清单过大（${(len / 1024 / 1024).toFixed(1)} MB）`);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.byteLength > LIVE_PLAYLIST_MAX_BYTES) throw new Error('清单过大（超过 8MB）');
+  // 中文老清单不少是 GBK：按 Content-Type → meta → UTF-8 的既有口径解码
+  return { text: decodeText(buf, res.headers.get('content-type') ?? ''), finalUrl: res.url || url };
 }
 
 /**
@@ -4589,8 +4614,13 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string; merge?: strin
 
     const now = Date.now();
     const refresh = req.query.refresh === '1';
+    /**
+     * `#928` **短时效鉴权地址不缓存**：清单地址本身带 token/expires/sign 时，
+     * 5 分钟缓存可能已跨过签名有效期；每次都回源，失败仍可退回磁盘快照。
+     */
+    const cacheable = !isShortLivedUrl(source.url);
     const hit = livePlaylistCache.get(source.id);
-    if (hit && hit.url === source.url && !refresh && now - hit.at < LIVE_PLAYLIST_TTL_MS) {
+    if (cacheable && hit && hit.url === source.url && !refresh && now - hit.at < LIVE_PLAYLIST_TTL_MS) {
       return { source, ...view(hit.playlist), fetchedAt: hit.at, cached: true, ...(source.kind === 'local' ? { local: true } : {}) };
     }
 
@@ -4609,7 +4639,7 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string; merge?: strin
       const playlist = parseLivePlaylist(fetched.text, fetched.finalUrl);
       // `#920` 在线清单也保存一份快照：断网/上游挂掉时还能看上次的频道
       const updated = liveStore.cachePlaylist(source.id, fetched.text, playlist.format) ?? source;
-      livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
+      if (cacheable) livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
       return { source: updated, ...view(playlist), fetchedAt: now, cached: false, elapsedMs: Date.now() - started };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -4617,7 +4647,7 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string; merge?: strin
       const text = liveStore.readPlaylist(source);
       if (text) {
         const playlist = parseLivePlaylist(text);
-        livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
+        if (cacheable) livePlaylistCache.set(source.id, { at: now, url: source.url, playlist });
         return { source, ...view(playlist), fetchedAt: source.fetchedAt ?? now, cached: true, stale: true, warning: msg };
       }
       return reply.code(502).send({ error: `直播清单抓取失败：${msg}`, source });
@@ -8465,6 +8495,16 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
   let res!: Awaited<ReturnType<typeof proxyHttp.request>>;
   let lastRef = '';
   /**
+   * `#928` **网络层失败必须在路由内收口**。
+   *
+   * 缺陷（用户实测「很多播放列表取不到：HTTP 500」）：主请求/换 Referer/换 UA 全部在
+   * `try` 之外，`proxyHttp.request` 抛出的 DNS/连接/超时错误直接冒到 Fastify 默认错误处理，
+   * 回的是 **500 + `{"code":"NETWORK"}`**，既不是 502（中介故障语义），也不带上游 URL。
+   * 前端只能显示「HTTP 500」，用户误以为是上游真 500。
+   * 这里统一接住，回 502 + 可读原因 + 上游 URL（诊断头与 body 各一份）。
+   */
+  let upstreamError: unknown;
+  /**
    * `#424` **音视频走流式**（用户质询：「媒体，流式？边加载边播放？页面内自己就可以播放，
    * 为什么嗅探反而不能？」）。
    *
@@ -8536,9 +8576,10 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
         priority: 'low',
       });
     } catch (e) {
-      // `#780` ③：连接/响应头超时此前只留 PROXY_FAIL、没有状态码 —— 这里只补采样，错误照原样抛
+      // `#780` ③：连接/响应头超时此前只留 PROXY_FAIL、没有状态码 —— 这里只补采样
       noteProxyFailure(undefined, e);
-      throw e;
+      upstreamError = e;
+      break;
     }
     if (res.status < 400 || attemptRef >= refChain.length - 1) break;
     if (!REFERER_RETRY_STATUS.has(res.status)) break;
@@ -8562,6 +8603,11 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
         /* 已断开 ⇒ 忽略 */
       }
     }
+  }
+  if (upstreamError) {
+    const reason = describeNetworkError(upstreamError, headerTimeoutMs);
+    reply.header('x-yuedu-upstream-url', raw.slice(0, 2048));
+    return reply.code(502).send({ error: 'PROXY_FAIL', reason, upstreamUrl: raw });
   }
   /**
    * `#367` **桌面 UA 补一发**（蓝奏云整类 400 的解法）。
@@ -8618,8 +8664,48 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
       });
     } catch (e) {
       noteProxyFailure(undefined, e);
-      throw e;
+      upstreamError = e;
     }
+  }
+  /**
+   * `#928` **上游 5xx 做一次有限重试**（只重试一次、只对 GET 的非 Range 请求）。
+   *
+   * 直播清单/封面这类「拿到就行」的请求，单机瞬时 5xx 很常见；旧实现直接判死并回 502，
+   * 用户看到的就是「播放列表取不到」。只重试 `500/502/503/504`，250ms 退避；
+   * `Range` 区段不重试（媒体请求重放成本高，且分片本身还有播放器自己的重试）。
+   */
+  if (!upstreamError && !range && shouldRetryUpstream5xx(res.status)) {
+    // 先丢弃错误响应流，否则上游连接会挂住
+    if (res.stream) {
+      try {
+        await res.stream.cancel();
+      } catch {
+        /* 已断开 ⇒ 忽略 */
+      }
+    }
+    const h: Record<string, string> = { ...headers };
+    if (lastRef && /^https?:\/\//i.test(lastRef)) h['Referer'] = lastRef;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    try {
+      res = await proxyHttp.request(raw, {
+        headers: h,
+        signal: clientAbort.signal,
+        ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
+        ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
+        timeout: headerTimeoutMs,
+        ...(coverRequest ? { countBreaker: false, bypassBreaker: true } : {}),
+        responseType: 'stream',
+        priority: 'low',
+      });
+    } catch (e) {
+      noteProxyFailure(undefined, e);
+      upstreamError = e;
+    }
+  }
+  if (upstreamError) {
+    const reason = describeNetworkError(upstreamError, headerTimeoutMs);
+    reply.header('x-yuedu-upstream-url', raw.slice(0, 2048));
+    return reply.code(502).send({ error: 'PROXY_FAIL', reason, upstreamUrl: raw });
   }
   try {
     /**
@@ -8641,10 +8727,17 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
           /* 已断开 ⇒ 忽略 */
         }
       }
-      return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
+      /**
+       * `#928` **把上游状态码与 URL 透传出去**（不改 502 的中介故障语义）：
+       * 前端/日志能区分「上游真 500」与「代理自己失败」，不用再靠猜。
+       */
+      reply.header('x-yuedu-upstream-status', String(res.status));
+      reply.header('x-yuedu-upstream-url', raw.slice(0, 2048));
+      return reply.code(502).send({ error: `UPSTREAM_${res.status}`, upstreamStatus: res.status, upstreamUrl: raw });
     }
     if (action === 'passthrough-4xx') {
       noteProxyFailure(res.status);
+      reply.header('x-yuedu-upstream-url', raw.slice(0, 2048));
       // 透传上游的诊断头（限流/重试语义），缺失则不回
       const ra = res.headers['retry-after'];
       if (ra) reply.header('retry-after', String(ra));
@@ -8823,7 +8916,20 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
      * 回传的仍然是直播清单 —— 套用 1 小时缓存照样会让 hls.js 永远拿不到新窗口。
      */
     let isPlaylistBody = false;
-    if (!partial && isHlsPlaylist(type, raw)) {
+    /**
+     * `#928` **判据不能只看请求 URL**：直播常见「无扩展名入口 302 到带签名的 m3u8」
+     * （如 1320dgtv 的 `http://113.98.11.46:3000/<id>`），上游还可能把清单标成
+     * `text/plain` / `application/octet-stream`。只按 `raw` + type 判定 ⇒ 漏判 ⇒
+     * 套上 1 小时缓存 ⇒ hls.js 反复拿旧窗口（「播几秒就停」）。
+     * 因此同时看：请求 URL / 跟随重定向后的最终 URL / 响应体是否以 `#EXTM3U` 起头。
+     */
+    const playlistByUrl =
+      !partial && (isHlsPlaylist(type, raw) || isHlsPlaylist(type, res.url));
+    // 只解前 4KB 做实体嗅探：图片/媒体动辄几 MB，不能为了判清单把整包转字符串
+    const playlistHead = !partial && buf.length ? buf.subarray(0, 4096).toString('utf8') : '';
+    const playlistByBody = !!playlistHead && looksLikeHlsBody(playlistHead);
+    if (!partial && (playlistByUrl || playlistByBody)) {
+      const playlistText = buf.toString('utf8');
       /**
        * `#432` **实体确认**：URL/type 只是粗筛（91视频的播放器页 `t2player.html?url=…m3u8`
        * 也含 `.m3u8`）。不是真播放列表（不以 `#EXTM3U` 起头）就**原样回传** —— 既不重写、
@@ -8831,8 +8937,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
        * `application/vnd.apple.mpegurl` 回传 ⇒ hls.js `manifestParsingError`）。
        * 见 `hls.ts` 的 `looksLikeHlsBody`（同文件，判据唯一处）。
        */
-      const text = buf.toString('utf8');
-      if (looksLikeHlsBody(text)) {
+      const text = playlistText;
+      if (playlistByBody) {
         isPlaylistBody = true;
         if (process.env['YUEDU_HLS_REWRITE'] !== '0') {
           try {
@@ -8905,7 +9011,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
      * 直播媒体清单是滑动窗口，1 小时缓存会让 hls.js 反复拿到同一份旧窗口 ⇒
      * 分片播完就停（用户实测 18~30s）。分片/图片仍保持长缓存。
      */
-    reply.header('cache-control', hlsPlaylistCacheControl(isPlaylistBody));
+    reply.header('cache-control', hlsPlaylistCacheControl(isPlaylistBody, res.url || raw));
     /**
      * `accept-ranges` **跟随上游**，不无条件声明。
      *

@@ -75,3 +75,19 @@ export function isRateLimited(
  *   `Request forbidden by administrative rules`）。**限流除外**（见 {@link isRateLimited}）。
  */
 export const UA_RETRY_STATUS: ReadonlySet<number> = new Set([400, 403, 429]);
+
+/**
+ * **值得对 5xx 做一次有限重试**的上游状态码（`#928`）。
+ *
+ * 只收「上游临时坏了、下一发可能好」的四类：`500` / `502` / `503` / `504`。
+ * 不重试 `501`（未实现）与 `505`（协议版本不支持）—— 那是确定性拒绝，重试只会白打。
+ *
+ * 为什么只重试**一次**：直播清单刷新本身已有固定节奏，多打两发就把上游故障放大成
+ * 请求风暴；一次 250ms 退避足以覆盖「单机瞬时 5xx」。
+ */
+export const RETRY_5XX_STATUS: ReadonlySet<number> = new Set([500, 502, 503, 504]);
+
+/** 本次上游响应是否该做一次 5xx 有限重试 */
+export function shouldRetryUpstream5xx(status: number): boolean {
+  return RETRY_5XX_STATUS.has(status);
+}

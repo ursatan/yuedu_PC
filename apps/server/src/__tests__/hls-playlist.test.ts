@@ -20,6 +20,7 @@ import {
   hlsPlaylistBase,
   hlsPlaylistCacheControl,
   isHlsPlaylist,
+  isShortLivedUrl,
   looksLikeHlsBody,
   rewriteHlsPlaylist,
 } from '../hls';
@@ -123,12 +124,25 @@ test('#914 播放列表必须 no-store；分片/图片保持长缓存', () => {
   assert.equal(hlsPlaylistCacheControl(false), 'public, max-age=3600');
 });
 
+/**
+ * `#928` 短时效鉴权地址不缓存：即便是清单，签名过期后也不该复用旧字节。
+ */
+test('#928 短时效鉴权地址：no-store；普通地址仍长缓存', () => {
+  assert.equal(isShortLivedUrl('http://x.test/live.m3u8?auth=test20251009'), true);
+  assert.equal(isShortLivedUrl('http://x.test/live.m3u8?jsbt=1&jsbk=2'), true);
+  assert.equal(isShortLivedUrl('http://x.test/live.m3u8?timestamp=1&encrypt=abc'), true);
+  assert.equal(isShortLivedUrl('http://x.test/live.m3u8?t=1&k=2'), false, '过短键名不得误判');
+  assert.equal(isShortLivedUrl('http://x.test/a.ts'), false);
+  assert.equal(hlsPlaylistCacheControl(false, 'http://x.test/live.m3u8?token=abc'), 'no-store');
+  assert.equal(hlsPlaylistCacheControl(true, 'http://x.test/live.m3u8'), 'no-store');
+});
+
 test('#914 接线锁：/api/proxy 的 cache-control 必须按「是否播放列表」分流', () => {
   const src = readFileSync(join(process.cwd(), 'src/index.ts'), 'utf8');
   assert.match(src, /isPlaylistBody = true;/, '必须标出「回传体是真播放列表」');
   assert.match(
     src,
-    /reply\.header\('cache-control', hlsPlaylistCacheControl\(isPlaylistBody\)\)/,
+    /reply\.header\('cache-control', hlsPlaylistCacheControl\(isPlaylistBody, res\.url \|\| raw\)\)/,
     '主回包缓存头必须走 hlsPlaylistCacheControl，不得写死 max-age=3600',
   );
 });
