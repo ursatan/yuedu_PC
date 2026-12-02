@@ -34,6 +34,10 @@ const refreshing = ref(false);
 const err = ref('');
 const filter = ref('');
 const current = ref<LiveChannelItem | null>(null);
+/** 当前播放线路下标（多线路频道：默认 0，失败按顺序 +1） */
+const lineIdx = ref(0);
+/** 线路切换状态回报（失败自动切换 / 手动换线 / 超时） */
+const lineNotice = ref('');
 /** 频道 key → 当前/下一档；EPG 不可用时保持为空，界面不显示任何节目 */
 const epg = ref<Record<string, LiveEpgSlot>>({});
 /** 最近一次 EPG 的状态提示：准确区分「获取失败 / 未匹配 / 内置节目单」 */
@@ -54,6 +58,12 @@ let nowTimer: ReturnType<typeof setInterval> | undefined;
 
 function chKey(c: LiveChannelItem): string {
   return `${c.name}\u0000${c.url}`;
+}
+
+/** 频道的可用线路：`urls[]` 优先，旧数据只有 `url` 时兜底成单元素 */
+function channelUrls(c: LiveChannelItem): string[] {
+  const list = (c.urls?.length ? c.urls : [c.url]).map((u) => u.trim()).filter(Boolean);
+  return [...new Set(list)];
 }
 
 function epgOf(c: LiveChannelItem): LiveEpgSlot | undefined {
@@ -135,10 +145,70 @@ const epgMissingText = computed(() => {
     ? '暂无当前节目信息（内置节目单未匹配到该频道）'
     : '暂无当前节目信息（节目单未匹配到该频道）';
 });
+const currentUrls = computed(() => (current.value ? channelUrls(current.value) : []));
+/** 当前线路地址：`src` 只喂这一条，换线由下面的 `switchLine` 显式驱动 */
+const currentUrl = computed(() => currentUrls.value[lineIdx.value] ?? '');
 const playFormat = computed(() => {
-  const u = current.value?.url ?? '';
+  const u = currentUrl.value;
   return /\.mp4(\?|#|$)/i.test(u) ? 'mp4' : 'm3u8';
 });
+
+/**
+ * 单线路起播超时（毫秒），0 = 关闭。
+ * 为后续「超时自动换线」预留：设置项只要改这个值，下面的计时器就会启用；
+ * 现在默认关闭，失败仍由播放器的 error 事件即时触发换线。
+ */
+const lineTimeoutMs = ref(0);
+let lineTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearLineTimer(): void {
+  if (lineTimer) clearTimeout(lineTimer);
+  lineTimer = undefined;
+}
+
+function armLineTimer(): void {
+  clearLineTimer();
+  if (lineTimeoutMs.value <= 0 || !current.value || !currentUrl.value) return;
+  if (currentUrls.value.length <= 1) return;
+  lineTimer = setTimeout(() => {
+    if (switchLine('timeout')) armLineTimer();
+  }, lineTimeoutMs.value);
+}
+
+/**
+ * 切换当前频道的线路。`error` 由播放器失败触发，`manual` 是「换线」按钮，
+ * `timeout` 预留给超时自动换线。返回是否真的切到了下一条。
+ */
+function switchLine(reason: 'error' | 'manual' | 'timeout'): boolean {
+  const total = currentUrls.value.length;
+  if (!current.value || total <= 1) return false;
+  const next = lineIdx.value + 1;
+  if (next >= total) {
+    lineNotice.value =
+      reason === 'error'
+        ? `全部 ${total} 条线路均无法播放`
+        : `已是最后一条线路（${total}/${total}）`;
+    return false;
+  }
+  lineIdx.value = next;
+  lineNotice.value =
+    reason === 'error'
+      ? `线路播放失败，已自动切换（${next + 1}/${total}）`
+      : reason === 'timeout'
+        ? `线路超时，已自动切换（${next + 1}/${total}）`
+        : `已切换到线路（${next + 1}/${total}）`;
+  return true;
+}
+
+function onPlayerError(msg: string): void {
+  clearLineTimer();
+  if (switchLine('error')) return;
+  lineNotice.value = msg;
+}
+
+function onPlayerReady(): void {
+  clearLineTimer();
+}
 /** 过滤后仍按原分组结构展示；搜索命中「分组名」时保留整组 */
 const shownGroups = computed(() => {
   const groups = playlist.value?.groups ?? [];
@@ -167,6 +237,8 @@ async function loadSources(): Promise<void> {
       sourceId.value = '';
       playlist.value = null;
       current.value = null;
+      lineIdx.value = 0;
+      lineNotice.value = '';
       epgSeq += 1;
       epg.value = {};
       epgNotice.value = '';
@@ -281,11 +353,15 @@ async function loadPlaylist(force: boolean): Promise<void> {
     if (old) {
       const found = r.groups.flatMap((g) => g.channels).find((c) => c.url === old.url && c.name === old.name);
       current.value = found ?? null;
+      // 新清单线路可能变少：把下标夹回有效范围
+      if (current.value) lineIdx.value = Math.min(lineIdx.value, Math.max(0, currentUrls.value.length - 1));
     }
     void loadEpg();
   } catch (e) {
     playlist.value = null;
     current.value = null;
+    lineIdx.value = 0;
+    lineNotice.value = '';
     epgSeq += 1;
     epg.value = {};
     epgNotice.value = '';
@@ -302,12 +378,16 @@ function selectSource(id: string): void {
   if (!id || id === sourceId.value) return;
   sourceId.value = id;
   current.value = null;
+  lineIdx.value = 0;
+  lineNotice.value = '';
   filter.value = '';
   void loadPlaylist(false);
 }
 
 function play(channel: LiveChannelItem): void {
   current.value = channel;
+  lineIdx.value = 0;
+  lineNotice.value = '';
 }
 
 async function removeSource(): Promise<void> {
@@ -325,6 +405,12 @@ async function removeSource(): Promise<void> {
 /** 换台/刷新后重新拉当前频道的整日节目 */
 watch(current, (c) => void loadTimeline(c));
 
+/** 换线/换台后重新计时：起播成功会清掉，超时（启用时）自动切下一条 */
+watch(currentUrl, () => {
+  clearLineTimer();
+  if (current.value && currentUrl.value) armLineTimer();
+});
+
 onMounted(() => {
   nowTimer = setInterval(() => {
     nowTs.value = Date.now();
@@ -334,6 +420,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (nowTimer) clearInterval(nowTimer);
+  clearLineTimer();
 });
 </script>
 
@@ -436,13 +523,15 @@ onUnmounted(() => {
       <template v-if="current">
         <div class="player-stage">
           <MediaPlayer
-            :key="current.url"
-            :src="current.url"
+            :key="currentUrl"
+            :src="currentUrl"
             :format="playFormat"
             :ua="source?.ua || undefined"
             live
             fit="width"
             prefer-proxy
+            @ready="onPlayerReady"
+            @error="onPlayerError"
           />
         </div>
 
@@ -507,7 +596,20 @@ onUnmounted(() => {
         </section>
 
         <div class="player-foot">
-          <span class="url" :title="current.url">{{ current.url }}</span>
+          <span class="url" :title="currentUrl">{{ currentUrl }}</span>
+          <span v-if="currentUrls.length > 1" class="line-state">
+            线路 {{ lineIdx + 1 }}/{{ currentUrls.length }}
+          </span>
+          <button
+            v-if="currentUrls.length > 1"
+            class="line-btn"
+            type="button"
+            title="切换到下一条线路"
+            @click="switchLine('manual')"
+          >
+            换线
+          </button>
+          <span v-if="lineNotice" class="line-notice" :title="lineNotice">{{ lineNotice }}</span>
         </div>
       </template>
 
@@ -635,7 +737,17 @@ onUnmounted(() => {
   display: flex; align-items: center; gap: 12px; padding: 9px 2px 0;
   font-size: 11px; color: var(--faint); min-width: 0;
 }
-.player-foot .url { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player-foot .url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.line-state { flex: none; color: var(--muted); }
+.line-btn {
+  flex: none; padding: 2px 8px; border-radius: 6px; cursor: pointer;
+  font-size: 11px; color: var(--text); background: var(--bg-2); border: 1px solid var(--line);
+}
+.line-btn:hover { border-color: var(--brand); color: var(--brand); }
+.line-notice {
+  flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--red);
+}
 
 /* EPG 信息面板（参考截图：频道行 + 「正在播出 · 时段」+ 大号节目标题 / 简介 + 下一档） */
 .epg-panel {

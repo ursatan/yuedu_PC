@@ -1628,7 +1628,7 @@ export interface LiveGroupItem {
 
 export interface LivePlaylistResult {
   source: LiveSourceItem;
-  format: 'm3u' | 'txt';
+  format: 'm3u' | 'txt' | 'json';
   groups: LiveGroupItem[];
   total: number;
   /** `#914` m3u 头部自带的 EPG（`x-tvg-url` / `url-tvg`），txt 清单没有 */
@@ -1702,10 +1702,15 @@ export async function getLiveEpg(
   sourceId: string,
   channels: Array<{ name?: string; tvgId?: string }>,
   /** `#914` 清单头 EPG（`source.epg` 缺失时服务端优先用缓存，这里作为兜底） */
+  /** 主线路（= `urls[0]`） */
   epg?: string,
+  /** 同一频道的多条线路：播放默认第一条，失败按顺序切换 */
+  urls?: string[];
   /** `#914` `schedule:true` 时返回当天完整节目（整日时间轴）；默认只回当前/下一档 */
   options?: { schedule?: boolean },
 ): Promise<LiveEpgResult> {
+  /** m3u 的 `tvg-name` / JSON 的 `tvgName`：EPG 名称匹配辅助键 */
+  tvgName?: string;
   const r = await fetchOrExplain(`${BASE}/live/epg/${encodeURIComponent(sourceId)}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

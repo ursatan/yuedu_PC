@@ -116,3 +116,101 @@ test('空清单不抛错', () => {
   assert.equal(r.total, 0);
   assert.deepEqual(r.groups, []);
 });
+
+test('JSON：数组形态 `name + channel[]`，`urls[]` 保留多线路（首条兼容 url）', () => {
+  const text = JSON.stringify([
+    {
+      name: '央视',
+      channel: [
+        {
+          name: 'CCTV-1',
+          urls: ['https://cdn.test/1a.m3u8', 'https://cdn.test/1b.m3u8'],
+          logo: 'https://img.test/1.png',
+          tvgId: 'cctv1',
+          tvgName: 'CCTV1',
+        },
+        { name: 'CCTV-2', url: 'https://cdn.test/2.m3u8' },
+      ],
+    },
+  ]);
+  const r = parseLivePlaylist(text, 'https://cdn.test/list/live.json');
+  assert.equal(r.format, 'json', 'JSON 源 type 可能仍写 0，必须按内容识别');
+  assert.equal(r.total, 2);
+  assert.equal(r.groups[0]?.name, '央视');
+  const cctv1 = r.groups[0]?.channels[0];
+  assert.equal(cctv1?.name, 'CCTV-1');
+  assert.equal(cctv1?.url, 'https://cdn.test/1a.m3u8', '单 url 字段兼容为第一条线路');
+  assert.deepEqual(cctv1?.urls, ['https://cdn.test/1a.m3u8', 'https://cdn.test/1b.m3u8']);
+  assert.equal(cctv1?.logo, 'https://img.test/1.png');
+  assert.equal(cctv1?.tvgId, 'cctv1');
+  assert.equal(cctv1?.tvgName, 'CCTV1');
+  assert.equal(r.groups[0]?.channels[1]?.urls, undefined, '只有一条地址时不重复存 urls');
+});
+
+test('JSON：对象形态 `group + channels[]`，相对地址按清单地址补全', () => {
+  const r = parseLivePlaylist(
+    JSON.stringify({
+      group: '卫视',
+      channels: [{ name: '湖南卫视', urls: ['seg/hn.m3u8'], logo: 'https://img.test/hn.png' }],
+    }),
+    'https://cdn.test/list/live.json',
+  );
+  assert.equal(r.format, 'json');
+  assert.equal(r.groups[0]?.name, '卫视');
+  assert.equal(r.groups[0]?.channels[0]?.url, 'https://cdn.test/list/seg/hn.m3u8');
+  assert.equal(r.groups[0]?.channels[0]?.logo, 'https://img.test/hn.png');
+});
+
+test('JSON：`groups` / `lives` 包装形态都认', () => {
+  const groups = parseLivePlaylist(
+    JSON.stringify({
+      groups: [{ name: '央视', channel: [{ name: 'CCTV-1', urls: ['https://cdn.test/1.m3u8'] }] }],
+    }),
+  );
+  assert.equal(groups.format, 'json');
+  assert.equal(groups.total, 1);
+  assert.equal(groups.groups[0]?.name, '央视');
+
+  const lives = parseLivePlaylist(
+    JSON.stringify({
+      lives: [{ group: '地方', channels: [{ name: '北京卫视', urls: ['https://cdn.test/bj.m3u8'] }] }],
+    }),
+  );
+  assert.equal(lives.format, 'json');
+  assert.equal(lives.total, 1);
+  assert.equal(lives.groups[0]?.name, '地方');
+  assert.equal(lives.groups[0]?.channels[0]?.name, '北京卫视');
+});
+
+test('JSON：包装数组里直接放频道时落到「未分组」；非 http(s) 线路丢弃', () => {
+  const r = parseLivePlaylist(
+    JSON.stringify({
+      lives: [
+        { name: 'CCTV-1', urls: ['rtmp://live.test/x', 'https://cdn.test/1.m3u8', 'https://cdn.test/1b.m3u8'] },
+        { name: '坏频道', urls: ['rtmp://live.test/y'] },
+      ],
+    }),
+  );
+  assert.equal(r.format, 'json');
+  assert.equal(r.total, 1, 'rtmp 放不了，收进来只会是死频道');
+  assert.equal(r.groups[0]?.name, '未分组');
+  assert.deepEqual(r.groups[0]?.channels[0]?.urls, ['https://cdn.test/1.m3u8', 'https://cdn.test/1b.m3u8']);
+});
+
+test('JSON：`channel` 写成对象也兼容；无 name 时用 tvgName', () => {
+  const r = parseLivePlaylist(
+    JSON.stringify({
+      group: '央视',
+      channel: { tvgName: 'CCTV-1', urls: ['https://cdn.test/1.m3u8'], 'tvg-id': 'cctv1' },
+    }),
+  );
+  assert.equal(r.format, 'json');
+  assert.equal(r.groups[0]?.channels[0]?.name, 'CCTV-1');
+  assert.equal(r.groups[0]?.channels[0]?.tvgId, 'cctv1');
+});
+
+test('JSON：格式损坏时按空 JSON 清单返回，不误当 txt', () => {
+  const r = parseLivePlaylist('{"groups": [');
+  assert.equal(r.format, 'json');
+  assert.equal(r.total, 0);
+});

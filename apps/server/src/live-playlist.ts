@@ -1,9 +1,11 @@
 /**
- * `#914` 直播播放列表解析（m3u / txt 两种来源）。
+ * `#914` 直播播放列表解析（m3u / txt / JSON 三种来源）。
  *
  * TVBox 的 `lives[].url` 指向的不是频道本身，而是一份**频道清单**：
  *  · `.m3u` / `.m3u8` —— `#EXTM3U` + `#EXTINF:-1 group-title="…" tvg-logo="…",频道名` + 地址；
- *  · `.txt` —— TVBox/CatVod 的「分组,#genre#」+「频道名,地址」两段式。
+ *  · `.txt` —— TVBox/CatVod 的「分组,#genre#」+「频道名,地址」两段式；
+ *  · `.json` —— 频道分组对象（见 `parseJsonPlaylist`），JSON 源的 `type` 仍可能写 0，
+ *    因此**必须按内容嗅探**，不能信 `type` 字段。
  *
  * 这里只做**纯文本 → 频道分组**的解析（可单测），网络抓取在路由层。
  * 只保留 http(s) 地址：rtmp/rtsp 浏览器与 hls.js 都放不了，收进来只会变成死频道。
@@ -11,10 +13,18 @@
 
 export interface LiveChannel {
   name: string;
+  /** 主线路（= `urls[0]`，保留单地址兼容旧数据/旧前端） */
   url: string;
+  /**
+   * 同一频道的多条线路：播放默认第一条，失败按顺序切换。
+   * 只有一条地址时省略（`url` 已足够），由消费方 `urls ?? [url]` 兜底。
+   */
+  urls?: string[];
   logo?: string;
   /** m3u 的 `tvg-id`：EPG 匹配的首选键（txt 清单没有） */
   tvgId?: string;
+  /** m3u 的 `tvg-name` / JSON 的 `tvgName`：EPG 按名称匹配的辅助键 */
+  tvgName?: string;
 }
 
 export interface LiveGroup {
@@ -23,7 +33,7 @@ export interface LiveGroup {
 }
 
 export interface LivePlaylist {
-  format: 'm3u' | 'txt';
+  format: 'm3u' | 'txt' | 'json';
   groups: LiveGroup[];
   /** 解析出的频道总数（去重后） */
   total: number;
@@ -120,7 +130,7 @@ function headerEpgOf(headerLine: string): string | undefined {
 function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: number } {
   const bag = new GroupBag();
   let group = DEFAULT_GROUP;
-  let pending: { name: string; logo?: string; tvgId?: string; group: string } | null = null;
+  let pending: { name: string; logo?: string; tvgId?: string; tvgName?: string; group: string } | null = null;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -130,8 +140,15 @@ function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: nu
       group = g || group;
       const logo = attrOf(line, 'tvg-logo');
       const tvgId = attrOf(line, 'tvg-id');
+      const tvgName = attrOf(line, 'tvg-name');
       const name = channelNameOf(line);
-      pending = { name, ...(logo ? { logo } : {}), ...(tvgId ? { tvgId } : {}), group };
+      pending = {
+        name,
+        ...(logo ? { logo } : {}),
+        ...(tvgId ? { tvgId } : {}),
+        ...(tvgName ? { tvgName } : {}),
+        group,
+      };
       continue;
     }
     if (/^#EXTGRP:/i.test(line)) {
@@ -148,6 +165,7 @@ function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: nu
       url,
       ...(pending?.logo ? { logo: pending.logo } : {}),
       ...(pending?.tvgId ? { tvgId: pending.tvgId } : {}),
+      ...(pending?.tvgName ? { tvgName: pending.tvgName } : {}),
     });
     pending = null;
   }
@@ -177,11 +195,130 @@ function parseTxt(text: string, base?: string): { groups: LiveGroup[]; total: nu
 }
 
 /**
+ * `#914` JSON 清单：真实配置同时存在数组形态、单组对象形态与 `groups`/`lives` 包装形态。
+ * JSON 源的 `type` 仍可能写 0（跟 txt 一样），所以解析入口**只看内容**，不看 `type`。
+ */
+function asRecord(v: unknown): Record<string, unknown> | undefined {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+}
+
+/** 数组原样返回；单个对象也当一个元素的列表（`channel` 偶尔写成对象而不是数组） */
+function asList(v: unknown): unknown[] {
+  if (Array.isArray(v)) return v;
+  return v && typeof v === 'object' ? [v] : [];
+}
+
+function firstStr(...vals: unknown[]): string {
+  for (const v of vals) {
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return '';
+}
+
+/** JSON 频道的线路字段：`urls`（数组/字符串）与 `url`（兼容单地址）都认，去重且只留 http(s) */
+function jsonUrlsOf(o: Record<string, unknown>, base?: string): string[] {
+  const out: string[] = [];
+  const push = (v: unknown): void => {
+    if (typeof v === 'string') {
+      const u = absolutize(v, base);
+      if (isHttpUrl(u)) out.push(u);
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (const x of v) push(x);
+      return;
+    }
+    const rec = asRecord(v);
+    if (rec) push(rec['url']);
+  };
+  push(o['urls']);
+  push(o['url']);
+  return [...new Set(out)];
+}
+
+function jsonChannelOf(raw: unknown, base?: string): LiveChannel | undefined {
+  const o = asRecord(raw);
+  if (!o) return undefined;
+  const urls = jsonUrlsOf(o, base);
+  const first = urls[0];
+  if (!first) return undefined;
+  const tvgName = firstStr(o['tvgName'], o['tvg_name'], o['tvg-name']);
+  const name = firstStr(o['name'], tvgName) || first.split('/').pop()?.split('?')[0] || '未命名频道';
+  const logo = firstStr(o['logo'], o['tvgLogo'], o['tvg_logo'], o['tvg-logo']);
+  const tvgId = firstStr(o['tvgId'], o['tvg_id'], o['tvg-id']);
+  return {
+    name,
+    url: first,
+    ...(urls.length > 1 ? { urls } : {}),
+    ...(logo ? { logo } : {}),
+    ...(tvgId ? { tvgId } : {}),
+    ...(tvgName ? { tvgName } : {}),
+  };
+}
+
+/** 一个分组节点：数组形态用 `name + channel[]`，对象形态用 `group + channels[]` */
+function addJsonGroup(bag: GroupBag, raw: unknown, base?: string): void {
+  const o = asRecord(raw);
+  if (!o) return;
+  let chans = asList(o['channel']);
+  if (!chans.length) chans = asList(o['channels']);
+  if (!chans.length) {
+    // `{"lives":[{name,urls}]}` 这类直接把频道塞在包装数组里的写法
+    const channel = jsonChannelOf(o, base);
+    if (channel) bag.add(DEFAULT_GROUP, channel);
+    return;
+  }
+  const group = firstStr(o['group'], o['name'], o['title'], o['groupName']) || DEFAULT_GROUP;
+  for (const c of chans) {
+    const channel = jsonChannelOf(c, base);
+    if (channel) bag.add(group, channel);
+  }
+}
+
+function parseJsonPlaylist(root: unknown, base?: string): { groups: LiveGroup[]; total: number } {
+  const bag = new GroupBag();
+  const rec = asRecord(root);
+  if (Array.isArray(root)) {
+    for (const node of root) addJsonGroup(bag, node, base);
+  } else if (rec) {
+    const groups = asList(rec['groups']);
+    const lives = asList(rec['lives']);
+    if (groups.length) {
+      for (const node of groups) addJsonGroup(bag, node, base);
+    } else if (lives.length) {
+      for (const node of lives) addJsonGroup(bag, node, base);
+    } else {
+      // `{"group":"…","channels":[…]}` 或单频道对象
+      addJsonGroup(bag, rec, base);
+    }
+  }
+  return bag.result();
+}
+
+/** 内容嗅探：`{` / `[` 起头且 JSON.parse 成功 ⇒ JSON 清单 */
+function sniffJson(body: string): { ok: true; value: unknown } | { ok: false; looksJson: boolean } {
+  const looksJson = /^\s*[\[{]/.test(body);
+  if (!looksJson) return { ok: false, looksJson: false };
+  try {
+    return { ok: true, value: JSON.parse(body) as unknown };
+  } catch {
+    return { ok: false, looksJson: true };
+  }
+}
+
+/**
  * 解析一份直播清单。`baseUrl` 用于补全相对地址（通常传清单自身的最终 URL）。
- * 判据：`#EXTM3U` 起头 / 含 `#EXTINF` ⇒ m3u；否则按 txt 两段式解析。
+ * 判据（按内容，不看源 `type`）：
+ *  · `{` / `[` 起头且能 JSON.parse ⇒ JSON；
+ *  · `#EXTM3U` 起头 / 含 `#EXTINF` ⇒ m3u；
+ *  · 其余按 txt 两段式解析。
  */
 export function parseLivePlaylist(text: string, baseUrl?: string): LivePlaylist {
   const body = String(text ?? '').replace(/^\uFEFF/, '');
+  const json = sniffJson(body);
+  if (json.ok) return { format: 'json', ...parseJsonPlaylist(json.value, baseUrl) };
+  // 看起来是 JSON 但解析失败：按空 JSON 清单返回，不能掉进 txt 解析产出假频道
+  if (json.looksJson) return { format: 'json', groups: [], total: 0 };
   const isM3u = /^\s*#EXTM3U\b/i.test(body) || /^\s*#EXTINF\b/im.test(body);
   const parsed = isM3u ? parseM3u(body, baseUrl) : parseTxt(body, baseUrl);
   // `#914` EPG 藏在清单头部时（真实源很常见）带出来；没有就保持缺省
