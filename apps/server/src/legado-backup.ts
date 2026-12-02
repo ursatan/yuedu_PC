@@ -26,6 +26,8 @@ import {
   emptyShelfBook,
   encodeItemKey,
   importSnapshot,
+  mergeBookGroups,
+  remapGroupMask,
   type BookReadConfig,
   type GlobalReaderPrefs,
   type ReadRecord,
@@ -1111,6 +1113,8 @@ export interface ImportDeps {
 export interface LegadoApplyResult {
   mode: 'legado';
   sources: { inserted: number; updated: number; skipped: number; failed: number };
+  /** 分组恢复：同名复用 / 无同名新建（`#921`） */
+  groups: { added: number; kept: number; skipped: number };
   books: {
     created: number;
     progressUpdated: number;
@@ -1177,6 +1181,7 @@ export async function applyLegado(
   const result: LegadoApplyResult = {
     mode: 'legado',
     sources: sourceCounts,
+    groups: { added: 0, kept: 0, skipped: 0 },
     books: { created: 0, progressUpdated: 0, claimed: 0, skippedLocal: 0, skippedVideo: 0, skippedSource: 0, progressKept: 0 },
     annotations: { bookmarks: 0, highlights: 0, bookMemos: 0, highlightRules: 0, skippedOrphans: 0, kept: 0 },
     rules: { replaceRules: 0, dictRules: 0, httpTts: 0, kept: 0, failed: 0 },
@@ -1188,6 +1193,11 @@ export async function applyLegado(
 
   const existingBooks = await store.listBooks();
   const existingByUrl = new Map(existingBooks.map((b) => [b.bookUrl, b]));
+  // 手机备份的 bookGroup.json 必须一起恢复：只搬书不建组 ⇒ 整批书落进「未分组」（#921）。
+  const groupMerge = has('bookshelf') ? await mergeBookGroups(store, archive.bookGroups) : null;
+  if (has('bookshelf')) {
+    result.groups = { ...(groupMerge?.counts ?? { added: 0, kept: 0, skipped: 0 }) };
+  }
   const plan = has('bookshelf') ? planLegadoBooks(archive.books, index, existingBooks) : [];
   const inserts: ShelfBook[] = [];
   const progressWrites: Array<{ target: string; raw: Rec; label: string }> = [];
@@ -1198,7 +1208,10 @@ export async function applyLegado(
     else if (p.action === 'create' && p.bookUrl && p.sourceId) {
       const src = index.byId.get(p.sourceId);
       if (!src) { result.books.skippedSource++; continue; }
-      inserts.push(shelfFromLegadoBook(p.raw, src, p.rawUrl));
+      const raw = groupMerge?.remapped
+        ? { ...p.raw, group: remapGroupMask(num(p.raw['group'], 0), groupMerge.map) }
+        : p.raw;
+      inserts.push(shelfFromLegadoBook(raw, src, p.rawUrl));
       result.books.created++;
     } else if (p.action === 'progress' || p.action === 'claim') {
       if (p.action === 'claim') {
@@ -1963,7 +1976,11 @@ export async function applyFull(
   }
   // 2) 书架（同名同作者不同 bookUrl ⇒ 认领，只把进度对过去）
   let created = 0, replaced = 0, claimed = 0, claimedProgress = 0;
+  let groupMerge: Awaited<ReturnType<typeof mergeBookGroups>> | null = null;
   if (has('bookshelf')) {
+    // 先恢复分组，再按「备份 groupId → 本机 groupId」映射写书（#921）。
+    const merged = await mergeBookGroups(store, snap.bookGroups);
+    groupMerge = merged;
     const existing = await store.listBooks();
     const plan = planFullBooks((snap.books ?? []) as ShelfBook[], existing);
     for (const p of plan) {
@@ -1978,7 +1995,10 @@ export async function applyFull(
         continue;
       }
       await store.clearBookTombstone(p.book.bookUrl);
-      await store.upsertBook(p.book);
+      const book = merged.remapped
+        ? { ...p.book, group: remapGroupMask(p.book.group, merged.map) }
+        : p.book;
+      await store.upsertBook(book);
       if (p.action === 'same') replaced++;
       else created++;
     }
@@ -1996,7 +2016,6 @@ export async function applyFull(
     if (snap.replaceRules) payload['replaceRules'] = snap.replaceRules;
     if (snap.dictRules) payload['dictRules'] = snap.dictRules;
   }
-  if (has('bookshelf') && snap.bookGroups) payload['bookGroups'] = snap.bookGroups;
   if (has('settings') && snap.prefs) payload['prefs'] = snap.prefs;
   if (has('history') && snap.readRecords) {
     const split = splitReadRecords(snap.readRecords as unknown as Rec[], await store.listReadRecords());
@@ -2005,6 +2024,8 @@ export async function applyFull(
   }
   if (has('history') && snap.searchHistory) payload['searchHistory'] = snap.searchHistory;
   const counts = await importSnapshot(store, payload as never, { overwrite: true });
+  // 分组已在书架步骤合并（上面不再把 bookGroups 交给 importSnapshot，避免重复计数）。
+  if (groupMerge) counts.bookGroups = { ...groupMerge.counts, updated: 0 };
   // 4) TTS
   let ttsRestored = 0;
   if (has('tts') && archive.tts && deps.tts) {

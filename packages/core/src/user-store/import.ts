@@ -27,7 +27,7 @@
  * | replaceRules | `id` | 只补新增 | 以快照为准 |
  * | highlightRules | `uuid` | 只补新增（覆盖时沿用本地 id） | 以快照为准 |
  * | dictRules | `name` | 只补新增 | 以快照为准 |
- * | bookGroups | `groupId` | 只补新增 | 以快照为准 |
+ * | bookGroups | `groupName`（同名复用） | 同名并入本机组；无同名才新建 | 同左（不覆盖本机组设置） |
  * | readRecords | `(deviceId, bookName)` | **取阅读时长更大者**（相等则取更晚 lastRead） | 以快照为准 |
  * | prefs | 单行 | **只填「服务端仍是默认值」的字段** | 以快照为准 |
  *
@@ -36,7 +36,6 @@
  */
 
 import {
-  emptyBookGroup,
   emptyBookHighlight,
   emptyBookMemo,
   emptyBookmark,
@@ -46,7 +45,6 @@ import {
   emptySearchHistoryEntry,
   emptyShelfBook,
   emptyShelfChapter,
-  type BookGroup,
   type BookHighlight,
   type BookMemo,
   type Bookmark,
@@ -60,6 +58,7 @@ import {
   type ShelfBook,
   type ShelfChapter,
 } from '../contract/user-data';
+import { mergeBookGroups, remapGroupMask } from './book-groups';
 import type { UserDataStore } from './types';
 
 /** 最小快照形状（比导出端点更宽松：缺字段按「没有」处理） */
@@ -140,11 +139,18 @@ export async function importSnapshot(
     prefs: { applied: false, fields: 0, policy: 'none' },
   };
 
+  /* ---- 分组：先按「同名复用 / 无同名新建」解析，再拿映射给书重写掩码 ----
+   * ⚠️ 必须在书架之前：否则书会带着备份里的 `groupId` 落库，而本机没有那个组
+   * ⇒ 整批书显示成「未分组」（`#921` 线上 1029 本的实际成因）。 */
+  const groupMerge = await mergeBookGroups(store, snap.bookGroups);
+  res.bookGroups = { ...groupMerge.counts, updated: 0 };
+
   /* ---- 书架 ---- */
   {
     const cur = new Set((await store.listBooks()).map((b) => b.bookUrl));
     for (const raw of snap.books ?? []) {
       const b: ShelfBook = fill(emptyShelfBook(), raw);
+      if (groupMerge.remapped) b.group = remapGroupMask(b.group, groupMerge.map);
       if (!b.bookUrl) {
         res.books.skipped++;
         continue;
@@ -334,25 +340,7 @@ export async function importSnapshot(
     }
   }
 
-  /* ---- 分组（主键 groupId）---- */
-  {
-    const cur = new Set((await store.listBookGroups()).map((g) => String(g.groupId)));
-    for (const raw of snap.bookGroups ?? []) {
-      const g: BookGroup = fill(emptyBookGroup(), raw);
-      if (!g.groupId) {
-        res.bookGroups.skipped++;
-        continue;
-      }
-      if (!cur.has(String(g.groupId))) {
-        await store.upsertBookGroup(g);
-        cur.add(String(g.groupId));
-        res.bookGroups.added++;
-      } else if (overwrite) {
-        await store.upsertBookGroup(g);
-        res.bookGroups.updated++;
-      } else res.bookGroups.kept++;
-    }
-  }
+  /* ---- 分组已在书架之前合并（见上）；这里不再按 groupId 硬 upsert ---- */
 
   /* ---- 阅读时长（主键 deviceId+bookName）---- */
   {

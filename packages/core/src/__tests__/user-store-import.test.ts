@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
+  emptyBookGroup,
   emptyBookmark,
   emptyGlobalReaderPrefs,
   emptyShelfBook,
@@ -214,6 +215,52 @@ test('#201 老备份兼容：未知字段丢弃、缺主键跳过、目录只补
     const a = await store.getBook('u://a');
     assert.equal(a?.name, '甲');
     assert.ok(!('这个字段不该进库' in (a as unknown as Record<string, unknown>)), '快照里的未知字段不得写进存储');
+  });
+});
+
+test('#1050 分组恢复：同名并入本机组、无同名新建，书的掩码按映射重写', async () => {
+  await withStore(async (store) => {
+    // 本机已有「追更」，但 id 与备份不同（备份 1 / 本机 2）
+    await store.upsertBookGroup({ ...emptyBookGroup(2, '追更') });
+
+    const r = await importSnapshot(store, {
+      bookGroups: [
+        { groupId: 1, groupName: '追更' },
+        { groupId: 8, groupName: 'SS' },
+      ],
+      books: [
+        { bookUrl: 'u://a', name: 'A', group: 1 }, // 同名组：1 → 2
+        { bookUrl: 'u://b', name: 'B', group: 8 }, // 本机没有：新建 SS
+        { bookUrl: 'u://c', name: 'C', group: 4 }, // 备份没定义：丢弃悬空位
+      ],
+    });
+
+    assert.equal(r.bookGroups.kept, 1, '同名分组复用，不新建');
+    assert.equal(r.bookGroups.added, 1, 'SS 按备份新建');
+    const groups = await store.listBookGroups();
+    assert.equal(groups.length, 2);
+    assert.equal(groups.find((g) => g.groupName === 'SS')?.groupId, 8);
+    assert.equal((await store.getBook('u://a'))?.group, 2, '★ 1 必须重映射到本机的同名组 2');
+    assert.equal((await store.getBook('u://b'))?.group, 8, '新建组后书要真的进组');
+    assert.equal((await store.getBook('u://c'))?.group, 0, '备份没有定义的位必须丢弃（不能悬空）');
+  });
+});
+
+test('#1050 分组 id 被本机不同名分组占用 ⇒ 新建组 + 重映射，绝不改本机组名', async () => {
+  await withStore(async (store) => {
+    await store.upsertBookGroup({ ...emptyBookGroup(4, 'TEST') });
+
+    const r = await importSnapshot(store, {
+      bookGroups: [{ groupId: 4, groupName: '待阅' }],
+      books: [{ bookUrl: 'u://a', name: 'A', group: 4 }],
+    });
+
+    assert.equal(r.bookGroups.added, 1);
+    const groups = await store.listBookGroups();
+    assert.equal(groups.find((g) => g.groupId === 4)?.groupName, 'TEST', '本机 4 号组不得被改名');
+    const incoming = groups.find((g) => g.groupName === '待阅');
+    assert.ok(incoming, '备份的「待阅」必须新建');
+    assert.equal((await store.getBook('u://a'))?.group, incoming?.groupId, '书的 4 位要跟着新组走');
   });
 });
 
