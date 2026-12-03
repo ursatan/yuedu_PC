@@ -70,6 +70,33 @@ export function isDexJar(path: string): boolean {
 }
 
 /**
+ * `#941` 是否是「只有 ARM 原生库的 wexguard 加固 jar」。
+ *
+ * 这类 jar 的 Java 层只是空壳（`classes.dex` 里全是 `csp_*Guard` 转发类），
+ * 真正逻辑在加密的 `assets/wexshinidie.guard` 里，由 `assets/wexguard_v7.so`
+ * （ARM32）/`wexguard_v8.so`（ARM64）在 `DexNative.<clinit>` 里解密后加载。
+ * Windows x86_64 JVM 加载这两个 ELF 会直接 `UnsatisfiedLinkError`，加多少
+ * Android/dalvik 桩都救不回来 —— 所以提前给人话，别再让用户看到
+ * `Init.context() 为 null` / `NoClassDefFoundError: DexNative`。
+ *
+ * 只认「有 wexguard_v*.so + classes.dex，且没有任何 x86/x86_64 .so」；
+ * 将来若出现带 x86 库的版本，不拦，交给 JVM 正常尝试。
+ */
+export function isArmOnlyGuardJar(path: string): boolean {
+  try {
+    const z = readZip(readFileSync(path));
+    if (!z.ok) return false;
+    const names = z.entries.map((e) => e.name);
+    const hasDex = names.some((n) => /^classes\d*\.dex$/i.test(n));
+    const hasArmGuard = names.some((n) => /wexguard_v\d+\.so$/i.test(n));
+    const hasX86 = names.some((n) => /x86(_64)?/i.test(n) && /\.so$/i.test(n));
+    return hasDex && hasArmGuard && !hasX86;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * ext 规范化：对象 → JSON 字符串（见 prepare 里的注释）。
  * 导出供用例锁住这条事故：String(obj) 会得到 [object Object]。
  */
@@ -207,6 +234,12 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
       if (!jdk.ok) throw new Error(jdk.reason ?? 'JDK 不可用');
 
       const got = await jars.ensure(jarRef);
+      // `#941` ARM 加固壳：先拦，避免 dex2jar/JVM 把真正的「不能加载」埋成 NPE
+      if (isArmOnlyGuardJar(got.path)) {
+        throw new Error(
+          '该配置的 spider 是 ARM 加固包（wexguard：classes.dex + 仅 ARM32/ARM64 .so），Windows PC 端无法加载；请改用纯 Java spider 的配置，或在 Android 端使用该配置',
+        );
+      }
       // 普通 JVM jar 不需要转换（语料里 25 个都是 DEX，但用户可能导入真正的 jar）
       const jarPath = isDexJar(got.path) ? await dex.convert(got.path) : got.path;
       const libJars = await libs();

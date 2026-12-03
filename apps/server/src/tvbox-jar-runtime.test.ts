@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { isDexJar } from './tvbox-jar-runtime';
+import { isArmOnlyGuardJar, isDexJar } from './tvbox-jar-runtime';
 
 function crc32(buf: Buffer): number {
   let c = 0xffffffff;
@@ -91,6 +91,36 @@ test('isDexJar：坏文件 → false（当成普通 jar，交给 JVM 报错而�
     writeFileSync(p, 'not a zip');
     assert.equal(isDexJar(p), false);
     assert.equal(isDexJar(join(dir, 'missing.jar')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('isArmOnlyGuardJar：wexguard ARM .so + classes.dex → true', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'guard-'));
+  try {
+    const p = join(dir, 'guard.jar');
+    writeFileSync(p, makeZip(['classes.dex', 'assets/wexguard_v7.so', 'assets/wexguard_v8.so', 'assets/wexshinidie.guard']));
+    assert.equal(isArmOnlyGuardJar(p), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('isArmOnlyGuardJar：普通 dex / 普通 class / 带 x86 库 → false', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'guard-'));
+  try {
+    const dex = join(dir, 'dex.jar');
+    writeFileSync(dex, makeZip(['classes.dex', 'assets/other.so']));
+    assert.equal(isArmOnlyGuardJar(dex), false);
+
+    const cls = join(dir, 'class.jar');
+    writeFileSync(cls, makeZip(['com/x/Y.class']));
+    assert.equal(isArmOnlyGuardJar(cls), false);
+
+    const mixed = join(dir, 'mixed.jar');
+    writeFileSync(mixed, makeZip(['classes.dex', 'assets/wexguard_v8.so', 'assets/wexguard_x86_64.so']));
+    assert.equal(isArmOnlyGuardJar(mixed), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
