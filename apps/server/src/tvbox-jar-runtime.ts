@@ -1,0 +1,270 @@
+/**
+ * `#891` S6：TVBox jar 站点的运行时装配（server 侧）
+ *
+ * 把四段能力串成 `JarRuntime`：
+ * ```
+ * jarStore.ensure(site.jar)      下载/缓存（含 md5 校验）
+ *   → isDexJar? dex.convert()      DEX 才需要 dex2jar 转换
+ *   → ensureLibs()                json/gson/okhttp/okio/nanohttpd
+ *   → ensureStubJar()             Android + catvod 桩
+ *   → sidecar.start() + call()    常驻 JVM 反射调用
+ * ```
+ *
+ * ## 为什么 classpath 变化要重启
+ * `SpiderRunner` 的 `URLClassLoader` 在启动时固定 jar 列表，运行中追加不了。
+ * 换了 jar 就重建进程 —— 单次代价 ~1s，换来的是"不同源之间不串类"这种确定性。
+ * 后续可做**按 jar 分池**（同一 jar 的多个源共享一个进程），当前先保证正确。
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { readZip } from '@yuedu/core';
+import { classNameOf, type JarRuntime } from '@yuedu/engine-tvbox';
+import { cookieForSite, injectCookieIntoExt, type PanCookies } from './tvbox-cookies';
+import {
+  createDexTool,
+  createJarStore,
+  createJvmSidecar,
+  ensureLibs,
+  ensureStubJar,
+  probeJdk,
+  type JvmSidecar,
+} from '@yuedu/sidecar-jvm';
+
+export interface JarRuntimeOptions {
+  /** 缓存根（建议 `<DATA_DIR>/tvbox-assets`） */
+  cacheRoot: string;
+  /**
+   * `#893`/`#896` 网盘 cookie 读取器（每次 prepare 现读，配置改了不用重启）。
+   * `global/bySite` 是用户手填的那一条；`byPan` 是扫码登录拿到的按平台 cookie。
+   * 未配置时不注入，spider 会如实报「需网盘 cookie」。
+   */
+  cookies?: () => { global: string; bySite: Record<string, string>; byPan?: PanCookies };
+  /** sidecar 包 assets 目录（其下有 `stubs/` 与 `SpiderRunner.java`） */
+  sidecarAssets: string;
+  java?: string;
+  javac?: string;
+  onLog?: (msg: string) => void;
+}
+
+export interface TvboxJarRuntime extends JarRuntime {
+  dispose(): void;
+  /** 诊断：当前已加载的 jar */
+  currentJar(): string | undefined;
+  /** 诊断：池内进程数 / 复用次数 / 新建次数 */
+  stats(): { pools: number; reused: number; created: number; jars: string[] };
+}
+
+/** 判断是 DEX jar（只有 classes.dex）还是普通 JVM jar（有 .class） */
+export function isDexJar(path: string): boolean {
+  try {
+    const z = readZip(readFileSync(path));
+    if (!z.ok) return false;
+    const names = z.entries.map((e) => e.name);
+    const hasClass = names.some((n) => n.endsWith('.class'));
+    if (hasClass) return false;
+    return names.some((n) => /^classes\d*\.dex$/.test(n));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `#941` 是否是「只有 ARM 原生库的 wexguard 加固 jar」。
+ *
+ * 这类 jar 的 Java 层只是空壳（`classes.dex` 里全是 `csp_*Guard` 转发类），
+ * 真正逻辑在加密的 `assets/wexshinidie.guard` 里，由 `assets/wexguard_v7.so`
+ * （ARM32）/`wexguard_v8.so`（ARM64）在 `DexNative.<clinit>` 里解密后加载。
+ * Windows x86_64 JVM 加载这两个 ELF 会直接 `UnsatisfiedLinkError`，加多少
+ * Android/dalvik 桩都救不回来 —— 所以提前给人话，别再让用户看到
+ * `Init.context() 为 null` / `NoClassDefFoundError: DexNative`。
+ *
+ * 只认「有 wexguard_v*.so + classes.dex，且没有任何 x86/x86_64 .so」；
+ * 将来若出现带 x86 库的版本，不拦，交给 JVM 正常尝试。
+ */
+export function isArmOnlyGuardJar(path: string): boolean {
+  try {
+    const z = readZip(readFileSync(path));
+    if (!z.ok) return false;
+    const names = z.entries.map((e) => e.name);
+    const hasDex = names.some((n) => /^classes\d*\.dex$/i.test(n));
+    const hasArmGuard = names.some((n) => /wexguard_v\d+\.so$/i.test(n));
+    const hasX86 = names.some((n) => /x86(_64)?/i.test(n) && /\.so$/i.test(n));
+    return hasDex && hasArmGuard && !hasX86;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * ext 规范化：对象 → JSON 字符串（见 prepare 里的注释）。
+ * 导出供用例锁住这条事故：String(obj) 会得到 [object Object]。
+ */
+export function normalizeExtForSpider(ext: unknown): string {
+  if (ext === undefined || ext === null) return '';
+  if (typeof ext === 'object') return JSON.stringify(ext);
+  return String(ext).trim();
+}
+
+export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime {
+  const log = (m: string): void => opts.onLog?.(m);
+  const jars = createJarStore({ dir: join(opts.cacheRoot, 'jars') });
+  const dex = createDexTool({ assetsDir: join(opts.cacheRoot, 'dex2jar'), java: opts.java, onLog: log });
+
+  let libsPromise: Promise<string[]> | undefined;
+  let stubsPromise: Promise<string> | undefined;
+  /** 按 jar 分池：同一 jar 的多个源共享一个 JVM（LRU，最多 `MAX_POOLS` 个） */
+  const pools = new Map<string, { sc: JvmSidecar; lastUsed: number }>();
+  const MAX_POOLS = 3;
+  let reused = 0;
+  let created = 0;
+  let lastJar: string | undefined;
+  /** 当前源的 `ext`（spider 的 init 需要它当 API 地址/配置） */
+  let currentExtend = '';
+  /** `#903` 当前网盘 cookie（按平台），随每次调用下发 —— 见 prepare 里的说明 */
+  let currentPanCookies: Record<string, string> = {};
+
+  const libs = (): Promise<string[]> => {
+    libsPromise ??= ensureLibs({ dir: join(opts.cacheRoot, 'libs'), onLog: log }).catch((e) => {
+      libsPromise = undefined; // 失败允许重试
+      throw e;
+    });
+    return libsPromise;
+  };
+
+  const stubs = (cp: string[]): Promise<string> => {
+    stubsPromise ??= ensureStubJar({
+      assetsDir: opts.sidecarAssets,
+      cacheDir: join(opts.cacheRoot, 'stubs'),
+      classpath: cp,
+      ...(opts.javac ? { javac: opts.javac } : {}),
+    }).catch((e) => {
+      stubsPromise = undefined;
+      throw e;
+    });
+    return stubsPromise;
+  };
+
+  const disposePool = (jarPath: string): void => {
+    const hit = pools.get(jarPath);
+    if (!hit) return;
+    hit.sc.dispose();
+    pools.delete(jarPath);
+  };
+
+  const ensureSidecar = async (jarPath: string, stubJar: string, libJars: string[]): Promise<JvmSidecar> => {
+    const hit = pools.get(jarPath);
+    if (hit && hit.sc.running) {
+      hit.lastUsed = Date.now();
+      reused += 1;
+      lastJar = jarPath;
+      return hit.sc;
+    }
+    if (hit) disposePool(jarPath); // 进程已死，重建
+
+    // 超出上限时淘汰最久未用的（不动当前要用的这个）
+    if (pools.size >= MAX_POOLS) {
+      const victim = [...pools.entries()]
+        .filter(([k]) => k !== jarPath)
+        .sort((a, b) => a[1].lastUsed - b[1].lastUsed)[0];
+      if (victim) disposePool(victim[0]);
+    }
+
+    const sc = createJvmSidecar({
+      assetsDir: opts.sidecarAssets,
+      cacheDir: join(opts.cacheRoot, 'runner'),
+      ...(opts.java ? { java: opts.java } : {}),
+      ...(opts.javac ? { javac: opts.javac } : {}),
+      callTimeoutMs: 20_000,
+      startTimeoutMs: 25_000,
+      onStderr: (line) => log(`[jvm] ${line}`),
+    });
+    sc.addJars(jarPath, stubJar, ...libJars);
+    await sc.start();
+    pools.set(jarPath, { sc, lastUsed: Date.now() });
+    created += 1;
+    lastJar = jarPath;
+    log(`[jvm] 新建进程（池内 ${pools.size}/${MAX_POOLS}）${jarPath}`);
+    return sc;
+  };
+
+  return {
+    currentJar: () => lastJar,
+    stats: () => ({ pools: pools.size, reused, created, jars: [...pools.keys()] }),
+
+    async prepare(site) {
+      /**
+       * ★ `ext` 在配置里**常是 JSON 对象**（花卷 `{"site":"…"}`、多站 `{"site":[…]}`）。
+       * 直接 `String(obj)` 会得到 `"[object Object]"` —— spider 的 init 解析失败后
+       * 站点列表为空，表现为 **home 有分类但 categoryContent 全空**
+       * （苹果/橘子/大鹅实测）。必须先序列化。
+       */
+      const rawExt = (site as { ext?: unknown }).ext;
+      let extVal: unknown = normalizeExtForSpider(rawExt);
+      // `#893`/`#896` 注入网盘 cookie：站点/全局那一条 + 扫码登录得到的按平台 cookie
+      const ck = opts.cookies?.() ?? { global: '', bySite: {}, byPan: {} };
+      const siteCookie = cookieForSite(ck, { key: (site as { key?: string }).key ?? '', name: (site as { name?: string }).name ?? '' });
+      const panCookies = ck.byPan ?? {};
+      if (siteCookie || Object.keys(panCookies).length) {
+        const r = injectCookieIntoExt(extVal, siteCookie, panCookies);
+        if (r.injected) {
+          extVal = r.ext;
+          log(`[cookie] 站点「${(site as { name?: string }).name ?? ''}」已注入字段：${r.fields.join(', ')}`);
+        } else if (r.note) {
+          log(`[cookie] 站点「${(site as { name?: string }).name ?? ''}」未注入：${r.note}`);
+        }
+      }
+      currentExtend = String(extVal ?? '').trim();
+      /**
+       * `#903` 网盘 cookie 还有**文件形态**：spider 从
+       * `<外部存储>/TVBox/quark_cookie.txt`（UC/百度同理）读登录态 —— 这是 App 端
+       * `CookieLoginDialog` 扫码后的落盘位置（反编译静态表核实）。
+       * 只塞 ext 对这类 spider 无效，所以每次调用都把当前配置带过去（侧车按内容去重落盘）。
+       */
+      currentPanCookies = Object.fromEntries(
+        Object.entries(panCookies).filter(([, v]) => String(v ?? '').trim()).map(([k, v]) => [k, String(v).trim()]),
+      );
+      const jarRef = String(site.jar ?? '').trim();
+      if (!jarRef) throw new Error('该源没有 jar 字段');
+      const className = classNameOf(String(site.api ?? ''));
+      if (!className) throw new Error('该源没有可用的类名（api 为空）');
+
+      // 编译适配层需要 JDK（不是 JRE）。先探测，缺了就给人话而不是 `spawnSync javac ENOENT`
+      const jdk = probeJdk({ ...(opts.java ? { java: opts.java } : {}), ...(opts.javac ? { javac: opts.javac } : {}) });
+      if (!jdk.ok) throw new Error(jdk.reason ?? 'JDK 不可用');
+
+      const got = await jars.ensure(jarRef);
+      // `#941` ARM 加固壳：先拦，避免 dex2jar/JVM 把真正的「不能加载」埋成 NPE
+      if (isArmOnlyGuardJar(got.path)) {
+        throw new Error(
+          '该配置的 spider 是 ARM 加固包（wexguard：classes.dex + 仅 ARM32/ARM64 .so），Windows PC 端无法加载；请改用纯 Java spider 的配置，或在 Android 端使用该配置',
+        );
+      }
+      // 普通 JVM jar 不需要转换（语料里 25 个都是 DEX，但用户可能导入真正的 jar）
+      const jarPath = isDexJar(got.path) ? await dex.convert(got.path) : got.path;
+      const libJars = await libs();
+      const stubJar = await stubs(libJars);
+      await ensureSidecar(jarPath, stubJar, libJars);
+      return { jarPath, className };
+    },
+
+    async call(className, method, args) {
+      const sc = lastJar ? pools.get(lastJar)?.sc : undefined;
+      if (!sc || !sc.running) throw new Error('JVM 侧车未启动（请先调用 prepare）');
+      const r = await sc.call({
+        className,
+        method,
+        args,
+        extend: currentExtend,
+        ...(Object.keys(currentPanCookies).length ? { panCookies: currentPanCookies } : {}),
+      });
+      if (!r.ok) throw new Error(r.data || `${method} 调用失败`);
+      return r.data;
+    },
+
+    dispose() {
+      for (const jarPath of [...pools.keys()]) disposePool(jarPath);
+      lastJar = undefined;
+    },
+  };
+}
