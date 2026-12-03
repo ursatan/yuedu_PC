@@ -69,6 +69,37 @@ export function saveLiveMergeChannels(on: boolean): boolean {
 }
 
 /**
+ * 上次选择的直播源：**本机持久化**（不按源隔离，只存一个 id）。
+ *
+ * 直播页每次打开会优先恢复它；记住的源被删/失效时回退到第一个源，并由页面提示。
+ */
+export const LIVE_LAST_SOURCE_KEY = 'yuedu-live-last-source';
+
+/** 校验存储值：只接受非空字符串（去首尾空白） */
+export function normalizeLiveSourceId(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+export function loadLiveLastSourceId(): string {
+  try {
+    return normalizeLiveSourceId(localStorage.getItem(LIVE_LAST_SOURCE_KEY));
+  } catch {
+    return '';
+  }
+}
+
+export function saveLiveLastSourceId(id: string): boolean {
+  try {
+    const value = normalizeLiveSourceId(id);
+    if (!value) localStorage.removeItem(LIVE_LAST_SOURCE_KEY);
+    else localStorage.setItem(LIVE_LAST_SOURCE_KEY, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 频道线路记忆：**按源隔离**，值是「频道身份键 → 上次播放成功的线路 URL」。
  *
  * 为什么不存下标：清单刷新/归并后线路顺序可能变化，下标会指向另一条线路；

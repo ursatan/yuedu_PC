@@ -26,7 +26,7 @@ import {
   type LivePlaylistResult,
   type LiveSourceItem,
 } from '../api';
-import { buildCatchupUrl, catchupDayCount } from '../utils/live-catchup';
+import { buildCatchupUrlDetailed, catchupDayCount } from '../utils/live-catchup';
 import { toast } from '../toast';
 import {
   buildTimelineTicks,
@@ -38,11 +38,13 @@ import {
 } from '../utils/live-timeline';
 import {
   loadLiveFavorites,
+  loadLiveLastSourceId,
   loadLiveLines,
   loadLiveMergeChannels,
   loadLiveTimeoutSec,
   liveChannelKey,
   saveLiveFavorites,
+  saveLiveLastSourceId,
   saveLiveLines,
 } from '../utils/live-prefs';
 
@@ -54,6 +56,8 @@ const playlist = ref<LivePlaylistResult | null>(null);
 const loading = ref(false);
 const refreshing = ref(false);
 const err = ref('');
+/** 直播源恢复/回退提示（记忆的源被删或加载失败时） */
+const sourceNotice = ref('');
 const filter = ref('');
 const current = ref<LiveChannelItem | null>(null);
 /** 当前播放线路下标（多线路频道：优先记忆线路，失败按顺序自动换线） */
@@ -281,14 +285,19 @@ function hideHover(): void {
   hover.value = null;
 }
 
-/** 点击节目块：选中 + 平滑居中；过去节目在有 catchup 时直接进入回看 */
+/**
+ * 点击节目块：选中 + 平滑居中；**已结束**节目在有 catchup 时直接进入回看。
+ *
+ * 用 `Date.now()` 现场判断而不是 `nowTs`（30s 才刷新一次）：节目刚结束就点也不会
+ * 因为时钟滞后被当成「正在播」而打不开回看入口。
+ */
 function selectTimelineBlock(b: TimelineBlockView): void {
   selectedKey.value = b.key;
   followNow.value = false;
   hover.value = null;
   scrollBlockToCenter(b);
-  if (b.isPast && current.value?.catchup) {
-    beginReplay(b.p, epgDayLabel(b.p.start, nowTs.value));
+  if (b.p.stop <= Date.now() && current.value?.catchup) {
+    beginReplay(b.p, epgDayLabel(b.p.start, Date.now()));
   }
 }
 
@@ -663,13 +672,45 @@ async function loadSources(): Promise<void> {
       epg.value = {};
       epgNotice.value = '';
       epgLoading.value = false;
+      sourceNotice.value = '';
+      saveLiveLastSourceId('');
       return;
     }
+    // 当前选择仍存在就保持（刷新源列表不该跳回默认）；否则优先恢复上次选择的源
     const keep = sources.value.some((s) => s.id === sourceId.value);
-    if (!keep) sourceId.value = sources.value[0]!.id;
+    let restoredFromSaved = false;
+    if (!keep) {
+      const savedId = loadLiveLastSourceId();
+      const remembered = savedId ? sources.value.find((s) => s.id === savedId) : undefined;
+      if (remembered) {
+        sourceId.value = remembered.id;
+        restoredFromSaved = true;
+        sourceNotice.value = '';
+      } else {
+        const first = sources.value[0]!;
+        sourceId.value = first.id;
+        sourceNotice.value = savedId
+          ? `上次选择的直播源已不存在，已回退到「${first.name}」`
+          : '';
+      }
+    }
+    saveLiveLastSourceId(sourceId.value);
     loadFavoritesFor(sourceId.value);
     loadLineMemoryFor(sourceId.value);
     await loadPlaylist(false);
+    // 记忆恢复的源本身失效（清单抓不到）：回退第一个可用源并提示，避免停在一个打不开的源
+    if (restoredFromSaved && !playlist.value && err.value && sources.value.length > 1) {
+      const bad = sources.value.find((s) => s.id === sourceId.value);
+      const first = sources.value[0]!;
+      if (first.id !== sourceId.value) {
+        sourceId.value = first.id;
+        saveLiveLastSourceId(first.id);
+        sourceNotice.value = `直播源「${bad?.name ?? '上次选择'}」加载失败，已回退到「${first.name}」：${err.value}`;
+        loadFavoritesFor(first.id);
+        loadLineMemoryFor(first.id);
+        await loadPlaylist(false);
+      }
+    }
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e);
   }
@@ -781,11 +822,14 @@ function beginReplay(p: LiveEpgProgram, dayLabel: string): void {
   const c = current.value;
   const info = c?.catchup;
   if (!c || !info) return;
-  const url = buildCatchupUrl(currentUrl.value || c.url, info, p.start, p.stop);
-  if (!url) {
-    replayNotice.value = '该清单的回看模板无法生成播放地址';
+  const built = buildCatchupUrlDetailed(currentUrl.value || c.url, info, p.start, p.stop);
+  if (!built.url) {
+    // 具体到哪一段模板解析不了；回看弹层开着就显示在弹层里，时间轴点击则显示在播放区下方
+    replayNotice.value = built.error ?? '该清单的回看模板无法生成播放地址';
     return;
   }
+  const url = built.url;
+  replayNotice.value = '';
   clearLineTimer();
   setLineNotice('');
   replayUrl.value = url;
@@ -875,6 +919,8 @@ async function loadPlaylist(force: boolean): Promise<void> {
 function selectSource(id: string): void {
   if (!id || id === sourceId.value) return;
   sourceId.value = id;
+  saveLiveLastSourceId(id);
+  sourceNotice.value = '';
   current.value = null;
   lineIdx.value = 0;
   lineTried.value = new Set([0]);
@@ -1090,6 +1136,7 @@ async function copySource(): Promise<void> {
   try {
     const rec = await copyLiveSource(s.id);
     sourceId.value = rec.id;
+    saveLiveLastSourceId(rec.id);
     current.value = null;
     await loadSources();
   } catch (e) {
@@ -1163,6 +1210,7 @@ onUnmounted(() => {
           <span v-if="s.kind === 'local'" class="opt-local">本地</span>
         </el-option>
       </el-select>
+      <p v-if="sourceNotice" class="source-notice">{{ sourceNotice }}</p>
 
       <div class="side-tools">
         <el-input v-model="filter" placeholder="搜索频道 / 分组" clearable size="small" />
@@ -1296,6 +1344,8 @@ onUnmounted(() => {
           <span v-if="replayTitle" class="rb-title">· {{ replayTitle }}</span>
           <button class="rb-btn" type="button" @click="exitReplay">回到直播</button>
         </div>
+        <!-- 时间轴点击生成失败：弹层没开时也要能看到具体原因 -->
+        <p v-if="replayNotice && !replayOpen" class="replay-error">{{ replayNotice }}</p>
 
         <section class="epg-panel">
           <div class="epg-head">
@@ -1674,6 +1724,12 @@ onUnmounted(() => {
 .side-meta { display: flex; align-items: center; gap: 7px; }
 .side-tools { display: flex; gap: 6px; }
 .side-tools :deep(.el-input) { flex: 1; }
+/* 上次直播源被删/失效时的回退提示（不挡操作，只解释为什么换了源） */
+.source-notice {
+  margin: 6px 2px 0; padding: 6px 8px; border-radius: 6px;
+  font-size: 11.5px; line-height: 1.5; color: var(--amber, #b45309);
+  background: rgba(180, 83, 9, 0.08); border: 1px solid rgba(180, 83, 9, 0.25);
+}
 /* `#923` 列表 / 收藏 tab */
 .side-tabs { display: flex; gap: 2px; margin-top: 8px; border-bottom: 1px solid var(--line); }
 .side-tabs button {
@@ -1796,6 +1852,12 @@ onUnmounted(() => {
   background: var(--brand); border: 1px solid var(--brand);
 }
 .rb-btn:hover { filter: brightness(1.08); }
+/* 时间轴点击回看失败：弹层关闭时在播放区下方显示具体原因 */
+.replay-error {
+  flex: none; margin: 6px 0 0; padding: 6px 10px; border-radius: 6px;
+  font-size: 11.5px; line-height: 1.5; color: var(--red);
+  background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.25);
+}
 .player-foot {
   display: flex; align-items: center; gap: 12px; padding: 9px 2px 0;
   font-size: 11px; color: var(--faint); min-width: 0;

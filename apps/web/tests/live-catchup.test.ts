@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { buildCatchupUrl, catchupDayCount } from '../src/utils/live-catchup';
+import { buildCatchupUrl, buildCatchupUrlDetailed, catchupDayCount } from '../src/utils/live-catchup';
 import {
   LIVE_TIMEOUT_DEFAULT_SEC,
   LIVE_TIMEOUT_MAX_SEC,
@@ -15,6 +15,7 @@ import {
   liveFavoritesKey,
   normalizeFavoriteKeys,
   normalizeLiveMergeChannels,
+  normalizeLiveSourceId,
   normalizeLiveTimeoutSec,
 } from '../src/utils/live-prefs';
 
@@ -99,6 +100,95 @@ test('回看：天数缺失时至少给两天，超过 30 天夹回 30', () => {
   assert.equal(catchupDayCount({ days: 999 }), 30);
 });
 
+test('回看：#934 APTV 风格 ${(b)}/${(e)} 支持 Java 格式与 TZ 偏移', () => {
+  const offset = -new Date(START).getTimezoneOffset();
+  const sign = offset >= 0 ? '+' : '-';
+  const abs = Math.abs(offset);
+  const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+  const mm = String(abs % 60).padStart(2, '0');
+
+  const colon = buildCatchupUrl(
+    'http://cdn.test/live.m3u8',
+    { type: 'append', source: '?start=${(b)yyyyMMddHHmmss}&tz=${(e)XXX}' },
+    START,
+    STOP,
+  );
+  assert.equal(
+    colon,
+    `http://cdn.test/live.m3u8?start=${compact(START)}&tz=${sign}${hh}:${mm}`,
+  );
+
+  const compactTz = buildCatchupUrl(
+    'http://cdn.test/live.m3u8',
+    { type: 'append', source: '?t=${(b)yyyyMMddHHmmss}${(b)Z}' },
+    START,
+    STOP,
+  );
+  assert.equal(compactTz, `http://cdn.test/live.m3u8?t=${compact(START)}${sign}${hh}${mm}`);
+
+  const shortTz = buildCatchupUrl(
+    'http://cdn.test/live.m3u8',
+    { type: 'append', source: '?t=${(b)X}' },
+    START,
+    STOP,
+  );
+  assert.equal(shortTz, `http://cdn.test/live.m3u8?t=${sign}${hh}${mm === '00' ? '' : mm}`);
+});
+
+test('回看：#934 ${start}/${end}、{utc}/{utcend}、{Y}{m}{d}{H}{M} 都能替换', () => {
+  const mixed = buildCatchupUrl(
+    'https://cdn.test/1.m3u8',
+    {
+      type: 'append',
+      source: '?s=${start}&e=${end}&u={utc}&ue={utcend}&y={Y}{m}{d}{H}{M}',
+    },
+    START,
+    STOP,
+  );
+  assert.equal(
+    mixed,
+    `https://cdn.test/1.m3u8?s=${compact(START)}&e=${compact(STOP)}&u=${Math.floor(START / 1000)}&ue=${Math.floor(STOP / 1000)}&y=${yhm(START)}`,
+  );
+});
+
+test('回看：#934 生成失败时给具体占位符/地址原因', () => {
+  const badToken = buildCatchupUrlDetailed(
+    'https://cdn.test/1.m3u8',
+    { type: 'append', source: '?x=${(z)yyyy}&y={foo}' },
+    START,
+    STOP,
+  );
+  assert.equal(badToken.url, undefined);
+  assert.match(badToken.error ?? '', /无法解析/);
+  assert.match(badToken.error ?? '', /\$\{\(z\)yyyy\}/);
+  assert.match(badToken.error ?? '', /\{foo\}/);
+
+  const emptyFormat = buildCatchupUrlDetailed(
+    'https://cdn.test/1.m3u8',
+    { type: 'append', source: '?x=${(b)}' },
+    START,
+    STOP,
+  );
+  assert.match(emptyFormat.error ?? '', /无法解析.*\$\{\(b\)\}/);
+
+  const badBase = buildCatchupUrlDetailed('rtmp://cdn.test/live', { type: 'append' }, START, STOP);
+  assert.match(badBase.error ?? '', /不是 http\(s\)/);
+});
+
+/** 本地紧凑时间（测试只断言与实现同一口径的换算，不依赖具体时区） */
+function compact(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+/** 本地 `YYYYMMDDHHMM`（Kodi `{Y}{m}{d}{H}{M}` 口径，M=分钟） */
+function yhm(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
 test('超时偏好：默认 15 秒、0 合法、非法回落默认、超上限夹回', () => {
   assert.equal(LIVE_TIMEOUT_DEFAULT_SEC, 15);
   assert.equal(normalizeLiveTimeoutSec(null), 15);
@@ -118,6 +208,14 @@ test('归并偏好：默认开启，只有明确的关闭值才关', () => {
   assert.equal(normalizeLiveMergeChannels('0'), false);
   assert.equal(normalizeLiveMergeChannels('false'), false);
   assert.equal(normalizeLiveMergeChannels('OFF'), false);
+});
+
+test('记忆直播源：只接受非空字符串并去首尾空白', () => {
+  assert.equal(normalizeLiveSourceId(' live-abc '), 'live-abc');
+  assert.equal(normalizeLiveSourceId(''), '');
+  assert.equal(normalizeLiveSourceId('   '), '');
+  assert.equal(normalizeLiveSourceId(null), '');
+  assert.equal(normalizeLiveSourceId(123), '');
 });
 
 test('收藏：按源隔离的键名 + 收藏键校验（去重/去非字符串/限量）', () => {
