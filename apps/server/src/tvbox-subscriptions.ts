@@ -1,29 +1,31 @@
 /**
- * `#918` TVBox 订阅链接地址簿（源管理 →「导入源」→ TVBox 站点源）。
+ * `#918`/`#937` TVBox 订阅链接地址簿（源管理 →「导入源」→ TVBox 站点源）。
  *
  * 与 `source-subscriptions.ts`（B21 Legado 远程订阅）**分文件存**：
  *  - 这里允许 `clan://` / `file://` 本地包地址，B21 那边只收 http(s)；
  *  - 混存会让「编辑一条本地地址」被 B21 的表单校验拒绝，所以独立成 `tvbox-subscriptions.json`。
  *
- * 本轮只做「订阅管理与导入列表」：地址入库、多仓拆成单仓、编辑/删除、按地址去重。
- * 启用、切换与清理留后续（NOT 本轮）。
+ * ## `#937` 仓库结构口径（按结构判定，不靠文件名/线路数量猜）
+ *
+ *  · **多仓**：顶层 `storeHouse: [{sourceName, sourceUrl}]` —— 每个条目是一个**仓库**；
+ *    `lib/ksck.json` 就是这种（3 个仓库，其中 1 个本地仓 + 2 个在线仓）。
+ *  · **单仓**：顶层 `urls: [{url, name}]` —— 每个条目是该仓的一条**线路**；
+ *    `本地仓库.json`、`dc.txt`、`tvboxqq/index.txt` 都是这种。
+ *  · **单线路**：直接是 `sites` / `lives` / `spider` 的配置 —— 一个仓只有一条线路。
+ *
+ * 列表只存「单仓」：多仓导入时按 `storeHouse` 拆成多个单仓，单仓 / 单线路原样入列表。
+ * 站源在**启用某个单仓时**才按线路展开入库（不在这里做）。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {
-  detectRepoScope,
-  listRepoEntries,
-  parseLocalUrl,
-  resolveLocalPath,
-  unwrapConfigShell,
-} from '@yuedu/engine-tvbox';
+import { parseLocalUrl, resolveLocalPath, unwrapConfigShell } from '@yuedu/engine-tvbox';
 
 export interface TvboxSubscription {
   id: string;
   name: string;
   url: string;
-  /** 多仓展开出的子仓指回父清单地址；单仓/线路为空 */
+  /** 旧版多仓展开留下的父清单地址（仅供兼容读取，新数据不再写入） */
   parentUrl?: string;
   createdAt: number;
   updatedAt: number;
@@ -32,23 +34,14 @@ export interface TvboxSubscription {
 export interface TvboxSubCandidate {
   name: string;
   url: string;
-  parentUrl?: string;
 }
 
-/** 导入预览的三种判定（对齐「导入源」的既有语义） */
-export type TvboxSubVerdict = 'new' | 'dup' | 'update';
+/** 仓库结构：多仓 / 单仓（urls 多线路）/ 单线路（直接 sites）/ 无法识别 */
+export type TvboxRepoShape = 'multi' | 'single' | 'line' | 'unknown';
 
-export interface TvboxSubPreviewEntry extends TvboxSubCandidate {
-  verdict: TvboxSubVerdict;
-  /** 已存在时指回原条目（更新用） */
-  existingId?: string;
-}
-
-export interface TvboxSubPreview {
-  ok: true;
-  kind: 'single' | 'multi';
-  entries: TvboxSubPreviewEntry[];
-  warnings: string[];
+export interface TvboxRepoChild {
+  name: string;
+  url: string;
 }
 
 export type ResolveTvboxSubsResult =
@@ -62,19 +55,19 @@ export interface ResolveTvboxSubsDeps {
   fetchText: (url: string) => Promise<{ ok: true; text: string } | { ok: false; error: string }>;
 }
 
+export type TvboxReadResult =
+  | { ok: true; text: string; abs?: string }
+  | { ok: false; error: string };
+
 export interface TvboxSubsStore {
   file: string;
   list(): TvboxSubscription[];
   replace(input: unknown): TvboxSubscription[];
   /**
-   * 确认导入：按地址合并候选。
-   * - 不存在 ⇒ 新增；已存在且名称不同 ⇒ 更新；已存在且名称相同 ⇒ 跳过；
-   * - `selected` 缺省 = 全选（下标对应候选数组），与「导入源」的勾选语义一致。
+   * 直接导入单仓（多仓已在 `resolveTvboxSubscription` 里拆好）。
+   * 地址已存在 ⇒ **整批拒绝**并抛错；不存在 ⇒ 全部追加。
    */
-  merge(
-    candidates: TvboxSubCandidate[],
-    selected?: number[],
-  ): { items: TvboxSubscription[]; added: number; updated: number; skipped: number };
+  add(candidates: TvboxSubCandidate[]): { items: TvboxSubscription[]; added: number };
 }
 
 const MAX_SUBS = 500;
@@ -103,6 +96,65 @@ export function autoTvboxSubName(url: string): string {
   const rel = (m?.[1] ?? s).replace(/^localhost\/?/i, '').replace(/^\/+/, '');
   const last = rel.split('/').filter(Boolean).pop() || '';
   return last.replace(/\.(json|txt|html?)$/i, '').slice(0, 60) || '未命名订阅';
+}
+
+function asRecord(v: unknown): Record<string, unknown> | undefined {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+}
+
+/**
+ * 按顶层结构判定仓库形态。
+ *
+ * 优先级：`storeHouse` > `urls` > 直接配置。两者都有的配置很少见，但
+ * `storeHouse` 是「仓的仓」，必须先拆，否则会把多仓误当成一个单仓。
+ */
+export function detectTvboxRepoShape(raw: unknown): TvboxRepoShape {
+  const o = asRecord(raw);
+  if (!o) return 'unknown';
+  if (Array.isArray(o['storeHouse'])) return 'multi';
+  if (Array.isArray(o['urls'])) return 'single';
+  if (Array.isArray(o['sites']) || Array.isArray(o['lives']) || o['spider'] !== undefined) return 'line';
+  return 'unknown';
+}
+
+/** 多仓清单（`storeHouse`）：兼容 `sourceName/sourceUrl` 与 `name/url` 两种写法 */
+export function listStoreHouseEntries(raw: unknown): TvboxRepoChild[] {
+  const o = asRecord(raw);
+  const arr = o && Array.isArray(o['storeHouse']) ? o['storeHouse'] : [];
+  const out: TvboxRepoChild[] = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const url = item.trim();
+      if (url) out.push({ name: url, url });
+      continue;
+    }
+    const e = asRecord(item);
+    if (!e) continue;
+    const url = String(e['sourceUrl'] ?? e['url'] ?? '').trim();
+    if (!url) continue;
+    out.push({ name: String(e['sourceName'] ?? e['name'] ?? '').trim() || url, url });
+  }
+  return out;
+}
+
+/** 单仓里的线路清单（`urls`） */
+export function listUrlLines(raw: unknown): TvboxRepoChild[] {
+  const o = asRecord(raw);
+  const arr = o && Array.isArray(o['urls']) ? o['urls'] : [];
+  const out: TvboxRepoChild[] = [];
+  for (const item of arr) {
+    if (typeof item === 'string') {
+      const url = item.trim();
+      if (url) out.push({ name: url, url });
+      continue;
+    }
+    const e = asRecord(item);
+    if (!e) continue;
+    const url = String(e['url'] ?? '').trim();
+    if (!url) continue;
+    out.push({ name: String(e['name'] ?? '').trim() || url, url });
+  }
+  return out;
 }
 
 function writeAtomic(file: string, data: string): void {
@@ -185,91 +237,33 @@ export function createTvboxSubsStore(dir: string): TvboxSubsStore {
       return items;
     },
 
-    merge(candidates: TvboxSubCandidate[], selected?: number[]) {
+    add(candidates: TvboxSubCandidate[]) {
       const items = readLenient(file);
-      const byUrl = new Map(items.map((s) => [s.url, s]));
-      const picked = selected === undefined ? undefined : new Set(selected.filter((n) => Number.isInteger(n) && n >= 0));
+      const seen = new Set(items.map((s) => s.url));
       const now = Date.now();
-      let added = 0;
-      let updated = 0;
-      let skipped = 0;
-      for (const [i, c] of candidates.entries()) {
-        if (picked && !picked.has(i)) {
-          skipped += 1;
-          continue;
-        }
+      const fresh: TvboxSubscription[] = [];
+      for (const c of candidates) {
         const url = String(c?.url ?? '').trim();
+        if (!isTvboxAddress(url)) throw new Error(`订阅地址必须是 http(s) / clan:// / file://：${url || '(空)'}`);
+        if (seen.has(url)) throw new Error(`该仓已在列表中：${url}`);
+        seen.add(url);
         const name = String(c?.name ?? '').trim().slice(0, 80) || autoTvboxSubName(url);
-        if (!isTvboxAddress(url)) {
-          skipped += 1;
-          continue;
-        }
-        const old = byUrl.get(url);
-        if (!old) {
-          const item: TvboxSubscription = {
-            id: `tvbox-sub-${now.toString(36)}-${items.length + 1}`,
-            name,
-            url,
-            ...(c.parentUrl ? { parentUrl: String(c.parentUrl).trim().slice(0, 500) } : {}),
-            createdAt: now,
-            updatedAt: now,
-          };
-          items.push(item);
-          byUrl.set(url, item);
-          added += 1;
-          continue;
-        }
-        if (old.name !== name || (c.parentUrl ?? '') !== (old.parentUrl ?? '')) {
-          old.name = name;
-          if (c.parentUrl) old.parentUrl = String(c.parentUrl).trim().slice(0, 500);
-          else delete old.parentUrl;
-          old.updatedAt = now;
-          updated += 1;
-        } else {
-          skipped += 1;
-        }
+        fresh.push({
+          id: `tvbox-sub-${now.toString(36)}-${items.length + fresh.length + 1}`,
+          name,
+          url,
+          createdAt: now,
+          updatedAt: now,
+        });
       }
-      if (added || updated) {
-        fs.mkdirSync(dir, { recursive: true });
-        writeAtomic(file, JSON.stringify(items, null, 2) + '\n');
-      }
-      return { items, added, updated, skipped };
+      if (!fresh.length) throw new Error('没有可导入的仓库');
+      if (items.length + fresh.length > MAX_SUBS) throw new Error(`最多 ${MAX_SUBS} 条订阅`);
+      items.push(...fresh);
+      fs.mkdirSync(dir, { recursive: true });
+      writeAtomic(file, JSON.stringify(items, null, 2) + '\n');
+      return { items, added: fresh.length };
     },
   };
-}
-
-/**
- * 预览候选：按地址与现有列表比对，逐项给出「新增 / 重复 / 更新」。
- * 更新 = 地址已存在但名称（或父仓）不同；重复 = 地址与名称都没变。
- */
-export function previewTvboxSubscriptions(
-  candidates: TvboxSubCandidate[],
-  existing: TvboxSubscription[],
-): TvboxSubPreviewEntry[] {
-  const byUrl = new Map(existing.map((s) => [s.url, s]));
-  const seen = new Set<string>();
-  const out: TvboxSubPreviewEntry[] = [];
-  for (const c of candidates) {
-    const url = String(c?.url ?? '').trim();
-    const name = String(c?.name ?? '').trim().slice(0, 80) || autoTvboxSubName(url);
-    if (!isTvboxAddress(url) || seen.has(url)) continue;
-    seen.add(url);
-    const old = byUrl.get(url);
-    const parentUrl = c.parentUrl ? String(c.parentUrl).trim().slice(0, 500) : undefined;
-    if (!old) {
-      out.push({ name, url, ...(parentUrl ? { parentUrl } : {}), verdict: 'new' });
-      continue;
-    }
-    const changed = old.name !== name || (old.parentUrl ?? '') !== (parentUrl ?? '');
-    out.push({
-      name,
-      url,
-      ...(parentUrl ? { parentUrl } : {}),
-      verdict: changed ? 'update' : 'dup',
-      existingId: old.id,
-    });
-  }
-  return out;
 }
 
 /**
@@ -304,6 +298,16 @@ export function readLocalTvboxFile(
   }
 }
 
+/** 读一条订阅/线路地址：本地包走 `data/TVBox`，远程走导入链路 */
+export async function readTvboxAddress(url: string, deps: ResolveTvboxSubsDeps): Promise<TvboxReadResult> {
+  if (/^(clan|file):\/\//i.test(url)) {
+    const local = readLocalTvboxFile(url, deps.root);
+    return local.ok ? { ok: true, text: local.text, abs: local.abs } : local;
+  }
+  const got = await deps.fetchText(url);
+  return got.ok ? { ok: true, text: got.text } : got;
+}
+
 /** 把磁盘绝对路径转成可再次编辑的本地地址（根内用 clan://，根外用 file:///） */
 function localAddressFor(abs: string, root: string): string {
   const rel = path.relative(root, abs);
@@ -314,24 +318,69 @@ function localAddressFor(abs: string, root: string): string {
   return `file:///${posix}`;
 }
 
-/** 父清单是本机文件时，子仓可能是相对路径或另一个本地地址 */
-function resolveLocalChild(raw: string, parentAbs: string, root: string): string | undefined {
-  const s = String(raw ?? '').trim();
-  if (!s) return undefined;
-  if (/^https?:\/\//i.test(s)) return s;
-  if (/^(clan|file):\/\//i.test(s)) return resolveTvboxLocalFile(s, root) ? s : undefined;
-  const abs = path.resolve(path.dirname(parentAbs), s.replace(/\\/g, path.sep));
-  if (!fs.existsSync(abs)) return undefined;
-  return localAddressFor(abs, root);
+/**
+ * TVBox 手机端把本地包挂在 `http://127.0.0.1:9978/file/TVBox/...`。
+ * 在 PC 服务端这个端口并不存在，但地址后面的路径就是本地包里的文件 ⇒ 映射回磁盘。
+ */
+function localFileForTvboxServerUrl(raw: string, root: string): string | undefined {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (!/^https?:$/i.test(u.protocol)) return undefined;
+  const host = u.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost') return undefined;
+  if (u.port !== '9978') return undefined;
+  const m = /^\/file\/(.+)$/i.exec(u.pathname);
+  if (!m) return undefined;
+  let rel = m[1] ?? '';
+  try {
+    rel = decodeURIComponent(rel);
+  } catch {
+    /* 保留原串 */
+  }
+  const segs = rel.replace(/\\/g, '/').replace(/^\/+/, '').split('/').filter(Boolean);
+  if (segs[0]?.toLowerCase() === 'tvbox') segs.shift();
+  return resolveLocalPath(root, segs.join('/'));
 }
 
-/** 父清单是远程地址时，相对子仓按父地址补全；本地子仓按本地根校验 */
-function resolveRemoteChild(raw: string, parentUrl: string, root: string): string | undefined {
+export interface TvboxParentRef {
+  /** 父配置地址（远程相对路径用它补全） */
+  url: string;
+  /** 父配置的本地绝对路径（本地相对路径用它补全） */
+  abs?: string;
+}
+
+/**
+ * 子地址解析：本地服务器地址映射回磁盘；相对路径按父配置的位置补全；
+ * `clan://` / `file://` 校验本地根；http(s) 原样保留。
+ */
+export function resolveTvboxChildAddress(
+  raw: string,
+  parent: TvboxParentRef,
+  root: string,
+): string | undefined {
   const s = String(raw ?? '').trim();
   if (!s) return undefined;
+
+  const mapped = localFileForTvboxServerUrl(s, root);
+  if (mapped) return localAddressFor(mapped, root);
+
+  if (/^[A-Za-z]:[\\/]/.test(s)) {
+    const abs = path.normalize(s.replace(/\//g, path.sep));
+    return fs.existsSync(abs) ? localAddressFor(abs, root) : undefined;
+  }
   if (/^(clan|file):\/\//i.test(s)) return resolveTvboxLocalFile(s, root) ? s : undefined;
+  if (/^https?:\/\//i.test(s)) return s;
+
+  if (parent.abs) {
+    const abs = path.resolve(path.dirname(parent.abs), s.replace(/\\/g, path.sep));
+    return fs.existsSync(abs) ? localAddressFor(abs, root) : undefined;
+  }
   try {
-    const abs = new URL(s, parentUrl).toString();
+    const abs = new URL(s, parent.url).toString();
     return /^https?:\/\//i.test(abs) ? abs : undefined;
   } catch {
     return /^https?:\/\//i.test(s) ? s : undefined;
@@ -339,8 +388,10 @@ function resolveRemoteChild(raw: string, parentUrl: string, root: string): strin
 }
 
 /**
- * 解析一条 TVBox 订阅地址：能读到的多仓自动拆成多条单仓（名称取子仓名，忽略输入名称），
- * 单仓/线路则用输入名称（空则按地址自动取名）。
+ * 解析一条 TVBox 订阅地址：
+ *  - `storeHouse`（多仓）⇒ 按仓库条目拆成多条单仓；
+ *  - `urls`（单仓多线路）/ 直接配置（单线路）⇒ 原样作为一条单仓；
+ *  - 识别不出结构 ⇒ 明确报错，不猜。
  */
 export async function resolveTvboxSubscription(
   input: { name?: string; url: string },
@@ -350,30 +401,21 @@ export async function resolveTvboxSubscription(
   if (!url) return { ok: false, error: '请填写订阅地址' };
   if (!isTvboxAddress(url)) return { ok: false, error: '地址需以 http(s)://、clan:// 或 file:// 开头' };
 
-  let text: string;
-  let localAbs: string | undefined;
-  if (/^(clan|file):\/\//i.test(url)) {
-    const local = readLocalTvboxFile(url, deps.root);
-    if (!local.ok) return local;
-    text = local.text;
-    localAbs = local.abs;
-  } else {
-    const got = await deps.fetchText(url);
-    if (!got.ok) return { ok: false, error: got.error };
-    text = got.text;
+  const got = await readTvboxAddress(url, deps);
+  if (!got.ok) return got;
+
+  const shell = unwrapConfigShell(got.text);
+  if (!shell.ok || shell.json === undefined) {
+    return { ok: false, error: shell.reason ?? '不是可识别的 TVBox 配置 JSON' };
   }
 
-  const shell = unwrapConfigShell(text);
-  const scope = shell.ok && shell.json !== undefined ? detectRepoScope(shell.json) : undefined;
-
-  if (scope === 'multi') {
+  const shape = detectTvboxRepoShape(shell.json);
+  if (shape === 'multi') {
     const entries: TvboxSubCandidate[] = [];
     const warnings: string[] = [];
     const seen = new Set<string>();
-    for (const child of listRepoEntries(shell.json)) {
-      const resolved = localAbs
-        ? resolveLocalChild(child.url, localAbs, deps.root)
-        : resolveRemoteChild(child.url, url, deps.root);
+    for (const child of listStoreHouseEntries(shell.json)) {
+      const resolved = resolveTvboxChildAddress(child.url, { url, abs: got.abs }, deps.root);
       if (!resolved) {
         warnings.push(`跳过无法解析的子仓：${child.url}`);
         continue;
@@ -383,13 +425,16 @@ export async function resolveTvboxSubscription(
       entries.push({
         name: (child.name && child.name !== child.url ? child.name : autoTvboxSubName(resolved)).slice(0, 80),
         url: resolved,
-        parentUrl: url,
       });
     }
     if (!entries.length) return { ok: false, error: '多仓清单里没有可导入的子仓地址' };
     return { ok: true, kind: 'multi', entries, warnings };
   }
 
-  const name = String(input?.name ?? '').trim().slice(0, 80) || autoTvboxSubName(url);
-  return { ok: true, kind: 'single', entries: [{ name, url }], warnings: [] };
+  if (shape === 'single' || shape === 'line') {
+    const name = String(input?.name ?? '').trim().slice(0, 80) || autoTvboxSubName(url);
+    return { ok: true, kind: 'single', entries: [{ name, url }], warnings: [] };
+  }
+
+  return { ok: false, error: '无法识别的配置结构（需要 storeHouse / urls / sites / lives / spider）' };
 }

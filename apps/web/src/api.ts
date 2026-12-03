@@ -1621,36 +1621,52 @@ export interface TvboxSubscription {
   id: string;
   name: string;
   url: string;
-  /** 多仓展开出的子仓指回父清单地址 */
+  /** 旧版多仓展开留下的父清单地址（仅兼容读取，新数据不再写入） */
   parentUrl?: string;
   createdAt: number;
   updatedAt: number;
 }
 
-export type TvboxSubVerdict = 'new' | 'dup' | 'update';
-
-export interface TvboxSubCandidate {
-  name: string;
-  url: string;
-  parentUrl?: string;
-}
-
-export interface TvboxSubPreviewEntry extends TvboxSubCandidate {
-  verdict: TvboxSubVerdict;
-  existingId?: string;
-}
-
-export interface TvboxSubscriptionPreview {
+/** `#937` 导入结果：列表只存单仓；多仓已按 storeHouse 拆好 */
+export interface TvboxSubscriptionImportResult {
+  items: TvboxSubscription[];
+  added: number;
+  /** 多仓里已在列表、被跳过的子仓数 */
+  skipped: number;
   kind: 'single' | 'multi';
-  entries: TvboxSubPreviewEntry[];
   warnings: string[];
 }
 
-export interface TvboxSubscriptionCommitResult {
-  items: TvboxSubscription[];
-  added: number;
-  updated: number;
-  skipped: number;
+/** `#937` 启用前预览：逐线路、逐站点的「新增 / 重复 / 更新」 */
+export type TvboxActivateVerdict = 'new' | 'dup' | 'update';
+
+export interface TvboxActivatePreviewEntry {
+  line: string;
+  name: string;
+  kind: string;
+  verdict: TvboxActivateVerdict;
+}
+
+export interface TvboxActivatePreviewLine {
+  name: string;
+  url: string;
+  new: number;
+  dup: number;
+  update: number;
+  errors: number;
+  error?: string;
+}
+
+export interface TvboxActivatePreview {
+  ok: true;
+  subscriptionId: string;
+  name: string;
+  url: string;
+  lines: TvboxActivatePreviewLine[];
+  entries: TvboxActivatePreviewEntry[];
+  summary: { new: number; dup: number; update: number; errors: number; lines: number };
+  warnings: string[];
+  errors: Array<{ name: string; error: string }>;
 }
 
 /** `#919` 当前启用仓库（服务端台账摘要） */
@@ -1691,36 +1707,21 @@ export interface TvboxActivationResult {
 }
 
 /**
- * 导入预览：多仓自动拆成单仓，并逐项标出「新增 / 重复 / 更新」。
- * 只读，不写地址簿；用户确认后再调 `commitTvboxSubscription`。
+ * `#937` 导入一条地址：不做站源预览，只把仓存进列表（多仓自动拆成多个单仓）。
+ * 同一地址已存在时服务端返回 409，这里抛出错误文案。
  */
-export async function previewTvboxSubscription(body: {
+export async function importTvboxSubscription(body: {
   name?: string;
   url: string;
-}): Promise<TvboxSubscriptionPreview> {
-  const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions/preview`, {
+}): Promise<TvboxSubscriptionImportResult> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions/import`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
-  return j as TvboxSubscriptionPreview;
-}
-
-/** 确认导入：只提交勾中的候选下标（缺省 = 全选） */
-export async function commitTvboxSubscription(body: {
-  entries: TvboxSubCandidate[];
-  selected: number[];
-}): Promise<TvboxSubscriptionCommitResult> {
-  const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions/commit`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
-  return j as TvboxSubscriptionCommitResult;
+  return j as TvboxSubscriptionImportResult;
 }
 export async function getTvboxSubscriptions(): Promise<{
   items: TvboxSubscription[];
@@ -1736,8 +1737,22 @@ export async function getTvboxSubscriptions(): Promise<{
 }
 
 /**
+ * `#937` 启用前预览：展开仓内所有线路，逐站标出「新增 / 重复 / 更新」，不写库。
+ */
+export async function previewActivateTvboxSubscription(id: string): Promise<TvboxActivatePreview> {
+  const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions/${encodeURIComponent(id)}/activate-preview`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j as TvboxActivatePreview;
+}
+
+/**
  * `#919` 启用一条订阅（点击订阅项）。
- * 多仓按线路名拆分，每个线路的站源以线路名为分组导入；成功后清理上一仓的源。
+ * 仓内所有线路按线路名分组导入；成功后清理上一仓的源。
  */
 export async function activateTvboxSubscription(id: string): Promise<TvboxActivationResult> {
   const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions/${encodeURIComponent(id)}/activate`, {

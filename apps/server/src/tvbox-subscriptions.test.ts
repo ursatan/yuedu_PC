@@ -1,8 +1,9 @@
 /**
- * `#918` TVBox 订阅链接用例。
+ * `#918`/`#937` TVBox 订阅链接用例。
  *
- * 重点锁三件事：本地 `clan://` / `file://` 能落到 `data/TVBox`；
- * 多仓自动拆成单仓（相对子仓按父清单位置补全）；重复地址按地址去重。
+ * 重点锁四件事：本地 `clan://` / `file://` 能落到 `data/TVBox`；
+ * 仓库结构按 `storeHouse` / `urls` / `sites` 判定（不靠文件名/线路数量）；
+ * 多仓拆单仓、单仓/单线路原样入列表；重复地址整批拒绝。
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,7 +14,7 @@ import { test } from 'node:test';
 import {
   autoTvboxSubName,
   createTvboxSubsStore,
-  previewTvboxSubscriptions,
+  detectTvboxRepoShape,
   resolveTvboxSubscription,
   type ResolveTvboxSubsDeps,
 } from './tvbox-subscriptions';
@@ -64,60 +65,120 @@ test('非法地址整批拒绝（不静默丢条目）', async () => {
   });
 });
 
-test('merge 按地址去重；名称不同算更新，名称相同算跳过', async () => {
+test('add：同一地址重复导入整批拒绝，不写半批', async () => {
   await withTmp((dir) => {
     const s = createTvboxSubsStore(dir);
-    const first = s.merge([
-      { name: 'A', url: 'https://a.example/a.json' },
-      { name: 'B', url: 'https://a.example/b.json' },
-    ]);
-    assert.equal(first.added, 2);
-    const second = s.merge([
-      { name: 'A 改名', url: 'https://a.example/a.json' },
-      { name: 'B', url: 'https://a.example/b.json' },
-      { name: 'C', url: 'https://a.example/c.json' },
-    ]);
-    assert.equal(second.added, 1);
-    assert.equal(second.updated, 1);
-    assert.equal(second.skipped, 1);
-    assert.equal(second.items.length, 3);
-    assert.equal(second.items.find((x) => x.url.endsWith('/a.json'))?.name, 'A 改名');
+    const first = s.add([{ name: 'A', url: 'https://a.example/a.json' }]);
+    assert.equal(first.added, 1);
+
+    assert.throws(
+      () => s.add([{ name: 'A 改名', url: 'https://a.example/a.json' }]),
+      /已在列表中/,
+    );
+    assert.equal(s.list().length, 1, '重复时整批不写');
+
+    assert.throws(
+      () =>
+        s.add([
+          { name: 'B', url: 'https://a.example/b.json' },
+          { name: 'A', url: 'https://a.example/a.json' },
+        ]),
+      /已在列表中/,
+    );
+    assert.deepEqual(s.list().map((x) => x.name), ['A'], '第二批也不能部分写入');
   });
 });
 
-test('预览判定：地址不存在=新增，名称变了=更新，名称相同=重复', async () => {
-  await withTmp((dir) => {
-    const s = createTvboxSubsStore(dir);
-    s.merge([
-      { name: 'A', url: 'https://a.example/a.json' },
-      { name: 'B', url: 'https://a.example/b.json' },
-    ]);
-    const p = previewTvboxSubscriptions(
-      [
-        { name: 'A', url: 'https://a.example/a.json' },
-        { name: 'B 改名', url: 'https://a.example/b.json' },
-        { name: 'C', url: 'https://a.example/c.json' },
+test('结构识别：storeHouse=多仓，urls=单仓，sites/lives/spider=单线路', () => {
+  assert.equal(detectTvboxRepoShape({ storeHouse: [] }), 'multi');
+  assert.equal(detectTvboxRepoShape({ urls: [] }), 'single');
+  assert.equal(detectTvboxRepoShape({ sites: [] }), 'line');
+  assert.equal(detectTvboxRepoShape({ lives: [] }), 'line');
+  assert.equal(detectTvboxRepoShape({ spider: 'http://x/a.jar' }), 'line');
+  assert.equal(detectTvboxRepoShape({ storeHouse: [], urls: [], sites: [] }), 'multi', '仓的仓优先');
+  assert.equal(detectTvboxRepoShape({ version: '7.0' }), 'unknown');
+  assert.equal(detectTvboxRepoShape(null), 'unknown');
+});
+
+test('多仓（storeHouse）：按仓库拆开；127.0.0.1:9978 本地地址映射回 data/TVBox', async () => {
+  await withTmp(async (dir) => {
+    const root = join(dir, 'TVBox');
+    write(join(root, 'lib', 'ksck.json'), JSON.stringify({
+      storeHouse: [
+        { sourceName: '可视本地仓库', sourceUrl: 'http://127.0.0.1:9978/file/TVBox/本地仓库.json' },
+        { sourceName: '云星在线仓库', sourceUrl: 'clan://localhost/TVBox/lib/zx.json' },
+        { sourceName: '坏仓库', sourceUrl: 'clan://localhost/TVBox/lib/missing.json' },
       ],
-      s.list(),
+    }));
+    write(join(root, '本地仓库.json'), '{"urls":[]}');
+    write(join(root, 'lib', 'zx.json'), '{"urls":[]}');
+
+    const r = await resolveTvboxSubscription(
+      { name: '应被忽略', url: 'clan://localhost/TVBox/lib/ksck.json' },
+      { root, fetchText: fixedFetch('') },
     );
-    assert.deepEqual(p.map((x) => x.verdict), ['dup', 'update', 'new']);
-    assert.ok(p[1]?.existingId);
+    assert.equal(r.ok, true);
+    if (!r.ok) return;
+    assert.equal(r.kind, 'multi');
+    assert.deepEqual(r.entries, [
+      { name: '可视本地仓库', url: 'clan://localhost/TVBox/本地仓库.json' },
+      { name: '云星在线仓库', url: 'clan://localhost/TVBox/lib/zx.json' },
+    ]);
+    assert.match(r.warnings.join('；'), /missing\.json/);
   });
 });
 
-test('只提交勾中的候选；未勾选计 skipped', async () => {
-  await withTmp((dir) => {
-    const s = createTvboxSubsStore(dir);
-    const r = s.merge(
-      [
-        { name: 'A', url: 'https://a.example/a.json' },
-        { name: 'B', url: 'https://a.example/b.json' },
-      ],
-      [1],
+test('单仓（urls）：26 条线路仍是 1 个仓，不按线路拆开', async () => {
+  await withTmp(async (dir) => {
+    const root = join(dir, 'TVBox');
+    const lines = Array.from({ length: 26 }, (_, i) => ({
+      url: `clan://localhost/TVBox/lib/line-${i + 1}.json`,
+      name: `线路 ${i + 1}`,
+    }));
+    write(join(root, '本地仓库.json'), JSON.stringify({ urls: lines }));
+
+    const r = await resolveTvboxSubscription(
+      { name: '我的本地仓', url: 'clan://localhost/TVBox/本地仓库.json' },
+      { root, fetchText: fixedFetch('') },
     );
-    assert.equal(r.added, 1);
-    assert.equal(r.skipped, 1);
-    assert.deepEqual(r.items.map((x) => x.name), ['B']);
+    assert.equal(r.ok, true);
+    if (!r.ok) return;
+    assert.equal(r.kind, 'single');
+    assert.deepEqual(r.entries, [
+      { name: '我的本地仓', url: 'clan://localhost/TVBox/本地仓库.json' },
+    ]);
+  });
+});
+
+test('单线路（sites）：原样作为一个单仓', async () => {
+  await withTmp(async (dir) => {
+    const root = join(dir, 'TVBox');
+    write(join(root, 'lib', 'one.json'), '{"sites":[]}');
+    const r = await resolveTvboxSubscription(
+      { name: '我的单线路', url: 'file://TVBox/lib/one.json' },
+      { root, fetchText: fixedFetch('') },
+    );
+    assert.equal(r.ok, true);
+    if (!r.ok) return;
+    assert.equal(r.kind, 'single');
+    assert.deepEqual(r.entries, [{ name: '我的单线路', url: 'file://TVBox/lib/one.json' }]);
+  });
+});
+
+test('多仓子仓支持相对父文件解析', async () => {
+  await withTmp(async (dir) => {
+    const root = join(dir, 'TVBox');
+    write(join(root, 'lib', 'multi.json'), JSON.stringify({
+      storeHouse: [{ sourceName: 'A', sourceUrl: './a.json' }],
+    }));
+    write(join(root, 'lib', 'a.json'), '{"sites":[]}');
+    const r = await resolveTvboxSubscription(
+      { name: '', url: 'clan://localhost/TVBox/lib/multi.json' },
+      { root, fetchText: fixedFetch('') },
+    );
+    assert.equal(r.ok, true);
+    if (!r.ok) return;
+    assert.deepEqual(r.entries, [{ name: 'A', url: 'clan://localhost/TVBox/lib/a.json' }]);
   });
 });
 
@@ -126,66 +187,38 @@ test('远程多仓：相对子仓按父地址补全，本地子仓按 TVBox 根�
     const root = join(dir, 'TVBox');
     write(join(root, 'lib', 'b.json'), '{"sites":[]}');
     const text = JSON.stringify({
-      urls: [
-        { url: './a.json', name: 'A 线路' },
-        { url: 'clan://localhost/TVBox/lib/b.json', name: 'B 线路' },
-        { url: 'clan://localhost/TVBox/lib/missing.json', name: '坏线路' },
+      storeHouse: [
+        { sourceName: 'A 仓库', sourceUrl: './a.json' },
+        { sourceName: 'B 仓库', sourceUrl: 'clan://localhost/TVBox/lib/b.json' },
+        { sourceName: '坏仓库', sourceUrl: 'clan://localhost/TVBox/lib/missing.json' },
       ],
     });
-    return resolveTvboxSubscription(
-      { name: '应被忽略', url: 'https://repo.test/index.json' },
-      { root, fetchText: fixedFetch(text) },
-    ).then((r) => {
-      assert.equal(r.ok, true);
-      if (!r.ok) return;
-      assert.equal(r.kind, 'multi');
-      assert.deepEqual(r.entries.map((x) => x.url), [
-        'https://repo.test/a.json',
-        'clan://localhost/TVBox/lib/b.json',
-      ]);
-      assert.equal(r.entries[0]?.name, 'A 线路');
-      assert.match(r.warnings.join('；'), /missing\.json/);
-    });
-  });
-});
-
-test('本地多仓：相对子仓落成 clan://TVBox 地址（仍可编辑）', async () => {
-  await withTmp(async (dir) => {
-    const root = join(dir, 'TVBox');
-    write(join(root, 'lib', 'main.json'), JSON.stringify({
-      urls: [
-        { url: './a.json', name: 'A' },
-        { url: '../Hk/b.json', name: 'B' },
-      ],
-    }));
-    write(join(root, 'lib', 'a.json'), '{"sites":[]}');
-    write(join(root, 'Hk', 'b.json'), '{"sites":[]}');
     const r = await resolveTvboxSubscription(
-      { name: '', url: 'clan://localhost/TVBox/lib/main.json' },
-      { root, fetchText: fixedFetch('') },
+      { name: '', url: 'https://repo.test/index.json' },
+      { root, fetchText: fixedFetch(text) },
     );
     assert.equal(r.ok, true);
     if (!r.ok) return;
     assert.equal(r.kind, 'multi');
     assert.deepEqual(r.entries.map((x) => x.url), [
-      'clan://localhost/TVBox/lib/a.json',
-      'clan://localhost/TVBox/Hk/b.json',
+      'https://repo.test/a.json',
+      'clan://localhost/TVBox/lib/b.json',
     ]);
+    assert.equal(r.entries[0]?.name, 'A 仓库');
+    assert.match(r.warnings.join('；'), /missing\.json/);
   });
 });
 
-test('单仓/线路使用输入名称；本地 file:// 能定位到 data/TVBox', async () => {
+test('无法识别的结构 ⇒ 明确报错，不按文件名/线路数量猜', async () => {
   await withTmp(async (dir) => {
     const root = join(dir, 'TVBox');
-    write(join(root, 'lib', 'x.json'), '{"sites":[]}');
+    write(join(root, 'lib', 'junk.json'), '{"version":"7.0"}');
     const r = await resolveTvboxSubscription(
-      { name: '我的单仓', url: 'file://TVBox/lib/x.json' },
+      { name: '', url: 'clan://localhost/TVBox/lib/junk.json' },
       { root, fetchText: fixedFetch('') },
     );
-    assert.equal(r.ok, true);
-    if (!r.ok) return;
-    assert.equal(r.kind, 'single');
-    assert.deepEqual(r.entries, [{ name: '我的单仓', url: 'file://TVBox/lib/x.json' }]);
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.match(r.error, /无法识别的配置结构/);
   });
 });
 

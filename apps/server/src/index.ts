@@ -26,8 +26,17 @@ import type { BatchLoginResult } from './batch-protocol';
 import { runImportInChunks, type ImportRowsBatch } from './import-job';
 // `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
 import { createSourceSubsStore } from './source-subscriptions';
-// `#918` TVBox 订阅链接地址簿（独立文件，允许 clan:// / file:// 本地包地址）
-import { createTvboxSubsStore, previewTvboxSubscriptions, readLocalTvboxFile, resolveTvboxSubscription } from './tvbox-subscriptions';
+// `#918`/`#937` TVBox 订阅链接地址簿（独立文件，允许 clan:// / file:// 本地包地址）
+import {
+  autoTvboxSubName,
+  createTvboxSubsStore,
+  detectTvboxRepoShape,
+  listStoreHouseEntries,
+  listUrlLines,
+  readTvboxAddress,
+  resolveTvboxChildAddress,
+  resolveTvboxSubscription,
+} from './tvbox-subscriptions';
 // `#919` 当前启用仓库台账：切换仓库时只清理上一仓导入且未被用户改过的源
 import { createTvboxActiveStore, sourceSignature, staleSourceIds, type ActiveTvboxRepo } from './tvbox-active';
 import { createTvboxAssetsStore } from './tvbox-assets';
@@ -4077,8 +4086,14 @@ app.put<{ Body: { items?: unknown } }>('/api/tvbox/subscriptions', async (req, r
   }
 });
 
+/**
+ * `#937` 导入一条 TVBox 订阅地址：**不做站源预览**，只把仓存进列表。
+ *
+ * 多仓（`storeHouse`）先拆成多个单仓；单仓（`urls`）/ 单线路（`sites` 等）原样入列表。
+ * 同一地址已在列表里 ⇒ 整批拒绝并返回 409，由前端提示。
+ */
 app.post<{ Body: { name?: unknown; url?: unknown } }>(
-  '/api/tvbox/subscriptions/preview',
+  '/api/tvbox/subscriptions/import',
   async (req, reply) => {
     const name = typeof req.body?.name === 'string' ? req.body.name : '';
     const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
@@ -4093,38 +4108,19 @@ app.post<{ Body: { name?: unknown; url?: unknown } }>(
       },
     );
     if (!resolved.ok) return reply.code(400).send({ error: resolved.error });
-    // 与「导入源」一致：先预览（新增 / 重复 / 更新 + 勾选），用户确认后再落盘
-    return {
-      kind: resolved.kind,
-      warnings: resolved.warnings,
-      entries: previewTvboxSubscriptions(resolved.entries, tvboxSubsStore.list()),
-    };
-  },
-);
-
-/**
- * `#918` 确认导入：只写用户勾中的条目。
- * `entries` 用预览返回的候选（含 verdict），`selected` 是候选下标；缺省 = 全选。
- */
-app.post<{ Body: { entries?: unknown; selected?: unknown } }>(
-  '/api/tvbox/subscriptions/commit',
-  async (req, reply) => {
-    const raw = Array.isArray(req.body?.entries) ? req.body.entries : [];
-    const entries = raw
-      .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && !Array.isArray(x))
-      .map((x) => ({
-        name: typeof x['name'] === 'string' ? x['name'] : '',
-        url: typeof x['url'] === 'string' ? x['url'] : '',
-        ...(typeof x['parentUrl'] === 'string' && x['parentUrl'].trim()
-          ? { parentUrl: x['parentUrl'] }
-          : {}),
-      }));
-    if (!entries.length) return reply.code(400).send({ error: '没有可导入的条目' });
-    const selected = Array.isArray(req.body?.selected)
-      ? (req.body.selected as unknown[]).filter((n): n is number => typeof n === 'number')
-      : undefined;
+    // 同一地址重复导入 ⇒ 拒绝；多仓里部分子仓已存在 ⇒ 跳过已存在的，导入其余新仓
+    const existing = new Set(tvboxSubsStore.list().map((s) => s.url));
+    const fresh = resolved.entries.filter((e) => !existing.has(e.url.trim()));
+    const skipped = resolved.entries.length - fresh.length;
+    if (!fresh.length) {
+      const dup = resolved.entries.map((e) => e.url).slice(0, 2).join('、');
+      return reply.code(409).send({
+        error: `${resolved.kind === 'multi' ? '这些仓库' : '该仓'}已在列表中：${dup}`,
+      });
+    }
     try {
-      return tvboxSubsStore.merge(entries, selected);
+      const r = tvboxSubsStore.add(fresh);
+      return { ...r, skipped, kind: resolved.kind, warnings: resolved.warnings };
     } catch (e) {
       return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
     }
@@ -4152,54 +4148,142 @@ function publicActiveRepo(rec: ActiveTvboxRepo | null) {
   };
 }
 
-/** 读一条订阅/线路地址：本地包走 `data/TVBox`，远程走导入链路（TVBox UA → 浏览器 UA） */
-async function readTvboxLineText(url: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
-  if (/^(clan|file):\/\//i.test(url)) {
-    const local = readLocalTvboxFile(url, TVBOX_LOCAL_ROOT);
-    return local.ok ? { ok: true, text: local.text } : { ok: false, error: local.error };
-  }
-  const got = await fetchImportText(url);
-  return got.ok ? { ok: true, text: got.text } : { ok: false, error: got.error };
+interface WalkedTvboxLine {
+  name: string;
+  url: string;
+  text: string;
 }
 
 /**
- * 把一条订阅展开成「线路 → 配置原文」。
- * 单线路直接返回自身；多仓递归拆（最多 2 层，与导入链路的 `TVBOX_REPO_DEPTH` 同口径）。
+ * `#937` 把一条单仓展开成「线路 → 配置原文」。
+ *
+ *  · `storeHouse`（多仓）：逐个仓库递归（最多 2 层）；
+ *  · `urls`（单仓）：每个 `urls` 条目就是一条线路；
+ *  · `sites`/`lives`/`spider`（单线路）：整份配置就是一条线路。
+ *
+ * 线路名取 `urls` / `storeHouse` 条目里的名称；单线路取订阅名。
  */
 async function walkTvboxLines(
   name: string,
   url: string,
   depth: number,
-): Promise<{ lines: Array<{ name: string; url: string; text: string }>; errors: Array<{ name: string; error: string }> }> {
-  const got = await readTvboxLineText(url);
+): Promise<{ lines: WalkedTvboxLine[]; errors: Array<{ name: string; error: string }> }> {
+  const got = await readTvboxAddress(url, {
+    root: TVBOX_LOCAL_ROOT,
+    fetchText: async (u) => {
+      const r = await fetchImportText(u);
+      return r.ok ? { ok: true, text: r.text } : { ok: false, error: r.error };
+    },
+  });
   if (!got.ok) return { lines: [], errors: [{ name, error: got.error }] };
 
   const shell = unwrapConfigShell(got.text);
-  const scope = shell.ok && shell.json !== undefined ? detectRepoScope(shell.json) : undefined;
-  if (scope !== 'multi') return { lines: [{ name, url, text: got.text }], errors: [] };
-  if (depth >= 2) return { lines: [], errors: [{ name, error: '多仓嵌套超过 2 层，已停止展开' }] };
+  if (!shell.ok || shell.json === undefined) {
+    return { lines: [], errors: [{ name, error: shell.reason ?? '不是可识别的 TVBox 配置 JSON' }] };
+  }
 
-  const resolved = await resolveTvboxSubscription(
-    { name, url },
-    {
-      root: TVBOX_LOCAL_ROOT,
-      fetchText: async (u) => {
-        const r = await fetchImportText(u);
-        return r.ok ? { ok: true, text: r.text } : { ok: false, error: r.error };
-      },
-    },
-  );
-  if (!resolved.ok) return { lines: [], errors: [{ name, error: resolved.error }] };
+  const shape = detectTvboxRepoShape(shell.json);
+  if (shape === 'unknown') {
+    return { lines: [], errors: [{ name, error: '无法识别的配置结构（需要 storeHouse / urls / sites / lives / spider）' }] };
+  }
+  if (shape === 'line') return { lines: [{ name, url, text: got.text }], errors: [] };
+  if (depth >= 2) return { lines: [], errors: [{ name, error: '仓库嵌套超过 2 层，已停止展开' }] };
 
-  const lines: Array<{ name: string; url: string; text: string }> = [];
+  const children = shape === 'multi' ? listStoreHouseEntries(shell.json) : listUrlLines(shell.json);
+  if (!children.length) {
+    return { lines: [], errors: [{ name, error: shape === 'multi' ? '多仓清单里没有仓库' : '单仓里没有线路' }] };
+  }
+
+  const lines: WalkedTvboxLine[] = [];
   const errors: Array<{ name: string; error: string }> = [];
-  for (const child of resolved.entries) {
-    const sub = await walkTvboxLines(child.name, child.url, depth + 1);
+  for (const child of children) {
+    const resolved = resolveTvboxChildAddress(child.url, { url, abs: got.abs }, TVBOX_LOCAL_ROOT);
+    if (!resolved) {
+      errors.push({ name: child.name || child.url, error: `无法解析线路地址：${child.url}` });
+      continue;
+    }
+    const childName = (
+      child.name && child.name !== child.url ? child.name : autoTvboxSubName(resolved)
+    ).slice(0, 80);
+    const sub = await walkTvboxLines(childName, resolved, depth + 1);
     lines.push(...sub.lines);
     errors.push(...sub.errors);
   }
   return { lines, errors };
 }
+
+/**
+ * `#937` 启用前预览：展开仓库内所有线路，逐站给出「新增 / 重复 / 更新」。
+ * 只读，不写库；用户确认后再走 `activate`。
+ */
+app.post<{ Params: { id: string } }>(
+  '/api/tvbox/subscriptions/:id/activate-preview',
+  async (req, reply) => {
+    const sub = tvboxSubsStore.list().find((s) => s.id === req.params.id);
+    if (!sub) return reply.code(404).send({ error: '订阅不存在（可能已被删除）' });
+
+    const walked = await walkTvboxLines(sub.name, sub.url, 0);
+    if (!walked.lines.length) {
+      return reply.code(400).send({
+        error: walked.errors[0]?.error || '没有可导入的线路',
+        lines: [],
+        errors: walked.errors,
+      });
+    }
+
+    type Verdict = 'new' | 'dup' | 'update';
+    const entries: Array<{ line: string; name: string; kind: string; verdict: Verdict }> = [];
+    const lines: Array<{
+      name: string;
+      url: string;
+      new: number;
+      dup: number;
+      update: number;
+      errors: number;
+      error?: string;
+    }> = [];
+    const summary = { new: 0, dup: 0, update: 0, errors: 0, lines: 0 };
+
+    for (const line of walked.lines) {
+      const p = hub.previewImport(line.text, {
+        format: 'tvbox',
+        group: line.name,
+        sourceLabel: line.name,
+      });
+      const counts = {
+        new: p.valid.length,
+        update: p.updatable.length,
+        dup: p.duplicates.length,
+        errors: p.errors.length,
+      };
+      summary.new += counts.new;
+      summary.update += counts.update;
+      summary.dup += counts.dup;
+      summary.errors += counts.errors;
+      for (const x of p.valid) entries.push({ line: line.name, name: x.name, kind: x.kind, verdict: 'new' });
+      for (const x of p.updatable) entries.push({ line: line.name, name: x.name, kind: x.kind, verdict: 'update' });
+      for (const x of p.duplicates) entries.push({ line: line.name, name: x.name, kind: x.kind, verdict: 'dup' });
+      const error =
+        !counts.new && !counts.update && !counts.dup && counts.errors
+          ? p.note || p.errors[0]?.reason || '这份线路里没有可导入的站点'
+          : undefined;
+      lines.push({ name: line.name, url: line.url, ...counts, ...(error ? { error } : {}) });
+    }
+    summary.lines = lines.length;
+
+    return {
+      ok: true,
+      subscriptionId: sub.id,
+      name: sub.name,
+      url: sub.url,
+      lines,
+      entries,
+      summary,
+      warnings: walked.errors.map((e) => `${e.name}：${e.error}`),
+      errors: walked.errors,
+    };
+  },
+);
 
 app.post<{ Params: { id: string } }>(
   '/api/tvbox/subscriptions/:id/activate',

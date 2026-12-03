@@ -1,25 +1,26 @@
 <script setup lang="ts">
 /**
- * `#918` TVBox 订阅链接管理（源管理 →「导入源」→ TVBox 站点源）。
+ * `#918`/`#937` TVBox 订阅链接管理（源管理 →「导入源」→ TVBox 站点源）。
  *
- * 本轮只做「订阅地址簿 + 导入列表」：
- *  - 上方名称/地址输入 + 导入；
- *  - 列表默认只显示名称，地址放在 hover tooltip 里（`title`，不占行宽）；
- *  - 每行编辑 / 复制 / 删除；按地址去重由服务端保证。
- * 多仓拆分、本地 `clan://` / `file://` 解析都在服务端（`apps/server/src/tvbox-subscriptions.ts`）。
+ * 列表只存「单仓」：
+ *  - 多仓（`storeHouse`）导入时拆成多个单仓；
+ *  - 单仓（`urls`）原样存一条（仓内多条线路在启用时才展开）；
+ *  - 单线路（`sites`/`lives`/`spider`）当成一个单仓。
+ *
+ * 导入阶段**不做站源预览**；点「启用」时才展开仓内所有线路，逐站预览
+ * 「新增 / 重复 / 更新」，确认后才真正入库。
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 
 import {
-  getTvboxSubscriptions,
-  previewTvboxSubscription,
-  commitTvboxSubscription,
-  putTvboxSubscriptions,
   activateTvboxSubscription,
+  getTvboxSubscriptions,
+  importTvboxSubscription,
+  previewActivateTvboxSubscription,
+  putTvboxSubscriptions,
+  type TvboxActivatePreview,
   type TvboxActiveRepo,
-  type TvboxSubPreviewEntry,
   type TvboxSubscription,
-  type TvboxSubscriptionPreview,
 } from '../api';
 import { useSourcesStore } from '../stores/sources';
 
@@ -30,6 +31,8 @@ const items = ref<TvboxSubscription[]>([]);
 const active = ref<TvboxActiveRepo | null>(null);
 /** 正在启用的订阅 id（按钮/行显示进度） */
 const activatingId = ref('');
+/** 正在做启用预览的订阅 id */
+const previewingId = ref('');
 const loading = ref(true);
 const busy = ref(false);
 const err = ref('');
@@ -38,46 +41,21 @@ const notice = ref('');
 const name = ref('');
 const url = ref('');
 
-const preview = ref<TvboxSubscriptionPreview | null>(null);
-const checked = ref<Set<number>>(new Set());
+/** `#937` 启用前预览（展开仓内所有线路后的站源判定） */
+const activatePreview = ref<TvboxActivatePreview | null>(null);
 
 const editId = ref('');
 const editName = ref('');
 const editUrl = ref('');
 
-/** 默认勾选「新增 + 更新」，重复默认不勾（与「导入源」一致） */
-function seedChecked(p: TvboxSubscriptionPreview): void {
-  checked.value = new Set(p.entries.map((e, i) => (e.verdict === 'dup' ? -1 : i)).filter((i) => i >= 0));
-}
+const VERDICT_LABEL = { new: '新增', dup: '重复', update: '更新' } as const;
 
-function toggleRow(i: number): void {
-  const s = new Set(checked.value);
-  if (s.has(i)) s.delete(i);
-  else s.add(i);
-  checked.value = s;
-}
-
-const allChecked = computed(
-  () => !!preview.value && preview.value.entries.length > 0 && checked.value.size === preview.value.entries.length,
+/** 预览表最多渲染多少站，避免大仓（上千站）把页面卡住 */
+const MAX_PREVIEW_ROWS = 300;
+const previewRows = computed(() => activatePreview.value?.entries.slice(0, MAX_PREVIEW_ROWS) ?? []);
+const previewTrimmed = computed(
+  () => Math.max(0, (activatePreview.value?.entries.length ?? 0) - previewRows.value.length),
 );
-const someChecked = computed(() => checked.value.size > 0 && !allChecked.value);
-
-function toggleAll(): void {
-  if (!preview.value) return;
-  checked.value = allChecked.value ? new Set() : new Set(preview.value.entries.map((_, i) => i));
-}
-
-const VERDICT_LABEL: Record<TvboxSubPreviewEntry['verdict'], string> = {
-  new: '新增',
-  dup: '重复',
-  update: '更新',
-};
-
-watch([name, url], () => {
-  // 输入变了，旧预览就作废（避免拿上一次的判定去提交）
-  preview.value = null;
-  checked.value = new Set();
-});
 
 function fail(e: unknown, prefix: string): void {
   err.value = prefix + (e instanceof Error ? e.message : String(e));
@@ -97,8 +75,8 @@ async function load(): Promise<void> {
   }
 }
 
-/** 第一步：解析地址（多仓自动拆单仓）并出「新增 / 重复 / 更新」预览，不写盘 */
-async function doPreview(): Promise<void> {
+/** 导入：只把仓存进列表（多仓自动拆单仓），同一地址重复导入由服务端拒绝 */
+async function doImport(): Promise<void> {
   if (busy.value) return;
   const u = url.value.trim();
   if (!u) {
@@ -109,47 +87,17 @@ async function doPreview(): Promise<void> {
   err.value = '';
   notice.value = '';
   try {
-    const p = await previewTvboxSubscription({ name: name.value.trim(), url: u });
-    preview.value = p;
-    seedChecked(p);
-    if (p.warnings.length) {
-      const more = p.warnings.length > 2 ? ` 等 ${p.warnings.length} 条` : '';
-      notice.value = p.warnings.slice(0, 2).join('；') + more;
-    }
-  } catch (e) {
-    preview.value = null;
-    fail(e, '预览失败：');
-  } finally {
-    busy.value = false;
-  }
-}
-
-/** 第二步：只落盘用户勾中的条目 */
-async function doCommit(): Promise<void> {
-  if (busy.value || !preview.value) return;
-  const selected = [...checked.value].sort((a, b) => a - b);
-  if (!selected.length) {
-    err.value = '请至少勾选一条要导入的订阅';
-    return;
-  }
-  busy.value = true;
-  err.value = '';
-  notice.value = '';
-  try {
-    const r = await commitTvboxSubscription({
-      entries: preview.value.entries.map((e) => ({
-        name: e.name,
-        url: e.url,
-        ...(e.parentUrl ? { parentUrl: e.parentUrl } : {}),
-      })),
-      selected,
-    });
+    const r = await importTvboxSubscription({ name: name.value.trim(), url: u });
     items.value = r.items;
-    preview.value = null;
-    checked.value = new Set();
     name.value = '';
     url.value = '';
-    notice.value = `导入完成 · 新增 ${r.added} · 更新 ${r.updated} · 跳过 ${r.skipped}`;
+    const more = r.warnings.length
+      ? `；${r.warnings.slice(0, 2).join('；')}${r.warnings.length > 2 ? ` 等 ${r.warnings.length} 条` : ''}`
+      : '';
+    notice.value =
+      (r.kind === 'multi' ? `已按多仓拆成 ${r.added} 个单仓` : `已导入 ${r.added} 个仓`) +
+      (r.skipped ? ` · 跳过已在列表中的 ${r.skipped} 个` : '') +
+      more;
   } catch (e) {
     fail(e, '导入失败：');
   } finally {
@@ -158,14 +106,14 @@ async function doCommit(): Promise<void> {
 }
 
 /**
- * `#919` 点击订阅项 = 启用该仓。
+ * 点击订阅 = 先展开线路做启用预览。
  *
  * 切换仓库会清理上一仓导入的源：台账只记「上次导入的 id + 当时 raw 指纹」，
  * 用户手动添加的源不在台账里；改过的源指纹变了会保留 —— 所以确认文案只说
  * 「台账内且未改动的源」，不承诺「全部删除」。
  */
-async function activate(s: TvboxSubscription): Promise<void> {
-  if (busy.value || activatingId.value) return;
+async function beginActivate(s: TvboxSubscription): Promise<void> {
+  if (busy.value || activatingId.value || previewingId.value) return;
   if (active.value && active.value.subscriptionId !== s.id) {
     const ok = confirm(
       `切换到「${s.name}」？\n\n` +
@@ -174,7 +122,38 @@ async function activate(s: TvboxSubscription): Promise<void> {
     );
     if (!ok) return;
   }
+  previewingId.value = s.id;
+  err.value = '';
+  notice.value = '';
+  activatePreview.value = null;
+  try {
+    const p = await previewActivateTvboxSubscription(s.id);
+    activatePreview.value = p;
+    if (p.warnings.length) {
+      notice.value = p.warnings.slice(0, 2).join('；') + (p.warnings.length > 2 ? ` 等 ${p.warnings.length} 条` : '');
+    }
+  } catch (e) {
+    fail(e, '预览失败：');
+  } finally {
+    previewingId.value = '';
+  }
+}
+
+function cancelActivation(): void {
+  activatePreview.value = null;
+}
+
+/** 确认启用：真正入库，并清理上一仓未改动的源 */
+async function confirmActivation(): Promise<void> {
+  const p = activatePreview.value;
+  if (!p || busy.value || activatingId.value) return;
+  const s = items.value.find((x) => x.id === p.subscriptionId);
+  if (!s) {
+    activatePreview.value = null;
+    return;
+  }
   activatingId.value = s.id;
+  busy.value = true;
   err.value = '';
   notice.value = '';
   try {
@@ -184,6 +163,7 @@ async function activate(s: TvboxSubscription): Promise<void> {
     active.value = g.active ?? r.active;
     // 源管理页/发现页共用 store：启用后立即刷新，关掉对话框就能看到新列表
     await sourcesStore.loadMeta(true);
+    activatePreview.value = null;
     const lineText = r.lines.length > 1 ? ` · ${r.lines.length} 条线路` : '';
     notice.value =
       `已启用「${s.name}」${lineText} · 导入 ${r.inserted} · 更新 ${r.updated}` +
@@ -195,6 +175,7 @@ async function activate(s: TvboxSubscription): Promise<void> {
     fail(e, '启用失败：');
   } finally {
     activatingId.value = '';
+    busy.value = false;
   }
 }
 
@@ -289,8 +270,8 @@ onMounted(() => void load());
         <span class="lab">名称</span>
         <input
           v-model="name" class="inp" data-tvbox-sub-name
-          placeholder="单仓 / 线路用这个名称；多仓会改用子仓名称"
-          @keyup.enter="doPreview"
+          placeholder="单仓 / 单线路用这个名称；多仓会改用仓库名"
+          @keyup.enter="doImport"
         />
       </div>
       <div class="row">
@@ -298,67 +279,76 @@ onMounted(() => void load());
         <input
           v-model="url" class="inp" data-tvbox-sub-url
           placeholder="https://…；clan://localhost/TVBox/lib/x.json；file://TVBox/lib/x.json"
-          @keyup.enter="doPreview"
+          @keyup.enter="doImport"
         />
-        <button class="btn sm primary" :disabled="busy" data-tvbox-sub-import @click="doPreview">
-          {{ busy ? '⟳ 解析中…' : '导入' }}
+        <button class="btn sm primary" :disabled="busy" data-tvbox-sub-import @click="doImport">
+          {{ busy ? '⟳ 导入中…' : '导入' }}
         </button>
       </div>
       <div class="hint">
-        支持多仓（自动拆成多个单仓，名称取子仓名）、单仓、单线路。
-        本地地址以 <code>data\TVBox</code> 为根解析 <code>clan://localhost/TVBox/…</code> 与 <code>file://TVBox/…</code>。
-        点「导入」先出预览（新增 / 重复 / 更新），确认后才写入列表。
+        支持多仓（<code>storeHouse</code>，导入时拆成多个单仓）、单仓（<code>urls</code>，仓内多条线路）、
+        单线路（<code>sites</code> / <code>lives</code> / <code>spider</code>）。导入只把仓存进列表，不预览站源；
+        同一地址重复导入会被拒绝。本地地址以 <code>data\TVBox</code> 为根解析
+        <code>clan://localhost/TVBox/…</code> 与 <code>file://TVBox/…</code>。
         <br />
-        <b>点击列表项即启用该仓</b>：按线路名建分组导入站源；切换到别的仓时，会清理上一仓导入且未被你改过的源，
-        不会影响你手动添加的源。
+        <b>点击列表项 = 展开仓内线路并预览站源</b>（新增 / 重复 / 更新），确认后才入库；
+        切换到别的仓时，会清理上一仓导入且未被你改过的源，不会影响你手动添加的源。
       </div>
     </div>
 
     <div v-if="err" class="err">{{ err }}</div>
     <div v-else-if="notice" class="notice">{{ notice }}</div>
 
-    <!-- `#918` 导入预览：与「导入源」同一套判定语义，确认后才落盘 -->
-    <div v-if="preview" class="pv">
+    <!-- `#937` 启用预览：展开仓内所有线路后，逐站标「新增 / 重复 / 更新」 -->
+    <div v-if="activatePreview" class="pv">
       <div class="pv-head">
-        <span class="tag acc">{{ preview.kind === 'multi' ? '多仓展开' : '单仓 / 线路' }}</span>
-        <span>共 {{ preview.entries.length }} 条</span>
-        <span class="pv-hint">默认勾选「新增 + 更新」；重复默认不勾（勾中且名称不同会覆盖）</span>
+        <span class="tag acc">启用预览</span>
+        <span>{{ activatePreview.name }} · {{ activatePreview.summary.lines }} 条线路</span>
+        <span class="pv-hint">
+          新增 {{ activatePreview.summary.new }} · 重复 {{ activatePreview.summary.dup }} ·
+          更新 {{ activatePreview.summary.update }}
+          <template v-if="activatePreview.summary.errors"> · 错误 {{ activatePreview.summary.errors }}</template>
+        </span>
+      </div>
+      <div v-if="activatePreview.errors.length" class="pv-warn">
+        部分线路失败：{{ activatePreview.errors.slice(0, 2).map((e) => `${e.name}：${e.error}`).join('；') }}
+        <template v-if="activatePreview.errors.length > 2"> 等 {{ activatePreview.errors.length }} 条</template>
       </div>
       <div class="tbl-wrap">
-        <div class="tbl-bar">
-          <label class="pick">
-            <input type="checkbox" :checked="allChecked" :indeterminate="someChecked" @change="toggleAll" />
-            <span>全选</span>
-          </label>
-          <span class="tbl-hint">已选 <b>{{ checked.size }}</b> / {{ preview.entries.length }} 条</span>
-        </div>
         <table class="tbl">
           <thead>
             <tr>
-              <th style="width: 34px"></th>
-              <th style="width: 40px">#</th>
-              <th>名称</th>
+              <th style="width: 160px">线路</th>
+              <th>站点</th>
               <th style="width: 76px">判定</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(e, i) in preview.entries" :key="e.url" :class="{ off: !checked.has(i) }">
-              <td><input type="checkbox" :checked="checked.has(i)" @change="toggleRow(i)" /></td>
-              <td>{{ i + 1 }}</td>
-              <td :title="e.url">{{ e.name }}</td>
+            <tr v-for="(e, i) in previewRows" :key="`${e.line}-${i}`">
+              <td class="ell" :title="e.line">{{ e.line }}</td>
+              <td class="ell" :title="e.name">{{ e.name }}</td>
               <td>
                 <span class="tag" :class="e.verdict === 'new' ? 'green' : e.verdict === 'update' ? 'blue' : 'orange'">
                   {{ VERDICT_LABEL[e.verdict] }}
                 </span>
               </td>
             </tr>
+            <tr v-if="!activatePreview.entries.length">
+              <td colspan="3" class="empty-row">没有解析到可导入的站点</td>
+            </tr>
           </tbody>
         </table>
       </div>
+      <div v-if="previewTrimmed > 0" class="pv-hint">
+        仅显示前 {{ previewRows.length }} 站，另有 {{ previewTrimmed }} 站未展示（启用时仍会全部导入）。
+      </div>
       <div class="pv-foot">
-        <button class="btn sm ghost" :disabled="busy" @click="preview = null">取消预览</button>
-        <button class="btn sm primary" :disabled="busy || !checked.size" data-tvbox-sub-commit @click="doCommit">
-          {{ busy ? '⟳ 写入中…' : `确认导入 ${checked.size} 条` }}
+        <button class="btn sm ghost" :disabled="busy" @click="cancelActivation">取消</button>
+        <button
+          class="btn sm primary" :disabled="busy || !activatePreview.entries.length"
+          data-tvbox-activate-commit @click="confirmActivation"
+        >
+          {{ busy ? '⟳ 启用中…' : `确认启用（${activatePreview.summary.lines} 条线路）` }}
         </button>
       </div>
     </div>
@@ -371,7 +361,7 @@ onMounted(() => void load());
       <li
         v-for="s in items" :key="s.id"
         class="sub-item"
-        :class="{ on: active?.subscriptionId === s.id, activating: activatingId === s.id }"
+        :class="{ on: active?.subscriptionId === s.id, activating: activatingId === s.id || previewingId === s.id }"
         :data-tvbox-sub-id="s.id"
       >
         <template v-if="editId === s.id">
@@ -385,30 +375,32 @@ onMounted(() => void load());
           </div>
         </template>
         <template v-else>
-          <!-- 地址默认不显示：只放在 title（hover tooltip）里，避免列表被长链接撑爆 -->
+          <!-- 仓库名 + 链接；完整地址放 title（hover）里 -->
           <div
-            class="sub-main" :title="`${s.url}\n点击启用这个仓`"
+            class="sub-main"
+            :title="`${s.url}\n点击展开并预览这个仓的站源`"
             :data-tvbox-sub-activate="s.id"
-            @click="activate(s)"
+            @click="beginActivate(s)"
           >
             <div class="sub-name">
               {{ s.name }}
               <span v-if="active?.subscriptionId === s.id" class="tag green">使用中</span>
             </div>
             <div class="sub-meta">
-              {{ s.parentUrl ? '多仓子项' : '单仓 / 线路' }}
-              <span v-if="activatingId === s.id"> · ⟳ 启用中…</span>
+              <span class="ell" :title="s.url">{{ s.url }}</span>
+              <span v-if="previewingId === s.id"> · ⟳ 解析中…</span>
+              <span v-else-if="activatingId === s.id"> · ⟳ 启用中…</span>
               <span v-else> · 点击启用</span>
             </div>
           </div>
           <div class="ops" @click.stop>
             <button
               class="btn mini" :class="{ primary: !active || active.subscriptionId !== s.id }"
-              :disabled="busy || !!activatingId" data-tvbox-sub-enable @click="activate(s)"
-            >{{ activatingId === s.id ? '⟳ 启用中…' : '▶ 启用' }}</button>
-            <button class="btn mini ghost" :disabled="busy || !!activatingId" @click="startEdit(s)">编辑</button>
-            <button class="btn mini ghost" :disabled="busy || !!activatingId" @click="copy(s)">复制</button>
-            <button class="btn mini ghost" :disabled="busy || !!activatingId" @click="remove(s)">删除</button>
+              :disabled="busy || !!activatingId || !!previewingId" data-tvbox-sub-enable @click="beginActivate(s)"
+            >{{ previewingId === s.id ? '⟳ 解析中…' : activatingId === s.id ? '⟳ 启用中…' : '▶ 启用' }}</button>
+            <button class="btn mini ghost" :disabled="busy || !!activatingId || !!previewingId" @click="startEdit(s)">编辑</button>
+            <button class="btn mini ghost" :disabled="busy || !!activatingId || !!previewingId" @click="copy(s)">复制</button>
+            <button class="btn mini ghost" :disabled="busy || !!activatingId || !!previewingId" @click="remove(s)">删除</button>
           </div>
         </template>
       </li>
@@ -462,29 +454,28 @@ onMounted(() => void load());
   font-size: 13px; color: var(--text);
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-.sub-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
+.sub-meta {
+  display: flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--muted); margin-top: 3px;
+  min-width: 0;
+}
+.sub-meta .ell { flex: 0 1 auto; min-width: 0; }
+.ell { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ops { display: flex; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
 .edit { flex: 1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .edit .inp { min-width: 180px; }
 
-/* 导入预览 */
+/* 启用预览 */
 .pv { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg-0); }
 .pv-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--text-1); }
 .pv-hint { color: var(--muted); font-size: 11.5px; }
-.tbl-wrap { margin-top: 8px; max-height: 220px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.pv-warn { margin-top: 6px; font-size: 11.5px; color: var(--orange); line-height: 1.6; }
+.tbl-wrap { margin-top: 8px; max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 .tbl { width: 100%; border-collapse: collapse; }
 .tbl th, .tbl td { padding: 6px 8px; font-size: 12px; text-align: left; border-bottom: 1px solid var(--border); }
 .tbl th { background: var(--bg-2); color: var(--muted); font-weight: 500; position: sticky; top: 0; z-index: 1; }
-.tbl tbody tr.off { opacity: 0.45; }
-.tbl input[type='checkbox'] { width: 14px; height: 14px; accent-color: var(--acc); cursor: pointer; }
-.tbl-bar {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 6px 8px; border-bottom: 1px solid var(--border);
-  background: var(--bg-2); position: sticky; top: 0; z-index: 2;
-}
-.pick { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-1); cursor: pointer; }
-.pick input { width: 14px; height: 14px; accent-color: var(--acc); cursor: pointer; }
-.tbl-hint { font-size: 11.5px; color: var(--muted); }
+.tbl td.ell { max-width: 360px; }
+.empty-row { text-align: center; color: var(--muted); }
 .pv-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .tag {
   padding: 1px 7px; border-radius: 999px; font-size: 10.5px;
