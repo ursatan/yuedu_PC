@@ -62,8 +62,15 @@ const lineIdx = ref(0);
 const lineTried = ref<Set<number>>(new Set());
 /** 当前源的线路记忆：频道身份键 → 上次播放的线路 URL（按源隔离持久化） */
 const lineMemory = ref<Record<string, string>>({});
-/** 线路切换状态回报（失败自动切换 / 手动换线 / 超时 / 记忆线路回退） */
+/** 线路切换状态回报（失败自动切换 / 手动换线 / 超时 / 停更 / 记忆线路回退） */
 const lineNotice = ref('');
+/** `#933` 提示类型：失败=红、超时=橙、停更=琥珀、手动/记忆=灰，三种原因一眼可分 */
+type LineNoticeKind = '' | 'info' | 'warn' | 'error' | 'stale';
+const lineNoticeKind = ref<LineNoticeKind>('');
+function setLineNotice(text: string, kind: Exclude<LineNoticeKind, ''> = 'info'): void {
+  lineNotice.value = text;
+  lineNoticeKind.value = text ? kind : '';
+}
 /** `#923` 左栏 tab：频道列表 / 收藏（收藏按直播源独立） */
 const tab = ref<'list' | 'favorites'>('list');
 /** 当前源的收藏键集合（`liveChannelKey`）；换源/刷新时重新读取 */
@@ -397,24 +404,27 @@ function switchLine(dir: -1 | 1): void {
   if (!current.value || total <= 1) return;
   const next = lineIdx.value + dir;
   if (next < 0 || next >= total) {
-    lineNotice.value =
-      next < 0 ? `已是第一条线路（1/${total}）` : `已是最后一条线路（${total}/${total}）`;
+    setLineNotice(
+      next < 0 ? `已是第一条线路（1/${total}）` : `已是最后一条线路（${total}/${total}）`,
+      'info',
+    );
     return;
   }
   lineIdx.value = next;
   resetLineTried(next);
   lineStartFromMemory = false;
   persistCurrentLine();
-  lineNotice.value = `已切换到线路（${next + 1}/${total}）`;
+  setLineNotice(`已切换到线路（${next + 1}/${total}）`, 'info');
 }
 
 /**
- * 自动换线：`error` 播放失败 / `timeout` 起播超时或无数据。
+ * 自动换线：`error` 播放失败 / `timeout` 起播超时或无数据 / `stale` 清单停更。
  *
  * 起播线来自记忆且不是第一条时，**第一次失败先回退到第一条**（用户要求：
  * 记忆线路失效不要卡死）；之后按顺序找本次还没试过的线路，全部试完才报失败。
+ * `#933` 三种原因用不同文案与颜色，用户能分清「线路挂了 / 网慢超时 / 清单没更新」。
  */
-function autoSwitchLine(reason: 'error' | 'timeout'): boolean {
+function autoSwitchLine(reason: 'error' | 'timeout' | 'stale'): boolean {
   const total = currentUrls.value.length;
   if (!current.value || total <= 1) return false;
   const from = lineIdx.value;
@@ -433,8 +443,13 @@ function autoSwitchLine(reason: 'error' | 'timeout'): boolean {
     }
   }
   if (next < 0) {
-    lineNotice.value =
-      reason === 'error' ? `全部 ${total} 条线路均无法播放` : `全部 ${total} 条线路均超时/无数据`;
+    if (reason === 'stale') {
+      setLineNotice(`全部 ${total} 条线路清单均已停止更新，可能是失效直播`, 'stale');
+    } else if (reason === 'timeout') {
+      setLineNotice(`全部 ${total} 条线路均超时/无数据`, 'warn');
+    } else {
+      setLineNotice(`全部 ${total} 条线路均无法播放`, 'error');
+    }
     return false;
   }
   const tried = new Set(lineTried.value);
@@ -443,11 +458,19 @@ function autoSwitchLine(reason: 'error' | 'timeout'): boolean {
   lineIdx.value = next;
   persistCurrentLine();
   const timeoutSec = Math.max(1, Math.round(lineTimeoutMs.value / 1000));
-  const label = reason === 'error' ? '线路播放失败' : `线路 ${timeoutSec}s 超时/无数据`;
-  lineNotice.value =
+  const label =
+    reason === 'stale'
+      ? '该线路清单已停止更新，可能是失效直播'
+      : reason === 'timeout'
+        ? `线路 ${timeoutSec}s 超时/无数据`
+        : '线路播放失败';
+  const kind: Exclude<LineNoticeKind, ''> = reason === 'stale' ? 'stale' : reason === 'timeout' ? 'warn' : 'error';
+  setLineNotice(
     next === 0 && from !== 0
       ? `${label}，已回退到第一条线路（1/${total}）`
-      : `${label}，已自动切换（${next + 1}/${total}）`;
+      : `${label}，已自动切换（${next + 1}/${total}）`,
+    kind,
+  );
   return true;
 }
 
@@ -455,7 +478,7 @@ function onPlayerError(msg: string): void {
   clearLineTimer();
   // 回看地址是固定节目，不参与直播线路轮换
   if (replayUrl.value) {
-    lineNotice.value = msg;
+    setLineNotice(msg, 'error');
     return;
   }
   // 多线路频道：统一由 autoSwitchLine 回报「已切换 / 全部失败」；单线路才直接显示播放器错误
@@ -463,7 +486,24 @@ function onPlayerError(msg: string): void {
     autoSwitchLine('error');
     return;
   }
-  lineNotice.value = msg;
+  setLineNotice(msg, 'error');
+}
+
+/**
+ * `#933` 清单停更：与「播放失败 / 超时」分开处理。
+ * 多线路频道按既有机制切下一条；单线路只保留明确提示，不做无意义的循环。
+ */
+function onPlayerStale(msg: string): void {
+  clearLineTimer();
+  if (replayUrl.value) {
+    setLineNotice(msg, 'stale');
+    return;
+  }
+  if (currentUrls.value.length > 1) {
+    autoSwitchLine('stale');
+    return;
+  }
+  setLineNotice(msg, 'stale');
 }
 
 /** 真正开始出画面（MediaPlayer 的 started）后才停掉起播计时，并把可用线路记进记忆 */
@@ -612,7 +652,7 @@ async function loadSources(): Promise<void> {
       lineStartIdx = 0;
       lineStartFromMemory = false;
       lineMemory.value = {};
-      lineNotice.value = '';
+      setLineNotice('');
       favorites.value = new Set();
       tab.value = 'list';
       openGroup.value = '';
@@ -747,7 +787,7 @@ function beginReplay(p: LiveEpgProgram, dayLabel: string): void {
     return;
   }
   clearLineTimer();
-  lineNotice.value = '';
+  setLineNotice('');
   replayUrl.value = url;
   replayLabel.value = `${dayLabel} ${hhmm(p.start)}-${hhmm(p.stop)} ${p.title}`;
   replayDayText.value = dayLabel;
@@ -816,7 +856,7 @@ async function loadPlaylist(force: boolean): Promise<void> {
     lineTried.value = new Set([0]);
     lineStartIdx = 0;
     lineStartFromMemory = false;
-    lineNotice.value = '';
+    setLineNotice('');
     openGroup.value = '';
     replayUrl.value = '';
     replayLabel.value = '';
@@ -840,7 +880,7 @@ function selectSource(id: string): void {
   lineTried.value = new Set([0]);
   lineStartIdx = 0;
   lineStartFromMemory = false;
-  lineNotice.value = '';
+  setLineNotice('');
   filter.value = '';
   tab.value = 'list';
   openGroup.value = '';
@@ -861,8 +901,10 @@ function play(channel: LiveChannelItem): void {
   lineStartIdx = start;
   lineStartFromMemory = remembered > 0;
   resetLineTried(start);
-  lineNotice.value =
-    remembered > 0 && total > 1 ? `已按记忆从线路（${start + 1}/${total}）起播` : '';
+  setLineNotice(
+    remembered > 0 && total > 1 ? `已按记忆从线路（${start + 1}/${total}）起播` : '',
+    'info',
+  );
   replayUrl.value = '';
   replayLabel.value = '';
   replayOpen.value = false;
@@ -997,7 +1039,7 @@ async function submitImport(): Promise<void> {
     lineTried.value = new Set([0]);
     lineStartIdx = 0;
     lineStartFromMemory = false;
-    lineNotice.value = '';
+    setLineNotice('');
     filter.value = '';
     await loadSources();
   } catch (e) {
@@ -1243,6 +1285,7 @@ onUnmounted(() => {
             @started="onPlayerStarted"
             @progress="onPlayerProgress"
             @error="onPlayerError"
+            @stale="onPlayerStale"
           />
         </div>
 
@@ -1413,7 +1456,12 @@ onUnmounted(() => {
               </button>
             </template>
           </template>
-          <span v-if="lineNotice" class="line-notice" :title="lineNotice">{{ lineNotice }}</span>
+          <span
+            v-if="lineNotice"
+            class="line-notice"
+            :class="lineNoticeKind ? `is-${lineNoticeKind}` : ''"
+            :title="lineNotice"
+          >{{ lineNotice }}</span>
         </div>
       </template>
 
@@ -1725,7 +1773,7 @@ onUnmounted(() => {
   display: flex; align-items: center; justify-content: center;
   background: #000; border-radius: 10px; overflow: hidden;
 }
-.player-stage :deep(.mp-shell) { max-width: 100%; max-height: 100%; flex: none; }
+.player-stage :deep(.mp-root) { max-width: 100%; max-height: 100%; flex: none; }
 /* `#926` 回看状态条：明显提示 + 回到直播；夹在播放器与 EPG 之间，不遮挡画面 */
 .replay-banner {
   flex: none; display: flex; align-items: center; gap: 8px;
@@ -1778,6 +1826,11 @@ onUnmounted(() => {
   flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--red);
 }
+/* `#933` 三种换线原因用颜色区分：失败=红 / 超时=橙 / 停更=琥珀 / 手动=灰 */
+.line-notice.is-info { color: var(--muted); }
+.line-notice.is-warn { color: var(--orange); }
+.line-notice.is-stale { color: var(--warning); }
+.line-notice.is-error { color: var(--red); }
 
 /* EPG 信息面板（参考截图：频道行 + 「正在播出 · 时段」+ 大号节目标题 / 简介 + 下一档） */
 /* EPG 信息面板：按内容占高（不参与压缩），剩余高度全部给播放区；

@@ -29,6 +29,11 @@ import Artplayer from 'artplayer';
 import Hls from 'hls.js';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { imgSrc } from '../utils/img';
+import {
+  observeLivePlaylist,
+  type LiveStaleReason,
+  type LiveStaleState,
+} from '../utils/live-stale';
 
 const props = defineProps<{
   /** 主直链（引擎 `media.url`） */
@@ -70,12 +75,20 @@ const emit = defineEmits<{
   (e: 'ready'): void;
   /** `#923` 真正出画面/有数据（首次 playing/loadeddata）；直播据此停掉起播超时计时 */
   (e: 'started'): void;
+  /** `#933` 清单停更（假直播）——上层据此提示或按既有机制换线 */
+  (e: 'stale', msg: string): void;
   /** 播放进度（秒）—— 上层落盘为影视库进度条 / 续播定位（见 reader.recordProgress） */
   (e: 'progress', sec: number, dur: number): void;
   /** `#689` 本集播完 —— 上层据此决定要不要自动连播下一集 */
   (e: 'ended'): void;
 }>();
 
+/**
+ * `#933` Artplayer 会把自己的模板 `innerHTML` 写进传入的容器 —— 若根节点就是容器，
+ * 它会把 Vue 的 v-if 锚点/错误浮层一起清掉，之后 `errMsg` 一更新就 `insertBefore` 报错。
+ * 因此根 `.mp-root` 只负责尺寸/圆角，Artplayer 容器 `.mp-shell` 是它的绝对定位子层。
+ */
+const root = ref<HTMLDivElement | null>(null);
 const shell = ref<HTMLDivElement | null>(null);
 /**
  * `#684` **视频按内容比例自适应**（用户实测两张截图）：
@@ -98,7 +111,7 @@ const nature = ref(16 / 9);
  * 回退到 CSS 默认（`width:100%` + 16:9），保持阅读浮层里的旧行为。
  */
 function relayout(): void {
-  const host = shell.value?.parentElement;
+  const host = root.value?.parentElement;
   if (!host) return;
   const availW = host.clientWidth;
   const availH = host.clientHeight;
@@ -135,7 +148,7 @@ function relayout(): void {
 
 let ro: ResizeObserver | null = null;
 function watchStage(): void {
-  const host = shell.value?.parentElement;
+  const host = root.value?.parentElement;
   if (!host || typeof ResizeObserver === 'undefined') return;
   ro?.disconnect();
   ro = new ResizeObserver(() => relayout());
@@ -147,6 +160,11 @@ const errMsg = ref('');
 const tryIdx = ref(0);
 /** `#923` 本次 mount 是否已上报过「真正开始播放」 */
 let startedOnce = false;
+/** `#933` 已判定清单停更：隐藏转圈，并保证同一条线路只上报一次 */
+const stale = ref(false);
+let staleReported = false;
+/** `#933` 清单滚动窗口的观察状态（每次 mount 重置） */
+let staleState: LiveStaleState | null = null;
 let art: Artplayer | null = null;
 let hls: Hls | null = null;
 
@@ -389,6 +407,31 @@ function softRecover(type: string, details: string): boolean {
   return false;
 }
 
+/**
+ * `#933` 清单停更：给出明确提示，并停掉加载动画与后续请求。
+ *
+ * · 多线路频道：上层收到 `stale` 后走既有 `autoSwitchLine`，立刻切下一条；
+ * · 单线路频道：只提示「可能是失效直播」，不再让界面永久转圈空转。
+ */
+function reportPlaylistStale(reason: LiveStaleReason): void {
+  if (staleReported) return;
+  staleReported = true;
+  stale.value = true;
+  const msg =
+    reason === 'pdt'
+      ? '该线路清单已停止更新（节目时间明显落后），可能是失效直播'
+      : '该线路清单已停止更新，可能是失效直播';
+  errMsg.value = msg;
+  try {
+    hls?.stopLoad();
+  } catch {
+    /* 尚未就绪或已销毁 */
+  }
+  const a = art as unknown as { loading?: { show: boolean } } | null;
+  if (a?.loading) a.loading.show = false;
+  emit('stale', msg);
+}
+
 function mount(): void {
   const container = shell.value;
   const u = playSrc.value;
@@ -400,6 +443,9 @@ function mount(): void {
   pendingResume = lastPos > 5 ? lastPos : 0;
   softTries = 0;
   startedOnce = false;
+  staleReported = false;
+  staleState = null;
+  stale.value = false;
   destroy();
   errMsg.value = '';
   watchStage();
@@ -482,6 +528,46 @@ function mount(): void {
         // 加载成功就把软恢复计数清零（否则一次抖动过后再也不给自救机会）
         hls.on(Hls.Events.FRAG_LOADED, () => {
           softTries = 0;
+        });
+        /**
+         * `#933` 清单停更检测：每次媒体清单刷新都喂一次快照。
+         * 只观察 `live` 清单；回看/点播带 `#EXT-X-ENDLIST`，hls.js 会标 `live=false`。
+         */
+        hls.on(Hls.Events.LEVEL_LOADED, (_e, data) => {
+          if (props.live !== true || staleReported) return;
+          const details = data.details;
+          if (!details?.live) return;
+          const frags = details.fragments ?? [];
+          const last = frags[frags.length - 1];
+          let programDateTime: number | null = null;
+          if (last) {
+            const pdt = last.programDateTime;
+            if (typeof pdt === 'number' && Number.isFinite(pdt)) programDateTime = pdt;
+          }
+          // 原文是否带时区决定 PDT 容差（无时区按本地时间解析，存在时区歧义）
+          let programDateTimeHasZone = false;
+          for (let i = frags.length - 1; i >= 0; i -= 1) {
+            const raw = frags[i]?.rawProgramDateTime;
+            if (raw) {
+              programDateTimeHasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw.trim());
+              break;
+            }
+          }
+          const r = observeLivePlaylist(
+            staleState,
+            {
+              live: details.live,
+              mediaSequence: details.startSN,
+              fragmentCount: frags.length,
+              lastFragmentUrl: last?.relurl ?? '',
+              programDateTime,
+              programDateTimeHasZone,
+              targetDuration: details.targetduration,
+            },
+            Date.now(),
+          );
+          staleState = r.state;
+          if (r.reason) reportPlaylistStale(r.reason);
         });
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (!data?.fatal) return;
@@ -645,13 +731,14 @@ watch(
 </script>
 
 <template>
-  <div class="mp-shell" :class="{ 'is-live': live }" ref="shell" :style="fitStyle">
+  <div class="mp-root" :class="{ 'is-live': live, 'is-stale': stale }" ref="root" :style="fitStyle">
+    <div class="mp-shell" ref="shell"></div>
     <div v-if="errMsg" class="mp-err">{{ errMsg }}</div>
   </div>
 </template>
 
 <style scoped>
-.mp-shell {
+.mp-root {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
@@ -659,19 +746,32 @@ watch(
   border-radius: 10px;
   overflow: hidden;
 }
+/* Artplayer 的容器：填满 `.mp-root`，Vue 不再往它内部放任何受控节点 */
+.mp-shell {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #000;
+}
 /*
  * `#914` 直播兜底：Artplayer 的 `art-progress` 模板节点即使不挂 control 也会留在 DOM 里，
  * 这里按直播态整体隐藏进度/时间/暂停一类的点播控件，只留音量与全屏。
  */
-.mp-shell.is-live :deep(.art-progress),
-.mp-shell.is-live :deep(.art-time),
-.mp-shell.is-live :deep(.art-control-time),
-.mp-shell.is-live :deep(.art-control-progress),
-.mp-shell.is-live :deep(.art-control-playAndPause),
-.mp-shell.is-live :deep(.art-control-playbackRate),
-.mp-shell.is-live :deep(.art-control-setting),
-.mp-shell.is-live :deep(.art-control-pip),
-.mp-shell.is-live :deep(.art-mini-progress-bar) {
+.mp-root.is-live :deep(.art-progress),
+.mp-root.is-live :deep(.art-time),
+.mp-root.is-live :deep(.art-control-time),
+.mp-root.is-live :deep(.art-control-progress),
+.mp-root.is-live :deep(.art-control-playAndPause),
+.mp-root.is-live :deep(.art-control-playbackRate),
+.mp-root.is-live :deep(.art-control-setting),
+.mp-root.is-live :deep(.art-control-pip),
+.mp-root.is-live :deep(.art-mini-progress-bar) {
+  display: none !important;
+}
+/* `#933` 清单已停更：停掉 Artplayer 的加载转圈，避免「永远在缓冲」的错觉 */
+.mp-root.is-stale :deep(.art-loading),
+.mp-root.is-stale :deep(.artplayer-plugin-loading) {
   display: none !important;
 }
 /* 错误提示浮在画面上（artplayer 也会往容器里插 DOM，不能挤占布局） */
