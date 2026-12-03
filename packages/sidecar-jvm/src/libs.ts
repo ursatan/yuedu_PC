@@ -7,7 +7,7 @@
  * |---|---|---|
  * | `org.json` | 绝大多数 spider 拼 JSON | `NoClassDefFoundError: org/json/JSONObject` |
  * | `gson` | 解析站点接口 | `NoClassDefFoundError: com/google/gson/JsonObject` |
- * | `okhttp3` + `okio` | 发请求 | `NoClassDefFoundError: okhttp3/OkHttpClient$Builder` |
+ * | `okhttp3` + `okio` + `kotlin-stdlib` | 发请求 | `NoClassDefFoundError: okhttp3/OkHttpClient$Builder` |
  * | `nanohttpd` | 本地代理类 spider | `NoClassDefFoundError: fi/iki/elonen/NanoHTTPD` |
  *
  * 实测缺失这些时 homeContent 覆盖是 0/23；补齐后到 10/23（见 `rounds/2026-11-28-09`）。
@@ -29,8 +29,17 @@ export interface LibSpec {
 export const DEFAULT_LIBS: LibSpec[] = [
   { name: 'json-20240303.jar', url: 'https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar', minBytes: 50_000 },
   { name: 'gson-2.11.0.jar', url: 'https://repo1.maven.org/maven2/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar', minBytes: 200_000 },
-  { name: 'okhttp-3.14.9.jar', url: 'https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/3.14.9/okhttp-3.14.9.jar', minBytes: 300_000 },
-  { name: 'okio-1.17.2.jar', url: 'https://repo1.maven.org/maven2/com/squareup/okio/okio/1.17.2/okio-1.17.2.jar', minBytes: 60_000 },
+  /**
+   * ★ `#941` OkHttp 4：`SoAiPanSoo` 调 `RequestBody.create(String, MediaType)`，
+   * 这是 OkHttp 4 的静态签名；3.14.9 只有 `create(MediaType, String)`，会
+   * `NoSuchMethodError`。OkHttp 4 与 3.14 保持二进制兼容，且同时提供两套重载，
+   * 所以直接升级（含 Kotlin 依赖的 okio 3 + kotlin-stdlib）而不是打补丁 jar
+   * —— 同一 FQN 的类无法用另一个 jar 补静态方法。
+   * 回归见 `docs/rounds/` 本轮（33 条影视仓 jar 源 OkHttp3/4 对照）。
+   */
+  { name: 'okhttp-4.12.0.jar', url: 'https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar', minBytes: 700_000 },
+  { name: 'okio-jvm-3.6.0.jar', url: 'https://repo1.maven.org/maven2/com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar', minBytes: 300_000 },
+  { name: 'kotlin-stdlib-1.8.21.jar', url: 'https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.8.21/kotlin-stdlib-1.8.21.jar', minBytes: 1_500_000 },
   { name: 'nanohttpd-2.3.1.jar', url: 'https://repo1.maven.org/maven2/org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar', minBytes: 30_000 },
   /**
    * ★ 瓜子（`csp_Gz360`）实测：`init token error: Cannot find any provider supporting
