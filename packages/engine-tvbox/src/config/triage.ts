@@ -12,6 +12,7 @@
  */
 
 import type { TvBoxSite } from './model';
+import { isArmGuardApi } from './guard';
 
 export type TvBoxRuntime = 'cms' | 'js' | 'py' | 'jar' | 'local' | 'unknown';
 
@@ -120,6 +121,18 @@ export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'> & { ext?: strin
     };
   }
 
+  // ①.5 wexguard 空壳类名：PC 无解，必须在通用 jar 分支前给出准确原因。
+  //     导入层命中映射的站点会先被改写成标准类（`csp_Douban` 等），不会走到这里；
+  //     能走到这里的只有「标准 jar 无等价类」的 78 条（或旧库里未迁移的 Guard 源）。
+  if (isArmGuardApi(api)) {
+    return {
+      runtime: 'jar',
+      needsJar: true,
+      status: 'blocked',
+      reason: 'ARM 加固实现（wexguard），PC 不支持；标准 jar 无等价类',
+    };
+  }
+
   // ② api 形态优先于 type（上游 getCSP 的真实判据）
   //    ★ 也必须**优先于 LOCAL_SCHEME**：语料里 433 个 drpy 站点写的是
   //      `clan://TVBox/JS/lib/drpy2.min.js` + `ext: ./js/xxx.js`，
@@ -214,11 +227,13 @@ export interface TriageCount {
   unknown: number;
   /** status=ready 的数量 */
   ready: number;
+  /** `#941` 因 ARM 加固（wexguard）且标准 jar 无等价类而跳过的数量 */
+  skipped: number;
 }
 
 export function countTriage(sites: Array<Pick<TvBoxSite, 'type' | 'api'>>): TriageCount {
   const c: TriageCount = {
-    total: sites.length, cms: 0, js: 0, py: 0, jar: 0, local: 0, unknown: 0, ready: 0,
+    total: sites.length, cms: 0, js: 0, py: 0, jar: 0, local: 0, unknown: 0, ready: 0, skipped: 0,
   };
   for (const s of sites) {
     const t = triageSite(s);

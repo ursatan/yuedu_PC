@@ -516,6 +516,9 @@ onBeforeUnmount(() => {
             <template v-if="preview.triage.local || preview.triage.unknown">
               · 不支持 {{ preview.triage.local + preview.triage.unknown }}
             </template>
+            <template v-if="preview.triage.skipped">
+              · ARM 加固、PC 不支持，已跳过 <b>{{ preview.triage.skipped }}</b> 条
+            </template>
           </div>
           <div v-if="preview.lives?.length" class="hint" style="margin-top: 8px">
             另有 <b>{{ preview.lives.length }}</b> 条直播源会随配置一并导入（导入后到「直播」页查看）
@@ -546,7 +549,7 @@ onBeforeUnmount(() => {
                   <td><input type="checkbox" :checked="isChecked(r.index)" @change="toggleRow(r.index)" /></td>
                   <td>{{ i + 1 }}</td>
                   <td :title="r.id">{{ r.name }}</td>
-                  <td><span class="tag">{{ r.kind }}</span></td>
+                  <td><span class="tag" :title="r.kind">{{ r.runtime || r.kind }}</span></td>
                   <td class="grp">{{ r.group || '—' }}</td>
                   <td>
                     <span class="tag" :class="r.verdict === 'new' ? 'green' : r.verdict === 'update' ? 'blue' : 'orange'">

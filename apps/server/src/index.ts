@@ -3966,7 +3966,8 @@ app.post<{
           parseErrors: parsed.errors,
           inserted: out.inserted,
           updated: out.updated,
-          skipped: out.skipped,
+          // `#941` 解析阶段跳过的 ARM Guard 源也算总 skipped（原因在 parseErrors 里）
+          skipped: out.skipped + (parsed.skipped ?? 0),
           failed: out.failedCount,
           results: out.results,
           ...(lives ? { lives } : {}),
@@ -4030,6 +4031,8 @@ app.post<{
     parseErrors: parsed.errors,
     ...(lives ? { lives } : {}),
     ...res,
+    // `#941` 解析阶段跳过的 ARM Guard 源也算总 skipped（原因在 parseErrors 里）
+    skipped: res.skipped + (parsed.skipped ?? 0),
   };
 });
 

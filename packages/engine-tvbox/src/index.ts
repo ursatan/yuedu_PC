@@ -36,6 +36,15 @@ export {
 } from './config/triage';
 
 export {
+  TVBOX_STANDARD_JAR,
+  TVBOX_STANDARD_JAR_SHA256,
+  isArmGuardApi,
+  guardEquivalentOf,
+  armUnsupportedReason,
+  toStandardGuardSite,
+} from './config/guard';
+
+export {
   detectRepoScope,
   listRepoEntries,
   isLocalUrl,

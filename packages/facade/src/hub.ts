@@ -612,7 +612,14 @@ export class EngineHub {
     parsed.rows.forEach((row, i) => {
       // `#640` 先做老 id 兼容（身份相同 ⇒ 沿用库里原 id），再判「新增/更新/重复」
       const id = this.reuseExistingId(row.id, row.raw);
-      const item: ImportPreviewItem = { index: i, id, kind: row.kind, name: row.name, group: row.group };
+      const item: ImportPreviewItem = {
+        index: i,
+        id,
+        kind: row.kind,
+        name: row.name,
+        group: row.group,
+        ...(row.runtime ? { runtime: row.runtime } : {}),
+      };
       const exist = this.sources.get(id);
       if (exist) {
         // 同 id：内容等价 ⇒ 重复（什么都不会变）；内容不同 ⇒ 更新（会覆盖）
@@ -657,6 +664,7 @@ export class EngineHub {
       errors,
       preview: parsed.preview,
       rowCount: parsed.rows.length,
+      skipped: parsed.skipped ?? 0,
       note,
       // `#891` TVBox：分诊计数要原样上屏（「这批源现在能跑几条」是用户决定导不导的依据）
       ...(parsed.triage ? { triage: parsed.triage } : {}),

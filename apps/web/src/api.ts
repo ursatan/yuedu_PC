@@ -1156,6 +1156,8 @@ export interface ImportPreviewItem {
   kind: string;
   name: string;
   group?: string;
+  /** `#941` 逐项类型标注（cms / jar / js / py / …） */
+  runtime?: string;
 }
 export interface ImportPreview {
   format: ImportFormat;
@@ -1172,6 +1174,8 @@ export interface ImportPreview {
   preview: string;
   bytes: number;
   rowCount: number;
+  /** `#941` 解析阶段主动跳过的条数（ARM 加固、PC 不支持） */
+  skipped: number;
   /** 预览提示（如超大合集只采样编译了前 N 条） */
   note?: string;
   /** `#891` TVBox 分诊计数（仅 format='tvbox' 有）：告诉用户这批源「现在能跑几条」 */
@@ -1207,6 +1211,8 @@ export interface ImportTriageCount {
   local: number;
   unknown: number;
   ready: number;
+  /** `#941` ARM 加固（wexguard）且标准 jar 无等价类、导入时跳过的数量 */
+  skipped: number;
 }
 
 /** `#891` B3：本地包（zip）安装结果 */

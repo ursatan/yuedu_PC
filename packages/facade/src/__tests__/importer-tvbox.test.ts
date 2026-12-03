@@ -125,10 +125,42 @@ test('配置里 type=3 的 HTTP CMS 也被拆分到 maccms', () => {
   assert.equal(tvbox[0]?.name, '三型类名');
 });
 
-test('缺 jar 的类名站点保留在 tvbox（由引擎在取数时给具体缺 jar 文案）', () => {
-  const r = parseImportText('{"key":"guard","name":"缺 jar","type":3,"api":"csp_DemoGuard"}');
-  assert.equal(r.rows.length, 1);
-  assert.equal(r.rows[0]?.kind, 'tvbox');
+test('`#941` 未命中标准 jar 的 Guard 源：明确跳过并留原因（不再报「缺 jar」）', () => {
+  const r = parseImportText('{"key":"guard","name":"加固源","type":3,"api":"csp_DemoGuard"}');
+  assert.equal(r.rows.length, 0);
+  assert.equal(r.skipped, 1);
+  assert.equal(r.errors.length, 1);
+  assert.match(r.errors[0]!.reason, /ARM 加固实现.*PC 不支持/);
+  assert.doesNotMatch(r.errors[0]!.reason, /缺 jar/);
+});
+
+test('`#941` 17 条 Guard 命中映射：改写成标准类并指向标准 jar', () => {
+  const r = parseImportText(
+    JSON.stringify({
+      name: '王二小',
+      spider: 'http://oss.example/arm.jpg;md5;e6f918b56ed581000d9c5e2c12fc4771',
+      sites: [
+        { key: 'db', name: '豆瓣', type: 3, api: 'csp_NewDouBanGuard' },
+        { key: 'bili', name: '哔哩', type: 3, api: 'csp_BiliGuard' },
+        { key: 'dsx', name: '大师兄', type: 3, api: 'csp_WexAppV7Guard', ext: '{"config":"AppV7Dsx"}' },
+        { key: 'fz', name: '粉猪', type: 3, api: 'csp_WexAppV7Guard', ext: '{"config":"AppV7Fz"}' },
+        { key: 'bobo', name: '波波', type: 3, api: 'csp_WexAiBoBoGuard' },
+      ],
+    }),
+  );
+  const byName = new Map(r.rows.map((x) => [x.name, x.raw as Record<string, unknown>]));
+  assert.equal(byName.get('豆瓣')?.['api'], 'csp_Douban');
+  assert.equal(byName.get('哔哩')?.['api'], 'csp_Bili');
+  assert.equal(byName.get('大师兄')?.['api'], 'csp_DaShiXiong');
+  assert.match(String(byName.get('豆瓣')?.['jar']), /tan2\.php$/);
+  assert.match(String(byName.get('大师兄')?.['jar']), /tan2\.php$/);
+  assert.ok(!byName.has('粉猪'), 'WexAppV7 只有大师兄那条命中');
+  assert.ok(!byName.has('波波'));
+  assert.equal(r.skipped, 2);
+  assert.equal(r.triage?.total, 5);
+  assert.equal(r.triage?.jar, 3);
+  assert.equal(r.triage?.skipped, 2);
+  assert.equal(r.rows[0]?.runtime, 'jar', '预览逐项标注实际运行时');
 });
 
 test('格式识别：tvbox 优先于 maccms（TVBox 站点也含 api，会被 CMS 判据抢走）', () => {

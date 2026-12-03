@@ -19,16 +19,21 @@
 
 import { isLegadoBookSource } from '@yuedu/core/contract';
 import {
+  armUnsupportedReason,
   countTriage,
   detectRepoScope,
+  guardEquivalentOf,
+  isArmGuardApi,
   isTvBoxConfig,
   isTvBoxSite,
   normalizeConfig,
   normalizeSite,
   toCmsSource,
+  toStandardGuardSite,
   triageSite,
   unwrapConfigShell,
   type TriageCount,
+  type TvBoxSite,
 } from '@yuedu/engine-tvbox';
 
 export type ImportFormat = 'legado' | 'maccms' | 'rss' | 'tvbox' | 'live';
@@ -54,6 +59,8 @@ export interface ImportRow {
   name: string;
   group?: string;
   raw: unknown;
+  /** `#941` 逐项类型标注（cms / jar / js / py / …），预览表直接显示 */
+  runtime?: string;
 }
 
 /** 解析出的单条直播源（`#914`：TVBox 配置 `lives` 段，随源保留） */
@@ -85,6 +92,8 @@ export interface ImportPreviewItem {
   kind: string;
   name: string;
   group?: string;
+  /** `#941` 逐项类型标注（cms / jar / js / py / …） */
+  runtime?: string;
 }
 
 /** 导入预览结果（UI 直接渲染） */
@@ -124,6 +133,8 @@ export interface ImportPreview {
   lives?: ImportLiveRow[];
   /** `#920` 整份内容被判定为**单一**直播清单（txt / m3u） */
   live?: ImportLivePlaylist;
+  /** `#941` 解析阶段主动跳过的条数（ARM 加固、PC 不支持） */
+  skipped: number;
 }
 
 export interface ImportParseResult {
@@ -145,6 +156,11 @@ export interface ImportParseResult {
   lives?: ImportLiveRow[];
   /** `#920` 同 `ImportPreview.live`（内容被判定为单一直播清单） */
   live?: ImportLivePlaylist;
+  /**
+   * `#941` 解析阶段主动跳过的条数（当前只有 ARM 加固 Guard 源）。
+   * 与 `errors` 同步：每跳过一条都会在 `errors` 里留一条原因，绝不静默丢弃。
+   */
+  skipped?: number;
 }
 
 /**
@@ -509,6 +525,7 @@ function expandTvBox(
   triage?: TriageCount;
   lives?: ImportLiveRow[];
   hint?: string;
+  skipped: number;
 } {
   const errors: Array<{ index: number; reason: string }> = [];
 
@@ -518,6 +535,7 @@ function expandTvBox(
         parsedTotal: 0,
         errors,
         hint: '这是「多仓」清单（含 urls 数组）：展开它需要联网抓取每个子配置。请改用「订阅地址」导入，系统会按仓库展开成 N 个子配置后再逐条导入。',
+        skipped: 0,
       };
     }
     const cfg = normalizeConfig(input);
@@ -528,9 +546,33 @@ function expandTvBox(
      */
     const fallbackLabel = str(sourceLabel) || '未命名配置';
     const configLabel = cfg.name && cfg.name !== '未命名配置' ? cfg.name : fallbackLabel;
-    const triage = countTriage(cfg.sites);
-    let blocked = 0;
+    /**
+     * `#941` wexguard：命中映射的站点改写成标准类 + 标准 jar；
+     * 未命中的 78 条明确跳过并留原因（不能落成「缺 jar」或静默丢弃）。
+     * 必须在分诊前完成，否则 triage 会把 95 条都算成「需 jar」。
+     */
+    const resolved: TvBoxSite[] = [];
+    let skipped = 0;
     for (const site of cfg.sites) {
+      const api = String(site.api ?? '').trim();
+      if (isArmGuardApi(api)) {
+        const target = guardEquivalentOf(api, site);
+        if (!target) {
+          skipped += 1;
+          errors.push({ index: errors.length + 1, reason: `${site.name}：${armUnsupportedReason(api)}` });
+          continue;
+        }
+        resolved.push(toStandardGuardSite(site, target));
+      } else {
+        resolved.push(site);
+      }
+    }
+    const triage = countTriage(resolved);
+    // total 仍是配置里的站点总数（用户看到的「95 站」）；skipped 单列，不与运行时混算
+    triage.total = cfg.sites.length;
+    triage.skipped = skipped;
+    let blocked = 0;
+    for (const site of resolved) {
       const t = triageSite(site);
       if (t.status === 'blocked') {
         blocked += 1;
@@ -555,10 +597,12 @@ function expandTvBox(
       triage?: TriageCount;
       lives?: ImportLiveRow[];
       hint?: string;
+      skipped: number;
     } = {
       parsedTotal: cfg.sites.length,
       errors,
       triage,
+      skipped,
     };
     // `#914` `lives` 段不再舍弃：单仓按配置名、多仓按 warehouse（线路名）分组
     if (cfg.lives.length) {
@@ -572,13 +616,18 @@ function expandTvBox(
         ...(l.warehouse || configLabel ? { group: l.warehouse || configLabel } : {}),
       }));
     }
-    if (blocked) out.hint = `${blocked} 条不支持，未导入（原因见下方）`;
+    if (skipped) {
+      out.hint = `ARM 加固、PC 不支持，已跳过 ${skipped} 条（原因见下方）`;
+    } else if (blocked) {
+      out.hint = `${blocked} 条不支持，未导入（原因见下方）`;
+    }
     return out;
   }
 
   // 直接贴「站点数组」或「单条站点」也收（用户常从别人的 sites 里抠一条出来）
   const list = Array.isArray(input) ? input : [input];
   let n = 0;
+  let skipped = 0;
   for (const item of list) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       errors.push({ index: errors.length + 1, reason: '不是 JSON 对象' });
@@ -592,10 +641,20 @@ function expandTvBox(
     // 单条站点没有归一化（没有 warehouse/默认值），这里先归一化再做分诊：
     //   · 缺省 type 的上游站点默认是 spider（3），但 `type` 若是字符串也要正确转数字；
     //   · 分诊必须与配置文件路径同一口径，否则单条导入会把 HTTP CMS 误判成 jar。
-    const site = normalizeSite(o);
+    let site = normalizeSite(o);
     if (!site) {
       errors.push({ index: errors.length + 1, reason: `${String(o['name'] ?? o['key'] ?? '')}：站点缺少 api` });
       continue;
+    }
+    const api = String(site.api ?? '').trim();
+    if (isArmGuardApi(api)) {
+      const target = guardEquivalentOf(api, site);
+      if (!target) {
+        skipped += 1;
+        errors.push({ index: errors.length + 1, reason: `${site.name}：${armUnsupportedReason(api)}` });
+        continue;
+      }
+      site = toStandardGuardSite(site, target);
     }
     const t = triageSite(site);
     if (t.status === 'blocked') {
@@ -607,12 +666,13 @@ function expandTvBox(
     if (cms) {
       push({ ...cms, name: site.name }, 'maccms');
     } else {
-      // 引擎侧 compile 会再归一一次；这里保留原始对象，避免丢掉 jar/ext 等字段
-      push(o, 'tvbox');
+      // 命中 Guard 映射时 `site` 已是标准类 + 标准 jar，必须覆盖原始字段；
+      // 其余仍保留原始对象，避免丢掉 jar/ext 等字段。
+      push(site.api !== o['api'] || site.jar !== o['jar'] ? { ...o, api: site.api, jar: site.jar } : o, 'tvbox');
     }
     n += 1;
   }
-  return { parsedTotal: n, errors };
+  return { parsedTotal: n, errors, skipped };
 }
 
 export function parseImportText(
@@ -738,7 +798,18 @@ export function parseImportText(
     // warehouse 只存在于 tvbox 派生行（含投影成 maccms 的），所以不需要按 kind 分支
     // `#919` 强制分组（启用仓库时 = 订阅的线路名）优先于 warehouse
     const group = forced || str(withGroup['warehouse']) || groupOf(withGroup) || undefined;
-    rows.push({ id, kind, name, group, raw: withGroup });
+    /** `#941` 逐项类型标注：TVBox 行给出实际运行时（cms/jar/js/py/…） */
+    const runtime =
+      kind === 'maccms'
+        ? 'cms'
+        : kind === 'tvbox'
+          ? triageSite({
+              type: Number(withGroup['type'] ?? 3) || 3,
+              api: String(withGroup['api'] ?? ''),
+              ...(typeof withGroup['ext'] === 'string' ? { ext: withGroup['ext'] } : {}),
+            }).runtime
+          : kind;
+    rows.push({ id, kind, name, group, raw: withGroup, runtime });
   };
 
   const rows: ImportRow[] = [];
@@ -748,6 +819,8 @@ export function parseImportText(
   let triageOut: TriageCount | undefined;
   /** `#914` TVBox 直播源（只有配置形态才有；单条站点/数组没有） */
   let livesOut: ImportLiveRow[] | undefined;
+  /** `#941` 主动跳过（ARM 加固 Guard）的条数 */
+  let skippedOut = 0;
   const mergeHint = (h: string | undefined): void => {
     if (!h) return;
     hint = hint ? `${hint}；${h}` : h;
@@ -760,6 +833,7 @@ export function parseImportText(
       errors.push(...r.errors);
       triageOut = r.triage;
       livesOut = r.lives;
+      skippedOut += r.skipped;
       mergeHint(r.hint);
     } else {
       parsedTotal = parsed.length;
@@ -800,6 +874,7 @@ export function parseImportText(
       errors.push(...r.errors);
       triageOut = r.triage;
       livesOut = r.lives;
+      skippedOut += r.skipped;
       mergeHint(r.hint);
     } else if (format === 'legado') {
       if (!str(o['bookSourceUrl'])) errors.push({ index: 1, reason: mismatchReason(o, 'legado', 1) });
@@ -825,5 +900,6 @@ export function parseImportText(
     ...(hint ? { hint } : {}),
     ...(triageOut ? { triage: triageOut } : {}),
     ...(livesOut?.length ? { lives: livesOut } : {}),
+    skipped: skippedOut,
   };
 }
