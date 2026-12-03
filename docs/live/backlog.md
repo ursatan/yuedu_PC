@@ -93,7 +93,7 @@
 | **`#937`** | **TVBox 站点源导入语义**：只存单仓（`storeHouse` 拆仓、`urls`=线路、`sites`=单线路）；导入不预览、重复地址 409；启用时才展开预览/入库 | ✅ 12-03（12-03-06） |
 | **`#938`** | **TVBox `msearch:` 只搜源**：点卡片转搜索、详情「该源不支持详情，已跳转搜索」；封面修复 | ✅ 12-03-08 |
 | **`#939`** | **TVBox 缺 jar 分派**：HTTP api 直连 CMS；缺 jar 改专项文案；95 源 0/95/0 见 12-03-09 | 🟡 待 `D16`（`#941` 证 ARM-only 无解） |
-| **`#941`** | **wexguard 95 源**：ARM-only 结论 + 反编；**导入映射 17/95**（10 类 → 标准 jar），其余 78 条计入 `skipped` 并逐条说明；**12-03-16 明文 dex 直连 PoC**：95/95 可实例化、82/95 home（75/83 唯一类）；**12-04-01 配置注入**：`ext.prefs` 可配置播种 + 网盘 cookie 同步 prefs → **91/95 home（78/83 唯一类）**；11 条配置失败中 WexAppV7×6/AList/DiyVod 已通，Emby/EmbyDiy 待用户服务器、WebDAV 缺 `OkHttpSardine`；网盘只读：SoAiHaiYin/SoAiQuanPan 夸克+百度目录通，SoAiPanSoo 需 OkHttp4、AiNewGuanYing 连接超时 | 🟢 直连可行，待接运行时/配置 |
+| **`#941`** | **wexguard 95 源**：ARM-only 结论 + 反编；**导入映射 17/95**（10 类 → 标准 jar），其余 78 条计入 `skipped` 并逐条说明；**12-03-16 明文 dex 直连 PoC**：95/95 可实例化、82/95 home（75/83 唯一类）；**12-04-01 配置注入**：`ext.prefs` 可配置播种 + 网盘 cookie 同步 prefs → **91/95 home（78/83 唯一类）**；**12-04-02 依赖补齐**：OkHttp 4.12（SoAiPanSoo 夸克搜索 30/目录 31 通）+ sardine 最小客户端（WebDAV home+9 目录通）⇒ 两个阻塞解除；33 影视仓源 OkHttp3/4 对照 0 退化；剩余 3 条=Emby/EmbyDiy（无服务器）/WexAiYiYs（native crypto）；AiNewGuanYing 连接超时 | 🟢 直连可行，待接运行时/配置 |
 | **`#940`** | **直播在线链接存本地**：导入可勾选；显示本地副本/在线拉取 + 保存时间；刷新清本地回源；可删本地 | ✅ 12-03（12-03-10） |
 | **`#936`** | **RTSP/RTMP**：浏览器不能直放，需 ffmpeg 转 HLS | ⬜ |
 
@@ -111,7 +111,7 @@
 | **`D13`** | ~~桌面端 Chromium 常驻会话语义~~ | ✅ **结案（10-19）**：常驻会话（pinned/TTL/touch）已具备；partition 复用 = `#514`；cookie 归属 = `#515` + 源 CookieJar。仅「跳转拦截」未做 ⇒ 并入 `#465` |
 | **`D14`** | ~~播放器线路嗅探口径~~ | ✅ **结案（10-19）**：按当前嗅探实现（只列当前线路 + dock 写明），有需求再提 |
 | **`D15`** | ~~桌面端运行时 Chromium~~ | ✅ **结案（11-07）**：评估结论 **A 维持 Electron 单包**；换壳（WebView2/Tauri/Wails）需重写壳约 3,000 行、收益 25–30MB，不做。见 `ref/d15-runtime-chromium-2026-11-07.md` |
-| **`D16`** | **95 个 Guard 源**：A=ARM-only 无解（`#941`）；B=纯 Java 配置（影视仓 17 条等价）；C=Android 侧车。**12-03-13 反编**曾判 Guard 全为空壳、Java 层 0/95；**12-03-16 明文 dex 直连推翻该结论**：95/95 可实例化、82/95 home；**12-04-01 配置注入**：`ext.prefs` + 网盘 cookie 同步 prefs → **91/95 home（78/83 唯一类）**；仍失败 4 条=Emby/EmbyDiy（无服务器）/WebDAV（缺 `OkHttpSardine`）/`WexAiYiYs`（native crypto）；网盘只读：SoAiHaiYin/SoAiQuanPan 夸克+百度目录通，SoAiPanSoo 需 OkHttp4、AiNewGuanYing 连接超时 | 🟢 直连可行，待接运行时 |
+| **`D16`** | **95 个 Guard 源**：A=ARM-only 无解（`#941`）；B=纯 Java 配置（影视仓 17 条等价）；C=Android 侧车。**12-03-13 反编**曾判 Guard 全为空壳、Java 层 0/95；**12-03-16 明文 dex 直连推翻该结论**：95/95 可实例化、82/95 home；**12-04-01 配置注入**：`ext.prefs` + 网盘 cookie 同步 prefs → **91/95 home（78/83 唯一类）**；**12-04-02 依赖补齐**：OkHttp 4.12（SoAiPanSoo 夸克搜索 30/目录 31 通）+ sardine 最小客户端（WebDAV home+9 目录通）⇒ 两个阻塞解除；33 影视仓源 OkHttp3/4 对照 0 退化；仍失败 3 条=Emby/EmbyDiy（无服务器）/`WexAiYiYs`（native crypto）；AiNewGuanYing 连接超时 | 🟢 直连可行，待接运行时 |
 
 ---
 
