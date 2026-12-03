@@ -54,11 +54,21 @@ public class SpiderRunner {
                 // 我们此前在方法调用阶段才做全局初始化 ⇒ 静态块读到空值
                 // （实测 AppDrama：<clinit> 里 Charset.forName("") 抛 IllegalCharsetNameException）。
                 if (!globalInited) initGlobal();
+                // `#941` 侧车是长生命周期 JVM：先撤销上一请求播种的 prefs，
+                // 避免 A 站的服务器地址/cookie 泄漏给没配置的 B 站。
+                clearSeededPrefs();
                 // `#903` 网盘 cookie：spider 读的是**外部存储里的文件**（见 seedPanCookies 头注），
                 // 必须在 Class.forName/init 之前落盘，否则 init 里读到的还是旧的空文件。
                 Object panRaw = req.get("panCookies");
                 if (panRaw instanceof java.util.Map) {
                     seedPanCookies((java.util.Map<?, ?>) panRaw);
+                }
+                // `#941` 站点配置（Emby/AList/WebDAV/DiyVod 只读 SharedPreferences）。
+                // 与 cookie 一样必须在 Class.forName / init 之前播种：spider 的 <clinit>
+                // 或 init 里就会读 prefs，晚一步就永远读到默认值。
+                Object prefsRaw = req.get("prefs");
+                if (prefsRaw instanceof java.util.Map && !((java.util.Map<?, ?>) prefsRaw).isEmpty()) {
+                    seedPrefs((java.util.Map<?, ?>) prefsRaw, str(req.get("prefsFile")));
                 }
                 Class<?> c = Class.forName(cls, true, loader);
                 Object inst = c.getDeclaredConstructor().newInstance();
@@ -97,6 +107,9 @@ public class SpiderRunner {
      * 读写双方看到的是同一个路径）。
      */
     private static final java.util.Map<String, String> PAN_FILES = new java.util.HashMap<String, String>();
+    /** `#941` 上一请求播种到 prefs 的键，下一请求前撤销（防止跨站泄漏） */
+    private static final java.util.Map<String, java.util.Set<String>> SEEDED_PREFS =
+            new java.util.HashMap<String, java.util.Set<String>>();
     static {
         PAN_FILES.put("quark", "quark_cookie.txt");
         PAN_FILES.put("uc", "uc_cookie.txt");
@@ -139,16 +152,24 @@ public class SpiderRunner {
             }
             java.io.File dir = new java.io.File(base, "TVBox");
             if (!dir.exists() && !dir.mkdirs()) return;
+            // `#941` 同一份 cookie 还要播种到 prefs：`Push`/`merge.i0.l` 的夸克/UC/百度
+            // 提供者读的是 `Wex_quark_cookie` / `Wex_ucpan_cookie` / `Wex_baidu_cookie`
+            // （`merge.i0.l:255` 直接抛「还没有配置夸克 Cookie」），不认 TVBox/*.txt。
+            java.util.Map<String, Object> prefs = new java.util.HashMap<String, Object>();
             for (java.util.Map.Entry<?, ?> e : pan.entrySet()) {
                 String file = PAN_FILES.get(String.valueOf(e.getKey()));
                 if (file == null) continue;
-                String v = str(e.getValue()).trim();
-                if (v.isEmpty()) continue;
+                String key = String.valueOf(e.getKey());
+                String raw = str(e.getValue()).trim();
+                if (raw.isEmpty()) continue;
+                if ("quark".equals(key)) prefs.put("Wex_quark_cookie", raw);
+                else if ("uc".equals(key)) prefs.put("Wex_ucpan_cookie", raw);
+                else if ("baidu".equals(key)) prefs.put("Wex_baidu_cookie", raw);
+                String v = raw;
                 // `#906` 夸克/UC 读的是 **JSON 对象**（实测 Gson 报
                 //   `MalformedJsonException ... at line 1 column 14`，正是把 `__itrace_wid=…` 当 JSON 解析），
                 // 百度读的是**原始 Cookie 串**（`已加载Cookie…来源：TVBox/baidu.txt` 后整条流程走通）。
-                String key = String.valueOf(e.getKey());
-                if ("quark".equals(key) || "uc".equals(key)) v = cookieToJson(v);
+                if ("quark".equals(key) || "uc".equals(key)) v = cookieToJson(raw);
                 byte[] bytes = v.getBytes("UTF-8");
                 java.io.File f = new java.io.File(dir, file);
                 // 内容没变就不写（每个请求都落一次盘没必要）
@@ -162,6 +183,58 @@ public class SpiderRunner {
                 if (System.getenv("SPIDER_DEBUG") != null) {
                     System.err.println("[pan-cookie] 写入 " + f.getAbsolutePath() + " （" + bytes.length + " 字节）");
                 }
+            }
+            if (!prefs.isEmpty()) seedPrefs(prefs, "NewWexFnw_preferences");
+        } catch (Throwable t) {
+            if (System.getenv("SPIDER_DEBUG") != null) t.printStackTrace();
+        }
+    }
+
+    /** `#941` 撤销上一请求由 prefs/panCookies 播种的键（保留 App 自身写入的值） */
+    private static void clearSeededPrefs() {
+        if (SEEDED_PREFS.isEmpty()) return;
+        try {
+            Class<?> impl = Class.forName("android.content.SharedPreferencesImpl", true, loader);
+            java.lang.reflect.Method remove = impl.getMethod("remove", String.class, String.class);
+            for (java.util.Map.Entry<String, java.util.Set<String>> e : SEEDED_PREFS.entrySet()) {
+                for (String k : e.getValue()) remove.invoke(null, e.getKey(), k);
+            }
+        } catch (Throwable t) {
+            if (System.getenv("SPIDER_DEBUG") != null) t.printStackTrace();
+        } finally {
+            SEEDED_PREFS.clear();
+        }
+    }
+
+    /**
+     * `#941` 把 `ext.prefs` 播种到 Android SharedPreferences 桩。
+     *
+     * 反射调用（SpiderRunner 编译期不依赖桩 jar），类型保持 JSON 的 string/number/boolean；
+     * 数字由 `SharedPreferencesImpl.seedValue` 收敛成 Integer/Long。
+     */
+    private static void seedPrefs(java.util.Map<?, ?> prefs, String file) {
+        String name = file == null || file.trim().isEmpty() ? "NewWexFnw_preferences" : file.trim();
+        try {
+            Class<?> impl = Class.forName("android.content.SharedPreferencesImpl", true, loader);
+            java.lang.reflect.Method seed = impl.getMethod("seedValue", String.class, String.class, Object.class);
+            for (java.util.Map.Entry<?, ?> e : prefs.entrySet()) {
+                String k = str(e.getKey()).trim();
+                if (k.isEmpty()) continue;
+                seed.invoke(null, name, k, e.getValue());
+                java.util.Set<String> keys = SEEDED_PREFS.get(name);
+                if (keys == null) {
+                    keys = new java.util.HashSet<String>();
+                    SEEDED_PREFS.put(name, keys);
+                }
+                keys.add(k);
+            }
+            if (System.getenv("SPIDER_DEBUG") != null) {
+                StringBuilder sb = new StringBuilder();
+                for (java.util.Map.Entry<?, ?> e : prefs.entrySet()) {
+                    Object v = e.getValue();
+                    sb.append(e.getKey()).append('=').append(v instanceof String ? "str(" + ((String) v).length() + ")" : String.valueOf(v)).append("; ");
+                }
+                System.err.println("[prefs] 播种 " + name + " " + sb);
             }
         } catch (Throwable t) {
             if (System.getenv("SPIDER_DEBUG") != null) t.printStackTrace();

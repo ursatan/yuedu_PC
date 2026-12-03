@@ -40,14 +40,39 @@ public class SharedPreferencesImpl implements SharedPreferences {
     }
 
     /**
-     * 从外部播种一个键值（侧车注入网盘 cookie 用）。
+     * 从外部播种一个键值（侧车注入网盘 cookie / 站点配置用）。
      * 返回 true 表示这个键之前不存在。
      */
     public static synchronized boolean seed(String prefsName, String key, String value) {
+        return seedValue(prefsName, key, value);
+    }
+
+    /**
+     * `#941` 带类型的播种：`ext.prefs` 里的 number/boolean 要按 getInt/getLong/getBoolean
+     * 的语义存，否则 Emby 的 `Wex_Emby_Choose`（int）永远读默认值。
+     * 侧车 JSON 解析器把数字统一解析成 Double，这里按「整数且在 int 范围」收敛成 Integer。
+     */
+    public static synchronized boolean seedValue(String prefsName, String key, Object value) {
         SharedPreferencesImpl sp = of(prefsName);
+        Object v = value;
+        if (v instanceof Double) {
+            double d = (Double) v;
+            if (d == Math.rint(d) && !Double.isInfinite(d)) {
+                if (d >= Integer.MIN_VALUE && d <= Integer.MAX_VALUE) v = (int) d;
+                else v = (long) d;
+            }
+        }
         boolean fresh = !sp.data.containsKey(key);
-        sp.data.put(key, value);
+        sp.data.put(key, v);
         return fresh;
+    }
+
+    /**
+     * `#941` 撤销上一请求播种的键：侧车是长生命周期 JVM，不能把 A 站的
+     * `Wex_Alist_url`/`Wex_quark_cookie` 泄漏给没配置的 B 站。
+     */
+    public static synchronized void remove(String prefsName, String key) {
+        of(prefsName).data.remove(key);
     }
 
     /** 诊断：当前所有 prefs 文件与键名 —— `SPIDER_DEBUG` 下打日志用 */

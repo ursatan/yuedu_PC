@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { readZip } from '@yuedu/core';
 import { classNameOf, type JarRuntime } from '@yuedu/engine-tvbox';
 import { cookieForSite, injectCookieIntoExt, type PanCookies } from './tvbox-cookies';
+import { extractPrefs, type PrefsValue } from './tvbox-prefs';
 import {
   createDexTool,
   createGuardDexTool,
@@ -129,6 +130,8 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
   let currentExtend = '';
   /** `#903` 当前网盘 cookie（按平台），随每次调用下发 —— 见 prepare 里的说明 */
   let currentPanCookies: Record<string, string> = {};
+  /** `#941` 当前源在 ext.prefs 里填的配置（Emby/AList/WebDAV/DiyVod 只读 prefs） */
+  let currentPrefs: { file: string; values: Record<string, PrefsValue> } | undefined;
 
   const libs = (): Promise<string[]> => {
     libsPromise ??= ensureLibs({ dir: join(opts.cacheRoot, 'libs'), onLog: log }).catch((e) => {
@@ -223,6 +226,12 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
       }
       currentExtend = String(extVal ?? '').trim();
       /**
+       * `#941` `ext.prefs` 配置注入：Emby/AList/WebDAV/DiyVod 只读 Android
+       * SharedPreferences（`NewWexFnw_preferences`），不认 ext。这里把用户在源设置里
+       * 填的 prefs 取出来，随每次调用下发，由侧车在 `Class.forName` 之前播种。
+       */
+      currentPrefs = extractPrefs(extVal) ?? undefined;
+      /**
        * `#903` 网盘 cookie 还有**文件形态**：spider 从
        * `<外部存储>/TVBox/quark_cookie.txt`（UC/百度同理）读登录态 —— 这是 App 端
        * `CookieLoginDialog` 扫码后的落盘位置（反编译静态表核实）。
@@ -278,6 +287,7 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
         args,
         extend: currentExtend,
         ...(Object.keys(currentPanCookies).length ? { panCookies: currentPanCookies } : {}),
+        ...(currentPrefs ? { prefs: currentPrefs.values, prefsFile: currentPrefs.file } : {}),
       });
       if (!r.ok) throw new Error(r.data || `${method} 调用失败`);
       return r.data;

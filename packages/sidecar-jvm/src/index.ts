@@ -55,6 +55,13 @@ export interface SpiderCall {
    * 光把它塞进 ext 没用（spider 只认文件）—— 这就是「cookie 明明有效、播放却说失效」的真因。
    */
   panCookies?: Record<string, string>;
+  /**
+   * `#941` 站点 `ext.prefs` 里的配置（Emby/AList/WebDAV/DiyVod 只读 SharedPreferences）。
+   * 侧车在 `Class.forName` / `init` 之前按 `prefsFile` 播种，等价于 App 端用户在配置中心填好。
+   */
+  prefs?: Record<string, string | number | boolean>;
+  /** prefs 文件名（缺省 `NewWexFnw_preferences`，由 SpiderRunner 决定） */
+  prefsFile?: string;
 }
 
 export interface SpiderReply {
@@ -228,6 +235,7 @@ export function createJvmSidecar(opts: JvmSidecarOptions = {}): JvmSidecar {
       const line = JSON.stringify({
         id, className: req.className, method: req.method, args: req.args ?? [], extend: req.extend ?? '',
         ...(req.panCookies && Object.keys(req.panCookies).length ? { panCookies: req.panCookies } : {}),
+        ...(req.prefs && Object.keys(req.prefs).length ? { prefs: req.prefs, prefsFile: req.prefsFile ?? '' } : {}),
       });
       return new Promise<SpiderReply>((ok, bad) => {
         const timer = setTimeout(() => {
