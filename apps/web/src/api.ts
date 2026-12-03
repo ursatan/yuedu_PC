@@ -1815,6 +1815,8 @@ export interface LivePlaylistResult {
   format: 'm3u' | 'txt' | 'json';
   groups: LiveGroupItem[];
   total: number;
+  /** `#931` 因 rtsp/rtmp 等协议不支持而被跳过的条目数（导入结果与清单接口都会返回） */
+  skipped?: number;
   /** `#914` m3u 头部自带的 EPG（`x-tvg-url` / `url-tvg`），txt 清单没有 */
   epg?: string;
   fetchedAt: number;
@@ -1834,11 +1836,13 @@ export interface LiveSourceImportResult {
   playlist: { format: 'm3u' | 'txt' | 'json'; total: number; groups: number; skipped?: number };
 }
 
-/** `#920` 导入直播源：在线链接（服务端抓取并保存快照）或本地文件（直接传文本） */
+/** `#920` 导入直播源：在线链接（服务端抓取并保存快照）或本地文件（传文本或原始字节） */
 export async function importLiveSource(body: {
   name?: string;
   url?: string;
   text?: string;
+  /** `#935` base64 编码的文件字节：本地 GBK / gzip 清单由服务端统一解码 */
+  bytes?: string;
   group?: string;
   ua?: string;
   epg?: string;

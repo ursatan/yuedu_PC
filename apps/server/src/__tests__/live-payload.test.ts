@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 import { test } from 'node:test';
 
-import { decodeLivePayload, decodeLiveText, gunzipIfNeeded, hasGzipMagic } from '../live-payload';
+import { decodeLivePayload, decodeLivePayloadBase64, decodeLiveText, gunzipIfNeeded, hasGzipMagic } from '../live-payload';
 import { detectLivePlaylistKind, parseLivePlaylist } from '../live-playlist';
 
 const M3U_UTF8 = [
@@ -63,4 +63,20 @@ test('`#931` XMLTV（含 gzip 解压后的 XML）被识别为 EPG，而不是直
   const gz = new Uint8Array(gzipSync(Buffer.from(xml, 'utf8')));
   const text = decodeLivePayload(gz, 'application/gzip');
   assert.equal(detectLivePlaylistKind(text), 'xmltv');
+});
+
+test('`#935` 本地文件 base64：GBK / gzip 与在线清单走同一解码口径', () => {
+  const gbk = Buffer.concat([
+    Buffer.from('#EXTM3U\n#EXTINF:-1,', 'ascii'),
+    Buffer.from([0xd1, 0xeb, 0xca, 0xd3]), // 「央视」
+    Buffer.from('\nhttps://cdn.test/1.m3u8\n', 'ascii'),
+  ]);
+
+  const plain = decodeLivePayloadBase64(gbk.toString('base64'));
+  assert.match(plain, /央视/, '本地 GBK 文件不能解成 �');
+
+  const gzB64 = gzipSync(gbk).toString('base64');
+  const unzipped = decodeLivePayloadBase64(gzB64);
+  assert.match(unzipped, /央视/, '本地 gzip 清单必须先解压再解 GBK');
+  assert.equal(parseLivePlaylist(unzipped).groups[0]?.channels[0]?.name, '央视');
 });

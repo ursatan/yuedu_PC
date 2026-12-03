@@ -60,3 +60,15 @@ export function decodeLivePayload(
 ): string {
   return decodeLiveText(gunzipIfNeeded(buf, maxOutputLength), contentType);
 }
+
+/**
+ * `#935` 本地文件（前端用 `FileReader` / `arrayBuffer` 读成 base64）→ 文本。
+ *
+ * 浏览器 `File.text()` 一律按 UTF-8 解：GBK 清单会变成 `�`、`.gz` 会变成二进制乱码。
+ * 本地导入改传原始字节，服务端复用与在线清单完全相同的「gzip + GBK」口径。
+ */
+export function decodeLivePayloadBase64(b64: string, contentType = ''): string {
+  const raw = String(b64 ?? '').replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+  if (!raw) return '';
+  return decodeLivePayload(new Uint8Array(Buffer.from(raw, 'base64')), contentType);
+}

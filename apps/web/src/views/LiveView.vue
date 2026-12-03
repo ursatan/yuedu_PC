@@ -898,7 +898,8 @@ const importUrl = ref('');
 const importName = ref('');
 const importGroup = ref('');
 const importFileName = ref('');
-const importFileText = ref('');
+/** `#935` 原始文件字节（base64）：GBK / gzip 由服务端统一解码，避免浏览器按 UTF-8 解成乱码 */
+const importFileB64 = ref('');
 const importBusy = ref(false);
 const importErr = ref('');
 const importFileInput = ref<HTMLInputElement | null>(null);
@@ -918,7 +919,7 @@ function openImport(mode: 'url' | 'file'): void {
   importName.value = '';
   importGroup.value = '';
   importFileName.value = '';
-  importFileText.value = '';
+  importFileB64.value = '';
   importErr.value = '';
   importBusy.value = false;
   importOpen.value = true;
@@ -929,6 +930,16 @@ function pickImportFile(): void {
   importFileInput.value?.click();
 }
 
+function toBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let out = '';
+  // 分块拼接，避免超长展开把调用栈撑爆
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(out);
+}
+
 async function onImportFileChange(e: Event): Promise<void> {
   const f = (e.target as HTMLInputElement).files?.[0];
   if (!f) return;
@@ -937,9 +948,12 @@ async function onImportFileChange(e: Event): Promise<void> {
     return;
   }
   try {
-    importFileText.value = await f.text();
+    // `#935` 传原始字节而不是 `f.text()`：后者固定按 UTF-8 解，GBK / gzip 清单会乱码
+    importFileB64.value = toBase64(await f.arrayBuffer());
     importFileName.value = f.name;
-    if (!importName.value.trim()) importName.value = f.name.replace(/\.[^.]+$/, '');
+    if (!importName.value.trim()) {
+      importName.value = f.name.replace(/\.gz$/i, '').replace(/\.[^.]+$/, '');
+    }
     importErr.value = '';
   } catch (err2) {
     importErr.value = '读取文件失败：' + (err2 instanceof Error ? err2.message : String(err2));
@@ -952,8 +966,8 @@ async function submitImport(): Promise<void> {
     importErr.value = '请输入 http(s) 开头的直播清单地址';
     return;
   }
-  if (importMode.value === 'file' && !importFileText.value.trim()) {
-    importErr.value = '请选择一个 .txt / .m3u / .m3u8 文件';
+  if (importMode.value === 'file' && !importFileB64.value) {
+    importErr.value = '请选择一个 .txt / .m3u / .m3u8 / .json / .gz 文件';
     return;
   }
   importBusy.value = true;
@@ -963,7 +977,7 @@ async function submitImport(): Promise<void> {
       ...(importGroup.value.trim() ? { group: importGroup.value.trim() } : {}),
       ...(importMode.value === 'url'
         ? { url: importUrl.value.trim() }
-        : { text: importFileText.value, sourceName: importFileName.value }),
+        : { bytes: importFileB64.value, sourceName: importFileName.value }),
     });
     importOpen.value = false;
     // `#931` 只收 http(s) 是既有口径；如果清单里有 rtsp/rtmp 被跳过，要明确告诉用户
@@ -1126,7 +1140,7 @@ onUnmounted(() => {
       <div class="side-meta">
         <span v-if="source?.kind === 'local'" class="local-badge">本地</span>
         <span v-if="tab === 'favorites'">{{ favoriteChannels.length }} 个收藏</span>
-        <span v-else-if="playlist">{{ groupCount }} 个分组 · {{ playlist.total }} 个频道</span>
+        <span v-else-if="playlist">{{ groupCount }} 个分组 · {{ playlist.total }} 个频道<template v-if="(playlist.skipped ?? 0) > 0"> · 跳过 {{ playlist.skipped }} 个非 HTTP</template></span>
         <span v-else-if="loading">读取频道清单…</span>
         <span v-else-if="source">等待读取</span>
       </div>
@@ -1442,11 +1456,11 @@ onUnmounted(() => {
         <template v-else>
           <div class="ldrop" @click="pickImportFile">
             <div class="ldrop-icon">⬆</div>
-            <div>{{ importFileName || '选择 .txt / .m3u / .m3u8 文件' }}</div>
-            <div class="lhint">整份清单会导入成一个直播源；不会改动你磁盘上的原文件。</div>
+            <div>{{ importFileName || '选择 .txt / .m3u / .m3u8 / .json / .gz 文件' }}</div>
+            <div class="lhint">整份清单会导入成一个直播源；GBK 与 gzip 压缩清单会自动识别。</div>
           </div>
           <input
-            ref="importFileInput" type="file" accept=".txt,.m3u,.m3u8,.json"
+            ref="importFileInput" type="file" accept=".txt,.m3u,.m3u8,.json,.gz"
             style="display: none" @change="onImportFileChange"
           />
         </template>

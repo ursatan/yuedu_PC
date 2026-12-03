@@ -165,7 +165,7 @@ import { createSiteCustomizeStore } from './site-customize-store';
 import { createLiveStore } from './live-store';
 import { mergeLivePlaylist, parseLivePlaylist, detectLivePlaylistKind, type LivePlaylist } from './live-playlist';
 // `#931` 直播清单响应字节：gzip 解压 + GBK 兜底解码（.m3u.gz / 中文老清单）
-import { decodeLivePayload } from './live-payload';
+import { decodeLivePayload, decodeLivePayloadBase64 } from './live-payload';
 // `#914`/`#921` EPG 节目单：XMLTV（含 .gz）抓取/解析/匹配；只认用户自定义源，无内置兜底
 import { createEpgService, resolveEpgLookup } from './live-epg';
 // `#921` 自定义 EPG 源地址簿（增删改复制 + 单选启用）
@@ -4447,16 +4447,26 @@ async function fetchLivePlaylistText(url: string, ua?: string): Promise<{ text: 
  * 或本地 txt / m3u（整份清单落成一条源）。返回解析摘要，前端可立即切换并显示频道。
  */
 app.post<{
-  Body: { name?: string; url?: string; text?: string; group?: string; ua?: string; epg?: string; sourceName?: string };
+  Body: { name?: string; url?: string; text?: string; bytes?: string; group?: string; ua?: string; epg?: string; sourceName?: string };
 }>('/api/live/sources', async (req, reply) => {
   const b = req.body ?? {};
-  const text = typeof b.text === 'string' ? b.text : '';
+  let text = typeof b.text === 'string' ? b.text : '';
+  const bytes = typeof b.bytes === 'string' ? b.bytes : '';
   const url = typeof b.url === 'string' ? b.url.trim() : '';
   const group = typeof b.group === 'string' ? b.group.trim() : '';
   const ua = typeof b.ua === 'string' ? b.ua.trim() : '';
   const epg = typeof b.epg === 'string' ? b.epg.trim() : '';
   const nameHint = typeof b.name === 'string' ? b.name.trim() : '';
   const sourceName = typeof b.sourceName === 'string' ? path.basename(b.sourceName.trim()) : '';
+
+  // `#935` 本地文件走原始字节：浏览器按 UTF-8 解 GBK / gzip 会得到乱码，必须在服务端解
+  if (!text.trim() && bytes.trim()) {
+    try {
+      text = decodeLivePayloadBase64(bytes);
+    } catch (e) {
+      return reply.code(400).send({ error: `文件内容解码失败：${e instanceof Error ? e.message : String(e)}` });
+    }
+  }
 
   if (text.trim()) {
     const kind = detectLivePlaylistKind(text);
