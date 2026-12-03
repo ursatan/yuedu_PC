@@ -16,6 +16,10 @@ public interface SharedPreferences {
 
     int getInt(String key, int defValue);
 
+    long getLong(String key, long defValue);
+
+    float getFloat(String key, float defValue);
+
     boolean getBoolean(String key, boolean defValue);
 
     Set<String> getStringSet(String key, Set<String> defValues);
@@ -30,6 +34,10 @@ public interface SharedPreferences {
         Editor putString(String key, String value);
 
         Editor putInt(String key, int value);
+
+        Editor putLong(String key, long value);
+
+        Editor putFloat(String key, float value);
 
         Editor putBoolean(String key, boolean value);
 

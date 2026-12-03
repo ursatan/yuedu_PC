@@ -23,10 +23,13 @@ import { classNameOf, type JarRuntime } from '@yuedu/engine-tvbox';
 import { cookieForSite, injectCookieIntoExt, type PanCookies } from './tvbox-cookies';
 import {
   createDexTool,
+  createGuardDexTool,
   createJarStore,
   createJvmSidecar,
   ensureLibs,
   ensureStubJar,
+  guardRealClassOf,
+  isDecryptedGuardJar,
   probeJdk,
   type JvmSidecar,
 } from '@yuedu/sidecar-jvm';
@@ -110,6 +113,9 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
   const log = (m: string): void => opts.onLog?.(m);
   const jars = createJarStore({ dir: join(opts.cacheRoot, 'jars') });
   const dex = createDexTool({ assetsDir: join(opts.cacheRoot, 'dex2jar'), java: opts.java, onLog: log });
+  /** `#941` 脱壳 guard dex → 可加载 jar；需要 `-noverify` */
+  const guardDex = createGuardDexTool({ assetsDir: join(opts.cacheRoot, 'dex2jar'), java: opts.java, onLog: log });
+  const guardJars = new Set<string>();
 
   let libsPromise: Promise<string[]> | undefined;
   let stubsPromise: Promise<string> | undefined;
@@ -177,6 +183,7 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
       ...(opts.javac ? { javac: opts.javac } : {}),
       callTimeoutMs: 20_000,
       startTimeoutMs: 25_000,
+      ...(guardJars.has(jarPath) ? { jvmArgs: ['-noverify'] } : {}),
       onStderr: (line) => log(`[jvm] ${line}`),
     });
     sc.addJars(jarPath, stubJar, ...libJars);
@@ -226,7 +233,7 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
       );
       const jarRef = String(site.jar ?? '').trim();
       if (!jarRef) throw new Error('该源没有 jar 字段');
-      const className = classNameOf(String(site.api ?? ''));
+      let className = classNameOf(String(site.api ?? ''));
       if (!className) throw new Error('该源没有可用的类名（api 为空）');
 
       // 编译适配层需要 JDK（不是 JRE）。先探测，缺了就给人话而不是 `spawnSync javac ENOENT`
@@ -240,8 +247,22 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
           '该配置的 spider 是 ARM 加固包（wexguard：classes.dex + 仅 ARM32/ARM64 .so），Windows PC 端无法加载；请改用纯 Java spider 的配置，或在 Android 端使用该配置',
         );
       }
-      // 普通 JVM jar 不需要转换（语料里 25 个都是 DEX，但用户可能导入真正的 jar）
-      const jarPath = isDexJar(got.path) ? await dex.convert(got.path) : got.path;
+      /**
+       * `#941` 已脱壳的明文 payload（classes.dex + assets/libwex_v*.so）：
+       * 走 guard-dex 修复链路（补构造器 → 修 new-instance 类型 → 保留 Gson 注解默认值），
+       * 并把 `csp_XxxGuard` 映射到明文 dex 里的真实类 `Xxx`。
+       */
+      const isGuard = isDecryptedGuardJar(got.path);
+      let jarPath: string;
+      if (isGuard) {
+        jarPath = await guardDex.prepare(got.path);
+        guardJars.add(jarPath);
+        className = guardRealClassOf(String(site.api ?? ''));
+        log(`[guard-dex] 已脱壳 guard 直连：${className}`);
+      } else {
+        // 普通 JVM jar 不需要转换（语料里 25 个都是 DEX，但用户可能导入真正的 jar）
+        jarPath = isDexJar(got.path) ? await dex.convert(got.path) : got.path;
+      }
       const libJars = await libs();
       const stubJar = await stubs(libJars);
       await ensureSidecar(jarPath, stubJar, libJars);

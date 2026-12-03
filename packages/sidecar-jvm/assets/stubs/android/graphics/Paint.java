@@ -8,6 +8,16 @@ public class Paint {
 
     public enum Cap { BUTT, ROUND, SQUARE }
 
+    public enum Join { MITER, ROUND, BEVEL }
+
+    public static class FontMetrics {
+        public float ascent;
+        public float descent;
+        public float top;
+        public float bottom;
+        public float leading;
+    }
+
     private int color = Color.BLACK;
     private float textSize = 12f;
     private boolean antiAlias;
@@ -28,6 +38,12 @@ public class Paint {
     public Style getStyle() { return style; }
     public void setStrokeWidth(float w) {}
     public void setStrokeCap(Cap c) {}
+    public void setStrokeJoin(Join j) {}
+    public void setStrokeMiter(float m) {}
+    public void setShadowLayer(float radius, float dx, float dy, int color) {}
+    public void setPathEffect(Object effect) {}
+    public void getFontMetrics(FontMetrics metrics) { if (metrics != null) { metrics.ascent = -textSize; metrics.descent = 2f; metrics.top = -textSize; metrics.bottom = 2f; } }
+    public FontMetrics getFontMetrics() { FontMetrics m = new FontMetrics(); getFontMetrics(m); return m; }
     public void setShader(Object shader) {}
     public void setTypeface(Typeface tf) {}
     public void setFakeBoldText(boolean b) {}

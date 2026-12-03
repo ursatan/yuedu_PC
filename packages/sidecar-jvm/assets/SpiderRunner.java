@@ -232,6 +232,9 @@ public class SpiderRunner {
             if (System.getenv("SPIDER_DEBUG") != null) System.err.println("[spider-bc] 未注册 BouncyCastle：" + ignore);
         }
         Object ctx = makeContext();
+        // `#941` 脱壳 guard dex 的真实 spider 走 `InitOrigin.context()` 取全局 Context；
+        // 它的 `init()` 会拉 ARM 的 libwex/GoProxy native，不能调，只把字段塞进去即可。
+        initGuardOrigin(ctx);
         try {
             Class<?> init = Class.forName("com.github.catvod.spider.Init", true, loader);
             for (Method m : init.getMethods()) {
@@ -252,6 +255,30 @@ public class SpiderRunner {
         } catch (Throwable ignore) {
             // 字段名/签名不同就跳过
         }
+    }
+
+    /** `#941` InitOrigin 的 Context / filesDir 注入（不调 native init） */
+    private static void initGuardOrigin(Object ctx) {
+        if (ctx == null) return;
+        try {
+            Class<?> io = Class.forName("com.github.catvod.spider.InitOrigin", true, loader);
+            Object singleton = io.getMethod("get").invoke(null);
+            java.lang.reflect.Field c = io.getField("c");
+            if (c.get(singleton) == null) c.set(singleton, ctx);
+            try {
+                Object files = ctx.getClass().getMethod("getFilesDir").invoke(ctx);
+                java.lang.reflect.Field f = io.getField("f");
+                if (files instanceof File && f.get(null) == null) f.set(null, ((File) files).getPath());
+            } catch (Throwable ignore) { /* 桩没有 getFilesDir 就跳过 */ }
+        } catch (Throwable ignore) {
+            // 普通 jar 没有 InitOrigin
+        }
+        // `#941` 避免 ProxyOrigin 首次 getUrl 时扫描 8964..9999 全部端口
+        try {
+            Class<?> po = Class.forName("com.github.catvod.spider.ProxyOrigin", true, loader);
+            java.lang.reflect.Field b = po.getField("b");
+            if (b.getInt(null) == 0) b.setInt(null, 9978);
+        } catch (Throwable ignore) { /* 没有 ProxyOrigin 就跳过 */ }
     }
 
     /** 尽力 init：spider 可能不重写 init，也可能签名不同；失败不影响后续调用 */

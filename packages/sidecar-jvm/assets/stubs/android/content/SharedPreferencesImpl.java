@@ -80,6 +80,16 @@ public class SharedPreferencesImpl implements SharedPreferences {
         return v instanceof Boolean ? (Boolean) v : def;
     }
 
+    public long getLong(String k, long def) {
+        Object v = data.get(k);
+        return v instanceof Long ? (Long) v : def;
+    }
+
+    public float getFloat(String k, float def) {
+        Object v = data.get(k);
+        return v instanceof Float ? (Float) v : def;
+    }
+
     @SuppressWarnings("unchecked")
     public Set<String> getStringSet(String k, Set<String> def) {
         Object v = data.get(k);
@@ -102,6 +112,8 @@ public class SharedPreferencesImpl implements SharedPreferences {
                 return this;
             }
             public Editor putInt(String k, int v) { data.put(k, v); return this; }
+            public Editor putLong(String k, long v) { data.put(k, v); return this; }
+            public Editor putFloat(String k, float v) { data.put(k, v); return this; }
             public Editor putBoolean(String k, boolean v) { data.put(k, v); return this; }
             public Editor putStringSet(String k, Set<String> v) { data.put(k, v); return this; }
             public Editor remove(String k) { data.remove(k); return this; }

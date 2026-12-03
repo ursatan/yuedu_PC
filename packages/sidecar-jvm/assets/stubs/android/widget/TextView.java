@@ -31,4 +31,27 @@ public class TextView extends View {
     public void setSingleLine(boolean b) {}
     public void append(CharSequence t) { text = String.valueOf(text) + t; }
     public void setTextAppearance(int resId) {}
+
+    // `#941` PanConfig/UI 内部类会调到这些成员
+    public int getCurrentTextColor() { return 0; }
+    public android.text.Layout getLayout() { return null; }
+    public int getSelectionStart() { return 0; }
+    public float getTextSize() { return 0f; }
+    public void addTextChangedListener(android.text.TextWatcher watcher) {}
+    public void setHintTextColor(int color) {}
+    public void setMinLines(int minlines) {}
+    public void setMovementMethod(android.text.method.MovementMethod movement) {}
+    public void setHint(CharSequence hint) {}
+    public void setIncludeFontPadding(boolean includepad) {}
+    public void setMinHeight(int minHeight) {}
+    public void setMinWidth(int minWidth) {}
+    public void setPadding(int left, int top, int right, int bottom) {}
+    public int getGravity() { return 0; }
+    public boolean getIncludeFontPadding() { return false; }
+    public int getMaxLines() { return 0; }
+    public int getMinHeight() { return 0; }
+    public int getMinWidth() { return 0; }
+    public android.content.res.ColorStateList getTextColors() { return android.content.res.ColorStateList.valueOf(0); }
+    public void setTextColor(android.content.res.ColorStateList colors) {}
+    public void setSelected(boolean selected) {}
 }

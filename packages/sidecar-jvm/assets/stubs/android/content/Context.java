@@ -22,4 +22,7 @@ public class Context {
         return new java.io.File(System.getProperty("java.io.tmpdir"), "tvbox-ext");
     }
     public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
+    public android.content.pm.ApplicationInfo getApplicationInfo() { return new android.content.pm.ApplicationInfo(); }
+    public String getPackageResourcePath() { return ""; }
+    public String getPackageCodePath() { return ""; }
 }

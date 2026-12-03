@@ -27,6 +27,12 @@ export interface JvmSidecarOptions {
   startTimeoutMs?: number;
   /** 进程 stderr（已折叠 Java 堆栈） */
   onStderr?: (line: string) => void;
+  /**
+   * `#941` 额外 JVM 参数。脱壳 guard dex 由 dex2jar + 构造器修复产出，
+   * 仍保留「调用祖先构造器」这类 DEX 合法但 JVM 校验器不接受的字节码，
+   * 需要 `-noverify`（仅本地可信 jar 使用）。
+   */
+  jvmArgs?: string[];
 }
 
 export interface SpiderCall {
@@ -159,7 +165,7 @@ export function createJvmSidecar(opts: JvmSidecarOptions = {}): JvmSidecar {
       await ensureCompiled();
 
       const cp = [classesDir, ...jars].join(delimiter);
-      proc = spawn(java, ['-cp', cp, 'SpiderRunner', '--serve', jars.join(';')], {
+      proc = spawn(java, [...(opts.jvmArgs ?? []), '-cp', cp, 'SpiderRunner', '--serve', jars.join(';')], {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       proc.stdout?.setEncoding('utf8');
@@ -251,6 +257,14 @@ export function createJvmSidecar(opts: JvmSidecarOptions = {}): JvmSidecar {
 
 export { createJarStore, parseJarRef, type JarStore, type JarRef, type JarStoreOptions } from './jar-store';
 export { createDexTool, DEX_CACHE_VERSION, DEX_TOOL_VERSION, type DexTool, type DexToolOptions } from './dex';
+export {
+  createGuardDexTool,
+  guardRealClassOf,
+  isDecryptedGuardJar,
+  GUARD_DEX_VERSION,
+  type GuardDexTool,
+  type GuardDexOptions,
+} from './guard-dex';
 export { ensureLibs, DEFAULT_LIBS, type LibSpec, type LibsOptions } from './libs';
 export { ensureStubJar, stubsDirOf, type StubJarOptions } from './stubs';
 export { probeJdk, __resetJdkProbeForTest, type JdkProbe } from './jdk';

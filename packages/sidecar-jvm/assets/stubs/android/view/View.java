@@ -61,4 +61,26 @@ public class View {
     public void clearAnimation() {}
     public android.content.Context getContext() { return new android.content.Context(); }
     public ViewTreeObserver getViewTreeObserver() { return new ViewTreeObserver(); }
+
+    // `#941` PanConfig/UI 内部类会调到这些成员
+    public int getId() { return 0; }
+    public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
+    public View getRootView() { return this; }
+    public int getScrollY() { return 0; }
+    public boolean isClickable() { return true; }
+    public boolean isFocused() { return false; }
+    public boolean isSelected() { return false; }
+    public boolean isShown() { return false; }
+    public View findViewWithTag(Object tag) { return null; }
+    public void setBackgroundTintList(android.content.res.ColorStateList tint) {}
+    public void setActivated(boolean activated) {}
+    public void setClickable(boolean clickable) {}
+    public void setScaleX(float scaleX) {}
+    public void setScaleY(float scaleY) {}
+    public void setSelected(boolean selected) {}
+    public void setMeasuredDimension(int measuredWidth, int measuredHeight) {}
+    public android.graphics.drawable.Drawable getBackground() { return null; }
+    public android.os.IBinder getWindowToken() { return null; }
+    public boolean performClick() { return true; }
+    public void setContentDescription(CharSequence d) {}
 }
