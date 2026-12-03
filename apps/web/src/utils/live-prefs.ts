@@ -69,6 +69,52 @@ export function saveLiveMergeChannels(on: boolean): boolean {
 }
 
 /**
+ * 频道线路记忆：**按源隔离**，值是「频道身份键 → 上次播放成功的线路 URL」。
+ *
+ * 为什么不存下标：清单刷新/归并后线路顺序可能变化，下标会指向另一条线路；
+ * 存 URL 则能重新定位，定位不到就回到第一条（见 LiveView 起播逻辑）。
+ */
+export const LIVE_LINES_PREFIX = 'yuedu-live-lines:';
+
+export function liveLinesKey(sourceId: string): string {
+  return `${LIVE_LINES_PREFIX}${sourceId || ''}`;
+}
+
+/** 校验 localStorage 里来路不明的线路记忆：只留「非空字符串键 → 非空字符串 URL」，限量 */
+export function normalizeLiveLines(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof key !== 'string' || !key.trim()) continue;
+    if (typeof value !== 'string' || !value.trim()) continue;
+    out[key] = value.trim();
+    count += 1;
+    if (count >= 5000) break;
+  }
+  return out;
+}
+
+export function loadLiveLines(sourceId: string): Record<string, string> {
+  if (!sourceId) return {};
+  try {
+    return normalizeLiveLines(JSON.parse(localStorage.getItem(liveLinesKey(sourceId)) ?? '{}') as unknown);
+  } catch {
+    return {};
+  }
+}
+
+export function saveLiveLines(sourceId: string, lines: Record<string, string>): boolean {
+  if (!sourceId) return false;
+  try {
+    localStorage.setItem(liveLinesKey(sourceId), JSON.stringify(normalizeLiveLines(lines)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 收藏存储键：**按源隔离** —— 不同直播源的频道列表毫不相干，
  * 混存会导致「换了源还看到别的源收藏的频道」。
  */

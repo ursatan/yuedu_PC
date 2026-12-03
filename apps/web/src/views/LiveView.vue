@@ -37,10 +37,12 @@ import {
 } from '../utils/live-timeline';
 import {
   loadLiveFavorites,
+  loadLiveLines,
   loadLiveMergeChannels,
   loadLiveTimeoutSec,
   liveChannelKey,
   saveLiveFavorites,
+  saveLiveLines,
 } from '../utils/live-prefs';
 
 const router = useRouter();
@@ -53,9 +55,13 @@ const refreshing = ref(false);
 const err = ref('');
 const filter = ref('');
 const current = ref<LiveChannelItem | null>(null);
-/** 当前播放线路下标（多线路频道：默认 0，失败按顺序 +1） */
+/** 当前播放线路下标（多线路频道：优先记忆线路，失败按顺序自动换线） */
 const lineIdx = ref(0);
-/** 线路切换状态回报（失败自动切换 / 手动换线 / 超时） */
+/** 本次起播已尝试过的线路（自动换线不重复试同一条，避免死循环） */
+const lineTried = ref<Set<number>>(new Set());
+/** 当前源的线路记忆：频道身份键 → 上次播放的线路 URL（按源隔离持久化） */
+const lineMemory = ref<Record<string, string>>({});
+/** 线路切换状态回报（失败自动切换 / 手动换线 / 超时 / 记忆线路回退） */
 const lineNotice = ref('');
 /** `#923` 左栏 tab：频道列表 / 收藏（收藏按直播源独立） */
 const tab = ref<'list' | 'favorites'>('list');
@@ -345,36 +351,102 @@ function armLineTimer(): void {
   if (currentUrls.value.length <= 1) return;
   lineTimer = setTimeout(() => {
     lineTimer = undefined;
-    // 切成功才继续计时；已是最后一条就停，避免无限循环
-    if (switchLine('timeout')) armLineTimer();
+    // 切成功才继续计时；全部线路都试过就停，避免无限循环
+    if (autoSwitchLine('timeout')) armLineTimer();
   }, lineTimeoutMs.value);
 }
 
+/** 本次起播标记：起点线路，以及起点是否来自记忆（决定首次失败的回落方向） */
+let lineStartIdx = 0;
+let lineStartFromMemory = false;
+
+/** 读取当前源下某频道的记忆线路下标；没有记忆或线路地址已不存在 → -1 */
+function rememberedLineIndex(c: LiveChannelItem): number {
+  const url = lineMemory.value[chKey(c)];
+  if (!url) return -1;
+  return channelUrls(c).indexOf(url);
+}
+
+/** 把「当前频道 → 当前线路」写回本机记忆（按源隔离） */
+function persistCurrentLine(): void {
+  const c = current.value;
+  const url = currentUrl.value;
+  if (!c || !url) return;
+  const key = chKey(c);
+  if (lineMemory.value[key] === url) return;
+  const next = { ...lineMemory.value, [key]: url };
+  lineMemory.value = next;
+  saveLiveLines(sourceId.value, next);
+}
+
+function resetLineTried(at: number): void {
+  lineTried.value = new Set([at]);
+}
+
+function loadLineMemoryFor(id: string): void {
+  lineMemory.value = loadLiveLines(id);
+}
+
 /**
- * 切换当前频道的线路。`error` 由播放器失败触发，`manual` 是「换线」按钮，
- * `timeout` 是起播/无数据超时。返回是否真的切到了下一条。
+ * 手动换线：`dir = -1` 上一条 / `1` 下一条。
+ * 首尾**禁用而不循环**（按钮同步 `:disabled`），避免用户点了「上一条」却跳到末条。
  */
-function switchLine(reason: 'error' | 'manual' | 'timeout'): boolean {
+function switchLine(dir: -1 | 1): void {
   const total = currentUrls.value.length;
-  if (!current.value || total <= 1) return false;
-  const next = lineIdx.value + 1;
-  if (next >= total) {
+  if (!current.value || total <= 1) return;
+  const next = lineIdx.value + dir;
+  if (next < 0 || next >= total) {
     lineNotice.value =
-      reason === 'error'
-        ? `全部 ${total} 条线路均无法播放`
-        : reason === 'timeout'
-          ? `全部 ${total} 条线路均超时/无数据`
-          : `已是最后一条线路（${total}/${total}）`;
-    return false;
+      next < 0 ? `已是第一条线路（1/${total}）` : `已是最后一条线路（${total}/${total}）`;
+    return;
   }
   lineIdx.value = next;
+  resetLineTried(next);
+  lineStartFromMemory = false;
+  persistCurrentLine();
+  lineNotice.value = `已切换到线路（${next + 1}/${total}）`;
+}
+
+/**
+ * 自动换线：`error` 播放失败 / `timeout` 起播超时或无数据。
+ *
+ * 起播线来自记忆且不是第一条时，**第一次失败先回退到第一条**（用户要求：
+ * 记忆线路失效不要卡死）；之后按顺序找本次还没试过的线路，全部试完才报失败。
+ */
+function autoSwitchLine(reason: 'error' | 'timeout'): boolean {
+  const total = currentUrls.value.length;
+  if (!current.value || total <= 1) return false;
+  const from = lineIdx.value;
+  let next = -1;
+  if (lineStartFromMemory && from === lineStartIdx && from !== 0 && !lineTried.value.has(0)) {
+    lineStartFromMemory = false;
+    next = 0;
+  }
+  if (next < 0) {
+    for (let step = 1; step < total; step += 1) {
+      const idx = (from + step) % total;
+      if (!lineTried.value.has(idx)) {
+        next = idx;
+        break;
+      }
+    }
+  }
+  if (next < 0) {
+    lineNotice.value =
+      reason === 'error' ? `全部 ${total} 条线路均无法播放` : `全部 ${total} 条线路均超时/无数据`;
+    return false;
+  }
+  const tried = new Set(lineTried.value);
+  tried.add(next);
+  lineTried.value = tried;
+  lineIdx.value = next;
+  persistCurrentLine();
   const timeoutSec = Math.max(1, Math.round(lineTimeoutMs.value / 1000));
+  const label = reason === 'error' ? '线路播放失败' : `线路 ${timeoutSec}s 超时/无数据`;
   lineNotice.value =
-    reason === 'error'
-      ? `线路播放失败，已自动切换（${next + 1}/${total}）`
-      : reason === 'timeout'
-        ? `线路 ${timeoutSec}s 超时，已自动切换（${next + 1}/${total}）`
-        : `已切换到线路（${next + 1}/${total}）`;
+    next === 0 && from !== 0
+      ? `${label}，已回退到第一条线路（1/${total}）`
+      : `${label}，已自动切换（${next + 1}/${total}）`;
   return true;
 }
 
@@ -385,17 +457,18 @@ function onPlayerError(msg: string): void {
     lineNotice.value = msg;
     return;
   }
-  // 多线路频道：统一由 switchLine 回报「已切换 / 全部失败」；单线路才直接显示播放器错误
+  // 多线路频道：统一由 autoSwitchLine 回报「已切换 / 全部失败」；单线路才直接显示播放器错误
   if (currentUrls.value.length > 1) {
-    switchLine('error');
+    autoSwitchLine('error');
     return;
   }
   lineNotice.value = msg;
 }
 
-/** 真正开始出画面（MediaPlayer 的 started）后才停掉起播计时 */
+/** 真正开始出画面（MediaPlayer 的 started）后才停掉起播计时，并把可用线路记进记忆 */
 function onPlayerStarted(): void {
   clearLineTimer();
+  persistCurrentLine();
   armLineTimer();
 }
 
@@ -534,6 +607,10 @@ async function loadSources(): Promise<void> {
       playlist.value = null;
       current.value = null;
       lineIdx.value = 0;
+      lineTried.value = new Set([0]);
+      lineStartIdx = 0;
+      lineStartFromMemory = false;
+      lineMemory.value = {};
       lineNotice.value = '';
       favorites.value = new Set();
       tab.value = 'list';
@@ -550,6 +627,7 @@ async function loadSources(): Promise<void> {
     const keep = sources.value.some((s) => s.id === sourceId.value);
     if (!keep) sourceId.value = sources.value[0]!.id;
     loadFavoritesFor(sourceId.value);
+    loadLineMemoryFor(sourceId.value);
     await loadPlaylist(false);
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e);
@@ -718,8 +796,11 @@ async function loadPlaylist(force: boolean): Promise<void> {
     if (old) {
       const found = r.groups.flatMap((g) => g.channels).find((c) => c.url === old.url && c.name === old.name);
       current.value = found ?? null;
-      // 新清单线路可能变少：把下标夹回有效范围
-      if (current.value) lineIdx.value = Math.min(lineIdx.value, Math.max(0, currentUrls.value.length - 1));
+      // 新清单线路可能变少：把下标夹回有效范围，并重置本次已试线路
+      if (current.value) {
+        lineIdx.value = Math.min(lineIdx.value, Math.max(0, currentUrls.value.length - 1));
+        resetLineTried(lineIdx.value);
+      }
     }
     if (!current.value) {
       replayUrl.value = '';
@@ -731,6 +812,9 @@ async function loadPlaylist(force: boolean): Promise<void> {
     playlist.value = null;
     current.value = null;
     lineIdx.value = 0;
+    lineTried.value = new Set([0]);
+    lineStartIdx = 0;
+    lineStartFromMemory = false;
     lineNotice.value = '';
     openGroup.value = '';
     replayUrl.value = '';
@@ -752,6 +836,9 @@ function selectSource(id: string): void {
   sourceId.value = id;
   current.value = null;
   lineIdx.value = 0;
+  lineTried.value = new Set([0]);
+  lineStartIdx = 0;
+  lineStartFromMemory = false;
   lineNotice.value = '';
   filter.value = '';
   tab.value = 'list';
@@ -760,13 +847,21 @@ function selectSource(id: string): void {
   replayLabel.value = '';
   replayOpen.value = false;
   loadFavoritesFor(id);
+  loadLineMemoryFor(id);
   void loadPlaylist(false);
 }
 
 function play(channel: LiveChannelItem): void {
   current.value = channel;
-  lineIdx.value = 0;
-  lineNotice.value = '';
+  const total = channelUrls(channel).length;
+  const remembered = rememberedLineIndex(channel);
+  const start = remembered >= 0 ? remembered : 0;
+  lineIdx.value = start;
+  lineStartIdx = start;
+  lineStartFromMemory = remembered > 0;
+  resetLineTried(start);
+  lineNotice.value =
+    remembered > 0 && total > 1 ? `已按记忆从线路（${start + 1}/${total}）起播` : '';
   replayUrl.value = '';
   replayLabel.value = '';
   replayOpen.value = false;
@@ -874,6 +969,9 @@ async function submitImport(): Promise<void> {
     sourceId.value = r.source.id;
     current.value = null;
     lineIdx.value = 0;
+    lineTried.value = new Set([0]);
+    lineStartIdx = 0;
+    lineStartFromMemory = false;
     lineNotice.value = '';
     filter.value = '';
     await loadSources();
@@ -1265,15 +1363,30 @@ onUnmounted(() => {
             <span v-if="currentUrls.length > 1" class="line-state">
               线路 {{ lineIdx + 1 }}/{{ currentUrls.length }}
             </span>
-            <button
-              v-if="currentUrls.length > 1"
-              class="line-btn"
-              type="button"
-              title="切换到下一条线路"
-              @click="switchLine('manual')"
-            >
-              换线
-            </button>
+            <template v-if="currentUrls.length > 1">
+              <button
+                class="line-btn"
+                type="button"
+                :disabled="lineIdx === 0"
+                :title="lineIdx === 0 ? '已是第一条线路' : '切换到上一条线路'"
+                @click="switchLine(-1)"
+              >
+                ‹ 上一线路
+              </button>
+              <button
+                class="line-btn"
+                type="button"
+                :disabled="lineIdx >= currentUrls.length - 1"
+                :title="
+                  lineIdx >= currentUrls.length - 1
+                    ? '已是最后一条线路'
+                    : '切换到下一条线路'
+                "
+                @click="switchLine(1)"
+              >
+                下一线路 ›
+              </button>
+            </template>
           </template>
           <span v-if="lineNotice" class="line-notice" :title="lineNotice">{{ lineNotice }}</span>
         </div>
@@ -1579,15 +1692,15 @@ onUnmounted(() => {
   flex: 1; min-width: 0; display: flex; flex-direction: column;
   padding: 14px; overflow: hidden;
 }
-/* 直播画面：横向铺满整栏，高度由视频比例决定（不留左右黑边，不再钉固定高度） */
+/* 直播画面：横向铺满整栏；高度由视频比例决定，但留给下方 EPG/时间轴足够空间 */
 .player-stage {
-  flex: none;
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
-  height: auto;
-  display: block;
+  display: flex; align-items: center; justify-content: center;
   background: #000; border-radius: 10px; overflow: hidden;
 }
-.player-stage :deep(.mp-shell) { max-width: 100%; }
+.player-stage :deep(.mp-shell) { max-width: 100%; max-height: 100%; flex: none; }
 /* `#926` 回看状态条：明显提示 + 回到直播；夹在播放器与 EPG 之间，不遮挡画面 */
 .replay-banner {
   flex: none; display: flex; align-items: center; gap: 8px;
@@ -1620,7 +1733,8 @@ onUnmounted(() => {
   flex: none; padding: 2px 8px; border-radius: 6px; cursor: pointer;
   font-size: 11px; color: var(--text); background: var(--bg-2); border: 1px solid var(--line);
 }
-.line-btn:hover { border-color: var(--brand); color: var(--brand); }
+.line-btn:hover:not(:disabled) { border-color: var(--brand); color: var(--brand); }
+.line-btn:disabled { opacity: 0.45; cursor: default; }
 .replay-tag {
   flex: none; font-size: 10px; padding: 1px 7px; border-radius: 999px;
   background: var(--brand-soft); color: var(--brand); border: 1px solid var(--acc-dim);
@@ -1641,9 +1755,10 @@ onUnmounted(() => {
 }
 
 /* EPG 信息面板（参考截图：频道行 + 「正在播出 · 时段」+ 大号节目标题 / 简介 + 下一档） */
-/* EPG 信息面板：占用播放区剩余高度；内容不溢出、不遮挡播放区 */
+/* EPG 信息面板：按内容占高（不参与压缩），剩余高度全部给播放区；
+   时间轴有固定高度，窗口再宽也不会被播放区挤成一条缝 */
 .epg-panel {
-  flex: 1 1 auto; min-height: 0; min-width: 0; margin-top: 12px; padding: 12px 14px;
+  flex: 0 0 auto; min-width: 0; margin-top: 12px; padding: 12px 14px;
   border-radius: 10px; background: var(--bg-2); border: 1px solid var(--line);
   display: flex; flex-direction: column; overflow: hidden;
 }
@@ -1723,20 +1838,20 @@ onUnmounted(() => {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 
-/* `#924` 横向节目时间轴：横轴铺开一整天，超出可左右滚动；不占纵向空间、不遮挡播放区 */
+/* `#924` 横向节目时间轴：横轴铺开一整天，超出可左右滚动；固定高度，不被播放区压缩 */
 .epg-timeline {
   margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line);
-  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+  flex: none; display: flex; flex-direction: column;
 }
 .tl-scroll {
-  flex: 1; min-height: 0; overflow-x: auto; overflow-y: hidden;
+  flex: none; height: 96px; overflow-x: auto; overflow-y: hidden;
   overscroll-behavior-x: contain; padding: 0 0 4px;
   scrollbar-width: thin;
 }
 .tl-scroll::-webkit-scrollbar { height: 8px; }
 .tl-scroll::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 999px; }
 .tl-scroll::-webkit-scrollbar-track { background: transparent; }
-.tl-inner { position: relative; height: 100%; min-height: 92px; }
+.tl-inner { position: relative; height: 100%; min-height: 86px; }
 /* `#926` 工具栏：跟随状态 + 回到现在 */
 .tl-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 2px 4px; }
 .tl-follow { font-size: 11px; color: var(--faint); }

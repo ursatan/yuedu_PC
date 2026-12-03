@@ -108,9 +108,15 @@ function relayout(): void {
   }
   const ratio = nature.value > 0.1 ? nature.value : 16 / 9;
   if (props.fit === 'width') {
-    // 直播：宽度是硬约束（左右不能留黑边），高度完全由画面比例决定
-    const w = availW;
-    fitStyle.value = { width: `${Math.floor(w)}px`, height: `${Math.floor(w / ratio)}px`, 'aspect-ratio': 'auto' };
+    // 直播：宽度优先（左右尽量不留黑边），但**不能吃光宿主高度**——
+    // 窗口最大化时画面按宽度算会高到把下方 EPG / 时间轴挤没，这里按可用高度夹一次。
+    let w = availW;
+    let h = w / ratio;
+    if (availH > 0 && h > availH) {
+      h = availH;
+      w = h * ratio;
+    }
+    fitStyle.value = { width: `${Math.floor(w)}px`, height: `${Math.floor(h)}px`, 'aspect-ratio': 'auto' };
     return;
   }
   let h = availH;
