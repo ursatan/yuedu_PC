@@ -24,6 +24,7 @@ import {
   isTvBoxConfig,
   isTvBoxSite,
   normalizeConfig,
+  normalizeSite,
   toCmsSource,
   triageSite,
   unwrapConfigShell,
@@ -588,13 +589,27 @@ function expandTvBox(
       errors.push({ index: errors.length + 1, reason: mismatchReason(o, 'tvbox', errors.length + 1) });
       continue;
     }
-    const t = triageSite({ type: Number(o['type']), api: String(o['api'] ?? '') });
-    if (t.status === 'blocked') {
-      errors.push({ index: errors.length + 1, reason: `${String(o['name'] ?? o['key'] ?? '')}：${t.reason}` });
+    // 单条站点没有归一化（没有 warehouse/默认值），这里先归一化再做分诊：
+    //   · 缺省 type 的上游站点默认是 spider（3），但 `type` 若是字符串也要正确转数字；
+    //   · 分诊必须与配置文件路径同一口径，否则单条导入会把 HTTP CMS 误判成 jar。
+    const site = normalizeSite(o);
+    if (!site) {
+      errors.push({ index: errors.length + 1, reason: `${String(o['name'] ?? o['key'] ?? '')}：站点缺少 api` });
       continue;
     }
-    // 单条站点没有归一化（没有 warehouse/默认值），但引擎侧 compile 会再归一一次
-    push(o, 'tvbox');
+    const t = triageSite(site);
+    if (t.status === 'blocked') {
+      errors.push({ index: errors.length + 1, reason: `${site.name}：${t.reason}` });
+      continue;
+    }
+    // 与 `expandTvBox` 的配置路径保持一致：CMS 型（含 type=3 但 api 是可直连 HTTP）投影成 maccms。
+    const cms = toCmsSource(site);
+    if (cms) {
+      push({ ...cms, name: site.name }, 'maccms');
+    } else {
+      // 引擎侧 compile 会再归一一次；这里保留原始对象，避免丢掉 jar/ext 等字段
+      push(o, 'tvbox');
+    }
     n += 1;
   }
   return { parsedTotal: n, errors };

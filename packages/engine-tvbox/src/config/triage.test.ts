@@ -46,7 +46,33 @@ test('api 是裸类名 csp_Xxx → jar，并给出类名提示', () => {
 });
 
 test('api 是 jar 地址 → jar', () => {
-  assert.equal(triageSite({ type: 3, api: 'https://a.com/spider.jar' }).runtime, 'jar');
+  const t = triageSite({ type: 3, api: 'https://a.com/spider.jar' });
+  assert.equal(t.runtime, 'jar');
+  assert.equal(t.needsJar, true);
+});
+
+test('★ type=3 但 api 是可直连 HTTP CMS → cms（不能因为 type 就要求 jar）', () => {
+  const t = triageSite({ type: 3, api: 'https://a.com/api.php/provide/vod/' });
+  assert.equal(t.runtime, 'cms');
+  assert.equal(t.status, 'ready');
+  assert.equal(t.cmsFormat, 'json');
+  assert.notEqual(t.needsJar, true);
+  assert.match(t.reason, /无需 jar/);
+});
+
+test('type=4 的 HTTP 接口同样直连；地址带 xml/videolist 时按 XML', () => {
+  assert.equal(triageSite({ type: 4, api: 'https://a.com/api.php/provide/vod/' }).runtime, 'cms');
+  const xml = triageSite({ type: 4, api: 'https://a.com/api.php/provide/vod/?ac=videolist' });
+  assert.equal(xml.runtime, 'cms');
+  assert.equal(xml.cmsFormat, 'xml');
+});
+
+test('type=3 裸类名缺 jar → needsJar，文案点名「需要 jar」而不是「源没有数据」', () => {
+  const t = triageSite({ type: 3, api: 'csp_DemoGuard' });
+  assert.equal(t.runtime, 'jar');
+  assert.equal(t.needsJar, true);
+  assert.match(t.reason, /需要 jar 但未提供/);
+  assert.doesNotMatch(t.reason, /没有数据|该分类没有内容/);
 });
 
 test('clan:// / assets: 这类本地资源 → blocked（桌面端没有内置资源）', () => {

@@ -31,6 +31,11 @@ export interface Triage {
   cmsFormat?: 'xml' | 'json';
   /** jar 类名提示（`csp_Xxx` 去前缀后的 `Xxx`），给诊断面板用 */
   classHint?: string;
+  /**
+   * `runtime==='jar'` 且必须由外部 jar/spider 提供类实现。
+   * 导入/体检用它区分「源本身没数据」与「缺 jar 运行时」，报错文案不再混在一起。
+   */
+  needsJar?: boolean;
   status: TriageStatus;
   /** 给人看的一句话（导入预览/源管理页直接显示） */
   reason: string;
@@ -68,6 +73,11 @@ function isJsApi(api: string): boolean {
 /** Python spider：`api` 里含 `.py` */
 function isPyApi(api: string): boolean {
   return /\.py(\?|$)/i.test(api) || /\.py[?&]/i.test(api);
+}
+
+/** 可直接请求的 http(s) 接口地址（CMS / JSON / 普通网页都算，脚本与 jar 在调用处排除） */
+function isHttpApi(api: string): boolean {
+  return /^https?:\/\//i.test(api);
 }
 
 /** jar：显式 `.jar`，或者是裸类名（`csp_Xxx` / 无 `/` 无 `:`） */
@@ -137,38 +147,50 @@ export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'> & { ext?: strin
     };
   }
 
-  // ④ CMS：type 0 = XML（ac=videolist）· type 1 = JSON（ac=detail）
-  if (type === 0 || type === 1) {
-    if (!/^https?:\/\//i.test(api)) {
+  // ④ CMS：type 0/1，**以及 type 3/4 但 api 本身就是 http(s) 接口**。
+  //    `type` 只描述上游 App 用哪种 CSP 加载器；当 api 是可直接 GET 的 CMS 地址
+  //    （不是 .js/.py/.jar、不是裸类名）时，桌面端完全可以走 maccms 直连，
+  //    不需要 jar —— 旧实现把这类统一判成 jar，导致「能直连的源」全部报缺 jar。
+  const httpApi = isHttpApi(api);
+  const explicitJarApi = /\.jar(\?|$)/i.test(api);
+  const directCms =
+    (type === 0 || type === 1) ||
+    ((type === 3 || type === 4) && httpApi && !explicitJarApi && !looksLikeJar(api));
+  if (directCms) {
+    if (!httpApi) {
       return {
         runtime: 'unknown',
         status: 'blocked',
         reason: `type=${type} 应为 CMS 接口地址，实际不是 http(s)：${api.slice(0, 40)}`,
       };
     }
+    // type 0 固定 XML；type 3/4 的 http 接口优先看地址里的 xml/videolist 线索，默认 JSON。
+    const xml = type === 0 || /(\/at\/xml|ac=videolist|\.xml(\?|$))/i.test(api);
     return {
       runtime: 'cms',
-      cmsFormat: type === 0 ? 'xml' : 'json',
+      cmsFormat: xml ? 'xml' : 'json',
       status: 'ready',
-      reason: type === 0 ? 'XML CMS 接口（复用 maccms 引擎）' : 'JSON CMS 接口（复用 maccms 引擎）',
+      reason:
+        type === 3 || type === 4
+          ? `type=${type} 但 api 是 HTTP CMS 接口，可直接请求（无需 jar，复用 maccms 引擎）`
+          : xml
+            ? 'XML CMS 接口（复用 maccms 引擎）'
+            : 'JSON CMS 接口（复用 maccms 引擎）',
     };
   }
 
   // ⑤ jar / 内置类名：type 3（spider）与 type 4（api）都进 JarLoader
   if (type === 3 || type === 4) {
-    if (!looksLikeJar(api) && /^https?:\/\//i.test(api)) {
-      // type=3 却给了个普通网页地址：上游会把它当类名加载失败，这里如实标注
-      return {
-        runtime: 'jar',
-        status: 'planned',
-        reason: 'type 3/4 但不是 .js/.py/类名，按 jar spider 处理（需 JVM 侧车，阶段 D）',
-      };
-    }
     const hint = classHintOf(api);
     const t: Triage = {
       runtime: 'jar',
+      needsJar: true,
       status: 'planned',
-      reason: 'jar spider（需 JVM 侧车 + dex2jar，阶段 D）',
+      reason: explicitJarApi
+        ? 'jar spider（需 JVM 侧车 + dex2jar）'
+        : hint
+          ? `该源需要 jar 但未提供（type=${type} 的 spider 类站点 api=csp_${hint}；需 JVM 侧车加载）`
+          : `该源需要 jar 但未提供（type=${type} 的 spider 站点 api=${api.slice(0, 40)}；需 JVM 侧车加载）`,
     };
     if (hint) t.classHint = hint;
     return t;

@@ -101,6 +101,36 @@ test('只贴单条站点也收', () => {
   assert.equal(r.rows[0]?.kind, 'tvbox');
 });
 
+test('★ 单条 type=3 但 api 是可直连 HTTP CMS：投影成 maccms，不再当 jar 判死', () => {
+  const r = parseImportText(
+    '{"key":"solo-cms","name":"单条直连","type":3,"api":"https://a.example/api.php/provide/vod/"}',
+  );
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.rows[0]?.kind, 'maccms');
+  assert.equal((r.rows[0]?.raw as Record<string, unknown>)['apiUrl'], 'https://a.example/api.php/provide/vod/');
+});
+
+test('配置里 type=3 的 HTTP CMS 也被拆分到 maccms', () => {
+  const r = parseImportText(
+    '{"name":"混合仓","sites":[' +
+      '{"key":"http3","name":"三型直连","type":3,"api":"https://a.example/api.php/provide/vod/"},' +
+      '{"key":"jar3","name":"三型类名","type":3,"api":"csp_Demo"}' +
+      ']}',
+  );
+  const cms = r.rows.filter((x) => x.kind === 'maccms');
+  const tvbox = r.rows.filter((x) => x.kind === 'tvbox');
+  assert.equal(cms.length, 1);
+  assert.equal(cms[0]?.name, '三型直连');
+  assert.equal(tvbox.length, 1);
+  assert.equal(tvbox[0]?.name, '三型类名');
+});
+
+test('缺 jar 的类名站点保留在 tvbox（由引擎在取数时给具体缺 jar 文案）', () => {
+  const r = parseImportText('{"key":"guard","name":"缺 jar","type":3,"api":"csp_DemoGuard"}');
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.rows[0]?.kind, 'tvbox');
+});
+
 test('格式识别：tvbox 优先于 maccms（TVBox 站点也含 api，会被 CMS 判据抢走）', () => {
   assert.equal(detectImportFormat({ key: 'k', type: 3, api: 'csp_X' }), 'tvbox');
   assert.equal(detectImportFormat({ sites: [] }), 'tvbox');

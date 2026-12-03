@@ -185,11 +185,11 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       // 合法源、但运行时未接：给 warn 而不是 error，导入时仍然入库（用户能看到原因）
       issues.push({ level: 'warn', path: 'api', message: triage.reason });
     }
-    if (triage.runtime === 'jar' && !site.jar) {
+    if (triage.runtime === 'jar' && triage.needsJar && !site.jar) {
       issues.push({
         level: 'info',
         path: 'jar',
-        message: '未声明 jar（使用内置 main jar）；桌面端需 JVM 侧车才能加载',
+        message: `该源需要 jar 但未提供（jar 字段为空，type=${site.type} 的 spider 类站点；需 JVM 侧车加载）`,
       });
     }
 
@@ -300,7 +300,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
       return { id, kind: 'video', title: id, chapters: [], tocError: 'jar 源需要 JVM 侧车（未启用）' };
     }
     const jar = String(rule.site.jar ?? '').trim();
-    if (!jar) return { id, kind: 'video', title: id, chapters: [], tocError: '该源没有 jar 字段' };
+    if (!jar) return { id, kind: 'video', title: id, chapters: [], tocError: missingJarHint(rule) };
 
     try {
       const prepared = await rt.prepare({
@@ -421,7 +421,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const rt = this.opts.jarRuntime;
     if (!rt) throw this.playError(ctx.sourceId, 'jar 源需要 JVM 侧车（未启用）');
     const jar = String(rule.site.jar ?? '').trim();
-    if (!jar) throw this.playError(ctx.sourceId, '该源没有 jar 字段');
+    if (!jar) throw this.playError(ctx.sourceId, missingJarHint(rule));
 
     const parsed = payloadOf(req);
     const flag = String(req.extra?.['flag'] ?? parsed['flag'] ?? '').trim();
@@ -576,7 +576,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const rt = this.opts.jarRuntime;
     if (!rt) return empty('jar 源需要 JVM 侧车（D 阶段运行时未启用）');
     const jar = String(rule.site.jar ?? '').trim();
-    if (!jar) return empty('该源没有 jar 字段，无法加载 spider');
+    if (!jar) return empty(missingJarHint(rule));
 
     const page = Math.max(1, Number(req.page) || 1);
     let className = classNameOf(rule.site.api);
@@ -1112,7 +1112,7 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     const rt = this.opts.jarRuntime;
     if (!rt) return empty('jar 源需要 JVM 侧车（D 阶段运行时未启用）');
     const jar = String(rule.site.jar ?? '').trim();
-    if (!jar) return empty('该源没有 jar 字段，无法加载 spider');
+    if (!jar) return empty(missingJarHint(rule));
     const kw = String(req.keyword ?? '').trim();
     if (!kw) return empty('缺少搜索关键词');
     const page = Math.max(1, Number(req.page) || 1);
@@ -1291,6 +1291,20 @@ export function classNameOf(api: string): string {
   if (a.includes('.')) return a;
   if (a.startsWith('csp_')) a = a.slice(4);
   return `com.github.catvod.spider.${a}`;
+}
+
+/**
+ * 「缺 jar」的统一文案。
+ *
+ * 必须与「源本身没数据」区分开：前者是**配置缺运行时**，后者是站点/接口问题。
+ * 文案里保留「jar 字段」四个字，兼容既有的诊断/测试匹配。
+ */
+export function missingJarHint(rule: CompiledTvBoxSite): string {
+  const site = rule.site;
+  const hint = rule.triage.classHint;
+  const api = String(site.api ?? '').trim();
+  const who = hint ? `api=csp_${hint}` : `api=${api.slice(0, 48) || '(空)'}`;
+  return `该源需要 jar 但未提供（jar 字段为空，type=${site.type} 的 spider 类站点 ${who}）`;
 }
 
 /** 相对 url 按规则 host 补全（`host` 本身可能是带路径的根） */
