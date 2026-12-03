@@ -138,27 +138,55 @@ const NET_ERROR_HINTS: Record<string, string> = {
   ENOTFOUND: '域名解析不出地址（域名失效，或本机 DNS 被污染/被拦截）',
 };
 
-/** 取出底层错误码（fetch 会把真实 code 放在 `cause.code`） */
+type ErrNode = { cause?: unknown; code?: string; message?: string; name?: string };
+
+/** 展开 `cause` 链（fetch/重定向/代理二次包装都可能套多层） */
+function errorChain(e: unknown, max = 5): ErrNode[] {
+  const out: ErrNode[] = [];
+  let cur: unknown = e;
+  while (cur && out.length < max) {
+    if (typeof cur !== 'object') break;
+    const node = cur as ErrNode;
+    out.push(node);
+    cur = node.cause;
+  }
+  return out;
+}
+
+/** 取出底层错误码（fetch 会把真实 code 放在 `cause.code`，代理再包一层会更深） */
 function netErrCode(e: unknown): string {
-  const err = e as { cause?: { code?: string }; code?: string } | null;
-  return err?.cause?.code ?? err?.code ?? '';
+  let found = '';
+  for (const node of errorChain(e)) {
+    // 取**最深层**的 code：外层常是代理包装的 NETWORK，根因在更深一层
+    if (typeof node.code === 'string' && node.code) found = node.code;
+  }
+  return found;
 }
 
 /** 把 fetch 抛出的错误转成一行可读原因（保留原始 code 便于再分类） */
 export function describeNetworkError(e: unknown, timeoutMs?: number): string {
-  const err = e as Error & { cause?: { code?: string; message?: string }; code?: string };
-  const code = err?.cause?.code ?? err?.code ?? '';
+  const chain = errorChain(e);
+  const err = chain[0] ?? {};
+  const code = netErrCode(e);
   const hint = code ? NET_ERROR_HINTS[code] : undefined;
   const withHint = (reason: string): string => (hint ? `${reason}（${hint}）` : reason);
   if (code && NET_ERROR_REASONS[code]) return withHint(NET_ERROR_REASONS[code] as string);
-  const msg = String(err?.cause?.message ?? err?.message ?? e);
-  if (/abort/i.test(err?.name ?? '') || /aborted/i.test(msg)) {
+  const msg = String(err.message ?? e);
+  if (/abort/i.test(err.name ?? '') || /aborted/i.test(msg)) {
     return timeoutMs ? `请求超时（>${timeoutMs}ms）` : '请求被中断/超时';
   }
   // 把内层 cause 的文本也带出来（否则只剩一句 "fetch failed"）
-  const causeMsg = String(err?.cause?.message ?? '');
+  const causeMsg = chain
+    .slice(1)
+    .map((node) => String(node.message ?? ''))
+    .find((text) => text && !/^fetch failed$/i.test(text)) ?? '';
+  // 未知 code 也要带出来（测试/日志靠它分类），fetch failed 时用内层文本代替
+  if (code) {
+    const detail = /^fetch failed$/i.test(msg) ? causeMsg || msg : msg;
+    return `${code}${detail && detail !== code ? `：${detail}` : ''}`;
+  }
   if (/fetch failed/i.test(msg) && causeMsg) return `请求失败（${causeMsg}）`;
-  return code ? `${code}${msg && msg !== code ? `：${msg}` : ''}` : msg;
+  return msg || causeMsg;
 }
 
 /* ────────────────────────────── 护栏实现 ────────────────────────────── */

@@ -1799,6 +1799,8 @@ export interface LiveChannelItem {
   tvgId?: string;
   /** m3u 的 `tvg-name` / JSON 的 `tvgName`：EPG 名称匹配辅助键 */
   tvgName?: string;
+  /** `#932` 频道级 `http-user-agent`：回看/防盗链按频道校验 UA 时透传给播放代理 */
+  ua?: string;
   /** `#923` 回看信息；清单没写时为 undefined（页面据此隐藏回看入口） */
   catchup?: LiveCatchupInfo;
 }
@@ -1828,7 +1830,8 @@ export interface LivePlaylistResult {
 export interface LiveSourceImportResult {
   source: LiveSourceItem;
   added: boolean;
-  playlist: { format: 'm3u' | 'txt' | 'json'; total: number; groups: number };
+  /** `#931` skipped = 因 rtsp/rtmp 等协议不支持而被跳过的条目数 */
+  playlist: { format: 'm3u' | 'txt' | 'json'; total: number; groups: number; skipped?: number };
 }
 
 /** `#920` 导入直播源：在线链接（服务端抓取并保存快照）或本地文件（直接传文本） */

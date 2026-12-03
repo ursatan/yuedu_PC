@@ -40,6 +40,13 @@ export interface LiveChannel {
   tvgId?: string;
   /** m3u 的 `tvg-name` / JSON 的 `tvgName`：EPG 按名称匹配的辅助键 */
   tvgName?: string;
+  /**
+   * `#932` 频道级 `http-user-agent`（部分源用 UA 做回看/防盗链校验）。
+   *
+   * 实测 `ipv4` 的凤凰回看：带 `iPhone` UA 返回 200 VOD 清单，默认 UA 一律 404；
+   * 旧解析只认源级 `ua`，把这些频道判成「回看不可用」。播放时优先取本字段。
+   */
+  ua?: string;
   /** 回看信息；清单没写时为 undefined（前端据此隐藏回看入口） */
   catchup?: LiveCatchup;
 }
@@ -54,6 +61,14 @@ export interface LivePlaylist {
   groups: LiveGroup[];
   /** 解析出的频道总数（去重后） */
   total: number;
+  /**
+   * `#931` 因协议不受支持被跳过的条目数（rtsp / rtmp / udp 等非 http(s)）。
+   *
+   * 真实清单里存在「整份清单 90% 是 RTSP」的形态（如成都电信 iptv.m3u8）：
+   * 只收 http(s) 是既有口径（浏览器/hls.js 放不了），但**不能静默丢** ——
+   * 导入结果要如实告诉用户「为什么只有几个频道」，否则看起来像解析 bug。
+   */
+  skipped?: number;
   /**
    * `#EXTM3U` 头部自带的节目单地址（`x-tvg-url` / `url-tvg`）。
    *
@@ -173,6 +188,7 @@ export function mergeLivePlaylist(playlist: LivePlaylist): LivePlaylist {
       if (!hit.logo && channel.logo) hit.logo = channel.logo;
       if (!hit.tvgId && channel.tvgId) hit.tvgId = channel.tvgId;
       if (!hit.tvgName && channel.tvgName) hit.tvgName = channel.tvgName;
+      if (!hit.ua && channel.ua) hit.ua = channel.ua;
       if (!hit.catchup && channel.catchup) hit.catchup = channel.catchup;
     }
 
@@ -254,14 +270,16 @@ function headerEpgOf(headerLine: string): string | undefined {
   return undefined;
 }
 
-function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: number } {
+function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: number; skipped: number } {
   const bag = new GroupBag();
+  let skipped = 0;
   let group = DEFAULT_GROUP;
   let pending: {
     name: string;
     logo?: string;
     tvgId?: string;
     tvgName?: string;
+    ua?: string;
     catchup?: LiveCatchup;
     group: string;
   } | null = null;
@@ -275,6 +293,8 @@ function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: nu
       const logo = attrOf(line, 'tvg-logo');
       const tvgId = attrOf(line, 'tvg-id');
       const tvgName = attrOf(line, 'tvg-name');
+      // `#932` 频道级 UA：凤凰回看默认 UA 404，`http-user-agent="iPhone"` 才 200
+      const ua = attrOf(line, 'http-user-agent') || attrOf(line, 'http_user_agent');
       const catchup = catchupOf(
         attrOf(line, 'catchup'),
         attrOf(line, 'catchup-source'),
@@ -287,6 +307,7 @@ function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: nu
         ...(logo ? { logo } : {}),
         ...(tvgId ? { tvgId } : {}),
         ...(tvgName ? { tvgName } : {}),
+        ...(ua ? { ua } : {}),
         ...(catchup ? { catchup } : {}),
         group,
       };
@@ -299,7 +320,11 @@ function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: nu
     }
     if (line.startsWith('#')) continue;
     const url = absolutize(line, base);
-    if (!isHttpUrl(url)) continue;
+    if (!isHttpUrl(url)) {
+      skipped += 1;
+      pending = null;
+      continue;
+    }
     const name = pending?.name || url.split('/').pop()?.split('?')[0] || '未命名频道';
     bag.add(pending?.group || group, {
       name,
@@ -307,15 +332,17 @@ function parseM3u(text: string, base?: string): { groups: LiveGroup[]; total: nu
       ...(pending?.logo ? { logo: pending.logo } : {}),
       ...(pending?.tvgId ? { tvgId: pending.tvgId } : {}),
       ...(pending?.tvgName ? { tvgName: pending.tvgName } : {}),
+      ...(pending?.ua ? { ua: pending.ua } : {}),
       ...(pending?.catchup ? { catchup: pending.catchup } : {}),
     });
     pending = null;
   }
-  return bag.result();
+  return { ...bag.result(), skipped };
 }
 
-function parseTxt(text: string, base?: string): { groups: LiveGroup[]; total: number } {
+function parseTxt(text: string, base?: string): { groups: LiveGroup[]; total: number; skipped: number } {
   const bag = new GroupBag();
+  let skipped = 0;
   let group = DEFAULT_GROUP;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -330,10 +357,14 @@ function parseTxt(text: string, base?: string): { groups: LiveGroup[]; total: nu
     if (idx <= 0) continue;
     const name = line.slice(0, idx).trim();
     const url = absolutize(line.slice(idx + 1).trim(), base);
-    if (!name || !isHttpUrl(url)) continue;
+    if (!name) continue;
+    if (!isHttpUrl(url)) {
+      skipped += 1;
+      continue;
+    }
     bag.add(group, { name, url });
   }
-  return bag.result();
+  return { ...bag.result(), skipped };
 }
 
 /**
@@ -409,6 +440,7 @@ function jsonChannelOf(raw: unknown, base?: string): LiveChannel | undefined {
   const name = firstStr(o['name'], tvgName) || first.split('/').pop()?.split('?')[0] || '未命名频道';
   const logo = firstStr(o['logo'], o['tvgLogo'], o['tvg_logo'], o['tvg-logo']);
   const tvgId = firstStr(o['tvgId'], o['tvg_id'], o['tvg-id']);
+  const ua = firstStr(o['http-user-agent'], o['httpUserAgent'], o['http_user_agent'], o['ua']);
   const catchup = jsonCatchupOf(o);
   return {
     name,
@@ -417,6 +449,7 @@ function jsonChannelOf(raw: unknown, base?: string): LiveChannel | undefined {
     ...(logo ? { logo } : {}),
     ...(tvgId ? { tvgId } : {}),
     ...(tvgName ? { tvgName } : {}),
+    ...(ua ? { ua } : {}),
     ...(catchup ? { catchup } : {}),
   };
 }
@@ -481,13 +514,49 @@ function sniffJson(body: string): { ok: true; value: unknown } | { ok: false; lo
 export function parseLivePlaylist(text: string, baseUrl?: string): LivePlaylist {
   const body = String(text ?? '').replace(/^\uFEFF/, '');
   const json = sniffJson(body);
-  if (json.ok) return { format: 'json', ...parseJsonPlaylist(json.value, baseUrl) };
+  if (json.ok) return { format: 'json', skipped: 0, ...parseJsonPlaylist(json.value, baseUrl) };
   // 看起来是 JSON 但解析失败：按空 JSON 清单返回，不能掉进 txt 解析产出假频道
-  if (json.looksJson) return { format: 'json', groups: [], total: 0 };
+  if (json.looksJson) return { format: 'json', groups: [], total: 0, skipped: 0 };
   const isM3u = /^\s*#EXTM3U\b/i.test(body) || /^\s*#EXTINF\b/im.test(body);
   const parsed = isM3u ? parseM3u(body, baseUrl) : parseTxt(body, baseUrl);
   // `#914` EPG 藏在清单头部时（真实源很常见）带出来；没有就保持缺省
   const header = isM3u ? /^[ \t]*#EXTM3U([^\r\n]*)/im.exec(body) : null;
   const epg = header ? headerEpgOf(header[1] ?? '') : undefined;
   return { format: isM3u ? 'm3u' : 'txt', ...parsed, ...(epg ? { epg } : {}) };
+}
+
+/** `#931` 导入前的内容类型（用于把 EPG / 网页 / 非直播 JSON 明确拒绝，而不是当频道写入） */
+export type LivePlaylistKind = 'm3u' | 'txt' | 'json' | 'xmltv' | 'html' | 'unknown';
+
+/**
+ * 内容类型嗅探（**只看内容，不看扩展名/响应头**）。
+ *
+ * 为什么要独立于 `parseLivePlaylist`：XMLTV 与乱七八糟的文本喂给 txt 解析器时，
+ * 偶尔也能凑出「名称,地址」形态的行 ⇒ 用户会看到一批乱码频道（EPG 被当直播导入）。
+ * 导入链路必须先判类型，非直播清单直接拒绝并给出可执行的提示。
+ *
+ * 判据顺序：
+ *  ① XMLTV：前 8KB 出现 `<tv>` / `<programme>`（`<!DOCTYPE tv` 也算）；
+ *  ② HTML：`<!doctype html` / `<html` 起头；
+ *  ③ JSON：`{` / `[` 起头（能否解析交给 `parseLivePlaylist` 判断）；
+ *  ④ m3u：`#EXTM3U` / `#EXTINF`；
+ *  ⑤ txt：`#genre#` / `#group#` 分组标记，或至少一行 `名称,http(s)地址`。
+ */
+export function detectLivePlaylistKind(input: string): LivePlaylistKind {
+  const body = String(input ?? '').replace(/^\uFEFF/, '');
+  const head = body.slice(0, 8192);
+  if (/<!doctype\s+tv\b/i.test(head) || /<\s*(?:tv|programme)\b/i.test(head)) return 'xmltv';
+  if (/^\s*<\s*(?:!doctype\s+html|html|head|body)\b/i.test(head)) return 'html';
+  if (/^\s*[\[{]/.test(body)) return 'json';
+  if (/^[ \t]*#EXTM3U\b/im.test(body) || /^[ \t]*#EXTINF\b/im.test(body)) return 'm3u';
+  if (/^[^\r\n#]*,\s*#(?:genre|group)#[ \t]*$/im.test(body)) return 'txt';
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const idx = line.indexOf(',');
+    if (idx <= 0) continue;
+    if (!line.slice(0, idx).trim()) continue;
+    if (isHttpUrl(line.slice(idx + 1).trim())) return 'txt';
+  }
+  return 'unknown';
 }

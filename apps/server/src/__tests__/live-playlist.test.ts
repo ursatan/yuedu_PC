@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { liveChannelNameKey, mergeLivePlaylist, parseLivePlaylist } from '../live-playlist';
+import { detectLivePlaylistKind, liveChannelNameKey, mergeLivePlaylist, parseLivePlaylist } from '../live-playlist';
 
 test('m3u：按 group-title 分组、保留 tvg-logo / tvg-id、相对地址补全', () => {
   const text = [
@@ -54,6 +54,7 @@ test('m3u：没有 group-title 时落到「未分组」，非 http(s) 地址丢�
   ].join('\n');
   const r = parseLivePlaylist(text);
   assert.equal(r.total, 1, 'rtmp 放不了，收进来只会是死频道');
+  assert.equal(r.skipped, 1, '被跳过的非 http 线路要计数，导入后如实提示用户');
   assert.equal(r.groups[0]?.name, '未分组');
   assert.equal(r.groups[0]?.channels[0]?.name, 'OK');
 });
@@ -338,4 +339,73 @@ test('归并：名称归一仅抹平空白/全半角/大小写，不改动其他
   assert.equal(liveChannelNameKey('ＣＣＴＶ－１'), liveChannelNameKey('cctv-1'));
   assert.equal(liveChannelNameKey(' CCTV-1 '), liveChannelNameKey('CCTV - 1'));
   assert.notEqual(liveChannelNameKey('CCTV-1'), liveChannelNameKey('CCTV-1综合'), '不同名称不合并');
+});
+
+test('`#931` 内容嗅探：XMLTV / 网页必须先被拒绝，不能当 txt 凑出乱码频道', () => {
+  const epg = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<tv generator-info-name="Tak">',
+    '  <channel id="cctv1"><display-name>央视</display-name></channel>',
+    '  <programme start="20261201120000 +0800" channel="cctv1"><title>新闻</title></programme>',
+    '</tv>',
+  ].join('\n');
+  assert.equal(detectLivePlaylistKind(epg), 'xmltv');
+  assert.equal(detectLivePlaylistKind('<!DOCTYPE tv SYSTEM "xmltv.dtd"><tv />'), 'xmltv');
+  assert.equal(detectLivePlaylistKind('<!DOCTYPE html><html><body>404</body></html>'), 'html');
+  assert.equal(detectLivePlaylistKind('{"groups":[{"name":"央视","channel":[]}]}'), 'json');
+  assert.equal(detectLivePlaylistKind('#EXTM3U\n#EXTINF:-1,CCTV-1\nhttps://x/1.m3u8'), 'm3u');
+  assert.equal(detectLivePlaylistKind('央视频道,#genre#\nCCTV-1,https://x/1.m3u8'), 'txt');
+  assert.equal(detectLivePlaylistKind('随便一段没有频道结构的文字'), 'unknown');
+});
+
+test('`#932` m3u 频道级 http-user-agent 带出并在归并时补齐', () => {
+  const raw = parseLivePlaylist(
+    [
+      '#EXTM3U',
+      '#EXTINF:-1 group-title="APTV专享" http-user-agent="iPhone" catchup="append" catchup-source="?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}",凤凰中文台',
+      'http://101.35.240.114:88/phenix.php?id=fhzw',
+      '#EXTINF:-1 group-title="APTV专享",凤凰中文台',
+      'http://101.35.240.114:88/live.php?id=fhzw2',
+      '#EXTINF:-1 group-title="APTV专享",凤凰资讯台',
+      'http://101.35.240.114:88/phenix.php?id=fhzx',
+    ].join('\n'),
+  );
+  assert.equal(raw.groups[0]?.channels[0]?.ua, 'iPhone', '回看地址按频道 UA 校验，不能丢');
+  assert.equal(raw.groups[0]?.channels[2]?.ua, undefined);
+
+  const merged = mergeLivePlaylist(raw);
+  const zh = merged.groups[0]?.channels[0];
+  assert.equal(merged.groups[0]?.channels.length, 2);
+  assert.equal(zh?.ua, 'iPhone', '合并后保留首条非空 UA');
+  assert.deepEqual(zh?.urls, ['http://101.35.240.114:88/phenix.php?id=fhzw', 'http://101.35.240.114:88/live.php?id=fhzw2']);
+});
+
+test('`#932` JSON 频道的 ua / httpUserAgent 也带出', () => {
+  const r = parseLivePlaylist(
+    JSON.stringify({
+      group: 'APTV专享',
+      channels: [
+        { name: '凤凰中文台', urls: ['http://cdn.test/fhzw.m3u8'], 'http-user-agent': 'iPhone' },
+        { name: '凤凰资讯台', urls: ['http://cdn.test/fhzx.m3u8'], httpUserAgent: 'AptvPlayer-UA' },
+      ],
+    }),
+  );
+  assert.equal(r.groups[0]?.channels[0]?.ua, 'iPhone');
+  assert.equal(r.groups[0]?.channels[1]?.ua, 'AptvPlayer-UA');
+});
+
+test('`#931` 真实形态：90% 是 rtsp 的 m3u 只留 http 并给出跳过数', () => {
+  const text = [
+    '#EXTM3U x-tvg-url="https://epg.test/t.xml.gz"',
+    '#EXTINF:-1 group-title="CCTV",CCTV1',
+    'rtsp://182.139.234.40/PLTV/1/2/3.smil',
+    '#EXTINF:-1 group-title="CCTV",CCTV2',
+    'rtsp://182.139.234.40/PLTV/4/5/6.smil',
+    '#EXTINF:-1 group-title="CCTV",CCTV3',
+    'http://192.168.100.1:4022/udp/239.94.0.122:5140',
+  ].join('\n');
+  const r = parseLivePlaylist(text);
+  assert.equal(r.total, 1);
+  assert.equal(r.skipped, 2);
+  assert.equal(r.groups[0]?.channels[0]?.name, 'CCTV3');
 });

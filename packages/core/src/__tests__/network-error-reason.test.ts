@@ -45,3 +45,17 @@ test('#85 未知错误也要保留原始 code（不吞信息）', () => {
   const msg = describeNetworkError(failWith('ESOMETHING_NEW'));
   assert.match(msg, /ESOMETHING_NEW/, `未知 code 必须原样带出：${msg}`);
 });
+
+test('#931 二次包装（代理再包一层）仍能还原最底层 code', () => {
+  const socket = Object.assign(new Error('getaddrinfo ENOTFOUND live.test'), { code: 'ENOTFOUND' });
+  const fetchFailed = Object.assign(new TypeError('fetch failed'), { cause: socket });
+  const wrapped = Object.assign(new Error('请求失败（fetch failed）'), { code: 'NETWORK', cause: fetchFailed });
+  assert.match(describeNetworkError(wrapped), /DNS 解析失败/, '嵌套 cause 的 ENOTFOUND 不能被 fetch failed 掩盖');
+
+  const cert = Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' });
+  const wrappedCert = Object.assign(new Error('请求失败（fetch failed）'), {
+    code: 'NETWORK',
+    cause: Object.assign(new TypeError('fetch failed'), { cause: cert }),
+  });
+  assert.match(describeNetworkError(wrappedCert), /证书已过期/);
+});

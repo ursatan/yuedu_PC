@@ -78,7 +78,6 @@ import {
 // 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
 import {
   createHttpClient,
-  decodeText,
   describeNetworkError,
   importSnapshot,
   importLocalBook,
@@ -164,7 +163,9 @@ import { normalizeNavUrl } from './nav-url';
 import { createSiteCustomizeStore } from './site-customize-store';
 // `#914` 直播源存储 + m3u/txt 频道清单解析（TVBox 配置的 `lives` 段）
 import { createLiveStore } from './live-store';
-import { mergeLivePlaylist, parseLivePlaylist, type LivePlaylist } from './live-playlist';
+import { mergeLivePlaylist, parseLivePlaylist, detectLivePlaylistKind, type LivePlaylist } from './live-playlist';
+// `#931` 直播清单响应字节：gzip 解压 + GBK 兜底解码（.m3u.gz / 中文老清单）
+import { decodeLivePayload } from './live-payload';
 // `#914`/`#921` EPG 节目单：XMLTV（含 .gz）抓取/解析/匹配；只认用户自定义源，无内置兜底
 import { createEpgService, resolveEpgLookup } from './live-epg';
 // `#921` 自定义 EPG 源地址簿（增删改复制 + 单选启用）
@@ -4367,6 +4368,26 @@ function livePreviewOf(text: string, base?: { format?: string; name?: string }) 
   };
 }
 
+/**
+ * `#931` 非直播清单的导入拒绝文案。
+ *
+ * 用户实测把 EPG 地址（`t.xml.gz`）填进「在线链接」后，XMLTV 被 txt 解析器
+ * 硬凑成一批乱码频道 —— 必须在**写入任何频道之前**按内容类型拒绝，并告诉用户正确入口。
+ */
+function liveImportRejectMessage(kind: ReturnType<typeof detectLivePlaylistKind>): string | undefined {
+  if (kind === 'xmltv') {
+    return '这是一份 EPG 节目单（XMLTV），不是直播频道清单：请到「设置 → EPG」添加；直播源只接受 txt / m3u / JSON 频道清单。未写入任何频道。';
+  }
+  if (kind === 'html') {
+    return '该地址返回的是网页而不是直播清单：请确认填入的是 txt / m3u / m3u8 的直链（需要登录或 UA 的请先在源里配置）。未写入任何频道。';
+  }
+  if (kind === 'json') return '这是一份 JSON，但里面没有直播频道（groups / lives / channel）。未写入任何频道。';
+  if (kind === 'unknown') {
+    return '内容不是直播清单：没有 #EXTM3U / #EXTINF，也没有「频道名,http(s)地址」行。未写入任何频道。';
+  }
+  return undefined;
+}
+
 /** 播放列表缓存：同一源 5 分钟内复用（换台/切回不必反复抓清单） */
 const LIVE_PLAYLIST_TTL_MS = 5 * 60 * 1000;
 const livePlaylistCache = new Map<string, { at: number; url: string; playlist: LivePlaylist }>();
@@ -4417,8 +4438,8 @@ async function fetchLivePlaylistText(url: string, ua?: string): Promise<{ text: 
   if (len > LIVE_PLAYLIST_MAX_BYTES) throw new Error(`清单过大（${(len / 1024 / 1024).toFixed(1)} MB）`);
   const buf = new Uint8Array(await res.arrayBuffer());
   if (buf.byteLength > LIVE_PLAYLIST_MAX_BYTES) throw new Error('清单过大（超过 8MB）');
-  // 中文老清单不少是 GBK：按 Content-Type → meta → UTF-8 的既有口径解码
-  return { text: decodeText(buf, res.headers.get('content-type') ?? ''), finalUrl: res.url || url };
+  // `#931` `.m3u.gz` 魔数解压；中文老清单（GBK 无 charset 头）严格 UTF-8 失败时按 GBK 解
+  return { text: decodeLivePayload(buf, res.headers.get('content-type') ?? ''), finalUrl: res.url || url };
 }
 
 /**
@@ -4438,8 +4459,15 @@ app.post<{
   const sourceName = typeof b.sourceName === 'string' ? path.basename(b.sourceName.trim()) : '';
 
   if (text.trim()) {
+    const kind = detectLivePlaylistKind(text);
+    // `#931` EPG / 网页 / 未知文本在解析前直接拒绝：txt 解析器对 XMLTV 会凑出乱码频道
+    if (kind === 'xmltv' || kind === 'html' || kind === 'unknown') {
+      return reply.code(400).send({ error: liveImportRejectMessage(kind) });
+    }
     const playlist = parseLivePlaylist(text);
-    if (!playlist.total) return reply.code(400).send({ error: '没有解析到频道：请确认文件是 txt / m3u 直播清单' });
+    if (!playlist.total) {
+      return reply.code(400).send({ error: liveImportRejectMessage(kind) ?? '没有解析到频道：请确认文件是 txt / m3u 直播清单' });
+    }
     const saved = liveStore.saveLocal({
       name: liveSourceName(nameHint || sourceName),
       text,
@@ -4452,15 +4480,22 @@ app.post<{
     return {
       source: saved.record,
       added: saved.added,
-      playlist: { format: playlist.format, total: playlist.total, groups: playlist.groups.length },
+      playlist: { format: playlist.format, total: playlist.total, groups: playlist.groups.length, skipped: playlist.skipped ?? 0 },
     };
   }
 
   if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: '请输入 http(s) 开头的直播清单地址' });
   try {
     const fetched = await fetchLivePlaylistText(url, ua);
+    const kind = detectLivePlaylistKind(fetched.text);
+    // `#931` 先识别内容类型再解析：EPG（XMLTV）/ 网页 / 未知文本一律不写频道
+    if (kind === 'xmltv' || kind === 'html' || kind === 'unknown') {
+      return reply.code(400).send({ error: liveImportRejectMessage(kind) });
+    }
     const playlist = parseLivePlaylist(fetched.text, fetched.finalUrl);
-    if (!playlist.total) return reply.code(400).send({ error: '没有解析到频道：请确认地址指向 txt / m3u 直播清单' });
+    if (!playlist.total) {
+      return reply.code(400).send({ error: liveImportRejectMessage(kind) ?? '没有解析到频道：请确认地址指向 txt / m3u 直播清单' });
+    }
     const saved = liveStore.saveRemote({
       name: liveSourceName(nameHint, url),
       url,
@@ -4475,7 +4510,7 @@ app.post<{
     return {
       source: saved.record,
       added: saved.added,
-      playlist: { format: playlist.format, total: playlist.total, groups: playlist.groups.length },
+      playlist: { format: playlist.format, total: playlist.total, groups: playlist.groups.length, skipped: playlist.skipped ?? 0 },
     };
   } catch (e) {
     return reply.code(502).send({ error: `直播清单抓取失败：${e instanceof Error ? e.message : String(e)}` });
@@ -4636,6 +4671,11 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string; merge?: strin
     const started = Date.now();
     try {
       const fetched = await fetchLivePlaylistText(source.url, source.ua);
+      // `#931` 地址被改成 EPG / 网页时不要把坏内容写进快照，直接如实报错
+      const kind = detectLivePlaylistKind(fetched.text);
+      if (kind === 'xmltv' || kind === 'html' || kind === 'unknown') {
+        throw new Error(liveImportRejectMessage(kind) ?? '该地址返回的不是直播清单');
+      }
       const playlist = parseLivePlaylist(fetched.text, fetched.finalUrl);
       // `#920` 在线清单也保存一份快照：断网/上游挂掉时还能看上次的频道
       const updated = liveStore.cachePlaylist(source.id, fetched.text, playlist.format) ?? source;

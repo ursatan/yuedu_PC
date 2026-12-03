@@ -51,6 +51,34 @@ test('回看：catchup-source 模板支持 {utc}/{utcend}/{start}/{end}/{duratio
   assert.match(dashed ?? '', /^https:\/\/cdn\.test\/s\/\d{14}\/\d{14}\/1800\/x\.m3u8$/);
 });
 
+test('回看：#931 真实 catchup-source 是查询串片段时挂到直播地址（已有 ? 用 &）', () => {
+  const zsdc = buildCatchupUrl(
+    'https://cdn.test/live/1.m3u8',
+    { type: 'append', source: '?playseek={utc:YmdHMS}-{utcend:YmdHMS}' },
+    START,
+    STOP,
+  );
+  assert.match(zsdc ?? '', /^https:\/\/cdn\.test\/live\/1\.m3u8\?playseek=\d{14}-\d{14}$/);
+
+  const phenix = buildCatchupUrl(
+    'http://101.35.240.114:88/phenix.php?id=fhzw',
+    { type: 'append', source: '?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}' },
+    START,
+    STOP,
+  );
+  assert.match(phenix ?? '', /^http:\/\/101\.35\.240\.114:88\/phenix\.php\?id=fhzw&playseek=\d{14}-\d{14}$/);
+});
+
+test('回看：#931 相对路径模板按基础地址解析', () => {
+  const url = buildCatchupUrl(
+    'https://cdn.test/live/1.m3u8',
+    { type: 'append', source: '/catchup/{utc}.m3u8' },
+    START,
+    STOP,
+  );
+  assert.equal(url, `https://cdn.test/catchup/${Math.floor(START / 1000)}.m3u8`);
+});
+
 test('回看：correction 秒级修正；非法时间/非 http(s) 模板返回 undefined', () => {
   const corrected = buildCatchupUrl(
     'https://cdn.test/1.m3u8',

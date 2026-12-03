@@ -27,6 +27,7 @@ import {
   type LiveSourceItem,
 } from '../api';
 import { buildCatchupUrl, catchupDayCount } from '../utils/live-catchup';
+import { toast } from '../toast';
 import {
   buildTimelineTicks,
   epgDayLabel,
@@ -965,6 +966,16 @@ async function submitImport(): Promise<void> {
         : { text: importFileText.value, sourceName: importFileName.value }),
     });
     importOpen.value = false;
+    // `#931` 只收 http(s) 是既有口径；如果清单里有 rtsp/rtmp 被跳过，要明确告诉用户
+    // （否则「155 个频道只导入 7 个」看起来像解析 bug）。
+    const skipped = r.playlist.skipped ?? 0;
+    if (skipped > 0) {
+      toast(
+        `已导入 ${r.playlist.total} 个可播放频道；跳过 ${skipped} 个 RTSP/RTMP 等非 HTTP 频道（浏览器无法直接播放）`,
+        'warn',
+        9000,
+      );
+    }
     // 导入后立即切到新源（loadSources 会保留当前 id 并加载频道）
     sourceId.value = r.source.id;
     current.value = null;
@@ -1211,7 +1222,7 @@ onUnmounted(() => {
             :key="activeUrl"
             :src="activeUrl"
             :format="playFormat"
-            :ua="source?.ua || undefined"
+            :ua="current?.ua || source?.ua || undefined"
             live
             fit="width"
             prefer-proxy

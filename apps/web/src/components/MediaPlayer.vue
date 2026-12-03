@@ -365,9 +365,14 @@ function fail(msg: string): void {
  * 只有这两类之外、或连续软恢复仍失败，才升级到重建/换线路。
  *
  * 上限 2 次：真挂的流软恢复多少次都没用，别让用户干等（每次恢复本身也要十几秒）。
+ *
+ * `#931` **清单本身失败不能 `startLoad()`**：那时 `hls.levels` 还是空的，
+ * `startLoad()` 没有可续传的层级，只会把 fatal 吞掉。实测 CCTV17（上游 502）：
+ * hls.js 在第 5 次清单请求后报 `manifestLoadError`，被软恢复吞掉后再无请求，
+ * 播放器永久转圈且不显示错误。清单错误必须交回 `fail()` 去换线路/提示。
  */
 let softTries = 0;
-function softRecover(type: string): boolean {
+function softRecover(type: string, details: string): boolean {
   if (!hls || softTries >= 2) return false;
   softTries += 1;
   if (type === Hls.ErrorTypes.MEDIA_ERROR) {
@@ -376,6 +381,7 @@ function softRecover(type: string): boolean {
     return true;
   }
   if (type === Hls.ErrorTypes.NETWORK_ERROR) {
+    if (/manifest/i.test(details) || !hls.levels?.length) return false;
     errMsg.value = `网络抖动，正在续传（${softTries}/2）…`;
     hls.startLoad();
     return true;
@@ -480,7 +486,7 @@ function mount(): void {
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (!data?.fatal) return;
           // `#689` 先软恢复（保住进度），实在不行才重建/换线路
-          if (softRecover(String(data.type ?? ''))) return;
+          if (softRecover(String(data.type ?? ''), String(data.details ?? ''))) return;
           fail(`播放失败：${String(data.type)}/${String(data.details)}`);
         });
         // 第 0 级：直连 → 相对地址由 hls.js 原生按上游 URL 解析（最稳）

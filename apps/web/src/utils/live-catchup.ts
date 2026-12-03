@@ -34,7 +34,51 @@ function dashedLocal(ts: number): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}:${pad2(d.getHours())}-${pad2(d.getMinutes())}-${pad2(d.getSeconds())}`;
 }
 
+/**
+ * `{utc:YmdHMS}` / `${(b)yyyyMMddHHmmss}` 这类格式串。
+ *
+ * 两套写法并存（本轮实测源里都有）：
+ *   · `YmdHMS`：单字母年/月/日/时/分/秒，连写 14 位；
+ *   · `yyyyMMddHHmmss`：Java 风格，`MM` 是月、`mm` 是分。
+ * 长 token 先匹配，避免 `MM` 被当成分钟。
+ */
+function formatLocal(ts: number, fmt: string): string {
+  const d = new Date(ts);
+  return fmt.replace(/yyyy|MM|dd|HH|mm|ss|Y|m|d|H|M|S/g, (token) => {
+    switch (token) {
+      case 'yyyy':
+      case 'Y':
+        return String(d.getFullYear());
+      case 'MM':
+        return pad2(d.getMonth() + 1);
+      case 'm':
+        return pad2(d.getMonth() + 1);
+      case 'dd':
+      case 'd':
+        return pad2(d.getDate());
+      case 'HH':
+      case 'H':
+        return pad2(d.getHours());
+      case 'mm':
+      case 'M':
+        return pad2(d.getMinutes());
+      case 'ss':
+      case 'S':
+        return pad2(d.getSeconds());
+      default:
+        return token;
+    }
+  });
+}
+
 function tokenValue(token: string, startTs: number, stopTs: number): string | undefined {
+  const colon = token.indexOf(':');
+  if (colon >= 0) {
+    const name = token.slice(0, colon);
+    const fmt = token.slice(colon + 1);
+    const basis = /end|stop/i.test(name) ? stopTs : startTs;
+    return fmt ? formatLocal(basis, fmt) : undefined;
+  }
   const startSec = Math.floor(startTs / 1000);
   const stopSec = Math.floor(stopTs / 1000);
   const d = new Date(startTs);
@@ -75,10 +119,34 @@ function tokenValue(token: string, startTs: number, stopTs: number): string | un
 }
 
 /**
+ * 把回看模板拼到基础地址上。
+ *
+ * 实测 `catchup-source` 并不总是绝对地址：`?playseek=...`（zsdc）和
+ * `${(b)yyyy...}`（myIPTV 凤凰）都是**查询串片段**，必须挂到直播地址后面；
+ * 直接按绝对 URL 判断会把所有真实回看入口判死（#931 实测）。
+ */
+function resolveCatchupTemplate(base: string, template: string): string | undefined {
+  if (/^https?:\/\//i.test(template)) return template;
+  if (template.startsWith('?')) {
+    const noHash = base.split('#')[0] ?? base;
+    const sep = noHash.includes('?') ? '&' : '?';
+    return `${noHash}${sep}${template.slice(1)}`;
+  }
+  try {
+    const url = new URL(template, base).toString();
+    return /^https?:\/\//i.test(url) ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * 用节目的起止时间构造回看地址。
  *
  * - 有 `source` 模板：替换 `{utc}` / `{utcend}` / `{start}` / `{end}` / `{duration}` 等占位符
- *   （同时接受 `${...}` 写法）；未知占位符原样保留，交给上游服务判断。
+ *   （同时接受 `${...}` 写法）；支持 `{utc:YmdHMS}` 与 `${(b)yyyyMMddHHmmss}`；
+ *   未知占位符原样保留，交给上游服务判断。
+ * - 模板是 `?query` / 相对路径时挂到 `baseUrl`（基础地址已有查询串则用 `&`）。
  * - 没模板：按最通用的 `?start=<秒>&end=<秒>` 追加（已有查询串时用 `&`）。
  * - 基础地址不是 http(s) 或结果不合法 ⇒ 返回 undefined，页面提示而不是硬播。
  */
@@ -99,8 +167,13 @@ export function buildCatchupUrl(
 
   const template = String(info.source ?? '').trim();
   if (template) {
-    const url = template.replace(/\$?\{([A-Za-z]+)\}/g, (whole, token: string) => tokenValue(token, start, stop) ?? whole);
-    return /^https?:\/\//i.test(url) ? url : undefined;
+    const url = template
+      // `${(b)yyyyMMddHHmmss}` / `${(e)...}`：b=节目开始，e=节目结束
+      .replace(/\$?\{\(([be])\)([^{}]+)\}/g, (whole, side: string, fmt: string) =>
+        formatLocal(side === 'b' ? start : stop, fmt) || whole,
+      )
+      .replace(/\$?\{([A-Za-z][^{}]*)\}/g, (whole, token: string) => tokenValue(token, start, stop) ?? whole);
+    return resolveCatchupTemplate(base, url);
   }
 
   const sep = base.includes('?') ? '&' : '?';
