@@ -204,6 +204,34 @@ test('#897 对偶：`@` 后不是 `K=V` ⇒ 一律不动（用户名/路径里�
   assert.equal(splitImageUrlTail(withUser).url, withUser);
 });
 
+/**
+ * 豆瓣推荐封面（`csp_Douban` 实测）把 Referer 与 UA 串成**连续两段**：
+ * `…jpg@Referer=https://api.douban.com/@User-Agent=Mozilla/5.0 …`
+ * 旧实现只摘一段，剩下的 `@Referer=…` 仍留在路径里 ⇒ 卡片无封面。
+ */
+test('#938 连续多段 @ 头：Referer + User-Agent 都要摘干净', () => {
+  const cover = 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935903589.jpg'
+    + '@Referer=https://api.douban.com/'
+    + '@User-Agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+  const r = splitImageUrlTail(cover);
+  assert.equal(r.url, 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935903589.jpg');
+  assert.equal(r.referer, 'https://api.douban.com/');
+  assert.match(r.ua ?? '', /^Mozilla\/5\.0/);
+  assert.doesNotMatch(r.url, /@Referer|@User-Agent/);
+
+  const q = new URLSearchParams(imgSrc(cover, { sourceId: 'tvbox:1kmu57r', cover: true }).split('?')[1]);
+  assert.equal(q.get('u'), 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2935903589.jpg');
+  assert.equal(q.get('r'), 'https://api.douban.com/');
+  assert.match(q.get('ua') ?? '', /^Mozilla\/5\.0/);
+});
+
+test('#938 兼容旧 `&` 并列头形态（@Referer=…&User-Agent=…）', () => {
+  const r = splitImageUrlTail('https://a.com/x.jpg@Referer=https://r.com/&User-Agent=Dalvik/2.1.0');
+  assert.equal(r.url, 'https://a.com/x.jpg');
+  assert.equal(r.referer, 'https://r.com/');
+  assert.equal(r.ua, 'Dalvik/2.1.0');
+});
+
 test('#897 两种尾巴叠加：先拆 `@` 头再拆 `,{...}` 选项', () => {
   const both = 'https://a.com/x.jpg@User-Agent=Dalvik/2.1.0,{"headers":{"Referer":"https://r/"}}';
   const r = splitImageUrlTail(both);

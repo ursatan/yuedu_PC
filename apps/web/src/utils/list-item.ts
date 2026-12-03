@@ -52,6 +52,25 @@ export function itemLastChapter(it: Loose | null | undefined): string {
 }
 
 /**
+ * TVBox `msearch:<id>`（豆瓣推荐等）—— **只支持搜索、不支持详情**。
+ *
+ * 这类卡片点开详情必然空（spider 的 `detailContent` 返回 `null`），App 端的行为是
+ * 拿**卡片标题**去搜同仓其它站点。返回非空字符串 = 应跳转搜索，值就是搜索关键词。
+ *
+ * 判据两份都认：引擎新写入的 `payload.searchOnly`，以及旧数据/旧服务端的 `msearch:` 前缀
+ * （3000 未重启时也能工作）。正常源没有任何一项 ⇒ 返回空串，详情路径不变。
+ */
+export function itemSearchOnlyKeyword(it: Loose | null | undefined): string {
+  if (!it) return '';
+  const p = payloadOf(it);
+  const id = String(it.id ?? p['vodId'] ?? p['vod_id'] ?? '').trim();
+  if (p['searchOnly'] !== true && !/^msearch:/i.test(id)) return '';
+  const raw = typeof it.title === 'string' ? it.title : p['title'];
+  const title = typeof raw === 'string' ? raw.trim() : '';
+  return title || id.replace(/^msearch:/i, '').trim();
+}
+
+/**
  * 列表项的**身份键**（`v-for` 的 `:key` 用）—— `#176`。
  *
  * ## 为什么不能直接用数组下标（用户 2026-10-01 实测的 bug 根因）

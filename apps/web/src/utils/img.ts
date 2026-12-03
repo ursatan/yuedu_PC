@@ -20,6 +20,38 @@
  * @param opts.cover    标记为封面（源的 `coverDecodeJs` 与 `imageDecode` 是两套规则）
  */
 /**
+ * 拆 TVBox 的 `url@K=V` 请求头尾巴 —— **支持连续多段**（`@Referer=…@User-Agent=…`）。
+ *
+ * 旧实现只认一段：豆瓣推荐封面（`p2935903589.jpg@Referer=https://api.douban.com/@User-Agent=…`）
+ * 整串丢给 `<img src>` 必然失败（用户可见＝卡片无封面）。这里按「`@` 后面是 `K=V`」
+ * 逐段切开，值里的 `@`（如用户名）不会被误切；`,{...}` 选项尾巴原样保留，交给后面的逻辑。
+ */
+function splitAtHeaderTail(url: string): { url: string; headers?: Record<string, string> } {
+  // 先分离 Legado 的 `,{...}` 选项尾巴，避免把 header 值里的逗号/花括号误当选项
+  const opt = /\s*,\s*(?=\{)/.exec(url);
+  const lean = opt ? url.slice(0, opt.index) : url;
+  const tail = opt ? url.slice(opt.index) : '';
+  let at = -1;
+  for (let i = lean.indexOf('@'); i !== -1; i = lean.indexOf('@', i + 1)) {
+    if (/^[A-Za-z0-9-]+=/.test(lean.slice(i + 1))) { at = i; break; }
+  }
+  if (at < 0) return { url };
+  const headers: Record<string, string> = {};
+  for (const seg of lean.slice(at + 1).split(/@(?=[A-Za-z0-9-]+=)/)) {
+    // 兼容旧形态 `@K=V&K2=V2`：同一段里还能用 `&` 并列多个头
+    for (const pair of seg.split('&')) {
+      const i = pair.indexOf('=');
+      if (i <= 0) continue;
+      const k = pair.slice(0, i).trim();
+      const v = pair.slice(i + 1).trim();
+      if (k) headers[k] = v;
+    }
+  }
+  if (!Object.keys(headers).length) return { url };
+  return { url: lean.slice(0, at).trim() + tail, headers };
+}
+
+/**
  * `#405①` 拆开图片地址尾部的 `,{...}` **选项尾巴**（Legado 语法，**上游在图片加载器里拆**）。
  *
  * 咚漫 `ruleSearch.coverUrl` 尾段 `@js:` 追加了 `,{"headers":"{\"Referer\":…}"}` ⇒ cover 串
@@ -57,19 +89,9 @@ export function splitImageUrlTail(url: string): {
    * 里没有 `=`，URL 里的 `@`（如路径带邮箱）也会被这条规则排除，不会误切。
    * 顺序：先拆 `@` 头（它在最外层），再拆 Legado 的 `,{...}` 选项，两者可以叠加。
    */
-  const atForm = /@([A-Za-z0-9-]+=[^@,]*)(?=,|$)/.exec(url);
-  let atHeaders: Record<string, string> | undefined;
-  let head = url;
-  if (atForm) {
-    // 只摘掉 `@K=V` 这一段，**保留它后面的 `,{...}`**（两种尾巴可以叠加）
-    const end = atForm.index + 1 + atForm[1]!.length;
-    head = (url.slice(0, atForm.index) + url.slice(end)).trim();
-    atHeaders = {};
-    for (const seg of atForm[1]!.split('&')) {
-      const i = seg.indexOf('=');
-      if (i > 0) atHeaders[seg.slice(0, i).trim()] = seg.slice(i + 1).trim();
-    }
-  }
+  const atParsed = splitAtHeaderTail(url);
+  const atHeaders = atParsed.headers;
+  const head = atParsed.url;
   const m = /\s*,\s*(?=\{)/.exec(head);
   if (!m) {
     const ref = headerValue(atHeaders, 'referer');

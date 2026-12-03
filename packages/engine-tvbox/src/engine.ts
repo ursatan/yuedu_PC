@@ -270,6 +270,17 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
      * 直接把这段 JSON 当 vod_id 传给 spider ⇒ 详情必然为空，且看起来像「源没数据」。
      */
     const id = resolvePayloadId(req);
+    /**
+     * TVBox 的 `msearch:` 语义：豆瓣类 spider（`csp_Douban`）的推荐卡片用
+     * `msearch:<豆瓣id>` 作 `vod_id`，自身**不提供详情** —— 客户端点卡片是拿片名
+     * 去搜同仓其它站点。这里明确给出可读原因，不再落到 spider 的
+     * 「返回空结果（详情未实现或站点无数据）」——那句会让人误以为站点坏了。
+     */
+    if (/^msearch:/i.test(id)) {
+      const p = payloadOf(req);
+      const title = String(p['title'] ?? '').trim() || id;
+      return { id, kind: 'video', title, chapters: [], tocError: '该源不支持详情，已跳转搜索' };
+    }
     if (this.isCatvod(rule)) return this.catvodDetail(rule, id, ctx);
     if (rule.triage.runtime === 'py') return this.pyDetail(rule, id, ctx);
 

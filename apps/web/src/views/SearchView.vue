@@ -34,16 +34,41 @@ function applyQuerySource(): void {
   if (ss.pickedSourceId && ss.pickedSourceId !== src) return;
   ss.pickedSourceId = src;
 }
+/**
+ * `#938` 从「只支持搜索」的 TVBox 卡片跳进来时带 `engine=tvbox`：
+ * 锁定引擎（同引擎源一起搜），并清掉上一次的类型/分组/单源收窄 —— 否则会只搜到一个源，
+ * 与 App 端「拿片名搜同仓站点」的行为不一致。
+ */
+function applyQueryEngine(): void {
+  const eng = route.query.engine;
+  if (typeof eng !== 'string' || !eng) return;
+  ss.scopeEngine = eng;
+  ss.scopeType = '';
+  ss.scopeGroup = '';
+  ss.pickedSourceId = null;
+}
+/** URL 带 `q` 时自动执行；`run=1` 表示即使同词/已有结果也重搜（msearch 跳转用） */
+function maybeSearchFromQuery(): void {
+  const q = route.query.q;
+  if (typeof q !== 'string' || !q.trim()) return;
+  const force = route.query.run === '1';
+  if (force || (q !== ss.keyword && !ss.viewHitCount)) void ss.doSearch(q);
+}
 onMounted(() => {
   void st.loadMeta();
   applyQuerySource();
-  const q = route.query.q as string;
-  if (q && q !== ss.keyword && !ss.viewHitCount) void ss.doSearch(q);
+  applyQueryEngine();
+  maybeSearchFromQuery();
   nextTick(setupObserver);
 });
-watch(() => route.query.q, (q) => {
-  if (typeof q === 'string' && q && q !== ss.keyword && !ss.viewHitCount) void ss.doSearch(q);
-});
+watch(
+  () => [route.query.q, route.query.engine, route.query.run] as const,
+  () => {
+    applyQuerySource();
+    applyQueryEngine();
+    maybeSearchFromQuery();
+  },
+);
 
 /* ---------------- `#275` 三级筛选 options（计数口径 = 该筛选链下的候选源数） ---------------- */
 const poolAll = computed(() => searchableSources(st.sources));

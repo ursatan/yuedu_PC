@@ -44,6 +44,7 @@ export interface ScopePoolSource {
 export const ENGINE_LABELS: Record<string, string> = {
   legado: 'Legado 书源',
   maccms: 'CMS 影视',
+  tvbox: 'TVBox 影视',
   demo: '演示源',
 };
 

@@ -33,7 +33,7 @@ import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
 import { matchSourceQuery, SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
-import { itemAuthor, itemIdentity, itemLastChapter } from '../utils/list-item';
+import { itemAuthor, itemIdentity, itemLastChapter, itemSearchOnlyKeyword } from '../utils/list-item';
 // `#404` 启动页 java 垫片回传的 toast（源脚本我写的提示）走全局 toast
 import { toast } from '../toast';
 
@@ -840,6 +840,18 @@ function openDetail(it: Record<string, unknown>) {
     return;
   }
   if (String(it.kind) === 'video') {
+    /**
+     * TVBox 的 `msearch:<id>`（豆瓣推荐等）**只支持搜索、不支持详情**：
+     * App 端点卡片是拿片名去搜同仓站点。这里跳聚合搜索页并锁定同引擎，
+     * 由 SearchView 自动执行；详情路径不再进入（引擎侧也有同样的兜底提示）。
+     */
+    const searchKw = itemSearchOnlyKeyword(it);
+    if (searchKw) {
+      const src = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
+      toast('该源不支持详情，已跳转搜索', 'info');
+      void router.push({ path: '/search', query: { q: searchKw, engine: src?.kind || 'tvbox', run: '1' } });
+      return;
+    }
     vod.openDetail({ sourceId: b.value.sourceId, payload: it.payload ?? {}, title: String(it.title ?? ''), cover: it.cover ? String(it.cover) : undefined });
     return;
   }

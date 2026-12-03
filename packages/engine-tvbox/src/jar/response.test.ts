@@ -65,6 +65,18 @@ test('裸 base64 封面还原成图片直链；非 base64/相对路径原样返�
   assert.equal(pickVod({ vod_id: '1', vod_name: 'a', vod_pic: notUrl }).pic, notUrl);
 });
 
+test('msearch: 占位 id 带 searchOnly + title，前端据它跳搜索而不是详情', () => {
+  const r = parseCatvodList(JSON.stringify({
+    list: [
+      { vod_id: 'msearch:36689621', vod_name: '今天是太阳雨', vod_pic: 'https://img/p.jpg' },
+      { vod_id: 'normal-1', vod_name: '普通片' },
+    ],
+  }));
+  const items = toUnifiedItems(r);
+  assert.deepEqual(items[0]?.payload, { vodId: 'msearch:36689621', searchOnly: true, title: '今天是太阳雨' });
+  assert.deepEqual(items[1]?.payload, { vodId: 'normal-1' }, '正常 id 不得被误标');
+});
+
 test('空串 / "null" / 非 JSON：给 reason 而不是抛错', () => {
   const a = parseCatvodList('');
   assert.equal(a.items.length, 0);

@@ -216,12 +216,17 @@ export function toUnifiedItems(list: CatvodList): UnifiedItem[] {
      * 与其留一张点了就报错的卡片，不如不显示。
      */
     if (!p.id) continue;
+    /**
+     * `msearch:<id>` 是 TVBox 的「只搜详情」占位 id（豆瓣推荐等）：点卡片应由前端
+     * 拿片名去搜、而不是开详情。把判据和片名一起带在 payload 里，前端不重复猜前缀。
+     */
+    const searchOnly = /^msearch:/i.test(p.id);
     const item: UnifiedItem = {
       id: p.id,
       kind: 'video',
       title: p.title || p.id,
       layout: 'grid-card',
-      payload: { vodId: p.id },
+      payload: { vodId: p.id, ...(searchOnly ? { searchOnly: true, title: p.title || '' } : {}) },
       raw: v,
     };
     if (p.pic) item.cover = p.pic;

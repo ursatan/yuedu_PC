@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { itemAuthor, itemLastChapter } from '../src/utils/list-item';
+import { itemAuthor, itemLastChapter, itemSearchOnlyKeyword } from '../src/utils/list-item';
 
 test('itemAuthor：作者在 payload.author —— 顶层 author 反而要被忽略', () => {
   // 引擎 list 阶段的真实形状（照抄 /api/run 的 items 结构；也正是 demo-engine.ts 现在产出的形状）
@@ -45,4 +45,22 @@ test('itemLastChapter：同样只在 payload 里', () => {
   assert.equal(itemLastChapter({ payload: { lastChapter: '第 1 章' } }), '第 1 章');
   assert.equal(itemLastChapter({ lastChapter: '顶层' }), '');
   assert.equal(itemLastChapter(null), '');
+});
+
+test('itemSearchOnlyKeyword：msearch 占位卡返回片名；正常片/无标题不误伤', () => {
+  // 引擎新形状（payload.searchOnly + title）
+  assert.equal(itemSearchOnlyKeyword({
+    id: 'msearch:36689621', title: '今天是太阳雨',
+    payload: { vodId: 'msearch:36689621', searchOnly: true, title: '今天是太阳雨' },
+  }), '今天是太阳雨');
+  // 3000 旧服务端（没有 searchOnly 字段，只有前缀）也要认
+  assert.equal(itemSearchOnlyKeyword({ id: 'msearch:1', title: '旧前缀片', payload: { vodId: 'msearch:1' } }), '旧前缀片');
+  // 没标题时退回去掉前缀的 id（不把 msearch: 当关键词搜）
+  assert.equal(itemSearchOnlyKeyword({ id: 'msearch:9', payload: {} }), '9');
+  // 正常影视卡片、书籍卡片、脏数据 ⇒ 空串（详情路径不变）
+  assert.equal(itemSearchOnlyKeyword({ id: 'v1', title: '普通片', payload: { vodId: 'v1' } }), '');
+  assert.equal(itemSearchOnlyKeyword({ id: 'book', title: '书', payload: { bookUrl: 'u' } }), '');
+  assert.equal(itemSearchOnlyKeyword(null), '');
+  // title 非字符串不编造
+  assert.equal(itemSearchOnlyKeyword({ id: 'msearch:9', title: 123 as unknown as string, payload: {} }), '9');
 });
