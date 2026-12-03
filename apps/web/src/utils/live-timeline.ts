@@ -61,6 +61,26 @@ export function buildTimelineTicks(pxPerMinute: number, stepMin = 10): TimelineT
   return out;
 }
 
+/** `#929` 时间轴重拉前的位置与选中态快照（同一频道换线/刷新时沿用） */
+export interface TimelineViewSnapshot {
+  scrollLeft: number;
+  follow: boolean;
+  selectedStart: number;
+  selectedTitle: string;
+}
+
+/**
+ * `#929` 在重拉后的节目列表里按「开始时间 + 标题」找回同一档节目。
+ * 节目块的 key 带下标，重拉后可能变化，不能用 key 直接复用；开始时间足够定位。
+ */
+export function findTimelineProgram<T extends { start: number; title: string }>(
+  programs: readonly T[],
+  snapshot: Pick<TimelineViewSnapshot, 'selectedStart' | 'selectedTitle'>,
+): T | undefined {
+  if (!snapshot.selectedStart) return undefined;
+  return programs.find((p) => p.start === snapshot.selectedStart && p.title === snapshot.selectedTitle);
+}
+
 /** 节目日期标签：今天 / 昨天 / M月D日（回看提示与回看列表共用） */
 export function epgDayLabel(startTs: number, nowTs: number = Date.now()): string {
   const dayStart = (ts: number): number => {

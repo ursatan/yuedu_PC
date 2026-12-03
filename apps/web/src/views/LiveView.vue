@@ -36,7 +36,9 @@ import {
   epgDurationText,
   epgProgramStatus,
   epgStatusText,
+  findTimelineProgram,
   type EpgProgramStatus,
+  type TimelineViewSnapshot,
 } from '../utils/live-timeline';
 import {
   loadLiveFavorites,
@@ -267,6 +269,40 @@ function backToNow(): void {
   selectedKey.value = '';
   hover.value = null;
   scrollTimelineToNow(true);
+}
+
+/**
+ * `#929` 时间轴当前对应的频道身份（`chKey`）。
+ * 换线只换线路、不换频道：若因刷新等原因重拉同一频道的 EPG，
+ * 要沿用重拉前的滚动位置 / 跟随状态 / 选中节目，而不是跳回「现在」。
+ */
+let timelineChannelKey = '';
+
+/** 重拉前先拍快照（没有时间轴或还没渲染时不保留，直接按换台处理） */
+function captureTimelineView(): TimelineViewSnapshot | null {
+  const box = timelineEl.value;
+  if (!box || !timeline.value.length) return null;
+  const selected = selectedBlock.value;
+  return {
+    scrollLeft: box.scrollLeft,
+    follow: followNow.value,
+    selectedStart: selected?.p.start ?? 0,
+    selectedTitle: selected?.p.title ?? '',
+  };
+}
+
+/** 重拉完成后恢复快照：面板冗余状态一起还原，不打断用户查看的时段 */
+function restoreTimelineView(keep: TimelineViewSnapshot): void {
+  followNow.value = keep.follow;
+  hover.value = null;
+  const programs = timelineBlocks.value.map((b) => b.p);
+  const kept = findTimelineProgram(programs, keep);
+  selectedKey.value = kept ? (timelineBlocks.value.find((b) => b.p === kept)?.key ?? '') : '';
+  if (keep.follow) {
+    scrollTimelineToNow();
+    return;
+  }
+  scrollTimelineTo(keep.scrollLeft, false);
 }
 
 /** 悬停浮层：用鼠标/块位置计算 fixed 坐标，不会被横向滚动容器裁掉 */
@@ -774,12 +810,21 @@ async function loadEpg(): Promise<void> {
 async function loadTimeline(c: LiveChannelItem | null): Promise<void> {
   const seq = (timelineSeq += 1);
   const id = sourceId.value;
+  const nextKey = c ? chKey(c) : '';
+  /** `#929` 同一频道重拉（换线/刷新清单）保留视图；换台才清空并回到「现在」 */
+  const keep = nextKey && nextKey === timelineChannelKey ? captureTimelineView() : null;
   timeline.value = [];
   timelineLoading.value = false;
-  selectedKey.value = '';
-  hover.value = null;
-  followNow.value = true;
-  if (!c || !id) return;
+  if (!keep) {
+    selectedKey.value = '';
+    hover.value = null;
+    followNow.value = true;
+  }
+  if (!c || !id) {
+    timelineChannelKey = '';
+    return;
+  }
+  timelineChannelKey = nextKey;
   timelineLoading.value = true;
   try {
     const r = await getLiveEpg(
@@ -793,7 +838,9 @@ async function loadTimeline(c: LiveChannelItem | null): Promise<void> {
     if (!programs?.length) return;
     timeline.value = programs;
     await nextTick();
-    if (seq === timelineSeq) scrollTimelineToNow();
+    if (seq !== timelineSeq) return;
+    if (keep) restoreTimelineView(keep);
+    else scrollTimelineToNow();
   } catch {
     // 节目单缺失/上游异常：静默降级，面板仍显示当前/下一档
   } finally {

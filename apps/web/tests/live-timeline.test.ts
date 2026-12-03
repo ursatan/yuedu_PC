@@ -10,6 +10,7 @@ import {
   epgDurationText,
   epgProgramStatus,
   epgStatusText,
+  findTimelineProgram,
 } from '../src/utils/live-timeline';
 
 const HOUR = 60 * 60 * 1000;
@@ -53,4 +54,15 @@ test('日期标签：今天 / 昨天 / 更早', () => {
   assert.equal(epgDayLabel(now, now), '今天');
   assert.equal(epgDayLabel(now - 86400000, now), '昨天');
   assert.equal(epgDayLabel(new Date(2026, 10, 28, 9, 0, 0).getTime(), now), '11月28日');
+});
+
+test('`#929` 重拉后按开始时间+标题找回同一档节目；没有选中或已不存在则返回 undefined', () => {
+  const programs = [
+    { start: 1000, title: '新闻' },
+    { start: 2000, title: '电视剧' },
+  ];
+  assert.deepEqual(findTimelineProgram(programs, { selectedStart: 2000, selectedTitle: '电视剧' }), programs[1]);
+  assert.equal(findTimelineProgram(programs, { selectedStart: 2000, selectedTitle: '换了标题' }), undefined);
+  assert.equal(findTimelineProgram(programs, { selectedStart: 3000, selectedTitle: '电视剧' }), undefined);
+  assert.equal(findTimelineProgram(programs, { selectedStart: 0, selectedTitle: '' }), undefined);
 });
