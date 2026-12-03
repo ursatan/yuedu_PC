@@ -33,6 +33,11 @@ export interface LiveSourceRecord {
   updatedAt: number;
   /** `#920` remote = 在线链接（可重新拉取）；local = 用户导入的本地 txt/m3u */
   kind?: LiveSourceKind;
+  /**
+   * `#940` 在线源的「本地副本」标记：true 时优先读磁盘快照，不再每次回源；
+   * 只有 remote 源有意义（local 源本身就是本地文件）。
+   */
+  localCopy?: boolean;
   /** 清单快照文件名（`live-playlists/<id>.<ext>`） */
   file?: string;
   format?: LivePlaylistFormat;
@@ -64,6 +69,8 @@ export interface LiveSourceInput {
   sourceName?: string;
   /** `local` = 本地文件；缺省按 url 判断 */
   kind?: LiveSourceKind;
+  /** `#940` 导入在线链接时直接存为本地副本（之后优先读本地） */
+  localCopy?: boolean;
 }
 
 export interface LiveSourcePatch {
@@ -91,6 +98,15 @@ export interface LiveStore {
   saveRemote(input: LiveSourceInput, now?: number): LiveSourceSaveResult;
   /** 把已抓取的清单写入快照（TVBox 导入的远程源 / 刷新复用） */
   cachePlaylist(id: string, text: string, format: LivePlaylistFormat, now?: number): LiveSourceRecord | undefined;
+  /** `#940` 把在线源的清单存为本地副本，之后优先读本地、不再每次回源 */
+  saveLocalCopy(
+    id: string,
+    text: string,
+    format: LivePlaylistFormat,
+    now?: number,
+  ): LiveSourceRecord | undefined;
+  /** `#940` 删除在线源的本地副本（保留源，回到在线拉取） */
+  dropLocalCopy(id: string, now?: number): LiveSourceRecord | undefined;
   /** 读取快照原文；没有快照返回 undefined */
   readPlaylist(record: Pick<LiveSourceRecord, 'id' | 'file'>): string | undefined;
   /** `#920` 编辑名称/地址/分组/UA/EPG */
@@ -129,6 +145,8 @@ function normalizeRecord(raw: unknown): LiveSourceRecord | undefined {
   };
   if (local) rec.kind = 'local';
   else if (str(o['kind']) === 'remote') rec.kind = 'remote';
+  // `#940` 本地副本只对在线源有意义；旧数据没有该键时按在线拉取处理
+  if (!local && o['localCopy'] === true) rec.localCopy = true;
   if (file) rec.file = file;
   const format = str(o['format']);
   if (format === 'm3u' || format === 'txt' || format === 'json') rec.format = format;
@@ -196,6 +214,12 @@ export function createLiveStore(dir: string): LiveStore {
   const removePlaylist = (fileName?: string): void => {
     if (!fileName) return;
     try { fs.rmSync(playlistPath(fileName), { force: true }); } catch { /* 忽略 */ }
+  };
+
+  /** `#940` 连快照带同 id 的其它扩展名一起清掉（drop 后 readPlaylist 才能确实读不到） */
+  const removePlaylistsOf = (id: string, fileName?: string): void => {
+    removePlaylist(fileName);
+    for (const ext of ['m3u', 'txt', 'json']) removePlaylist(`${id}.${ext}`);
   };
 
   const readPlaylist = (record: Pick<LiveSourceRecord, 'id' | 'file'>): string | undefined => {
@@ -307,6 +331,8 @@ export function createLiveStore(dir: string): LiveStore {
       const fileName = writePlaylist(id, String(input.text ?? ''), format);
       const current = list();
       const old = current.find((s) => s.id === id);
+      // `#940` 显式勾选存本地 → 钉住；未勾选时保留已有状态（取消由「删除本地」负责）
+      const pinned = input.localCopy === true || (old?.localCopy === true && input.localCopy !== false);
       const rec: LiveSourceRecord = {
         ...(old ?? { type: 0, addedAt: now }),
         id,
@@ -319,6 +345,8 @@ export function createLiveStore(dir: string): LiveStore {
         fetchedAt: now,
         updatedAt: now,
       };
+      if (pinned) rec.localCopy = true;
+      else delete rec.localCopy;
       if (input.sourceName) rec.sourceName = input.sourceName;
       if (input.group) rec.group = input.group;
       if (input.ua) rec.ua = input.ua;
@@ -343,6 +371,42 @@ export function createLiveStore(dir: string): LiveStore {
       persist(current);
       return rec;
     },
+    saveLocalCopy(id, text, format, now = Date.now()) {
+      const current = list();
+      const idx = current.findIndex((s) => s.id === id);
+      if (idx < 0) return undefined;
+      const old = current[idx]!;
+      // 本地文件源本身就是本地清单，不需要「副本」概念
+      if (old.kind === 'local') return old;
+      const fileName = writePlaylist(id, text, format);
+      const rec: LiveSourceRecord = {
+        ...old,
+        kind: 'remote',
+        localCopy: true,
+        file: fileName,
+        format,
+        fetchedAt: now,
+        updatedAt: now,
+      };
+      current[idx] = rec;
+      persist(current);
+      return rec;
+    },
+    dropLocalCopy(id, now = Date.now()) {
+      const current = list();
+      const idx = current.findIndex((s) => s.id === id);
+      if (idx < 0) return undefined;
+      const old = current[idx]!;
+      if (old.kind === 'local') return old;
+      removePlaylistsOf(id, old.file);
+      const rec: LiveSourceRecord = { ...old, updatedAt: now };
+      delete rec.localCopy;
+      delete rec.file;
+      delete rec.fetchedAt;
+      current[idx] = rec;
+      persist(current);
+      return rec;
+    },
     readPlaylist,
     update(id, patch, now = Date.now()) {
       const current = list();
@@ -355,8 +419,9 @@ export function createLiveStore(dir: string): LiveStore {
         const url = str(patch.url);
         if (url && url !== old.url) {
           rec.url = url;
-          // 地址变了，旧快照不再代表这个源；等下次刷新重新拉取
-          removePlaylist(rec.file);
+          // 地址变了，旧快照/本地副本不再代表这个源；等下次刷新重新拉取
+          removePlaylistsOf(id, rec.file);
+          delete rec.localCopy;
           delete rec.file;
           delete rec.fetchedAt;
         }
@@ -392,7 +457,10 @@ export function createLiveStore(dir: string): LiveStore {
         updatedAt: now,
       };
       if (file) rec.file = file;
-      else delete rec.file;
+      else {
+        delete rec.file;
+        delete rec.localCopy;
+      }
       current.push(rec);
       persist(current);
       return rec;

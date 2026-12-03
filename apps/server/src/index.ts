@@ -4531,7 +4531,18 @@ async function fetchLivePlaylistText(url: string, ua?: string): Promise<{ text: 
  * 或本地 txt / m3u（整份清单落成一条源）。返回解析摘要，前端可立即切换并显示频道。
  */
 app.post<{
-  Body: { name?: string; url?: string; text?: string; bytes?: string; group?: string; ua?: string; epg?: string; sourceName?: string };
+  Body: {
+    name?: string;
+    url?: string;
+    text?: string;
+    bytes?: string;
+    group?: string;
+    ua?: string;
+    epg?: string;
+    sourceName?: string;
+    /** `#940` 在线链接导入时直接存为本地副本 */
+    localCopy?: boolean;
+  };
 }>('/api/live/sources', async (req, reply) => {
   const b = req.body ?? {};
   let text = typeof b.text === 'string' ? b.text : '';
@@ -4595,6 +4606,7 @@ app.post<{
       url,
       text: fetched.text,
       format: playlist.format,
+      ...(b.localCopy === true ? { localCopy: true } : {}),
       ...(group ? { group } : {}),
       ...(ua ? { ua } : {}),
       ...(epg ? { epg } : {}),
@@ -4633,6 +4645,64 @@ app.put<{
   if (!rec) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
   livePlaylistCache.delete(req.params.id);
   liveEpg.invalidate(req.params.id);
+  return { source: rec };
+});
+
+/**
+ * `#940` 存本地：把在线源的清单存成磁盘副本并标记「优先读本地」。
+ * 已有快照（导入/上次在线拉取写入）就直接钉住；没有才回源抓取一次。
+ */
+app.post<{ Params: { id: string } }>('/api/live/sources/:id/local', async (req, reply) => {
+  const source = liveStore.list().find((s) => s.id === req.params.id);
+  if (!source) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
+  if (source.kind === 'local') return reply.code(400).send({ error: '本地文件源本身就是本地清单，无需存本地' });
+
+  const pin = (text: string, format: LivePlaylist['format']) => {
+    const rec = liveStore.saveLocalCopy(source.id, text, format);
+    if (!rec) return undefined;
+    livePlaylistCache.set(rec.id, { at: rec.fetchedAt ?? Date.now(), url: rec.url, playlist: parseLivePlaylist(text, rec.url) });
+    liveEpg.invalidate(rec.id);
+    return rec;
+  };
+
+  const cached = liveStore.readPlaylist(source);
+  if (cached !== undefined) {
+    try {
+      const playlist = parseLivePlaylist(cached, source.url);
+      const rec = pin(cached, playlist.format);
+      if (rec) return { source: rec };
+    } catch {
+      // 旧快照损坏：走下面的在线抓取
+    }
+  }
+
+  try {
+    const fetched = await fetchLivePlaylistText(source.url, source.ua);
+    const kind = detectLivePlaylistKind(fetched.text);
+    if (kind === 'xmltv' || kind === 'html' || kind === 'unknown') {
+      return reply.code(400).send({ error: liveImportRejectMessage(kind) ?? '该地址返回的不是直播清单' });
+    }
+    const playlist = parseLivePlaylist(fetched.text, fetched.finalUrl);
+    if (!playlist.total) {
+      return reply.code(400).send({ error: liveImportRejectMessage(kind) ?? '没有解析到频道：请确认地址指向 txt / m3u 直播清单' });
+    }
+    const rec = pin(fetched.text, playlist.format);
+    if (!rec) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
+    return { source: rec };
+  } catch (e) {
+    return reply.code(502).send({ error: `保存本地副本失败：${e instanceof Error ? e.message : String(e)}` });
+  }
+});
+
+/** `#940` 删除已存的本地副本：保留直播源，回到在线拉取 */
+app.delete<{ Params: { id: string } }>('/api/live/sources/:id/local', async (req, reply) => {
+  const current = liveStore.list().find((s) => s.id === req.params.id);
+  if (!current) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
+  if (current.kind === 'local') return reply.code(400).send({ error: '本地文件源没有单独的本地副本' });
+  const rec = liveStore.dropLocalCopy(req.params.id);
+  if (!rec) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
+  livePlaylistCache.delete(rec.id);
+  liveEpg.invalidate(rec.id);
   return { source: rec };
 });
 
@@ -4734,7 +4804,7 @@ app.delete<{ Params: { id: string } }>('/api/live/epg-sources/:id', async (req, 
 app.get<{ Params: { id: string }; Querystring: { refresh?: string; merge?: string } }>(
   '/api/live/playlist/:id',
   async (req, reply) => {
-    const source = liveStore.list().find((s) => s.id === req.params.id);
+    let source = liveStore.list().find((s) => s.id === req.params.id);
     if (!source) return reply.code(404).send({ error: 'LIVE_NOT_FOUND' });
 
     /** `#925` 同组同名频道归并默认开启；`?merge=0` 时每个条目独立返回 */
@@ -4748,6 +4818,29 @@ app.get<{ Params: { id: string }; Querystring: { refresh?: string; merge?: strin
      * 5 分钟缓存可能已跨过签名有效期；每次都回源，失败仍可退回磁盘快照。
      */
     const cacheable = !isShortLivedUrl(source.url);
+
+    // `#940` 刷新列表：已存本地的在线源先清掉本地副本，再按在线地址重新拉取
+    if (refresh && source.kind !== 'local' && source.localCopy) {
+      const dropped = liveStore.dropLocalCopy(source.id, now);
+      if (dropped) source = dropped;
+      livePlaylistCache.delete(source.id);
+      liveEpg.invalidate(source.id);
+    }
+
+    // `#940` 已存本地副本的在线源：优先读磁盘清单，不再每次回源
+    if (source.kind !== 'local' && source.localCopy) {
+      const text = liveStore.readPlaylist(source);
+      if (text !== undefined) {
+        const playlist = parseLivePlaylist(text, source.url);
+        const at = source.fetchedAt ?? now;
+        if (cacheable) livePlaylistCache.set(source.id, { at, url: source.url, playlist });
+        return { source, ...view(playlist), fetchedAt: at, cached: true, local: true };
+      }
+      // 标记在但快照丢了：自愈回在线源，继续走下面的回源逻辑
+      const healed = liveStore.dropLocalCopy(source.id, now);
+      if (healed) source = healed;
+    }
+
     const hit = livePlaylistCache.get(source.id);
     if (cacheable && hit && hit.url === source.url && !refresh && now - hit.at < LIVE_PLAYLIST_TTL_MS) {
       return { source, ...view(hit.playlist), fetchedAt: hit.at, cached: true, ...(source.kind === 'local' ? { local: true } : {}) };

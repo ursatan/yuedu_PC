@@ -145,6 +145,45 @@ test('`#920` saveRemote：保存清单快照；copy 复制内容；remove 清掉
   });
 });
 
+test('`#940` 在线源存本地副本：标记 + 保存时间；删除本地后快照与标记一起清掉', () => {
+  withStore((store, dir) => {
+    const text = '#EXTM3U\n#EXTINF:-1,A\nhttps://x/a.m3u8';
+    const saved = store.saveRemote({ name: '在线', url: 'https://x/live.m3u', text, format: 'm3u' }, 1000);
+    assert.equal(saved.record.localCopy, undefined, '普通在线导入不默认存本地');
+
+    const pinned = store.saveLocalCopy(saved.record.id, text, 'm3u', 2000);
+    assert.equal(pinned?.localCopy, true);
+    assert.equal(pinned?.fetchedAt, 2000, '存本地时间 = 优先加载本地副本的依据');
+    assert.equal(store.readPlaylist(pinned!), text);
+
+    // 落盘再读回：localCopy 必须保留（重启后仍然优先本地）
+    assert.equal(store.list()[0]?.localCopy, true);
+
+    const dropped = store.dropLocalCopy(saved.record.id, 3000);
+    assert.equal(dropped?.localCopy, undefined);
+    assert.equal(dropped?.file, undefined);
+    assert.equal(dropped?.fetchedAt, undefined);
+    assert.equal(store.readPlaylist(dropped!), undefined);
+    assert.equal(fs.existsSync(path.join(dir, 'live-playlists', saved.record.file!)), false);
+  });
+});
+
+test('`#940` saveRemote localCopy=true 导入即钉住；改地址后回到在线拉取', () => {
+  withStore((store) => {
+    const text = 'A,https://x/a.m3u8';
+    const saved = store.saveRemote(
+      { name: '在线', url: 'https://x/live.txt', text, format: 'txt', localCopy: true },
+      1000,
+    );
+    assert.equal(saved.record.localCopy, true);
+
+    const moved = store.update(saved.record.id, { url: 'https://x/other.txt' }, 2000);
+    assert.equal(moved?.localCopy, undefined, '地址变了，旧本地副本不再代表这个源');
+    assert.equal(moved?.file, undefined);
+    assert.equal(moved?.fetchedAt, undefined);
+  });
+});
+
 test('`#920` update：改名/清空分组；本地源地址保持不变', () => {
   withStore((store) => {
     const { record } = store.saveLocal({ name: '本地', text: 'A,https://x/a.m3u8', format: 'txt', group: '旧组' }, 1000);

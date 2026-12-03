@@ -14,10 +14,12 @@ import { imgSrc } from '../utils/img';
 import {
   copyLiveSource,
   deleteLiveSource,
+  deleteLiveSourceLocal,
   getLiveEpg,
   getLivePlaylist,
   getLiveSources,
   importLiveSource,
+  saveLiveSourceLocal,
   updateLiveSource,
   type LiveChannelItem,
   type LiveEpgProgram,
@@ -872,9 +874,16 @@ async function loadPlaylist(force: boolean): Promise<void> {
   loading.value = true;
   refreshing.value = force;
   err.value = '';
+  const wasLocalCopy = source.value?.localCopy === true;
   try {
     const r = await getLivePlaylist(id, force, loadLiveMergeChannels());
     playlist.value = r;
+    // `#940` 服务端刷新会清掉本地副本：同步源状态，界面才能从「本地副本」切回「在线拉取」
+    const idx = sources.value.findIndex((s) => s.id === r.source.id);
+    if (idx >= 0) sources.value[idx] = r.source;
+    if (force && wasLocalCopy && !r.source.localCopy) {
+      toast('已清除本地副本，正在按在线地址重新拉取', 'info');
+    }
     ensureOpenGroup(r.groups);
     // 换源/刷新后旧频道可能已不存在：仍按名字+地址重新定位，定位不到就清空
     const old = current.value;
@@ -910,6 +919,12 @@ async function loadPlaylist(force: boolean): Promise<void> {
     epgNotice.value = '';
     epgLoading.value = false;
     err.value = e instanceof Error ? e.message : String(e);
+    // `#940` 刷新已清掉本地副本但回源失败：只同步源状态，避免界面仍显示「本地副本」
+    if (wasLocalCopy) {
+      void getLiveSources()
+        .then((list) => { if (sourceId.value === id) sources.value = list; })
+        .catch(() => { /* 源列表也拉不到时保持现状 */ });
+    }
   } finally {
     loading.value = false;
     refreshing.value = false;
@@ -976,7 +991,7 @@ async function removeSource(): Promise<void> {
 
 /* ------------------------------------------------------------------ *
  * `#920` 直播源导入 / 编辑 / 复制
- *  · 在线链接：服务端立即抓取并保存一份快照，之后「刷新清单」可重新拉取；
+ *  · 在线链接：可勾选「存本地」优先加载本地副本；「刷新列表」会清除本地副本并回源；
  *  · 本地文件：整份 txt / m3u 落成一条源，源下拉带「本地」标识；
  *  · 本地源与原在线源都支持编辑 / 复制 / 删除。
  * ------------------------------------------------------------------ */
@@ -986,11 +1001,15 @@ const importUrl = ref('');
 const importName = ref('');
 const importGroup = ref('');
 const importFileName = ref('');
+/** `#940` 在线链接导入时直接存本地副本（之后优先加载本地清单） */
+const importLocalCopy = ref(false);
 /** `#935` 原始文件字节（base64）：GBK / gzip 由服务端统一解码，避免浏览器按 UTF-8 解成乱码 */
 const importFileB64 = ref('');
 const importBusy = ref(false);
 const importErr = ref('');
 const importFileInput = ref<HTMLInputElement | null>(null);
+/** `#940` 存本地 / 删除本地进行中 */
+const localBusy = ref(false);
 
 const editOpen = ref(false);
 const editName = ref('');
@@ -1007,6 +1026,7 @@ function openImport(mode: 'url' | 'file'): void {
   importName.value = '';
   importGroup.value = '';
   importFileName.value = '';
+  importLocalCopy.value = false;
   importFileB64.value = '';
   importErr.value = '';
   importBusy.value = false;
@@ -1064,7 +1084,7 @@ async function submitImport(): Promise<void> {
       ...(importName.value.trim() ? { name: importName.value.trim() } : {}),
       ...(importGroup.value.trim() ? { group: importGroup.value.trim() } : {}),
       ...(importMode.value === 'url'
-        ? { url: importUrl.value.trim() }
+        ? { url: importUrl.value.trim(), ...(importLocalCopy.value ? { localCopy: true } : {}) }
         : { bytes: importFileB64.value, sourceName: importFileName.value }),
     });
     importOpen.value = false;
@@ -1144,6 +1164,49 @@ async function copySource(): Promise<void> {
   }
 }
 
+/** `#940` 本地副本保存时间：当年只显示月日，跨年带年份 */
+function savedAtText(ts?: number): string {
+  if (!ts) return '时间未知';
+  const d = new Date(ts);
+  const md = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return d.getFullYear() === new Date().getFullYear() ? `${md} ${hm}` : `${d.getFullYear()}-${md} ${hm}`;
+}
+
+/** `#940` 把当前在线源的清单存为本地副本，之后优先加载本地 */
+async function storeLocalCopy(): Promise<void> {
+  const s = source.value;
+  if (!s || localBusy.value) return;
+  localBusy.value = true;
+  err.value = '';
+  try {
+    await saveLiveSourceLocal(s.id);
+    toast('已存本地副本，之后优先加载本地清单', 'ok');
+    await loadSources();
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    localBusy.value = false;
+  }
+}
+
+/** `#940` 删除本地副本（保留源），回到在线拉取 */
+async function removeLocalCopy(): Promise<void> {
+  const s = source.value;
+  if (!s || localBusy.value) return;
+  localBusy.value = true;
+  err.value = '';
+  try {
+    await deleteLiveSourceLocal(s.id);
+    toast('已删除本地副本，之后走在线拉取', 'ok');
+    await loadSources();
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    localBusy.value = false;
+  }
+}
+
 /** 换台/刷新后重新拉当前频道的整日节目 */
 watch(current, (c) => void loadTimeline(c));
 
@@ -1208,14 +1271,41 @@ onUnmounted(() => {
         <el-option v-for="s in sources" :key="s.id" :label="s.name" :value="s.id">
           <span class="opt-name">{{ s.name }}</span>
           <span v-if="s.kind === 'local'" class="opt-local">本地</span>
+          <span v-else-if="s.localCopy" class="opt-local">本地副本</span>
         </el-option>
       </el-select>
+
+      <!-- `#940` 当前源的加载方式：本地文件 / 本地副本（含保存时间）/ 在线拉取 -->
+      <div v-if="source" class="source-mode">
+        <template v-if="source.kind === 'local'">
+          <span class="mode-pill local">本地文件</span>
+        </template>
+        <template v-else-if="source.localCopy">
+          <span class="mode-pill local">本地副本</span>
+          <span class="mode-time">保存于 {{ savedAtText(source.fetchedAt) }}</span>
+          <button class="mode-btn" type="button" :disabled="localBusy" @click="removeLocalCopy">
+            {{ localBusy ? '处理中…' : '删除本地' }}
+          </button>
+        </template>
+        <template v-else>
+          <span class="mode-pill online">在线拉取</span>
+          <button class="mode-btn" type="button" :disabled="localBusy" @click="storeLocalCopy">
+            {{ localBusy ? '处理中…' : '存本地' }}
+          </button>
+        </template>
+      </div>
+
       <p v-if="sourceNotice" class="source-notice">{{ sourceNotice }}</p>
 
       <div class="side-tools">
         <el-input v-model="filter" placeholder="搜索频道 / 分组" clearable size="small" />
-        <button class="refresh-btn" :disabled="!sourceId || loading" @click="loadPlaylist(true)">
-          {{ refreshing ? '刷新中…' : '刷新清单' }}
+        <button
+          class="refresh-btn"
+          :disabled="!sourceId || loading || localBusy"
+          :title="source?.localCopy ? '清除本地副本并按在线地址重新拉取' : '重新拉取频道列表'"
+          @click="loadPlaylist(true)"
+        >
+          {{ refreshing ? '刷新中…' : '刷新列表' }}
         </button>
       </div>
 
@@ -1228,7 +1318,6 @@ onUnmounted(() => {
       </div>
 
       <div class="side-meta">
-        <span v-if="source?.kind === 'local'" class="local-badge">本地</span>
         <span v-if="tab === 'favorites'">{{ favoriteChannels.length }} 个收藏</span>
         <span v-else-if="playlist">{{ groupCount }} 个分组 · {{ playlist.total }} 个频道<template v-if="(playlist.skipped ?? 0) > 0"> · 跳过 {{ playlist.skipped }} 个非 HTTP</template></span>
         <span v-else-if="loading">读取频道清单…</span>
@@ -1549,7 +1638,14 @@ onUnmounted(() => {
             <span>清单地址</span>
             <input v-model="importUrl" placeholder="https://…/live.m3u 或 /channels.txt" @keyup.enter="submitImport" />
           </label>
-          <p class="lhint">服务端会立即抓取并保存一份到本地；之后可用左栏「刷新清单」重新拉取。</p>
+          <label class="lcheck">
+            <input v-model="importLocalCopy" type="checkbox" />
+            <span>存本地（之后优先加载本地清单，不再每次回源）</span>
+          </label>
+          <p class="lhint">
+            导入时服务端会先抓取一次频道清单。不勾选则走在线拉取；
+            已存本地的源点「刷新列表」会清除本地副本，需重新点「存本地」。
+          </p>
         </template>
         <template v-else>
           <div class="ldrop" @click="pickImportFile">
@@ -1721,6 +1817,25 @@ onUnmounted(() => {
   font-size: 10px; padding: 1px 6px; border-radius: 999px;
   color: var(--brand); background: var(--brand-soft); border: 1px solid var(--acc-dim);
 }
+/* `#940` 当前源的加载方式（本地文件 / 本地副本 + 保存时间 / 在线拉取） */
+.source-mode {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+  margin: -2px 2px 8px; font-size: 11px; color: var(--muted);
+}
+.mode-pill {
+  padding: 1px 7px; border-radius: 999px; font-size: 10px;
+  border: 1px solid var(--line2); background: var(--bg-3); color: var(--muted);
+}
+.mode-pill.local { color: var(--brand); background: var(--brand-soft); border-color: var(--acc-dim); }
+.mode-pill.online { color: var(--faint); }
+.mode-time { font-family: var(--mono); font-size: 10px; color: var(--faint); }
+.mode-btn {
+  margin-left: auto; padding: 2px 8px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line2); background: transparent; color: var(--muted);
+  font-size: 10.5px; font-family: var(--font);
+}
+.mode-btn:hover:not(:disabled) { color: var(--brand); border-color: var(--brand); background: var(--brand-soft); }
+.mode-btn:disabled { opacity: 0.55; cursor: default; }
 .side-meta { display: flex; align-items: center; gap: 7px; }
 .side-tools { display: flex; gap: 6px; }
 .side-tools :deep(.el-input) { flex: 1; }
@@ -2134,6 +2249,11 @@ onUnmounted(() => {
   border-radius: 8px; padding: 7px 9px; outline: none; font-size: 13px; font-family: var(--font);
 }
 .lfield input:focus { border-color: var(--brand); }
+.lcheck {
+  display: flex; align-items: flex-start; gap: 7px; cursor: pointer;
+  font-size: 12px; color: var(--text-1); line-height: 1.5;
+}
+.lcheck input { margin-top: 2px; accent-color: var(--brand); }
 .ldrop {
   padding: 18px 12px; border: 1px dashed var(--line2); border-radius: 10px;
   background: var(--bg-0); text-align: center; color: var(--text-1); font-size: 12.5px; cursor: pointer;

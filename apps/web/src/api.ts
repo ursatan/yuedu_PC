@@ -1795,6 +1795,8 @@ export interface LiveSourceItem {
   updatedAt: number;
   /** `#920` local = 用户导入的本地 txt/m3u；缺省/remote = 在线链接 */
   kind?: 'local' | 'remote';
+  /** `#940` 在线源已存本地副本：优先加载本地清单，不再每次回源 */
+  localCopy?: boolean;
   /** 清单快照文件名（服务端 `live-playlists/`） */
   file?: string;
   format?: 'm3u' | 'txt' | 'json';
@@ -1862,6 +1864,8 @@ export async function importLiveSource(body: {
   ua?: string;
   epg?: string;
   sourceName?: string;
+  /** `#940` 在线链接导入时直接存为本地副本 */
+  localCopy?: boolean;
 }): Promise<LiveSourceImportResult> {
   const r = await fetchOrExplain(`${BASE}/live/sources`, {
     method: 'POST',
@@ -1883,6 +1887,22 @@ export async function updateLiveSource(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(patch),
   });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j.source as LiveSourceItem;
+}
+
+/** `#940` 把在线直播源存为本地副本（之后优先加载本地清单） */
+export async function saveLiveSourceLocal(id: string): Promise<LiveSourceItem> {
+  const r = await fetchOrExplain(`${BASE}/live/sources/${encodeURIComponent(id)}/local`, { method: 'POST' });
+  const j = await r.json();
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return j.source as LiveSourceItem;
+}
+
+/** `#940` 删除直播源的本地副本（保留源，回到在线拉取） */
+export async function deleteLiveSourceLocal(id: string): Promise<LiveSourceItem> {
+  const r = await fetchOrExplain(`${BASE}/live/sources/${encodeURIComponent(id)}/local`, { method: 'DELETE' });
   const j = await r.json();
   if (!r.ok) throw new Error(String(j.error ?? r.status));
   return j.source as LiveSourceItem;
