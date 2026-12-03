@@ -110,7 +110,7 @@
 | **`D13`** | ~~桌面端 Chromium 常驻会话语义~~ | ✅ **结案（10-19）**：常驻会话（pinned/TTL/touch）已具备；partition 复用 = `#514`；cookie 归属 = `#515` + 源 CookieJar。仅「跳转拦截」未做 ⇒ 并入 `#465` |
 | **`D14`** | ~~播放器线路嗅探口径~~ | ✅ **结案（10-19）**：按当前嗅探实现（只列当前线路 + dock 写明），有需求再提 |
 | **`D15`** | ~~桌面端运行时 Chromium~~ | ✅ **结案（11-07）**：评估结论 **A 维持 Electron 单包**；换壳（WebView2/Tauri/Wails）需重写壳约 3,000 行、收益 25–30MB，不做。见 `ref/d15-runtime-chromium-2026-11-07.md` |
-| **`D16`** | **95 个 Guard 源**：A 已证 ARM-only 无解（`#941`）；B 改用纯 Java spider 配置（影视仓 17 条等价）；C 现状/Android 侧车 | ⬜ 等拍板 |
+| **`D16`** | **95 个 Guard 源**：A 已证 ARM-only 无解（`#941`）；B 改用纯 Java spider 配置（影视仓 17 条等价）；C Android 侧车。**12-03-13 反编确认**：106/106 Guard 为空壳、Java 层 0/95 可还原，真实实现只在 `wexshinidie.guard`（ARM native 解密）；标准 jar 等价 17/95（复测 5/5 home + B站分类/详情） | ⬜ 等拍板（建议 B） |
 
 ---
 
