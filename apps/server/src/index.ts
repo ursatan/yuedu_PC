@@ -5141,6 +5141,40 @@ app.put<{ Body: { parseUrl?: string } }>('/api/tvbox/parse', async (req, reply) 
   return { ok: true, parseUrl: v.value };
 });
 
+
+/**
+ * `#954` **ARM 加固包源：自动「丢弃」并提醒**（用户 2026-12-04 拍板：既然不做 ARM native，
+ * 就别让这类源留在可用集合里反复失败）。
+ *
+ * 判据只有一条：错误信息里出现 `ARM 加固包` / `wexguard`（`tvbox-jar-runtime` 的拦截文案）。
+ * 动作（都幂等，重复触发不会叠加）：
+ *  ① 禁用该源（`enabled:false`）⇒ 不再参与搜索/发现/换源，也不会拖慢体检；
+ *  ② 分组追加「ARM不支持」，注释追加 `//arm-only`（与 `//error` 同族，便于筛选与导出时识别）；
+ *  ③ 落盘，并把原因写进日志。
+ * 不做物理删除：用户可能只是想留着看名字，删了还得重新导入；禁用+标注已足够「丢弃」。
+ */
+const ARM_ONLY_MARK = '//arm-only:wexguard ARM 加固包（仅 ARM32/ARM64 .so），PC 端无法加载';
+function quarantineArmOnlySource(sourceId: string): boolean {
+  try {
+    const s = hub.sources.get(sourceId);
+    if (!s) return false;
+    const raw = { ...((s.raw ?? {}) as Record<string, unknown>) };
+    const comment = String(raw['bookSourceComment'] ?? '');
+    if (comment.includes('arm-only')) return false; // 已标过
+    raw['bookSourceComment'] = `${comment ? `${comment} ` : ''}${ARM_ONLY_MARK}`;
+    const group = String(raw['bookSourceGroup'] ?? '');
+    if (!group.includes('ARM不支持')) raw['bookSourceGroup'] = group ? `${group},ARM不支持` : 'ARM不支持';
+    hub.replaceSource(sourceId, raw);
+    hub.setSourceState(sourceId, { enabled: false });
+    persistSource(sourceId);
+    app.log.info(`[arm-only] 已禁用并标注（wexguard ARM 加固包）：${sourceId}`);
+    return true;
+  } catch (e) {
+    app.log.warn(`[arm-only] 标注失败 ${sourceId}：${e instanceof Error ? e.message : String(e)}`);
+    return false;
+  }
+}
+
 /**
  * `#941` **`proxy://` 本地代理**（TVBox `ProxyOrigin` 约定的 PC 侧同构实现）。
  *
@@ -6336,6 +6370,8 @@ app.post<{
     try {
       const r = await hub.verifySource(req.params.id, verifyOptsFromBody(req.body));
       if (req.body?.markOnError) persistSource(req.params.id); // 打标/清标都落盘
+      // `#954` 体检/校验撞上 ARM 加固包 ⇒ 同样自动禁用 + 标注（与 /api/run 一致）
+      if (!r.ok && /ARM 加固包|wexguard/i.test(String(r.message ?? ''))) quarantineArmOnlySource(req.params.id);
       /**
        * `#947` **单条「检验」= 单条体检**（用户口径）。旧实现只回报 outcome，不落健康表 ⇒
        * 列表里的五态/质量分不动，用户以为「检验」和「体检」是两码事。
@@ -10089,6 +10125,8 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
       const detail = (e as { detail?: { input?: unknown; rule?: unknown; cause?: unknown } })?.detail;
       const stack = (e as Error)?.stack ?? '';
       const msg = String(e instanceof Error ? e.message : e);
+      // `#954` ARM 加固包 ⇒ 自动禁用 + 标注（不再反复失败）
+      const armOnly = /ARM 加固包|wexguard/i.test(msg) ? quarantineArmOnlySource(String(sourceId)) : false;
       // ★ `#195`：错误响应与日志都带上源身份（定位到「哪个源」靠 id，重名也不怕）
       const source = sourceIdentity(sourceId);
       const logKey = `${sourceId}|${act}`;
@@ -10098,8 +10136,9 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
       }
       const need = await needVerification();
       return reply.code(502).send({
-        error: msg,
+        error: armOnly ? `${msg}（已自动禁用该源并标注 ARM不支持：本机为 x86_64，ARM 专用库无法加载）` : msg,
         source,
+        ...(armOnly ? { quarantined: true } : {}),
         // `#482`：失败同样可能只是「还没过 CF」⇒ 带上验证会话，让前端弹浮层而不是干报错
         ...(need ? { needVerification: need } : {}),
         detail: {
