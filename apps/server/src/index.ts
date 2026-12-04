@@ -5115,14 +5115,17 @@ async function prePlayPanCleanup(sourceId: string): Promise<void> {
       minAgeMs: 5 * 60_000,
       keepNewest: false,
     });
-    const deleted = results.reduce((n, r) => n + r.deleted.length, 0);
-    if (deleted) {
-      const detail = results.filter((r) => r.deleted.length).map((r) => `${r.platform}=${r.deleted.length}`).join(' ');
-      app.log.info(`[pan-cleanup] 转存前清理 ${deleted} 个旧临时文件（${detail} · ${sourceId}）`);
-    }
-    for (const r of results) {
-      if (!r.ok && r.error) app.log.warn(`[pan-cleanup] ${r.platform} 清理失败：${r.error}`);
-    }
+    /**
+     * `#951` **每次都留一行**（哪怕删 0 个）。
+     *
+     * 理由：之前只在 `deleted>0` 时打日志，导致「播前清理到底有没有跑」在用户机器上**无法取证**
+     * （2026-12-04 实测：播前 `/TV` 是空的，删除数 0 ⇒ 一行日志都没有，看起来像没执行）。
+     * 现在固定输出「扫描 N / 删除 M」，用户/我都能在 `data/server.log` 里直接确认这一步跑过。
+     */
+    const summary = results
+      .map((r) => `${r.platform}=扫描${r.scanned}/删${r.deleted.length}${r.ok ? '' : '(!' + (r.error ?? '失败') + ')'}`)
+      .join(' ');
+    app.log.info(`[pan-cleanup] 转存前清理：${summary} · ${sourceId}`);
   } catch (e) {
     // 清理是尽力而为，绝不能让播放因它失败
     app.log.warn(`[pan-cleanup] 转存前清理异常：${e instanceof Error ? e.message : String(e)}`);

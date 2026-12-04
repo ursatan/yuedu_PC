@@ -21,6 +21,8 @@ test('#948 选择器类', () => {
 
 test('★ #948 未配置优先（不能被网络/规则吃掉）', () => {
   assert.equal(classifyHealthFailure('校验失败:搜索URL为空（订阅源未配置 searchUrl）')?.cls, 'config');
+  // 真机体检原文：tvbox 源规则缺 searchUrl 时引擎给的是「链接规则为空」
+  assert.equal(classifyHealthFailure('校验失败:搜索链接规则为空')?.cls, 'config');
 });
 
 test('#948 站点侧（403/404/风控）', () => {

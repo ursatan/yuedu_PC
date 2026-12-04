@@ -28,7 +28,7 @@ export interface HealthFailureTag {
 
 const RULES: ReadonlyArray<{ cls: HealthFailureClass; re: RegExp }> = [
   // ① 源没配置：最确定，必须最先判（否则会被后面的网络/解析类吃掉）
-  { cls: 'config', re: /搜索URL为空|未配置|没有配置|checkKeyWord|未设置搜索地址/ },
+  { cls: 'config', re: /搜索URL为空|规则为空|未配置|没有配置|checkKeyWord|未设置搜索地址/ },
   // ② 网络/站点不可达
   {
     cls: 'network',
