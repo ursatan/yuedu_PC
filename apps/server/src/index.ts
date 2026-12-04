@@ -10118,6 +10118,16 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
       // `#947` 网盘类源**转存前**先清 `/TV`（见 prePlayPanCleanup 头注）
       if (act === 'play') await prePlayPanCleanup(sourceId);
       const r = await hub.run(act, sourceId, uReq, undefined, { signal: clientAbort.signal });
+      /**
+       * `#956` **引擎把「ARM 加固包」当提示返回而不是抛错**（`{items:[], hint:'jar 搜索失败：该配置的 spider
+       * 是 ARM 加固包（wexguard…）'}`）⇒ 之前的 catch 分支永远不触发，自动禁用形同虚设。
+       * 这里对「成功但带 ARM 提示」的响应补一次归类，效果与抛错分支一致（禁用 + 标注 + 文案）。
+       */
+      const armHint = String((r as { hint?: unknown } | null)?.hint ?? '');
+      if (/ARM 加固包|wexguard/i.test(armHint) && quarantineArmOnlySource(String(sourceId))) {
+        (r as unknown as Record<string, unknown>)['hint'] =
+          `${armHint}（已自动禁用该源并标注 ARM不支持：本机为 x86_64，ARM 专用库无法加载）`;
+      }
       const need = await needVerification(r);
       if (need) (r as unknown as Record<string, unknown>)['needVerification'] = need;
       return r;
