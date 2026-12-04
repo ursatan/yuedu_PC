@@ -65,12 +65,13 @@ export const PAN_PLATFORMS: Record<PanPlatform, PanPlatformSpec> = {
   uc: {
     label: 'UC 网盘',
     /**
-     * ⚠️ **不能直接开 `https://drive.uc.cn/`**：那是**客户端下载落地页**
-     * （用户实测：扫码登录打开的是「下载 App」页面，根本没有二维码）。
-     * 网页版的登录入口在 `/account/wxlogin` —— 落地页里的「扫码登录」按钮就指向它，
-     * 打开后是 UC 的账号登录（二维码/微信扫码），登录完成再进网盘。
+     * `#948` **改回首页 `https://drive.uc.cn/`**（用户 2026-12-04 实测修正）。
+     *
+     * 早先为了绕开「下载 App 落地页」改到了 `/account/wxlogin`，但那个页面**只有微信扫码**；
+     * 首页当前有**四个登录入口**（微信扫码 / UC 浏览器扫码 / 手机号 / 账号密码），
+     * 用户要的是「能选」而不是被限定成微信。若哪天落地页回归，再按需给 `?from=` 之类的参数。
      */
-    url: 'https://drive.uc.cn/account/wxlogin',
+    url: 'https://drive.uc.cn/',
     hosts: ['uc.cn'],
     required: ['__puus', '__pus'],
     verifyUrl: 'https://pc-api.uc.cn/1/clouddrive/member?pr=UCBrowser&fr=pc&uc_param_str=',

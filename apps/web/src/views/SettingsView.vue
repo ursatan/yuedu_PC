@@ -3450,10 +3450,15 @@ watch(section, (s) => {
  * 左栏 `align-self: start`（不拉伸、超出时自己滚），右栏 `min-height: 0 + overflow-y: auto`
  * ⇒ 滚右栏到底也不会带动左栏，整页本身不再产生第二条滚动条。
  */
+/**
+ * `#948` **左右栏与发现页/书架对齐**（用户要求）：三处用同一组数字
+ * `245px | 1fr` + `gap 16px` + `height: min(92vh, 100vh-92px)`。
+ * 原先是 `200px / gap 20 / max-width 980px` ⇒ 设置页右栏比其它页窄一截、左栏也短一截。
+ */
 .settings-layout {
-  display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px;
-  align-items: stretch; max-width: 980px;
-  height: calc(100vh - 92px);
+  display: grid; grid-template-columns: 245px minmax(0, 1fr); gap: 16px;
+  align-items: stretch;
+  height: min(92vh, calc(100vh - 92px));
 }
 .settings-nav {
   padding: 8px; align-self: start; max-height: 100%;

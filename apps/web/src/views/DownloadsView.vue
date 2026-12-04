@@ -156,6 +156,16 @@ function openBook(key: string): void {
 </template>
 
 <style scoped>
+/**
+ * `#948` 用户实测：文字贴边、两张卡片贴在一起（`card` 全局无内边距，`.page` 也没定义）。
+ * 这里补页级纵向间距 + 卡片内边距 + 行高，并在窄屏下收一下内边距。
+ */
+.page { display: flex; flex-direction: column; gap: 14px; }
+.card { padding: 16px 18px; }
+.row-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tip { margin: 8px 0 0; line-height: 1.75; color: var(--muted); font-size: 12.5px; }
+.tip b { color: var(--text); }
+@media (max-width: 900px) { .card { padding: 12px 12px; } }
 .dl-set {
   display: flex; align-items: center; gap: 8px; margin-top: 8px;
   font-size: 12px; color: var(--muted);

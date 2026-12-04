@@ -27,6 +27,7 @@ import SharePassphraseDialog from '../components/SharePassphraseDialog.vue';
 import PassphraseImportDialog from '../components/PassphraseImportDialog.vue';
 // `#280` 筛选框占位文案（名称/URL/注释/分组，四处同一句）
 import { SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
+import { classifyHealthFailure } from '../utils/source-health-class';
 // `#560` 「这个服务实例读的是哪」的判据来源（`/api/diag` 的 `paths`）
 import { getDiag } from '../ops-api';
 /**
@@ -646,6 +647,12 @@ async function doValidate() {
   }
 }
 
+/** `#948` 体检失败原因分类（网络/规则/选择器/未配置/站点），面板上只显示小标签 */
+function failTag(h: { state?: string; message?: string; quality?: number } | undefined) {
+  if (!h || h.state === 'ok' || h.state === 'slow') return null;
+  return classifyHealthFailure(h.message, false);
+}
+
 /** 体检/校验结果里只有 id ⇒ 面板上显示「源名字」（用户要求），查不到才回 id */
 function sourceLabel(id: string): string {
   const hit = st.sources.find((x) => x.id === id);
@@ -865,6 +872,11 @@ function startEdit(s: SourceInfo) {
           <span class="health-badge" :class="'h-' + r.health.state">{{ healthLabel(r.health.state) }}</span>
           <b>{{ r.health.quality }}</b>
           <code>{{ sourceLabel(r.id) }}</code>
+          <!-- `#948` 失败原因分类（原文仍保留在右侧，hover 也能看到完整 message） -->
+          <span
+            v-if="failTag(r.health)" class="fail-tag" :class="'ft-' + failTag(r.health)!.tone"
+            :title="r.health.message"
+          >{{ failTag(r.health)!.label }}</span>
           <span class="health-msg">{{ r.health.message }}</span>
         </li>
       </ul>
@@ -1237,6 +1249,11 @@ function startEdit(s: SourceInfo) {
 .health-list li { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; }
 .health-msg { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .health-empty { margin-top: 8px; color: var(--muted); }
+.fail-tag { display: inline-block; padding: 1px 6px; border-radius: 8px; font-size: 11px; line-height: 17px; white-space: nowrap; border: 1px solid transparent; }
+.fail-tag.ft-warn { background: rgba(255, 193, 7, .14); color: #ffc107; }
+.fail-tag.ft-err { background: rgba(239, 83, 80, .14); color: #ef5350; }
+.fail-tag.ft-info { background: rgba(79, 195, 247, .14); color: #4fc3f7; }
+.fail-tag.ft-muted { background: var(--bg-soft); color: var(--muted); }
 .health-badge { display: inline-block; padding: 1px 6px; border-radius: 8px; font-size: 12px; line-height: 18px; white-space: nowrap; }
 .health-badge.h-ok { background: rgba(74, 222, 128, 0.16); color: var(--green); }
 .health-badge.h-slow { background: rgba(250, 204, 21, 0.16); color: var(--yellow, #facc15); }
