@@ -1399,7 +1399,8 @@ export async function saveTvboxCookies(data: TvboxCookies): Promise<TvboxCookies
  * 三步循环：`start` 弹浏览器 → 用户手机扫码 → `harvest` 读 cookie 存盘。
  * 这里只做薄封装，语义全在服务端 `tvbox-pan-login.ts`。
  */
-export type PanPlatform = 'quark' | 'uc' | 'baidu';
+// `#955` 增加 115 与阿里云盘（后端 `tvbox-cookies.ts` 同名联合类型）
+export type PanPlatform = 'quark' | 'uc' | 'baidu' | '115' | 'aliyun';
 
 export interface PanLoginState {
   platform: PanPlatform;

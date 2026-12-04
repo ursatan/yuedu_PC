@@ -29,7 +29,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /** 网盘平台标识（与 `tvbox-pan-login.ts` 的 PLATFORMS 对齐） */
-export type PanPlatform = 'quark' | 'uc' | 'baidu';
+export type PanPlatform = 'quark' | 'uc' | 'baidu' | '115' | 'aliyun';
 
 export type PanCookies = Partial<Record<PanPlatform, string>>;
 
@@ -49,6 +49,9 @@ const KEY_HINTS: Array<{ re: RegExp; pan: PanPlatform }> = [
   { re: /quark|夸克/i, pan: 'quark' },
   { re: /\buc\b|ucCookie|uc_cookie/i, pan: 'uc' },
   { re: /baidu|bd|pan\.baidu|百度/i, pan: 'baidu' },
+  // `#955` 115 / 阿里云盘（键名形态各异：115Cookie / pan115 / aliyun / alipan / 阿里）
+  { re: /115|cookie115|pan115/i, pan: '115' },
+  { re: /ali(yun|pan)?|阿里/i, pan: 'aliyun' },
 ];
 
 export function loadTvboxCookies(dataDir: string): TvboxCookies {

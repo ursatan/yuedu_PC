@@ -306,6 +306,9 @@ const panRows = reactive<
   { platform: 'quark', label: '夸克网盘', saved: false, verified: null, reason: '', busy: false },
   { platform: 'uc', label: 'UC 网盘', saved: false, verified: null, reason: '', busy: false },
   { platform: 'baidu', label: '百度网盘', saved: false, verified: null, reason: '', busy: false },
+  // `#955` 115 / 阿里云盘
+  { platform: '115', label: '115 网盘', saved: false, verified: null, reason: '', busy: false },
+  { platform: 'aliyun', label: '阿里云盘', saved: false, verified: null, reason: '', busy: false },
 ]);
 const panMsg = ref('');
 const panErr = ref('');
@@ -1902,14 +1905,14 @@ watch(section, (s) => {
       <template v-if="section === 'appearance'">
         <h3>外观</h3>
         <div class="sh-sub">
-          `#163` 界面主题 —— 对齐 Legado 的 `ThemeConfig`（不是「主题模式」：模式在下面单独一档，
-          它决定**用日间槽还是夜间槽**的颜色）。
+          界面配色：主色、强调色、界面底色、侧栏底色，可存成命名主题随时切换。
+          下面的「主题模式」决定**用日间还是夜间那一套颜色**，两者分开设置。
         </div>
 
         <!-- 主题模式（`#145` 从「阅读」分区挪过来：它是外观概念，同时决定正文配色与界面日/夜槽） -->
         <div class="setting-row">
           <div class="setting-info">
-            <b>主题模式</b><span>照抄上游 `theme_mode` 4 档；「跟随系统/墨水屏」下墨水屏强制黑白、不取槽</span>
+            <b>主题模式</b><span>日间 / 夜间 / 跟随系统 / 墨水屏；墨水屏强制黑白，不套用上面的配色</span>
           </div>
           <div class="setting-input">
             <select
@@ -1970,7 +1973,7 @@ watch(section, (s) => {
         <!-- 当前这套的颜色（直接改槽，不自动进列表） -->
         <div class="setting-row">
           <div class="setting-info">
-            <b>颜色</b><span>主色 / 强调色 / 界面底 / 侧栏底（对应上游 `colorPrimary` 等 4 色）</span>
+            <b>颜色</b><span>主色 / 强调色 / 界面底色 / 侧栏底色</span>
           </div>
           <div class="color-row">
             <label class="color-item"><input type="color" :value="toRrGgBb(theme.primaryColor)" @change="reader.patchUiTheme({ primaryColor: ($event.target as HTMLInputElement).value })" /><span>主色</span></label>
@@ -2006,7 +2009,7 @@ watch(section, (s) => {
           <div class="setting-input"><input type="file" accept="image/*" @change="onWallpaperFile" /></div>
         </div>
         <div class="setting-row">
-          <div class="setting-info"><b>壁纸模糊</b><span>上游 `backgroundImgBlur`，0 = 不模糊</span></div>
+          <div class="setting-info"><b>壁纸模糊</b><span>0 表示不模糊；数值越大越糊，适合壁纸太花时压一下</span></div>
           <div class="setting-input">
             <input
               type="number" min="0" max="40" :value="theme.backgroundImgBlur"
@@ -2017,14 +2020,14 @@ watch(section, (s) => {
         <div class="setting-row">
           <div class="setting-info">
             <b>沉浸侧栏</b>
-            <span>上游 `transparentNavBar`（导航栏透明）；Web 映射：侧栏/顶栏不铺底色，让壁纸透上来</span>
+            <span>侧栏与顶栏不铺底色，让壁纸透上来</span>
           </div>
           <div class="switch" :class="{ on: theme.transparentNavBar }" @click="reader.patchUiTheme({ transparentNavBar: !theme.transparentNavBar })"></div>
         </div>
 
         <!-- 另存 / 删除 -->
         <div class="setting-row">
-          <div class="setting-info"><b>保存当前为主题</b><span>同名即覆盖（照抄上游 `addConfig` 的按名替换）</span></div>
+          <div class="setting-info"><b>保存当前为主题</b><span>同名会直接覆盖原来那套</span></div>
           <div class="setting-input" style="display: flex; gap: 6px">
             <input v-model="saveName" type="text" placeholder="主题名" style="width: 110px" />
             <button class="btn sm" :disabled="!saveName.trim()" @click="reader.saveUiThemeAs(saveName); saveName = ''">另存</button>
@@ -2130,7 +2133,7 @@ watch(section, (s) => {
         </div>
 
         <h3 style="margin-top: 26px">封面</h3>
-        <div class="sh-sub">`#163` 封面配置 —— 对齐上游 `pref_config_cover.xml`；「仅 WiFi 加载」在 Web 上无对应能力，不移植。</div>
+        <div class="sh-sub">封面显示：是否用默认封面、横排还是竖排、加载方式。桌面端没有「仅 WiFi 加载」的开关（没有流量计费问题，默认全部加载）。</div>
         <!-- `#793` 默认封面图片（上游 `defaultCover` / `defaultCoverDark`）：一张图同时用于日/夜槽 -->
         <div class="setting-row">
           <div class="setting-info">
@@ -2160,7 +2163,7 @@ watch(section, (s) => {
         <div class="setting-row">
           <div class="setting-info">
             <b>强制使用默认封面</b>
-            <span>上游 `useDefaultCover`：忽略源站封面，全部用下面生成的封面（书名/作者文字 + 底色）</span>
+            <span>打开后忽略源站封面，统一用下面配置的默认封面（书名/作者 + 底色）</span>
           </div>
           <div class="switch" :class="{ on: reader.prefs.cover.useDefaultCover }" @click="reader.patchCover({ useDefaultCover: !reader.prefs.cover.useDefaultCover })"></div>
         </div>
@@ -2181,7 +2184,7 @@ watch(section, (s) => {
         <div class="setting-row">
           <div class="setting-info">
             <b>封面文字横排</b>
-            <span>上游 `coverHorizontal`；默认关闭 = 竖排（Android 原生习惯，PC 上可按喜好开）</span>
+            <span>默认竖排；横排更适合宽屏列表</span>
           </div>
           <div class="switch" :class="{ on: reader.prefs.cover.coverHorizontal }" @click="reader.patchCover({ coverHorizontal: !reader.prefs.cover.coverHorizontal })"></div>
         </div>
@@ -2386,6 +2389,9 @@ watch(section, (s) => {
             <span>
               点「扫码登录」会弹出一个浏览器窗口打开网盘官网，用手机 App 扫码后回来点「我已扫码」——
               Cookie 自动保存并按源注入，不用再手抄。本软件不提供任何账号。
+              <br />
+              夸克 / UC / 百度 / 115 走 cookie 登录态；<b>阿里云盘网页端用的是 localStorage token</b>，
+              扫码只能拿到 cookie，所以它的「我已扫码」会提示你需要先贴 token（见下方网盘 Cookie）。
             </span>
           </div>
           <div style="display: flex; flex-direction: column; gap: 8px; min-width: 460px; flex: 1">

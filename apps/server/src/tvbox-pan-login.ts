@@ -77,6 +77,29 @@ export const PAN_PLATFORMS: Record<PanPlatform, PanPlatformSpec> = {
     verifyUrl: 'https://pc-api.uc.cn/1/clouddrive/member?pr=UCBrowser&fr=pc&uc_param_str=',
     verifyReferer: 'https://drive.uc.cn/',
   },
+  /** `#955` 115 网盘：网页登录态是 cookie（UID/CID/SEID/KID），转存接口都吃 cookie */
+  '115': {
+    label: '115 网盘',
+    url: 'https://115.com/',
+    hosts: ['115.com'],
+    required: ['UID', 'CID', 'SEID'],
+    verifyUrl: 'https://webapi.115.com/files?aid=1&cid=0&limit=1&offset=0',
+    verifyReferer: 'https://115.com/',
+  },
+  /**
+   * `#955` 阿里云盘：**网页端不是 cookie 登录**，token 存在 localStorage
+   * （`token` 字段，形如 `{"access_token":…,"refresh_token":…}`）。
+   * 扫码窗只能读到 cookie，所以这里额外约定：cookie 里若存在 `token=` 就按 Bearer 校验；
+   * 否则如实告诉用户「需要 token」而不是假装登录成功。
+   */
+  aliyun: {
+    label: '阿里云盘',
+    url: 'https://www.alipan.com/',
+    hosts: ['alipan.com', 'aliyundrive.com'],
+    required: ['token'],
+    verifyUrl: 'https://openapi.alipan.com/adrive/v1.0/user/getDriveInfo',
+    verifyReferer: 'https://www.alipan.com/',
+  },
   baidu: {
     label: '百度网盘',
     url: 'https://pan.baidu.com/',
@@ -195,9 +218,26 @@ export async function verifyPanCookie(platform: PanPlatform, cookie: string): Pr
   const ck = String(cookie ?? '').trim();
   if (!ck) return { ok: false, reason: '没有 cookie' };
   try {
+    /**
+     * `#955` 阿里云盘：网页 token 不在 cookie 里，这里接受两种粘贴形态：
+     *  · `token=xxx` / `access_token=xxx`（我们约定的简化形态）
+     *  · 整段 JSON（前端把 localStorage 的 token 原样贴进来）
+     */
+    const aliToken = ((): string => {
+      if (platform !== 'aliyun') return '';
+      const m = /(?:^|;\s*)(?:token|access_token)=([^;]+)/i.exec(ck);
+      if (m?.[1]) return m[1].trim();
+      try {
+        const j = JSON.parse(ck) as { access_token?: string; token?: string };
+        return String(j.access_token ?? j.token ?? '');
+      } catch {
+        return '';
+      }
+    })();
+    const authHeaders: Record<string, string> = aliToken ? { Authorization: `Bearer ${aliToken}` } : {};
     const r = await fetch(spec.verifyUrl, {
       headers: {
-        Cookie: ck,
+        ...(platform === 'aliyun' ? authHeaders : { Cookie: ck }),
         // 桌面 UA：三家都拿它当默认浏览器
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -211,6 +251,11 @@ export async function verifyPanCookie(platform: PanPlatform, cookie: string): Pr
       json = JSON.parse(text) as Record<string, unknown>;
     } catch {
       return { ok: false, reason: `校验接口返回的不是 JSON（HTTP ${r.status}）` };
+    }
+    // `#955` 115 用 `state:true/false`；阿里云盘走 Bearer（无 code 字段）
+    if (json['state'] === true) return { ok: true, reason: '登录态有效' };
+    if (json['state'] === false) {
+      return { ok: false, reason: `登录态无效：${String(json['error'] ?? json['message'] ?? 'state=false').slice(0, 120)}` };
     }
     const code = Number(json['code'] ?? json['errno'] ?? -1);
     const msg = String(json['message'] ?? json['errmsg'] ?? '').slice(0, 120);
