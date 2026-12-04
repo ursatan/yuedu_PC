@@ -2388,19 +2388,21 @@ watch(section, (s) => {
               Cookie 自动保存并按源注入，不用再手抄。本软件不提供任何账号。
             </span>
           </div>
-          <div style="display: flex; flex-direction: column; gap: 8px; min-width: 320px">
+          <div style="display: flex; flex-direction: column; gap: 8px; min-width: 460px; flex: 1">
             <div
               v-for="p in panRows" :key="p.platform"
-              style="display: flex; gap: 8px; align-items: center"
+              class="pan-row"
             >
-              <span style="width: 76px">{{ p.label }}</span>
-              <span class="tag" :class="p.saved ? 'green' : ''">{{ !p.saved ? '未登录' : p.verified === false ? '已保存·未校验' : '已登录' }}</span>
-              <button class="btn sm" :disabled="p.busy" @click="doPanLogin(p.platform)">扫码登录</button>
-              <button class="btn sm" :disabled="p.busy" @click="doPanHarvest(p.platform)">我已扫码</button>
-              <button
-                class="btn sm" :disabled="p.busy || !p.saved" :data-tip="'清除 Cookie 与浏览器登录数据，换账号用'"
-                @click="doPanClear(p.platform)"
-              >清除登录</button>
+              <span class="pan-name">{{ p.label }}</span>
+              <span class="tag pan-state" :class="p.saved ? 'green' : ''">{{ !p.saved ? '未登录' : p.verified === false ? '已保存·未校验' : '已登录' }}</span>
+              <span class="pan-ops">
+                <button class="btn sm" :disabled="p.busy" @click="doPanLogin(p.platform)">扫码登录</button>
+                <button class="btn sm" :disabled="p.busy" @click="doPanHarvest(p.platform)">我已扫码</button>
+                <button
+                  class="btn sm" :disabled="p.busy || !p.saved" :data-tip="'清除 Cookie 与浏览器登录数据，换账号用'"
+                  @click="doPanClear(p.platform)"
+                >清除登录</button>
+              </span>
             </div>
             <div v-if="panMsg" class="hint" style="color: var(--acc)">{{ panMsg }}</div>
             <div v-if="panErr" class="hint err">{{ panErr }}</div>
@@ -3741,5 +3743,17 @@ watch(section, (s) => {
   border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; outline: none;
 }
 .ops-input:focus { border-color: var(--acc-dim); }
+
+/* `#949` 网盘登录行：按钮文字被挤换行（用户截图）。
+   真因：右侧容器只有 `min-width:320px` + 行内三个按钮没有 `nowrap`，中文会在按钮内折行。
+   做法：容器保底 460px 且可伸展；按钮组整体 `nowrap`；行允许换行（窄屏时按钮组整体掉到下一行，
+   而不是把每个按钮压成两行字）。 */
+.pan-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.pan-name { width: 76px; flex: none; }
+.pan-state { flex: none; white-space: nowrap; }
+.pan-ops { display: flex; gap: 8px; flex-wrap: nowrap; }
+.pan-ops .btn { white-space: nowrap; flex: none; }
 </style>
 
