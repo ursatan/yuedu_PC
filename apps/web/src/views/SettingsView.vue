@@ -2209,8 +2209,8 @@ watch(section, (s) => {
           <div class="setting-info">
             <b>记录阅读时长</b>
             <span>
-              对应上游 `AppConfig.enableReadRecord`（默认 **开**）。按**书名**累计阅读时间（同上游
-              `ReadRecord` 主键），存在服务端并在换设备时聚合；翻章/离开阅读/页面隐藏时结算。
+              默认开启。按**书名**累计阅读时长，存在本机并随备份同步到其它设备；
+              翻章、离开阅读、页面隐藏时结算。
             </span>
           </div>
           <div class="setting-input">
@@ -2295,16 +2295,15 @@ watch(section, (s) => {
       <template v-else-if="section === 'purify'">
         <h3>净化</h3>
         <div class="sh-sub">
-          用户**全局**替换规则（对齐 Legado `ReplaceRule`）。规则存在服务端（`/api/user/replace-rules`），
-          换设备/换浏览器都能带走；在**阅读时**应用，**缓存里存的仍是原文**。
+          全局的替换规则：阅读时套用，换设备/换浏览器都能带走。
+          注意规则只在**显示时**生效，缓存里保存的仍是原文。
         </div>
         <div class="setting-row">
           <div class="setting-info">
             <b>正文默认启用净化</b>
             <span>
-              对应上游 `AppConfig.replaceEnableDefault`（默认 **开**）—— 这是**全局默认**。
-              每本书还能在**阅读界面 →「更多 → 替换净化」**里单独覆盖它（上游
-              `Book.ReadConfig.useReplaceRule`，`null` = 跟随这里）。
+              这是全局默认开关（默认开启）。每本书还可以在
+              **阅读界面 →「更多 → 替换净化」**里单独设置，选「跟随全局」就用这里的值。
             </span>
           </div>
           <div class="setting-input">
@@ -2658,7 +2657,7 @@ watch(section, (s) => {
         <!-- ═══ `#208` ⑤ WebDAV 同步（真实现；此前是「规划中」占位） ═══ -->
         <h3 data-wd-block style="margin-top: 26px">WebDAV 同步</h3>
         <div class="sh-sub">
-          跨设备同步阅读进度，并把整库备份到云端。配置只存在本机服务端（`data/webdav.json`），密码不会回显。
+          跨设备同步阅读进度，并把整库备份到云端。配置只存在本机，密码不会回显。
         </div>
 
         <div class="wd-grid">
@@ -2725,7 +2724,7 @@ watch(section, (s) => {
         <!-- 整库备份 / 恢复 -->
         <h3 data-wd-backup style="margin-top: 26px">云端备份 / 恢复</h3>
         <div class="sh-sub">
-          文件名为上游格式 <code>backup&lt;日期&gt;.zip</code> ⇒ 同一天重复备份会覆盖。
+          文件名形如 <code>backup&lt;日期&gt;.zip</code>，同一天重复备份会覆盖。
           <b>每次备份成功后按「保留份数」自动清理更早的文件</b>（默认 1 = 只保留最新）。
         </div>
         <!-- `B7` ④ 保留份数：1~10，默认 1；改设置不立刻删云端文件，下一次成功备份后才轮转 -->
@@ -2771,7 +2770,7 @@ watch(section, (s) => {
           </details>
         </div>
         <div v-else-if="backupOptionsError" class="hint" data-bk-options-err>
-          读不到可勾选清单（{{ backupOptionsError }}）⇒ 本次将按<b>服务端默认内容</b>备份。
+          暂时读不到可勾选的清单（{{ backupOptionsError }}），本次将按<b>默认内容</b>备份。
         </div>
 
         <!-- `B7` ③ 恢复方式：默认覆盖（保持原有语义）；合并只补缺失，跨设备保守合并用 -->
@@ -2872,8 +2871,8 @@ watch(section, (s) => {
         <!-- `#558` 源医生巡检间隔（用户：频率太高，给接口） -->
         <h3>源医生巡检</h3>
         <div class="sh-sub">
-          服务端定时把全部源过一遍规则结构检查（不联网）：只播报「相对上一轮新增 / 恢复」的问题。
-          巡检本身很便宜（几百源 ≈ 亚秒级），但结论不会分钟级变化，<b>默认 7 天一轮</b>。
+          定时把所有源过一遍规则结构检查（不联网），只报告「比上一轮新增 / 恢复」的问题。
+          检查很快，结论也不会分钟级变化，所以<b>默认 7 天一轮</b>。
         </div>
         <div class="wd-actions" data-patrol-controls>
           <label class="hint" style="display:flex;align-items:center;gap:6px">
@@ -2897,8 +2896,8 @@ watch(section, (s) => {
 
         <h3 style="margin-top: 26px">定时更新书架</h3>
         <div class="sh-sub">
-          服务端每隔一段时间把书架里的在线书逐本重查一次目录：有新章节就在这里记下来。
-          本地书和「关闭更新」的书不查。整个过程串行、带间隔，走与服务端其它请求相同的流量护栏。
+          定时重查书架里在线书的目录，有新章节就在这里记下来。
+          本地书和「关闭更新」的书不查；整个过程逐本进行、带间隔，不会一次性刷爆站点。
         </div>
 
         <div class="wd-actions" data-up-controls>
@@ -2961,8 +2960,8 @@ watch(section, (s) => {
 
         <h3 style="margin-top: 24px">性能面板</h3>
         <div class="sh-sub">
-          服务端进程的实时读数（5 秒刷新）。跑批量任务前后各看一眼，能回答「堆顶到多少」「请求有没有堆积」。
-          <code>heapUsedMB</code> 贴近 <code>heapLimitMB</code> = OOM 前兆。
+          程序实时的内存与请求读数（5 秒刷新）。跑批量任务前后各看一眼，
+          能判断「内存是否将满」「请求有没有堆积」——已用内存贴近上限就是要崩的前兆。
         </div>
         <template v-if="diag">
           <div class="kv-grid" data-diag-mem>
@@ -2992,7 +2991,7 @@ watch(section, (s) => {
         <h3 style="margin-top: 24px">崩溃与大错留痕</h3>
         <div class="sh-sub">
           未捕获异常 / 未处理的 Promise 拒绝会记在这里（内存最近 20 条），
-          同时追加写进服务端 <code>data/logs/crash-年-月.log</code>，重启也不丢。
+          同时追加写进 <code>data/logs/crash-年-月.log</code>，重启也不会丢。
         </div>
         <template v-if="errs">
           <div class="hint" data-err-files>
@@ -3026,7 +3025,7 @@ watch(section, (s) => {
         </div>
 
         <div v-if="!desk" class="wd-msg warn" data-desk-loading>
-          正在读取桌面端状态…（若一直停在这里，说明外壳没把状态交上来，可看 `server.log`）
+          正在读取桌面端状态…（若长时间停在这里，请打开日志目录下的 server.log 查看）
         </div>
 
         <template v-else>

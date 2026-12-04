@@ -50,6 +50,11 @@ export interface PanPlatformSpec {
    */
   verifyUrl: string;
   verifyReferer: string;
+  /**
+   * `#956` 登录态不在 cookie 里的站点：需要从页面 `localStorage` 取哪个 key。
+   * 取到后由 `harvest` 拼成 `token=…`，与其它 cookie 一起存进 `byPan`。
+   */
+  localStorageTokenKey?: string;
 }
 
 export const PAN_PLATFORMS: Record<PanPlatform, PanPlatformSpec> = {
@@ -99,6 +104,7 @@ export const PAN_PLATFORMS: Record<PanPlatform, PanPlatformSpec> = {
     required: ['token'],
     verifyUrl: 'https://openapi.alipan.com/adrive/v1.0/user/getDriveInfo',
     verifyReferer: 'https://www.alipan.com/',
+    localStorageTokenKey: 'token',
   },
   baidu: {
     label: '百度网盘',
@@ -280,12 +286,30 @@ export async function verifyPanCookie(platform: PanPlatform, cookie: string): Pr
  */
 export async function harvestPanLogin(platform: PanPlatform, dataDir: string): Promise<PanHarvestResult> {
   const spec = PAN_PLATFORMS[platform];
-  const h = await harvestLoginCookies(panSessionId(platform), spec.hosts);
+  const h = await harvestLoginCookies(panSessionId(platform), spec.hosts, {
+    ...(spec.localStorageTokenKey ? { localStorageKeys: [spec.localStorageTokenKey] } : {}),
+  });
   if (!h.ok) return { ok: false, platform, label: spec.label, loggedIn: false, count: 0, error: h.error };
 
   const names = new Set(h.cookies.map((c) => c.name));
-  const missing = spec.required.filter((n) => !names.has(n));
-  const cookie = h.cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  /**
+   * `#956` **阿里云盘**：token 在 `localStorage.token`，cookie 里没有。
+   * 读到了就把 `access_token` 拼成 `token=…` 一起存（后面的 Bearer 校验直接用它）；
+   * 读不到 ⇒ 保持缺失，由 `required` 判定给出「需要贴 token」的明确提示。
+   */
+  let extraCookie = '';
+  const rawToken = spec.localStorageTokenKey ? h.storage?.[spec.localStorageTokenKey] : undefined;
+  if (rawToken) {
+    try {
+      const j = JSON.parse(rawToken) as { access_token?: string; token?: string };
+      const t = String(j.access_token ?? j.token ?? '').trim();
+      if (t) extraCookie = `token=${t}`;
+    } catch {
+      extraCookie = `token=${rawToken}`;
+    }
+  }
+  const missing = spec.required.filter((n) => !names.has(n) && !(extraCookie && extraCookie.startsWith(`${n}=`)));
+  const cookie = [h.cookies.map((c) => `${c.name}=${c.value}`).join('; '), extraCookie].filter(Boolean).join('; ');
   if (missing.length) {
     return {
       ok: true,

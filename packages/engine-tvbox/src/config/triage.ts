@@ -125,11 +125,22 @@ export function triageSite(site: Pick<TvBoxSite, 'type' | 'api'> & { ext?: strin
   //     导入层命中映射的站点会先被改写成标准类（`csp_Douban` 等），不会走到这里；
   //     能走到这里的只有「标准 jar 无等价类」的 78 条（或旧库里未迁移的 Guard 源）。
   if (isArmGuardApi(api)) {
+    /**
+     * `#956` **不再按类名判死**（用户 2026-12-04：「95 站通了 40%，为什么导入全被拦」）。
+     *
+     * 事实：`#941` 已证明 wexguard **v2 可 dex2jar 直连**（95/95 可实例化），
+     * 只有 `wexguard_v7/v8.so`（ARM-only）才真跑不了。判据必须看 **jar 实体**
+     * （`isArmOnlyGuardJar()`：有 `wexguard_v*.so` 且无 x86 才拦），类名后缀 `Guard` 不足以判死。
+     *
+     * 导入层不做网络下载 ⇒ 这里给 `planned`（入库、可尝试），
+     * 首次真正运行时由 JVM 侧车按实体判定：能修的直接跑；ARM-only 会被服务端
+     * `quarantineArmOnlySource()` **自动禁用 + 标注「ARM不支持」+ 明确提示**。
+     */
     return {
       runtime: 'jar',
       needsJar: true,
-      status: 'blocked',
-      reason: 'ARM 加固实现（wexguard），PC 不支持；标准 jar 无等价类',
+      status: 'planned',
+      reason: 'wexguard 加固包：首次使用时按 jar 实体判定（v2 可修复直接跑；ARM-only 会自动禁用并提示）',
     };
   }
 

@@ -350,7 +350,7 @@ const isEmpty = computed(() => isHighlightStyleEmpty(draft.value));
               @input="setDecoColor(d.key, (($event.target as HTMLInputElement).value))"
             />
             <span v-if="d.key === 'emphasis' && emphasisBlocked" class="hls-hint" data-hls-emphasis-blocked>
-              已有下划线 ⇒ 着重号不显示（上游两者互斥：都落在字下方）
+              已有下划线时不显示着重号（两者位置相同，只能二选一）
             </span>
             <span v-else class="hls-hint">{{ d.hint }}</span>
           </div>

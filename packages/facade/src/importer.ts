@@ -553,13 +553,22 @@ function expandTvBox(
      */
     const resolved: TvBoxSite[] = [];
     let skipped = 0;
+    /** `#956` 无标准等价类的 Guard 源数量（入库但延后判定） */
+    let guardDeferred = 0;
     for (const site of cfg.sites) {
       const api = String(site.api ?? '').trim();
       if (isArmGuardApi(api)) {
         const target = guardEquivalentOf(api, site);
         if (!target) {
-          skipped += 1;
-          errors.push({ index: errors.length + 1, reason: `${site.name}：${armUnsupportedReason(api)}` });
+          /**
+           * `#956` **不再整批丢弃**（用户实测反馈：95 站已通约 40%，导入却 0 条可进）。
+           * 判据应看 **jar 实体**而不是类名（见 `triage.ts` 同处注释）：
+           * 有标准等价类的照旧改写；没有的**照样入库**，由运行时按实体判定，
+           * 真 ARM-only 会被服务端自动禁用并标注「ARM不支持」。
+           * 这里只累计数量，供预览页给一句「N 条将在首次使用时判定」。
+           */
+          guardDeferred += 1;
+          resolved.push(site);
           continue;
         }
         resolved.push(toStandardGuardSite(site, target));
@@ -571,6 +580,9 @@ function expandTvBox(
     // total 仍是配置里的站点总数（用户看到的「95 站」）；skipped 单列，不与运行时混算
     triage.total = cfg.sites.length;
     triage.skipped = skipped;
+    if (guardDeferred) {
+      (triage as unknown as Record<string, unknown>)['guardDeferred'] = guardDeferred;
+    }
     let blocked = 0;
     for (const site of resolved) {
       const t = triageSite(site);

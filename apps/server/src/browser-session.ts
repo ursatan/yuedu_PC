@@ -912,6 +912,24 @@ export async function closeBlankTabs(s: BrowserSession): Promise<void> {
 }
 
 /** 读回全部 cookie（页面会话级；`Network.enable` 后 `Network.getAllCookies`，再退 `Storage.getCookies`） */
+/**
+ * `#956` **在登录窗当前页面里跑一段 JS**（阿里云盘这类「登录态在 localStorage」的站点需要）。
+ *
+ * 为什么不能用 cookie 顶替：阿里云盘网页端根本不把 token 写 cookie，
+ * 它存在 `localStorage.token` 里（形如 `{"access_token":…,"refresh_token":…}`）。
+ * 扫码完成后从页面里读这一段，才是「真的登录成功」的证据。
+ */
+export async function evaluateInLoginPage(s: BrowserSession, expression: string): Promise<unknown> {
+  return withPageSession(s, async (cdp, sid) => {
+    const r = await cdp.send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: true },
+      sid,
+    );
+    return r.result?.value;
+  });
+}
+
 export async function readCookiesViaCdp(s: BrowserSession): Promise<Array<Record<string, unknown>>> {
   return withPageSession(s, async (cdp, sid) => {
     try {

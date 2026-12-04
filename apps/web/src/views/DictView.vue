@@ -140,7 +140,7 @@ function onResultClick(e: MouseEvent): void {
         <button class="btn sm" @click="dict.restoreBuiltin()">↺ 恢复内置</button>
       </div>
       <p class="tip">
-        规则来自 Legado 的「字典规则」：<code>urlRule</code> 用 <code>{{ KEY_TOKEN }}</code> 取词，
+        规则形态与 Legado 的「字典规则」一致：地址规则里用 <code>{{ KEY_TOKEN }}</code> 代表要查的词，
         <code>showRule</code> 在响应体上求值（CSS / JSONPath / <code>@js:</code>，空则原样展示响应体）。
         阅读时选中文字 → 「字典」即可查询。
       </p>

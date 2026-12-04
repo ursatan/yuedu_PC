@@ -395,7 +395,7 @@ const anyErr = computed(() => states.value.find((s) => s.status === 'err')?.erro
       <div v-else-if="st.status === 'err'" class="pdf-page-err">{{ st.error }}</div>
     </div>
     <p v-if="anyErr && states.every((s) => s.status !== 'ok')" class="pdf-hint">
-      整个 PDF 都打不开 —— 文件可能不是有效的 PDF，或服务端上的原文件已丢失。
+      整个 PDF 都无法打开 —— 文件可能已损坏，或原文件在本机已丢失。
     </p>
   </div>
 </template>

@@ -31,6 +31,7 @@ import {
   killSession,
   openTemp,
   pinnedSessionKeys,
+  evaluateInLoginPage,
   readCookiesViaCdp,
   release,
   sessionKeyOf,
@@ -111,9 +112,9 @@ export async function loginWindowStatus(
 export async function harvestLoginCookies(
   sourceId: string,
   hosts: string[],
-  opts: { close?: boolean } = {},
+  opts: { close?: boolean; localStorageKeys?: string[] } = {},
 ): Promise<
-  | { ok: true; cookies: LoginCookie[]; total: number; fromProfile?: boolean }
+  | { ok: true; cookies: LoginCookie[]; total: number; fromProfile?: boolean; storage?: Record<string, string> }
   | { ok: false; error: string }
 > {
   const normalized = hosts.map((h) => String(h ?? '').trim().toLowerCase()).filter(Boolean);
@@ -141,7 +142,26 @@ export async function harvestLoginCookies(
     const all = await readCookiesViaCdp(session);
     // 域名筛选/同名去重是纯逻辑，放 core 便于单测（见 core/src/net/login-hosts.ts）
     const { picked } = pickLoginCookies(all, normalized);
-    return { ok: true, cookies: picked, total: all.length, ...(temp ? { fromProfile: true } : {}) };
+    /**
+     * `#956` 有些站点的登录态**不在 cookie 里**（阿里云盘是 `localStorage.token`）。
+     * 需要时顺手把指定 key 读出来，调用方决定怎么存（我们拼成 `token=…`）。
+     */
+    const storage: Record<string, string> = {};
+    for (const k of opts.localStorageKeys ?? []) {
+      try {
+        const v = await evaluateInLoginPage(session, `localStorage.getItem(${JSON.stringify(k)})`);
+        if (typeof v === 'string' && v.trim()) storage[k] = v.trim();
+      } catch {
+        /* 读不到就算了，调用方会按缺失处理 */
+      }
+    }
+    return {
+      ok: true,
+      cookies: picked,
+      total: all.length,
+      ...(temp ? { fromProfile: true } : {}),
+      ...(Object.keys(storage).length ? { storage } : {}),
+    };
   } catch (e) {
     return { ok: false, error: `读取 Cookie 失败：${e instanceof Error ? e.message : String(e)}` };
   } finally {

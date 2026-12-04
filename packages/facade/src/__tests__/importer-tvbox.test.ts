@@ -125,13 +125,13 @@ test('配置里 type=3 的 HTTP CMS 也被拆分到 maccms', () => {
   assert.equal(tvbox[0]?.name, '三型类名');
 });
 
-test('`#941` 未命中标准 jar 的 Guard 源：明确跳过并留原因（不再报「缺 jar」）', () => {
-  const r = parseImportText('{"key":"guard","name":"加固源","type":3,"api":"csp_DemoGuard"}');
-  assert.equal(r.rows.length, 0);
-  assert.equal(r.skipped, 1);
-  assert.equal(r.errors.length, 1);
-  assert.match(r.errors[0]!.reason, /ARM 加固实现.*PC 不支持/);
-  assert.doesNotMatch(r.errors[0]!.reason, /缺 jar/);
+test('`#956` 未命中标准 jar 的 Guard 源：**入库并延后判定**（不再整批丢弃）', () => {
+  const r = parseImportText('{"name":"加固仓","sites":[{"key":"guard","name":"加固源","type":3,"api":"csp_DemoGuard"}]}');
+  // 用户口径：95 站已通约 40%，判据应看 jar 实体而不是类名 ⇒ 先入库，首次使用时判定
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.skipped, 0);
+  assert.equal((r.triage as Record<string, unknown> | undefined)?.['guardDeferred'], 1);
+  assert.equal(r.rows[0]?.runtime, 'jar');
 });
 
 test('`#941` 17 条 Guard 命中映射：改写成标准类并指向标准 jar', () => {
@@ -154,12 +154,13 @@ test('`#941` 17 条 Guard 命中映射：改写成标准类并指向标准 jar',
   assert.equal(byName.get('大师兄')?.['api'], 'csp_DaShiXiong');
   assert.match(String(byName.get('豆瓣')?.['jar']), /tan2\.php$/);
   assert.match(String(byName.get('大师兄')?.['jar']), /tan2\.php$/);
-  assert.ok(!byName.has('粉猪'), 'WexAppV7 只有大师兄那条命中');
-  assert.ok(!byName.has('波波'));
-  assert.equal(r.skipped, 2);
+  // `#956` 未命中映射的两条（粉猪/波波）不再丢弃：入库 + guardDeferred 计数
+  assert.ok(byName.has('粉猪'));
+  assert.ok(byName.has('波波'));
+  assert.equal(r.skipped, 0);
   assert.equal(r.triage?.total, 5);
-  assert.equal(r.triage?.jar, 3);
-  assert.equal(r.triage?.skipped, 2);
+  assert.equal(r.triage?.jar, 5);
+  assert.equal((r.triage as Record<string, unknown> | undefined)?.['guardDeferred'], 2);
   assert.equal(r.rows[0]?.runtime, 'jar', '预览逐项标注实际运行时');
 });
 
