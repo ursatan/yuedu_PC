@@ -253,6 +253,24 @@ export function unwrapSpiderLocalProxy(rawUrl: string): string {
   return cur;
 }
 
+/**
+ * 取播放响应里的地址字段。
+ *
+ * `url` 不只可能是字符串：B 站系 spider 实测返回 **`["流畅 360P","proxy://do=bili&…"]`**
+ * 这种「清晰度 + 地址」数组。旧实现 `String(array)` 会得到
+ * `流畅 360P,proxy://…`，交给播放器就是非法 URL。这里优先取第一个带 scheme 的项，
+ * 没有 scheme 时取最后一项（上游约定末项是地址）。
+ */
+function pickPlayUrl(raw: unknown): string {
+  if (typeof raw === 'string') return raw.trim();
+  if (!Array.isArray(raw)) return '';
+  const strs = raw
+    .map((v) => (typeof v === 'string' ? v.trim() : ''))
+    .filter(Boolean);
+  const withScheme = strs.find((s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s) || s.startsWith('//'));
+  return withScheme ?? strs[strs.length - 1] ?? '';
+}
+
 /** 解析 `playerContent` 返回的 JSON */
 export function parseCatvodPlay(raw: string): CatvodPlay {
   const text = String(raw ?? '').trim();
@@ -274,9 +292,15 @@ export function parseCatvodPlay(raw: string): CatvodPlay {
   if (!json || typeof json !== 'object') return { needParse: false, reason: '播放返回的 JSON 不是对象' };
 
   const o = json as Record<string, unknown>;
-  const url = str(o['url']);
-  const playUrl = str(o['playUrl']);
+  const url = pickPlayUrl(o['url']);
+  const playUrl = pickPlayUrl(o['playUrl']);
   const parse = Number(o['parse'] ?? 0);
+  /**
+   * 播放失败时 spider 常回 `{"list":[],"msg":"请到配置中心配置…cookie！"}`。
+   * `msg` 是**给用户看的原因**（缺网盘 cookie / 转存失败），丢掉它 UI 只能显示
+   * 笼统的「播放返回里没有 url」，用户无从知道去配置。
+   */
+  const msg = str(o['msg']);
 
   let headers: Record<string, string> | undefined;
   const rawHeader = o['header'];
@@ -287,8 +311,14 @@ export function parseCatvodPlay(raw: string): CatvodPlay {
   }
 
   if (parse > 0) {
-    return { needParse: true, ...(url ? { url } : playUrl ? { url: playUrl } : {}), ...(headers ? { headers } : {}), reason: '需要外部解析接口（parse>0）' };
+    return { needParse: true, ...(url ? { url } : playUrl ? { url: playUrl } : {}), ...(headers ? { headers } : {}), reason: msg || '需要外部解析接口（parse>0）' };
   }
-  if (!url) return { needParse: false, ...(headers ? { headers } : {}), reason: playUrl ? '只有解析地址、没有直链' : '播放返回里没有 url' };
+  if (!url) {
+    return {
+      needParse: false,
+      ...(headers ? { headers } : {}),
+      reason: msg || (playUrl ? '只有解析地址、没有直链' : '播放返回里没有 url'),
+    };
+  }
   return { url: unwrapSpiderLocalProxy(url), needParse: false, ...(headers ? { headers } : {}) };
 }

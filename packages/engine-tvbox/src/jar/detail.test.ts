@@ -133,6 +133,38 @@ test('parseCatvodPlay：没有 url、空响应都给 reason', () => {
   assert.match(parseCatvodPlay('not json').reason ?? '', /不是 JSON/);
 });
 
+/**
+ * `#941` 实测（B 站戏曲）：`playerContent` 的 `url` 是
+ * `["流畅 360P","proxy://do=bili&aid=…&cid=…"]` 这种「清晰度 + 地址」数组。
+ * 旧实现 `String(array)` 得到 `流畅 360P,proxy://…`，播放器直接报非法 URL。
+ */
+test('★ parseCatvodPlay：url 是 [清晰度, 地址] 数组时取地址，不拼成逗号串', () => {
+  const p = parseCatvodPlay(JSON.stringify({
+    parse: 0,
+    url: ['流畅 360P', 'proxy://do=bili&aid=17882189&cid=29193382&qn=16&type=mpd'],
+  }));
+  assert.equal(p.url, 'proxy://do=bili&aid=17882189&cid=29193382&qn=16&type=mpd');
+  assert.equal(p.needParse, false);
+});
+
+test('★ parseCatvodPlay：数组里没有 scheme 时取末项（上游约定末项是地址）', () => {
+  assert.equal(parseCatvodPlay(JSON.stringify({ url: ['高清', 'https://cdn/a.m3u8'] })).url, 'https://cdn/a.m3u8');
+  assert.equal(parseCatvodPlay(JSON.stringify({ url: ['https://cdn/a.m3u8', 'https://cdn/b.m3u8'] })).url, 'https://cdn/a.m3u8');
+});
+
+/**
+ * `#941` 实测（小猫漫剧 / 多多4K）：播放失败时 spider 回
+ * `{"list":[],"msg":"请到配置中心配置百度网盘，夸克网盘，uc网盘cookie！"}`。
+ * `msg` 必须原样带到原因里，否则用户只看到「播放返回里没有 url」，不知道该去配 cookie。
+ */
+test('★ parseCatvodPlay：把 spider 的 msg 带进 reason（缺网盘 cookie 等可操作原因）', () => {
+  const a = parseCatvodPlay(JSON.stringify({ list: [], msg: '请到配置中心配置百度网盘，夸克网盘，uc网盘cookie！' }));
+  assert.equal(a.url, undefined);
+  assert.match(a.reason ?? '', /配置中心/);
+  const b = parseCatvodPlay(JSON.stringify({ list: [], msg: '[quark](auth) 还没有配置夸克 Cookie，请先去配置中心登录夸克' }));
+  assert.match(b.reason ?? '', /夸克 Cookie/);
+});
+
 test('多线路按「卷」分节：isVolume 行承载线路，集名干净（不再摊平 900 行）', () => {
   const d = toUnifiedDetail(parseCatvodDetail(JSON.stringify({
     list: [{
