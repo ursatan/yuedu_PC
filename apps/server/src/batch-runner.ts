@@ -91,6 +91,8 @@ interface Pending {
   version: number;
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
+  /** `#953` 逐条回传（体检要「完成一个回一个」，不能等一批） */
+  onItem?: (item: unknown) => void;
   timer: NodeJS.Timeout;
 }
 
@@ -248,6 +250,15 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
         }
         return;
       }
+      if (m.t === 'item') {
+        // `#953` 子进程每跑完一条就推一条：主进程立刻写健康表/推进度，而不是等整批
+        try {
+          pending?.onItem?.(m.item);
+        } catch (e) {
+          log(`[batch] item 回调失败：${e instanceof Error ? e.message : String(e)}`);
+        }
+        return;
+      }
       if (m.t === 'status') {
         stats.concurrency = m.concurrency;
         stats.rssMb = m.rssMb;
@@ -282,7 +293,12 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
     return c;
   }
 
-  async function runOnce(kind: BatchJobKind, payload: unknown, jobTimeout = timeoutMs): Promise<unknown> {
+  async function runOnce(
+    kind: BatchJobKind,
+    payload: unknown,
+    jobTimeout = timeoutMs,
+    onItem?: (item: unknown) => void,
+  ): Promise<unknown> {
     const c = ensureChild();
     const id = `b${seq++}`;
     const jobVersion = version;
@@ -295,7 +311,7 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
         log(`[batch] 任务超时 ${jobTimeout}ms · kind=${kind} · 终止子进程并将在下次任务时重启`);
         killChild('任务超时');
       }, jobTimeout);
-      pending = { id, kind, child: c, version: jobVersion, resolve, reject, timer };
+      pending = { id, kind, child: c, version: jobVersion, resolve, reject, timer, ...(onItem ? { onItem } : {}) };
       const msg: BatchJobMessage = { t: 'job', id, kind, payload, timeoutMs: jobTimeout, version: jobVersion };
       try {
         c.send(msg);
@@ -331,15 +347,15 @@ export function createBatchRunner(opts: BatchRunnerOptions = {}) {
       return entry;
     },
     /** 串行执行一个批处理任务（主进程侧排队）；子进程不可用时抛错，调用方决定是否回落 */
-    run(kind: BatchJobKind, payload?: unknown, jobTimeout?: number): Promise<unknown> {
-      const next = chain.then(() => runOnce(kind, payload, jobTimeout));
+    run(kind: BatchJobKind, payload?: unknown, jobTimeout?: number, onItem?: (item: unknown) => void): Promise<unknown> {
+      const next = chain.then(() => runOnce(kind, payload, jobTimeout, onItem));
       // 队列本身不因单个任务失败而中断
       chain = next.catch(() => undefined);
       return next;
     },
     /** `verify` 的薄封装（让 index.ts 的调用点只关心「跑哪些源」） */
-    verify(payload: BatchVerifyPayload, jobTimeout?: number): Promise<unknown> {
-      return this.run('verify', payload, jobTimeout);
+    verify(payload: BatchVerifyPayload, jobTimeout?: number, onItem?: (item: unknown) => void): Promise<unknown> {
+      return this.run('verify', payload, jobTimeout, onItem);
     },
     /** `login` 的薄封装（B2：只在纯 HTTP 登录脚本时调用） */
     login(payload: BatchLoginPayload, jobTimeout?: number): Promise<unknown> {

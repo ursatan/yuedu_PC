@@ -359,8 +359,26 @@ async function runJob(msg: BatchJobMessage): Promise<unknown> {
     const conc = adaptiveConcurrency();
     const opts = { ...(p?.opts ?? {}), concurrency: Math.min(conc, (p?.opts?.concurrency ?? conc) || conc) };
     // 打标只在**本进程内存**里发生（`markOnError`）；真正写库由主进程按 `changed` 回放
+    /**
+     * `#953` **逐条回传**：体检要「完成一个回一个」，整批跑完再回会导致 UI 长时间 0 进度。
+     * 这里按单条跑（并发由多个 worker 提供），每完成一条就 `send({t:'item'})`。
+     */
     const before = markFieldsOf(ids);
-    const results = await hub().verifySources(ids, opts);
+    const results: Array<{ id: string; outcome: unknown }> = [];
+    let cursor = 0;
+    const workerCount = Math.max(1, Math.min(6, Number(opts.concurrency ?? 1) || 1));
+    const worker = async (): Promise<void> => {
+      while (cursor < ids.length) {
+        const id = ids[cursor++];
+        if (!id) return;
+        const [one] = await hub().verifySources([id], { ...opts, concurrency: 1 });
+        if (one) {
+          results.push(one);
+          send({ t: 'item', id: msg.id, item: one });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
     const after = markFieldsOf(ids);
     const changed = ids
       .map((id) => {

@@ -6665,6 +6665,22 @@ function enqueueHealthJob(
        */
       const useChild = batchProcessEnabled();
       const chunkSize = Math.max(1, concurrency);
+      /**
+       * `#953` **完成一个回一个**：子进程每跑完一条就推 `item`，这里立刻写健康表并 `done++`，
+       * 不再等整批返回（用户要求，也是 20 条体检长时间 0 进度的观感问题）。
+       * `applied` 去重：批结束时子进程还会回整批结果，已应用的跳过。
+       */
+      const applied = new Set<string>();
+      const applyOne = (item: unknown): void => {
+        const it = item as { id?: string; outcome?: unknown } | null;
+        if (!it?.id || applied.has(it.id) || !it.outcome) return;
+        applied.add(it.id);
+        job.results.push({ id: it.id, health: sourceHealthStore.apply(it.id, it.outcome as never) });
+        job.done += 1;
+        // 展示序：按 ids 原序插位（避免「完成顺序」看起来乱）
+        const order = new Map(ids.map((x, idx) => [x, idx]));
+        job.results.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+      };
       for (let i = 0; i < ids.length; i += chunkSize) {
         // `job.state` 在本函数里被收窄成 'running'，取消是路由从外部改的 ⇒ 这里按字符串比较
         if ((job.state as string) === 'cancelled' || job.ac.signal.aborted) break;
@@ -6675,6 +6691,7 @@ function enqueueHealthJob(
             const r = (await batchRunner.verify(
               { ids: chunk, opts: { ...(opts.keyword ? { keyword: opts.keyword } : {}), concurrency: chunk.length } },
               10 * 60_000,
+              (item) => applyOne(item),
             )) as { results: Array<{ id: string; outcome: unknown }>; changed?: Array<{ id: string; comment?: string; group?: string }> };
             out = r.results ?? [];
             // 打标在子进程内存里算，主进程按 `changed` 回放并落盘（与 verify-batch 同一口径）
@@ -6709,8 +6726,7 @@ function enqueueHealthJob(
         }
         for (const r of out) {
           if (!r.outcome) continue; // 中止产生的空结果不计入
-          job.results.push({ id: r.id, health: sourceHealthStore.apply(r.id, r.outcome as never) });
-          job.done += 1;
+          applyOne(r); // 已由 item 流应用过的会被 `applied` 挡掉
         }
       }
       /**

@@ -93,7 +93,16 @@ export interface BatchStatusMessage {
   workerMemMb: number;
 }
 
+/** `#953` 逐条结果（体检用它做「完成一个回一个」） */
+export interface BatchItemMessage {
+  t: 'item';
+  /** 对应 job id */
+  id: string;
+  item: unknown;
+}
+
 export type BatchChildMessage =
+  | BatchItemMessage
   | BatchResultMessage
   | BatchKvWriteMessage
   | BatchCookieWriteMessage
