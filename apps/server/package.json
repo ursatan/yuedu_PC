@@ -1,0 +1,28 @@
+{
+  "name": "@yuedu/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test --test-concurrency=1 \"src/**/*.test.ts\"",
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts"
+  },
+  "dependencies": {
+    "@yuedu/core": "workspace:*",
+    "@yuedu/engine-legado": "workspace:*",
+    "@yuedu/engine-maccms": "workspace:*",
+    "@yuedu/engine-rss": "workspace:*",
+    "@yuedu/engine-tvbox": "workspace:*",
+    "@yuedu/facade": "workspace:*",
+    "fastify": "^5.0.0",
+    "@yuedu/sidecar-jvm": "workspace:*",
+    "@yuedu/sidecar-py": "workspace:*"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.3",
+    "typescript": "^5.9.2",
+    "@types/node": "^22.15.0"
+  }
+}
