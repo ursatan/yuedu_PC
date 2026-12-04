@@ -16,8 +16,8 @@
  * 后续可做**按 jar 分池**（同一 jar 的多个源共享一个进程），当前先保证正确。
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import fs, { mkdirSync, readFileSync } from 'node:fs';
+import path, { join } from 'node:path';
 
 import { readZip } from '@yuedu/core';
 import { classNameOf, type JarRuntime } from '@yuedu/engine-tvbox';
@@ -111,6 +111,27 @@ export function isArmOnlyGuardJar(path: string): boolean {
     return hasDex && hasArmGuard && !hasX86;
   } catch {
     return false;
+  }
+}
+
+/**
+ * `#958` 查「已脱壳产物」表：`<cacheRoot>/guard-dex/packs.json`。
+ *
+ * 结构：`{ "<sha256(jar) 前 20 位>": "<payload jar 路径（绝对或相对 cacheRoot）>" }`
+ * 缺省文件不存在 ⇒ 返回 undefined（行为与改造前一致，只是提示更具体）。
+ */
+function findGuardPayload(jarPath: string, cacheRoot: string): string | undefined {
+  try {
+    const file = join(cacheRoot, 'guard-dex', 'packs.json');
+    if (!fs.existsSync(file)) return undefined;
+    const map = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, string>;
+    const key = createHash('sha256').update(fs.readFileSync(jarPath)).digest('hex').slice(0, 20);
+    const hit = map[key];
+    if (!hit) return undefined;
+    const abs = path.isAbsolute(hit) ? hit : join(cacheRoot, hit);
+    return fs.existsSync(abs) ? abs : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -280,10 +301,43 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
 
       const got = await jars.ensure(jarRef);
       // `#941` ARM 加固壳：先拦，避免 dex2jar/JVM 把真正的「不能加载」埋成 NPE
+      /**
+       * `#958` **ARM 加固包先查「已脱壳产物」再用，实在没有再报错**。
+       *
+       * 背景：wexguard 的真逻辑在 `assets/wexshinidie.guard`，由 ARM `.so` 解密 —— PC 上没有 ARM 运行时，
+       * 运行时**不可能**自己解（`#941` 是一次性用 JNI 仿真离线解的）。但那一份解出来的 payload
+       * （`classes.dex` + `assets/libwex_v*.so`）**包含整个包的所有类**，一份就能覆盖该配置的所有站点。
+       *
+       * 所以这里加一条「查表」：`data/tvbox-assets/dex2jar/guard-dex/packs.json` 里按
+       * **jar 的 sha256(前 20 位)** 登记 payload 路径；命中就走既有 guard-dex 修复链路并映射真实类名，
+       * 未命中才回落到原来的「ARM 不支持」提示（提示里带上怎么补产物）。
+       */
       if (isArmOnlyGuardJar(got.path)) {
-        throw new Error(
-          '该配置的 spider 是 ARM 加固包（wexguard：classes.dex + 仅 ARM32/ARM64 .so），Windows PC 端无法加载；请改用纯 Java spider 的配置，或在 Android 端使用该配置',
-        );
+        const payload = findGuardPayload(got.path, opts.cacheRoot);
+        if (!payload) {
+          throw new Error(
+            '该配置的 spider 是 ARM 加固包（wexguard：classes.dex + 仅 ARM32/ARM64 .so），本机为 x86_64，无法加载。'
+            + '若该包已有脱壳产物，可放入 data/tvbox-assets/dex2jar/guard-dex/payloads/ 并在 packs.json 里按 jar 哈希登记，'
+            + '重启后即可使用；否则请改用纯 Java spider 的配置，或在 Android 端使用',
+          );
+        }
+        log(`[guard-dex] ARM 包命中已脱壳产物：${payload}`);
+        /**
+         * 产物有两种形态，必须分开处理（实测：`#941` 的缓存目录里 `classes.jar` 已经是
+         * dex2jar 转好的 JVM jar，**包内没有 `classes.dex`** ⇒ 再走 `guardDex.prepare` 会报
+         * 「脱壳 jar 里没有 classes.dex」）：
+         *  · 含 `classes.dex` ⇒ 走 guard-dex 修复（补构造器 / 修 new-instance 类型）；
+         *  · 已是 JVM jar ⇒ 直接用。
+         */
+        const armJar = isDexJar(payload) ? await guardDex.prepare(payload) : payload;
+        guardJars.add(armJar);
+        className = guardRealClassOf(String(site.api ?? ''));
+        log(`[guard-dex] 已脱壳 guard 直连：${className}`);
+        const libJars0 = await libs();
+        const stubJar0 = await stubs(libJars0);
+        await ensureSidecar(armJar, stubJar0, libJars0);
+        lastClass = className;
+        return { jarPath: armJar, className };
       }
       /**
        * `#941` 已脱壳的明文 payload（classes.dex + assets/libwex_v*.so）：

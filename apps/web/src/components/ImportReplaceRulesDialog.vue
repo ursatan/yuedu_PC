@@ -267,7 +267,7 @@ onMounted(() => {
             </button>
           </div>
           <div class="hint" style="margin-top: 6px">
-            由<b>服务端</b>抓取（绕开浏览器跨域限制）；抓取成功即出预览。
+            由程序代你抓取（不受浏览器跨域限制）；抓取成功即出预览。
           </div>
         </template>
 

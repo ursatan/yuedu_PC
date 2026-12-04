@@ -571,6 +571,8 @@ const APP_VERSION = __APP_VERSION__;
  * 逐轮过程记录（含实测结论与踩坑）在仓库 `docs/rounds/`，这里不搬。
  */
 const CHANGELOG: Array<{ date: string; text: string }> = [
+  { date: '2026-12-04', text: '书源体检改为分批跑 + 逐条回写（不再卡「排队中」）；失败原因分类（网络/规则/选择器/未配置）；网盘播前自动清理 /TV；网盘登录支持 115 与阿里云盘；导入不再按类名拦 Guard 源，ARM 加固源自动禁用并标注' },
+  { date: '2026-12-03', text: 'TVBox 站点源订阅导入（多仓拆单仓）；本地包 / 本地蜘蛛移入 TVBox 页；导入框只按 Esc 与 ✕ 关闭' },
   { date: '2026-12-01', text: '网盘扫码登录与 Cookie 文件落盘；荐片「加载更多」修复；漫画章节交界跳章修复；网页全屏 Esc 不再黑屏' },
   { date: '2026-11-30', text: 'TVBox / JAR 源接入：分类筛选、搜索分页、线路聚合；34 个站点端到端校验' },
   { date: '2026-11-29', text: 'TVBox 源合并进影院；播放解析设置；漫画长图加载稳定性' },
@@ -2846,7 +2848,7 @@ watch(section, (s) => {
 
         <h3 style="margin-top: 24px">改用别的网盘 / 自定义规则</h3>
         <div class="sh-sub">
-          内置 3 条是上游自带的公用网盘（可用性随时可能变）。点一条填进下面文本框，可先「测试上传」再保存。
+          内置 3 条是自带的公用网盘（可用性随时可能变）。点一条填进下面文本框，可先「测试上传」再保存。
         </div>
         <div class="wd-actions" data-dl-defaults>
           <button
@@ -3385,7 +3387,7 @@ watch(section, (s) => {
           </div>
           <div class="about-row">
             <span class="k">技术栈</span>
-            <span class="v">Vue 3 + Element Plus · Fastify + Node.js · Electron（桌面壳与浮窗）· JVM 侧车（TVBox / JAR 源）</span>
+            <span class="v">Vue 3 · Fastify + Node.js · Electron（桌面壳与浮窗）· JVM 侧车（TVBox / JAR 源）· 自研解析引擎（Legado / MacCMS / RSS / TVBox）</span>
           </div>
         </div>
 

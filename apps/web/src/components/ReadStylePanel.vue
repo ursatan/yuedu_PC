@@ -1252,7 +1252,7 @@ function onColorInput(k: string, e: Event): void {
     <slot v-if="activeSection === 'anim'" name="anim" :mode="animTab" />
 
     <div class="rsp-note">
-      阅读样式默认存服务端；当前 tab 为「本书覆盖」时只影响当前这本书。
+      阅读样式默认保存为全局设置；切到「本书覆盖」时只影响当前这本书。
     </div>
   </div>
 </template>
