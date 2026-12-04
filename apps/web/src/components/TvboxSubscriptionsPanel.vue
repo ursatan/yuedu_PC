@@ -26,6 +26,14 @@ import { useSourcesStore } from '../stores/sources';
 
 const sourcesStore = useSourcesStore();
 
+/**
+ * `#946` 「本地包 / 本地蜘蛛」搬进本 tab（用户要求）——它们本质都是 TVBox 站点源的注入方式，
+ * 放在源管理工具栏上既不属于书源也不属于 RSS。按钮的实际逻辑仍在 `SourceManagerView`，
+ * 这里只负责冒泡（面板是展示层，不该自己解 zip）。
+ */
+defineProps<{ packageBusy?: boolean; spiderBusy?: boolean }>();
+const emit = defineEmits<{ (e: 'import-package'): void; (e: 'import-spider'): void }>();
+
 const items = ref<TvboxSubscription[]>([]);
 /** `#919` 当前启用的仓库（服务端台账） */
 const active = ref<TvboxActiveRepo | null>(null);
@@ -265,6 +273,19 @@ onMounted(() => void load());
 
 <template>
   <div class="tvs">
+    <!-- `#946` 本地包（zip）/ 本地蜘蛛（.py/.js）：TVBox 专属入口，和地址导入并列 -->
+    <div class="tvs-tools">
+      <button class="btn sm" data-package-import :disabled="packageBusy" @click="emit('import-package')">
+        📦 {{ packageBusy ? '解包中…' : '导入本地包（zip）' }}
+      </button>
+      <button class="btn sm" data-spider-import :disabled="spiderBusy" @click="emit('import-spider')">
+        🧩 {{ spiderBusy ? '导入中…' : '导入本地蜘蛛（.py/.js）' }}
+      </button>
+      <span class="hint">
+        本地包 = TVBox 的 zip 包（解包后取主配置预览，不直接入库）；本地蜘蛛 = 源要用的
+        <code>.py</code> / <code>.js</code> 脚本（落盘即生效，无预览）
+      </span>
+    </div>
     <div class="tvs-form">
       <div class="row">
         <span class="lab">名称</span>
@@ -278,7 +299,7 @@ onMounted(() => void load());
         <span class="lab">地址</span>
         <input
           v-model="url" class="inp" data-tvbox-sub-url
-          placeholder="https://…；clan://localhost/TVBox/lib/x.json；file://TVBox/lib/x.json"
+          placeholder="https://…；clan://localhost/TVBox/lib/x.json；file://TVBox/lib/cms.txt"
           @keyup.enter="doImport"
         />
         <button class="btn sm primary" :disabled="busy" data-tvbox-sub-import @click="doImport">
@@ -289,7 +310,9 @@ onMounted(() => void load());
         支持多仓（<code>storeHouse</code>，导入时拆成多个单仓）、单仓（<code>urls</code>，仓内多条线路）、
         单线路（<code>sites</code> / <code>lives</code> / <code>spider</code>）。导入只把仓存进列表，不预览站源；
         同一地址重复导入会被拒绝。本地地址以 <code>data\TVBox</code> 为根解析
-        <code>clan://localhost/TVBox/…</code> 与 <code>file://TVBox/…</code>。
+        <code>clan://localhost/TVBox/…</code> 与 <code>file://TVBox/…</code>；
+        <b>扩展名不限 <code>.json</code></b> —— <code>.txt</code> 也认（按内容判 JSON，
+        实测 <code>lib/cms.txt</code>、<code>ok.txt</code> 都能导入；<code>A.txt</code> 这种加密壳也能解）。
         <br />
         <b>点击列表项 = 展开仓内线路并预览站源</b>（新增 / 重复 / 更新），确认后才入库；
         切换到别的仓时，会清理上一仓导入且未被你改过的源，不会影响你手动添加的源。
@@ -410,6 +433,11 @@ onMounted(() => void load());
 
 <style scoped>
 .tvs { display: flex; flex-direction: column; gap: 10px; }
+.tvs-tools {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border);
+}
+.tvs-tools .hint { font-size: 12px; color: var(--text-2); }
 .tvs-form {
   border: 1px solid var(--border); border-radius: 10px;
   padding: 10px 12px; background: var(--bg-0);

@@ -508,7 +508,13 @@ async function onPackageFile(e: Event): Promise<void> {
       await st.loadMeta(true);
       return;
     }
-    // 用 initialText 复用既有导入对话框：预览、勾选、确认、订阅回写全都现成
+    /**
+     * `#946` 本入口现在在**对话框内部**（TVBox tab）⇒ 对话框已经开着。
+     * `initialText` 只在 `onMounted` 应用一次，所以要「卸掉再挂」才能把配置灌进预览文本通道：
+     * 先关、等一拍、带 initial 重开（用户看到的是「导入框刷新成预览」，不是白屏）。
+     */
+    importOpen.value = false;
+    await nextTick();
     importInitial.value = { text: r.main.text, format: 'tvbox', subId: '' };
     importOpen.value = true;
   } catch (err) {
@@ -694,20 +700,12 @@ function startEdit(s: SourceInfo) {
     <div class="card" style="padding: 14px 16px; margin-bottom: 14px">
       <div class="toolbar">
         <button class="btn primary sm" @click="importOpen = true">＋ 导入源</button>
-        <!-- `#891` B2：直接导入本地蜘蛛文件（可多选）。与「导入源」分开：
-             它没有可预览的条目，落盘即建源，结果用一句汇总说明 -->
-        <!-- `#891` B3：本地包（zip）。解包后把配置原文交给既有导入对话框预览，
-             不在这一步直接入库 —— 一个包里常有多份配置，让用户在预览页勾选更可靠 -->
-        <button class="btn sm" data-package-import :disabled="packageBusy" @click="pickPackageFile">
-          📦 {{ packageBusy ? '解包中…' : '本地包' }}
-        </button>
+        <!-- `#946` 「本地包 / 本地蜘蛛」已移入「导入源 → TVBox 站点源」tab（它们是 TVBox 专属入口）；
+             隐藏的 file input 留在这里，因为解包/落盘的逻辑属于本页 -->
         <input
           ref="packageInput" type="file" accept=".zip"
           style="display: none" @change="onPackageFile"
         />
-        <button class="btn sm" data-spider-import :disabled="spiderBusy" @click="pickSpiderFiles">
-          🧩 {{ spiderBusy ? '导入中…' : '本地蜘蛛' }}
-        </button>
         <input
           ref="spiderInput" type="file" multiple accept=".py,.js"
           style="display: none" @change="onSpiderFiles"
@@ -734,7 +732,12 @@ function startEdit(s: SourceInfo) {
         <button class="btn sm" data-restore-open @click="openRestore">
           🗑 回收站{{ st.trashItems.length ? `（${st.trashItems.length}）` : '' }}
         </button>
-        <button class="btn sm" :disabled="validating" @click="doValidate">{{ validating ? '校验中…' : '✓ 批量校验（规则）' }}</button>
+        <!-- `#946` 改口径：这按钮**不联网**，只跑引擎的静态规则校验（缺字段/非法 JSON 指针等）；
+             与「在线校验」「体检」不是一回事，名字必须写清楚，否则会被当成另一路体检 -->
+        <button
+          class="btn sm" :disabled="validating" @click="doValidate"
+          title="静态规则校验：只在本地检查规则结构（必填字段、JSON 指针、正则合法性），不发任何请求、不测站点可用性"
+        >{{ validating ? '校验中…' : '✓ 静态校验（规则）' }}</button>
         <div class="batch-wrap">
           <button class="btn sm" :class="{ primary: selected.size > 0 }" :disabled="!selected.size || batchBusy" @click="batchOpen = !batchOpen">
             ☰ 批量操作{{ selected.size ? `（${selected.size}）` : '' }} ▾
@@ -884,7 +887,9 @@ function startEdit(s: SourceInfo) {
       :initial-url="importInitial?.url"
       :initial-text="importInitial?.text"
       :initial-format="importInitial?.format"
+      :package-busy="packageBusy" :spider-busy="spiderBusy"
       @close="closeImport" @imported="onImported"
+      @import-package="pickPackageFile" @import-spider="pickSpiderFiles"
     />
 
     <!-- `B21` 源订阅地址簿：点「更新（预览）」后用它关掉自己、打开「导入源」 -->

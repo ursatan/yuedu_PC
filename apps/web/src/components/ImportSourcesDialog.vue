@@ -23,6 +23,7 @@ import {
   type PreviewJob,
 } from '../api';
 import TvboxSubscriptionsPanel from './TvboxSubscriptionsPanel.vue';
+import { pushEscLayer } from '../utils/esc-layer';
 
 const props = defineProps<{
   defaultGroup?: string;
@@ -32,8 +33,17 @@ const props = defineProps<{
   initialText?: string;
   /** 唤起导入时锁定的格式提示（可空，默认 auto） */
   initialFormat?: ImportFormatHint;
+  /** `#946` TVBox tab 的本地包/本地蜘蛛按钮态（逻辑在源管理页，这里只透传） */
+  packageBusy?: boolean;
+  spiderBusy?: boolean;
 }>();
-const emit = defineEmits<{ (e: 'close'): void; (e: 'imported', r: { inserted: number; updated: number; skipped: number; failed: number }): void }>();
+const emit = defineEmits<{
+  (e: 'close'): void;
+  (e: 'imported', r: { inserted: number; updated: number; skipped: number; failed: number }): void;
+  /** `#946` TVBox tab 里的「本地包 / 本地蜘蛛」——真正解包/落盘在 `SourceManagerView` */
+  (e: 'import-package'): void;
+  (e: 'import-spider'): void;
+}>();
 
 const FORMATS: Array<{ v: ImportFormatHint; label: string; icon: string }> = [
   { v: 'auto', label: '自动识别', icon: '✨' },
@@ -386,13 +396,23 @@ onMounted(() => {
     schedulePreview(0);
   }
 });
+/**
+ * `#946` **只能 Esc / 右上角 ✕ 关闭**（用户要求）：遮罩点击不再关，避免填了一半误触丢失。
+ * Esc 走共享层级栈（`utils/esc-layer`），这样内层小对话框（如选解析规则）不会被一起关掉。
+ */
+let popEsc: (() => void) | null = null;
+onMounted(() => {
+  popEsc = pushEscLayer(() => emit('close'));
+});
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
+  popEsc?.();
+  popEsc = null;
 });
 </script>
 
 <template>
-  <div class="mask" @click.self="emit('close')">
+  <div class="mask">
     <div class="dlg card">
       <div class="dlg-head">
         <b>＋ 导入源</b>
@@ -423,7 +443,11 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- `#918` TVBox 站点源独立页：只管理订阅链接（导入列表），不做站点启用/切换 -->
-        <TvboxSubscriptionsPanel v-if="mode === 'tvbox'" />
+        <TvboxSubscriptionsPanel
+          v-if="mode === 'tvbox'"
+          :package-busy="packageBusy" :spider-busy="spiderBusy"
+          @import-package="emit('import-package')" @import-spider="emit('import-spider')"
+        />
 
         <template v-else>
         <!-- 粘贴文本 -->
@@ -605,7 +629,7 @@ onBeforeUnmount(() => {
 
       <div class="dlg-foot">
         <template v-if="mode === 'tvbox'">
-          <button class="btn sm ghost" @click="emit('close')">关闭</button>
+
         </template>
         <template v-else>
         <button class="btn sm ghost" @click="emit('close')">取消</button>

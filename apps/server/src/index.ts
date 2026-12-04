@@ -922,6 +922,21 @@ hub = new EngineHub({
             return null;
           }
           /**
+           * `#946` **资源类 URL 不起有头**（用户实测：体检 qyyuapi 三源时弹出 Chromium，打开的是
+           * `https://qyyuapi.com/dy/js/…/sortUrl.js` 这种脚本原文）。
+           *
+           * 为什么必须拦：那些 URL 是源的 `jsLib`/`sortUrl` 外链脚本，要的是**文件字节**，
+           * 不是渲染后的 HTML；开浏览器既拿不到 cookie，也解决不了「本机到该 host 时通时不通」。
+           * 正确做法是 `jslib-mirror` 兜底（`packages/core/src/net/jslib-mirror.ts`）：
+           * 网络失败读 `data/jslib-mirror/<host>/<path>`，连续失败到阈值再提示用户手动放文件。
+           */
+          if (/\.(?:js|mjs|css|map|json|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|mp4|m4s|ts|m3u8)(?:\?|#|$)/i.test(String(url))) {
+            if (process.env['YUEDU_ANTIBOT_DEBUG']) {
+              console.warn(`[hub] antibot: 资源类 URL 不起有头 · ${sourceId} · ${String(url).slice(0, 90)}`);
+            }
+            return null;
+          }
+          /**
            *  实现**只留一份**：有头过盾的完整流程在 ；
            * 这里只补「撞盾后要不要开内嵌验证窗」这一条调用方差异。
            */
@@ -6611,6 +6626,15 @@ function enqueueHealthJob(
         }
       };
       await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      /**
+       * `#946` **结果按「传入顺序」排**，不是按完成顺序。
+       *
+       * 用户看体检列表时希望它和源列表顺序一致（「不是按源列表顺序体检的么？」）。
+       * 并发 3 个 worker 必然乱序完成；这里在收尾时按 `ids` 的原序重排，
+       * 让「体检顺序」这件事对用户是**确定的**（跑的顺序仍是并发，展示顺序是列表序）。
+       */
+      const order = new Map(ids.map((id, i) => [id, i]));
+      job.results.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
       job.state = job.ac.signal.aborted ? 'cancelled' : 'done';
     } catch (e) {
       job.state = 'error';
