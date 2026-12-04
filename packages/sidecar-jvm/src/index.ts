@@ -28,6 +28,14 @@ export interface JvmSidecarOptions {
   /** 进程 stderr（已折叠 Java 堆栈） */
   onStderr?: (line: string) => void;
   /**
+   * `#941` guard 远程配置预热结果缓存文件（**按 jar 隔离**）。
+   * 侧车启动时在后台拉一次 `RemoteWexConfig`；失败/超时会写入本文件，
+   * 供下一个进程快速降级成「该站未配置」，也避免不同 jar 之间串用结论。
+   */
+  warmCacheFile?: string;
+  /** `#941` 首个 guard 请求最多等待预热的毫秒数（默认 8000；0 表示不等待） */
+  warmWaitMs?: number;
+  /**
    * `#941` 额外 JVM 参数。脱壳 guard dex 由 dex2jar + 构造器修复产出，
    * 仍保留「调用祖先构造器」这类 DEX 合法但 JVM 校验器不接受的字节码，
    * 需要 `-noverify`（仅本地可信 jar 使用）。
@@ -172,7 +180,11 @@ export function createJvmSidecar(opts: JvmSidecarOptions = {}): JvmSidecar {
       await ensureCompiled();
 
       const cp = [classesDir, ...jars].join(delimiter);
-      proc = spawn(java, [...(opts.jvmArgs ?? []), '-cp', cp, 'SpiderRunner', '--serve', jars.join(';')], {
+      const warmArgs = [
+        ...(opts.warmCacheFile ? ['--warm-cache', opts.warmCacheFile] : []),
+        ...(opts.warmWaitMs !== undefined ? ['--warm-wait', String(opts.warmWaitMs)] : []),
+      ];
+      proc = spawn(java, [...(opts.jvmArgs ?? []), '-cp', cp, 'SpiderRunner', '--serve', jars.join(';'), ...warmArgs], {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       proc.stdout?.setEncoding('utf8');

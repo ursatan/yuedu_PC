@@ -15,7 +15,8 @@
  * 换了 jar 就重建进程 —— 单次代价 ~1s，换来的是"不同源之间不串类"这种确定性。
  * 后续可做**按 jar 分池**（同一 jar 的多个源共享一个进程），当前先保证正确。
  */
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { readZip } from '@yuedu/core';
@@ -207,6 +208,13 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
       ...(opts.javac ? { javac: opts.javac } : {}),
       callTimeoutMs: 20_000,
       startTimeoutMs: 25_000,
+      // `#941` 远程配置预热结果按 jar 隔离缓存：不同加固源各用自己的结论，避免串站
+      warmCacheFile: (() => {
+        const dir = join(opts.cacheRoot, 'warm');
+        mkdirSync(dir, { recursive: true });
+        const key = createHash('sha256').update(jarPath).digest('hex').slice(0, 16);
+        return join(dir, `${key}.properties`);
+      })(),
       ...(guardJars.has(jarPath) ? { jvmArgs: ['-noverify'] } : {}),
       onStderr: (line) => log(`[jvm] ${line}`),
     });

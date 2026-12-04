@@ -27,12 +27,26 @@ public class SpiderRunner {
 
     public static void main(String[] args) throws Exception {
         String jars = args.length > 1 ? args[1] : "";
+        // `#941` 远程配置预热参数（可选）：缓存文件按 jar 隔离，等待上限有界
+        for (int i = 0; i < args.length; i++) {
+            if ("--serve".equals(args[i]) && i + 1 < args.length) {
+                jars = args[i + 1];
+            } else if ("--warm-cache".equals(args[i]) && i + 1 < args.length) {
+                warmCacheFile = args[i + 1];
+            } else if ("--warm-wait".equals(args[i]) && i + 1 < args.length) {
+                try { warmWaitMs = Long.parseLong(args[i + 1]); } catch (Throwable ignore) { /* 保持默认 */ }
+            }
+        }
         List<URL> urls = new ArrayList<URL>();
         for (String j : jars.split(";")) {
             if (j == null || j.trim().isEmpty()) continue;
             urls.add(new File(j.trim()).toURI().toURL());
         }
         loader = new URLClassLoader(urls.toArray(new URL[0]), SpiderRunner.class.getClassLoader());
+        // `#941` 启动即判定是否 guard jar；是则在后台做一次有界 RemoteWexConfig 预热。
+        initGlobal();
+        loadWarmCache();
+        maybeStartWarm();
 
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
         PrintWriter out = new PrintWriter(new OutputStreamWriter(System.out, "UTF-8"), true);
@@ -70,6 +84,8 @@ public class SpiderRunner {
                 if (prefsRaw instanceof java.util.Map && !((java.util.Map<?, ?>) prefsRaw).isEmpty()) {
                     seedPrefs((java.util.Map<?, ?>) prefsRaw, str(req.get("prefsFile")));
                 }
+                // `#941` guard 站首用：等一次有界远程配置预热（成功则后续 q() 直接命中缓存）
+                waitForWarm();
                 Class<?> c = Class.forName(cls, true, loader);
                 Method m = findMethod(c, method, argv);
                 // `#941` `proxy://` 接管：`ProxyOrigin.proxy(Map)` / `Bili.proxy(Map)` 都是
@@ -87,6 +103,13 @@ public class SpiderRunner {
                 String data = result instanceof Object[] && isProxyResult((Object[]) result)
                         ? proxyEnvelope((Object[]) result)
                         : result == null ? "" : String.valueOf(result);
+                // `#941` 预热失败时不允许把「空列表」当正常结果返回：给明确「该站未配置」提示
+                if (data.isEmpty() && warmUnavailable()
+                        && ("homeContent".equals(method) || "categoryContent".equals(method) || "detailContent".equals(method))) {
+                    out.println("{\"id\":" + Json.quote(id) + ",\"ok\":false,\"data\":"
+                            + Json.quote(remoteConfigHint()) + "}");
+                    continue;
+                }
                 out.println("{\"id\":" + Json.quote(id) + ",\"ok\":true,\"data\":" + Json.quote(data) + "}");
             } catch (Throwable t) {
                 Throwable cause = (t instanceof InvocationTargetException && t.getCause() != null)
@@ -94,8 +117,13 @@ public class SpiderRunner {
                 // `SPIDER_DEBUG=1` 时把完整栈打到 stderr（客户端会折叠保留首行），
                 // 用于定位「桩返回 null 导致 Gson NPE」这类只看 message 看不出的故障。
                 if (System.getenv("SPIDER_DEBUG") != null) cause.printStackTrace();
+                String data = exceptionChainOf(cause);
+                // `#941` guard 站远程配置预热失败：把「未初始化/相对 URL」翻译成可执行的明确提示
+                if (warmUnavailable() && looksLikeRemoteConfigMissing(data)) {
+                    data = remoteConfigHint() + " <- " + data;
+                }
                 out.println("{\"id\":" + Json.quote(id) + ",\"ok\":false,\"data\":"
-                        + Json.quote(exceptionChainOf(cause)) + "}");
+                        + Json.quote(data) + "}");
             }
         }
     }
@@ -289,6 +317,181 @@ public class SpiderRunner {
         return sb.toString();
     }
     private static boolean globalInited;
+
+    /* ------------------------------------------------------------------
+     * `#941` RemoteWexConfig 有界预热
+     *
+     * guard spider 的 <clinit>/init 只调 `merge.b0.f.q()` 读全局配置，没人调 `h()`
+     * 就不会去拉远程 api.txt/item.txt ⇒ 18 站报「远程配置未初始化」或拼出 `/list...`
+     * 相对 URL。这里在进程启动/首用时于后台拉一次，并：
+     *  - 单飞（warmState 状态机）+ 线程内不重入；
+     *  - 请求最多等 warmWaitMs（默认 8s），失败/超时不阻塞后续调用；
+     *  - 结果（含失败原因）按 jar 缓存到 warmCacheFile，供跨进程复用与明确降级提示。
+     * ------------------------------------------------------------------ */
+    private static volatile boolean warmClassChecked;
+    private static volatile boolean warmSupported;
+    /** 0=未开始 1=进行中 2=成功 3=失败 */
+    private static volatile int warmState;
+    private static volatile String warmError = "";
+    private static volatile long warmStartAt;
+    private static volatile long warmFailUntil;
+    private static volatile long warmWaitMs = 8_000L;
+    private static volatile String warmCacheFile = "";
+    private static final Object WARM_LOCK = new Object();
+    private static final long WARM_FAIL_TTL_MS = 60_000L;
+
+    /** guard 类是否存在（只会加载、不初始化，非 guard jar 直接跳过预热） */
+    private static boolean warmClassPresent() {
+        if (warmClassChecked) return warmSupported;
+        synchronized (WARM_LOCK) {
+            if (warmClassChecked) return warmSupported;
+            try {
+                Class<?> f = Class.forName("com.github.catvod.spider.merge.b0.f", false, loader);
+                // 同名类不一定同版本（普通影视仓 jar 里也有 merge.b0.f）：必须确认有 h()/k()
+                f.getMethod("h");
+                f.getMethod("k");
+                warmSupported = true;
+            } catch (Throwable ignore) {
+                // 没有 guard 的 RemoteWexConfig 就跳过预热，不能把普通源的合法空结果误判成「未配置」
+                warmSupported = false;
+            }
+            warmClassChecked = true;
+        }
+        return warmSupported;
+    }
+
+    /** 启动/首用时触发一次；失败后 60s 内不重复打远程 */
+    private static void maybeStartWarm() {
+        if (!warmClassPresent()) return;
+        if (warmState == 1 || warmState == 2) return;
+        synchronized (WARM_LOCK) {
+            if (warmState == 1 || warmState == 2) return;
+            if (warmState == 3 && System.currentTimeMillis() < warmFailUntil) return;
+            warmState = 1;
+            warmStartAt = System.currentTimeMillis();
+            Thread t = new Thread(new Runnable() {
+                @Override public void run() { doWarm(); }
+            }, "remote-wex-warm");
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+
+    /** 请求侧等待：总预算从预热开始计时（不是每个请求各等一遍） */
+    private static void waitForWarm() {
+        if (!warmSupported) return;
+        maybeStartWarm();
+        if (warmState != 1) return;
+        long deadline = warmStartAt + warmWaitMs;
+        synchronized (WARM_LOCK) {
+            while (warmState == 1) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) break;
+                try {
+                    WARM_LOCK.wait(Math.min(left, 100L));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+    }
+
+    /** 预热失败或等待超时：后续空结果/未初始化错误要降级成明确提示 */
+    private static boolean warmUnavailable() {
+        if (!warmSupported) return false;
+        if (warmState == 3) return true;
+        return warmState == 1 && System.currentTimeMillis() - warmStartAt > warmWaitMs;
+    }
+
+    private static boolean looksLikeRemoteConfigMissing(String msg) {
+        if (msg == null) return false;
+        return msg.contains("远程配置未初始化")
+                || msg.contains("远程配置初始化")
+                || msg.contains("请重启应用")
+                || (msg.contains("Expected URL scheme") && msg.contains("no scheme"));
+    }
+
+    private static String remoteConfigHint() {
+        String e = warmError;
+        if (e == null || e.trim().isEmpty()) e = warmState == 1 ? "预热超时" : "未知错误";
+        e = e.replace('\n', ' ').replace('\r', ' ');
+        if (e.length() > 160) e = e.substring(0, 160);
+        return "该站未配置：远程配置预热失败（" + e + "）；请稍后重试或换源";
+    }
+
+    private static void doWarm() {
+        String err = "";
+        String api = "";
+        boolean ok = false;
+        try {
+            Class<?> f = Class.forName("com.github.catvod.spider.merge.b0.f", true, loader);
+            f.getMethod("h").invoke(null);
+            Object inst = f.getField("y").get(null);
+            if (inst == null) {
+                Object z = f.getField("z").get(null);
+                err = z == null ? "远程配置为空" : String.valueOf(z);
+            } else if (!((Boolean) f.getMethod("k").invoke(inst))) {
+                err = "远程配置核心字段不完整";
+            } else {
+                ok = true;
+                try {
+                    Object a = f.getField("a").get(inst);
+                    api = a == null ? "" : String.valueOf(a);
+                } catch (Throwable ignore) { /* 字段名变化不影响预热结论 */ }
+            }
+        } catch (Throwable t) {
+            Throwable c = (t instanceof InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+            err = exceptionChainOf(c);
+        }
+        synchronized (WARM_LOCK) {
+            if (ok) {
+                warmState = 2;
+                warmError = "";
+                warmFailUntil = 0;
+            } else {
+                warmState = 3;
+                warmError = err == null ? "" : err;
+                warmFailUntil = System.currentTimeMillis() + WARM_FAIL_TTL_MS;
+            }
+            WARM_LOCK.notifyAll();
+        }
+        writeWarmCache(ok, api, err);
+    }
+
+    /** 读取上一进程的失败结果：新鲜失败不阻塞请求，直接给明确提示 */
+    private static void loadWarmCache() {
+        if (warmCacheFile == null || warmCacheFile.isEmpty()) return;
+        try {
+            File f = new File(warmCacheFile);
+            if (!f.isFile()) return;
+            java.util.Properties p = new java.util.Properties();
+            FileInputStream in = new FileInputStream(f);
+            try { p.load(in); } finally { in.close(); }
+            long at = Long.parseLong(p.getProperty("at", "0"));
+            if ("0".equals(p.getProperty("ok", "")) && at > 0 && System.currentTimeMillis() - at < WARM_FAIL_TTL_MS) {
+                warmState = 3;
+                warmError = p.getProperty("error", "");
+                warmFailUntil = at + WARM_FAIL_TTL_MS;
+            }
+        } catch (Throwable ignore) { /* 缓存坏了就当没有 */ }
+    }
+
+    private static void writeWarmCache(boolean ok, String api, String error) {
+        if (warmCacheFile == null || warmCacheFile.isEmpty()) return;
+        try {
+            File f = new File(warmCacheFile);
+            File dir = f.getParentFile();
+            if (dir != null && !dir.exists()) dir.mkdirs();
+            java.util.Properties p = new java.util.Properties();
+            p.setProperty("ok", ok ? "1" : "0");
+            p.setProperty("at", String.valueOf(System.currentTimeMillis()));
+            p.setProperty("api", api == null ? "" : api);
+            p.setProperty("error", error == null ? "" : error.replace('\n', ' ').replace('\r', ' '));
+            FileOutputStream out = new FileOutputStream(f);
+            try { p.store(out, "RemoteWexConfig warm result (per jar)"); } finally { out.close(); }
+        } catch (Throwable ignore) { /* 缓存失败不影响预热结果 */ }
+    }
 
     /**
      * 上游 TVBox 在 App 启动时调 `com.github.catvod.spider.Init.init(context)`，
