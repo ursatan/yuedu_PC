@@ -261,7 +261,6 @@ const validating = ref(false);
 const validateResult = ref<ValidateSummary | null>(null);
 const validateOpen = ref(false);
 const verifyingId = ref<string | null>(null);
-const batchVerifying = ref(false);
 
 /* ------------------------------------------------------------------ `B6` 书源体检 */
 /** 当前/最近一次体检任务（`done/cancelled/error` 后仍保留，便于看已完成条目） */
@@ -385,7 +384,6 @@ const BATCH_ITEMS: Array<{ cmd: BatchCmd; label: string; danger?: boolean }> = [
   { cmd: 'disableSearch', label: '🔍 搜索禁用' },
   { cmd: 'enableExplore', label: '🗂 发现启用' },
   { cmd: 'disableExplore', label: '🗂 发现禁用' },
-  { cmd: 'verify', label: '✓ 批量在线校验（选中）' },
   { cmd: 'export', label: '↧ 导出选中（JSON）' },
   { cmd: 'delete', label: '🗑 删除选中', danger: true },
 ];
@@ -405,22 +403,6 @@ async function runBatch(cmd: BatchCmd) {
     } else if (cmd === 'enableExplore' || cmd === 'disableExplore') {
       const v = cmd === 'enableExplore';
       await Promise.all(ids.map((id) => setSourceState(id, { exploreEnabled: v })));
-    } else if (cmd === 'verify') {
-      batchVerifying.value = true;
-      const results: string[] = [];
-      let ok = 0;
-      for (const id of ids.slice(0, 20)) {
-        try {
-          // `#694` 不传 keyword ⇒ 后端走上游语义「源配了 checkKeyWord 就用它，否则用『我的』」
-          const r = await verifySource(id, { markOnError: true });
-          if (r.ok) ok++;
-          else results.push(`${id}: ${r.message}`);
-        } catch (e) {
-          results.push(`${id}: ${String(e)}`);
-        }
-      }
-      alert(`批量校验完成：${ok}/${Math.min(ids.length, 20)} 通过。${results.length ? '\n' + results.slice(0, 8).join('\n') : ''}`);
-      await st.loadMeta(true);
     } else if (cmd === 'delete') {
       if (!confirm(`确认删除选中的 ${ids.length} 个源？`)) return;
       await Promise.all(ids.map((id) => st.remove(id).catch(() => undefined)));
@@ -622,6 +604,20 @@ async function onImported(r: { inserted: number; updated: number; skipped: numbe
   importMsg.value = `导入完成 · 新增 ${r.inserted} · 覆盖 ${r.updated} · 跳过 ${r.skipped}${r.failed ? ` · 失败 ${r.failed}` : ''}`;
   if (subId) void markSubUpdated(subId);
   await st.loadMeta(true);
+  /**
+   * `#947` **导入后自动跑静态规则校验**（用户要求：撤掉工具栏按钮，改成导入后自动 + alert）。
+   * 只报结论，不常驻页面；有失败时列出前几条，便于立刻知道「这批里哪几条规则写坏了」。
+   */
+  try {
+    const v = await st.doValidate();
+    if (v.failedCount) {
+      const top = v.results.filter((x) => !x.ok).slice(0, 5)
+        .map((x) => `${x.kind} · ${x.name || x.id}`).join('\n');
+      alert(`导入完成，但静态规则校验有 ${v.failedCount} 条不通过（共 ${v.total} 条）：\n${top}${v.failedCount > 5 ? '\n…' : ''}`);
+    }
+  } catch {
+    /* 静态校验失败不影响导入结果 */
+  }
 }
 
 /** 恢复已删除（清空删除墓碑 + 重扫目录） */
@@ -650,12 +646,27 @@ async function doValidate() {
   }
 }
 
+/** 体检/校验结果里只有 id ⇒ 面板上显示「源名字」（用户要求），查不到才回 id */
+function sourceLabel(id: string): string {
+  const hit = st.sources.find((x) => x.id === id);
+  return hit?.name?.trim() || id;
+}
+
 async function verifyOne(s: SourceInfo) {
   verifyingId.value = s.id;
   try {
     const r = await st.verifyOne(s.id);
     const stages = Object.entries(r.stages).map(([k, v]) => k + (v?.ok ? '✓' : '✗')).join(' ');
-    alert(`${r.ok ? '✅ 校验成功' : '❌ ' + r.message + '\n（已写 //error 标记到源注释与分组）'}（${r.respondTime}ms）${stages ? '\n' + stages : ''}`);
+    /**
+     * `#947` 单条「检验」= 单条体检（用户口径）：结果里带 `health`（五态 + 质量分），
+     * 与体检面板同一份口径，不再是「另一路校验」。
+     */
+    const h = (r as { health?: { state?: string; quality?: number } }).health;
+    const healthLine = h ? `\n体检：${healthLabel(h.state ?? '')} · 质量分 ${h.quality ?? '-'}` : '';
+    alert(
+      `${r.ok ? '✅ 校验成功' : '❌ ' + r.message + '\n（已写 //error 标记到源注释与分组）'}` +
+        `${healthLine}\n（${r.respondTime}ms）${stages ? '\n' + stages : ''}`,
+    );
   } catch (e) {
     alert('校验出错：' + String(e));
   } finally {
@@ -732,12 +743,7 @@ function startEdit(s: SourceInfo) {
         <button class="btn sm" data-restore-open @click="openRestore">
           🗑 回收站{{ st.trashItems.length ? `（${st.trashItems.length}）` : '' }}
         </button>
-        <!-- `#946` 改口径：这按钮**不联网**，只跑引擎的静态规则校验（缺字段/非法 JSON 指针等）；
-             与「在线校验」「体检」不是一回事，名字必须写清楚，否则会被当成另一路体检 -->
-        <button
-          class="btn sm" :disabled="validating" @click="doValidate"
-          title="静态规则校验：只在本地检查规则结构（必填字段、JSON 指针、正则合法性），不发任何请求、不测站点可用性"
-        >{{ validating ? '校验中…' : '✓ 静态校验（规则）' }}</button>
+        <!-- `#947` 静态校验不再占工具栏：导入后自动跑（见 onImported），只弹一句结论 -->
         <div class="batch-wrap">
           <button class="btn sm" :class="{ primary: selected.size > 0 }" :disabled="!selected.size || batchBusy" @click="batchOpen = !batchOpen">
             ☰ 批量操作{{ selected.size ? `（${selected.size}）` : '' }} ▾
@@ -755,9 +761,8 @@ function startEdit(s: SourceInfo) {
           🩺 {{ healthBusy ? '体检中…' : selected.size ? `体检（选中 ${selected.size}）` : '体检（前 20）' }}
         </button>
         <span class="v-sep"></span>
-        <button class="btn sm" @click="st.exportSources('all')">↧ 导出全部</button>
-        <button class="btn sm" @click="st.exportSources('ok')">↧ 导出可读</button>
-        <button class="btn sm" @click="st.exportSources('failed')">↧ 导出失败</button>
+        <!-- `#947` 三个导出按钮已移除（用户要求）：设置页的备份功能已能导全量/单类，
+             且原按钮硬编码 kind=legado ⇒「导出全部」实际只导 717/884 条，名不副实 -->
         <div class="src-count">
           共 <b>{{ st.sources.length }}</b> 源 · 可搜索 <b style="color: var(--green)">{{ st.eligible }}</b>
           · 显示 <b style="color: var(--cy)">{{ shownList.length }}</b>
@@ -841,20 +846,7 @@ function startEdit(s: SourceInfo) {
       <button class="btn mini ghost" @click="importMsg = ''">知道了</button>
     </div>
 
-    <!-- 校验结果 -->
-    <div v-if="validateResult" class="card" style="padding: 12px 16px; margin-bottom: 14px; font-size: 13px">
-      <strong>规则校验：</strong> 共 {{ validateResult.total }} · 通过 {{ validateResult.okCount }} · 失败 {{ validateResult.failedCount }}
-      <button v-if="validateResult.failedCount" class="btn mini ghost" @click="validateOpen = !validateOpen">
-        {{ validateOpen ? '收起' : '展开失败(' + validateResult.failedCount + ')' }}
-      </button>
-      <ul v-if="validateOpen" class="fail-list">
-        <li v-for="r in validateResult.results.filter((x) => !x.ok)" :key="r.id">
-          <code>{{ r.kind }} · {{ r.name || r.id }}</code>
-          <span v-for="(iss, i) in r.issues" :key="i"> → [{{ iss.level }}] {{ iss.path }}: {{ iss.message }}</span>
-        </li>
-      </ul>
-    </div>
-
+    <!-- `#947` 静态校验结果框已移除（用户要求）：结论只在导入后弹一次 alert，不在页面上常驻 -->
     <!-- `B6` 体检进度/结果：可中止；中止后已完成条目仍列在这里 -->
     <div v-if="healthJob" class="card health-panel">
       <div class="health-head">
@@ -872,7 +864,7 @@ function startEdit(s: SourceInfo) {
         <li v-for="r in healthJob.results" :key="r.id">
           <span class="health-badge" :class="'h-' + r.health.state">{{ healthLabel(r.health.state) }}</span>
           <b>{{ r.health.quality }}</b>
-          <code>{{ r.id }}</code>
+          <code>{{ sourceLabel(r.id) }}</code>
           <span class="health-msg">{{ r.health.message }}</span>
         </li>
       </ul>

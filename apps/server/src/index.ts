@@ -5085,6 +5085,50 @@ app.post<{ Body: { platform?: string; minAgeMinutes?: number; dryRun?: boolean }
   },
 );
 
+/**
+ * `#947` **转存前清理**（用户实测：夸克只有 10G，播放前必须腾地方）。
+ *
+ * 为什么放在服务端、放在 `play` 之前：
+ *  · 转存动作发生在第三方 spider jar 里（`csp_PanCms` / `csp_WoggSite`），我们**没有机会插进去**；
+ *    唯一能做的是「调用 play 之前」先把它上次留下的 `/TV` 清干净；
+ *  · 放在服务端 ⇒ Web/桌面/CLI 三个入口都生效，不依赖某个前端是否记得调。
+ *
+ * 与「播后清理」（`/api/tvbox/pan-cleanup`，前端播放结束调用）的分工：
+ *  · 播后：`minAge=30min` + **保留最新一个** ⇒ 保住失败重试/续播窗口；
+ *  · 播前：`minAge=5min` + **不保留** ⇒ 只要不是刚转存的那一集，全删，腾空间优先。
+ *
+ * 只对网盘类 spider（`api` 为 `csp_PanCms` / `csp_WoggSite`）生效；普通源零开销。
+ * 60 秒节流：自动连播时每集都会 play，没必要集集都打三家接口。
+ */
+const PAN_SPIDER_API_RE = /^csp_(PanCms|WoggSite)$/i;
+let lastPrePlayCleanupAt = 0;
+async function prePlayPanCleanup(sourceId: string): Promise<void> {
+  try {
+    const raw = hub.sources.get(sourceId)?.raw as Record<string, unknown> | undefined;
+    const api = String(raw?.['api'] ?? '').trim();
+    if (!PAN_SPIDER_API_RE.test(api)) return;
+    const now = Date.now();
+    if (now - lastPrePlayCleanupAt < 60_000) return;
+    lastPrePlayCleanupAt = now;
+    const results = await cleanupPanWorkspaces('all', {
+      dataDir: DATA_DIR,
+      minAgeMs: 5 * 60_000,
+      keepNewest: false,
+    });
+    const deleted = results.reduce((n, r) => n + r.deleted.length, 0);
+    if (deleted) {
+      const detail = results.filter((r) => r.deleted.length).map((r) => `${r.platform}=${r.deleted.length}`).join(' ');
+      app.log.info(`[pan-cleanup] 转存前清理 ${deleted} 个旧临时文件（${detail} · ${sourceId}）`);
+    }
+    for (const r of results) {
+      if (!r.ok && r.error) app.log.warn(`[pan-cleanup] ${r.platform} 清理失败：${r.error}`);
+    }
+  } catch (e) {
+    // 清理是尽力而为，绝不能让播放因它失败
+    app.log.warn(`[pan-cleanup] 转存前清理异常：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 app.get('/api/tvbox/parse', async () => loadTvboxParse(DATA_DIR));
 
 app.put<{ Body: { parseUrl?: string } }>('/api/tvbox/parse', async (req, reply) => {
@@ -6289,7 +6333,13 @@ app.post<{
     try {
       const r = await hub.verifySource(req.params.id, verifyOptsFromBody(req.body));
       if (req.body?.markOnError) persistSource(req.params.id); // 打标/清标都落盘
-      return r;
+      /**
+       * `#947` **单条「检验」= 单条体检**（用户口径）。旧实现只回报 outcome，不落健康表 ⇒
+       * 列表里的五态/质量分不动，用户以为「检验」和「体检」是两码事。
+       * 这里与体检任务走**同一个** `sourceHealthStore.apply`，结果一致。
+       */
+      const health = sourceHealthStore.apply(req.params.id, r);
+      return { ...r, health };
     } catch (e) {
       return reply.code(404).send({ error: String(e instanceof Error ? e.message : e) });
     }
@@ -9976,6 +10026,8 @@ app.post<{ Body: { sourceId: string; action: string; keyword?: string; page?: nu
       }
     };
     try {
+      // `#947` 网盘类源**转存前**先清 `/TV`（见 prePlayPanCleanup 头注）
+      if (act === 'play') await prePlayPanCleanup(sourceId);
       const r = await hub.run(act, sourceId, uReq, undefined, { signal: clientAbort.signal });
       const need = await needVerification(r);
       if (need) (r as unknown as Record<string, unknown>)['needVerification'] = need;
