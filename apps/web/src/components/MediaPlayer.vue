@@ -28,6 +28,8 @@
 import Artplayer from 'artplayer';
 import Hls from 'hls.js';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+// ⚠️ 必须走深路径：`@yuedu/core` 根出口连着 `node:*`/jsdom，进浏览器 bundle 会直接 build 失败
+import { panPlatformOfUrl } from '@yuedu/core/pan-cdn';
 import { imgSrc } from '../utils/img';
 import {
   observeLivePlaylist,
@@ -226,9 +228,15 @@ const current = computed(() => candidates.value[tryIdx.value] ?? '');
  * 每一级失败都只是**升级到下一级再试**，用户看到的是「自己好了」而不是一排英文错误。
  */
 const attempt = ref(props.preferProxy === true ? 2 : 0);
-/** 需要走代理的地址（`attempt >= 1` 时列表过代理；`props.referer` 时也必须过——浏览器设不了 Referer） */
-const needProxyList = computed(() => attempt.value >= 1 || !!props.referer);
-const proxyChildren = computed(() => attempt.value >= 2 || !!props.referer);
+/**
+ * `#943` **网盘 CDN 直链必须走代理**：夸克/UC/百度 的直链要求带登录 Cookie，
+ * 而浏览器 `<video>` / `hls.js` 都设不了 Cookie 头（实测无 Cookie → 412 / 262B HTML，
+ * 带 Cookie → 206 + 真实字节）。判据在 `panPlatformOfUrl`，代理侧用 `pan=1` 注入。
+ */
+const panCdn = computed(() => panPlatformOfUrl(current.value) !== '');
+/** 需要走代理的地址（`attempt >= 1` 时列表过代理；`props.referer`/网盘直链时也必须过） */
+const needProxyList = computed(() => attempt.value >= 1 || !!props.referer || panCdn.value);
+const proxyChildren = computed(() => attempt.value >= 2 || !!props.referer || panCdn.value);
 /** 交给播放器的地址 */
 const playSrc = computed(() => {
   if (!needProxyList.value) return current.value;
@@ -236,6 +244,7 @@ const playSrc = computed(() => {
     sourceId: props.sourceId,
     ...(props.referer ? { referer: props.referer } : {}),
     ...(props.ua ? { ua: props.ua } : {}),
+    ...(panCdn.value ? { pan: true } : {}),
     // `#914` 媒体走 XHR/fetch，必须同源（`imageProxyOrigin` 只给 <img>，跨源会被 CORS 拦）
     sameOrigin: true,
   });
@@ -516,6 +525,7 @@ function mount(): void {
                       sourceId: props.sourceId,
                       ...(props.referer ? { referer: props.referer } : {}),
                       ...(props.ua ? { ua: props.ua } : {}),
+                      ...(panPlatformOfUrl(url) ? { pan: true } : {}),
                       // `#914` 同上：hls.js 的 XHR 只能打同源 /api/proxy
                       sameOrigin: true,
                     }),

@@ -1411,6 +1411,10 @@ export interface PanLoginState {
 }
 
 export interface PanHarvestResult {
+  /** `#944` 服务端校验是否通过（cookie 齐 ≠ 登录有效） */
+  verified?: boolean;
+  /** `#944` 校验结论原文 */
+  verifyReason?: string;
   ok: boolean;
   platform: PanPlatform;
   label: string;
@@ -1454,6 +1458,10 @@ export async function harvestPanLogin(platform: PanPlatform): Promise<PanHarvest
   return j;
 }
 
+/**
+ * `#944` **清除网盘登录**（换账号入口）。服务端会：关窗 + 删浏览器 profile + 从 `byPan` 删除并落盘。
+ * 只关窗不清 cookie 的话，换账号会「看着重新扫了码，存的还是旧账号」。
+ */
 export async function closePanLogin(platform: PanPlatform): Promise<void> {
   await fetchOrExplain(`${BASE}/tvbox/pan-login?platform=${platform}`, { method: 'DELETE' });
 }

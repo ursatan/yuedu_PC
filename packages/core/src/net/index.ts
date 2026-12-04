@@ -1552,3 +1552,4 @@ export {
   createSourceHeaderResolver,
 } from './source-headers';
 export type { EvaluateSourceHeaderOptions, SourceHeaderResolver, SourceHeaderResolverOptions } from './source-headers';
+export * from './pan-cdn';

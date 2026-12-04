@@ -19,7 +19,7 @@ import CacheGovernancePanel from '../components/CacheGovernancePanel.vue';
 import EpgSourcesPanel from '../components/EpgSourcesPanel.vue';
 import TtsEnginePanel from '../components/TtsEnginePanel.vue';
 import { getTvboxCookies, getTvboxParse, saveTvboxCookies, saveTvboxParse } from '../api';
-import { harvestPanLogin, panLoginStatus, startPanLogin, type PanPlatform } from '../api';
+import { closePanLogin, harvestPanLogin, panLoginStatus, startPanLogin, type PanPlatform } from '../api';
 import { listSiteCustomize, removeSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 // `#635` 启停（本机偏好）+ 列表展示用纯逻辑（源归属 / 更新时间 / 内容摘要）
 import { isSiteCustomizeEnabled, setSiteCustomizeEnabled } from '../site-customize';
@@ -293,10 +293,19 @@ async function loadNetdiskCookie(): Promise<void> {
  * 玩偶的 ext 有 `quarkCookie`/`ucCookie`，花卷/木偶/至臻只有通用的 `cookie`，
  * 所以不能只存一条全局的（会把百度的塞给夸克）。
  */
-const panRows = reactive<Array<{ platform: PanPlatform; label: string; saved: boolean; busy: boolean }>>([
-  { platform: 'quark', label: '夸克网盘', saved: false, busy: false },
-  { platform: 'uc', label: 'UC 网盘', saved: false, busy: false },
-  { platform: 'baidu', label: '百度网盘', saved: false, busy: false },
+/**
+ * `#944` 三个状态位要分开：
+ * · `saved`   —— 服务端有这份 cookie；
+ * · `verified` —— **接口点头过**（null = 还没校验/校验时网络失败）；
+ * · `reason`  —— 校验结论原文（失败时给用户看 code/message）。
+ * 只看 `saved` 会误标「已登录」：实测 UC cookie 齐但接口回 `31004 token invalid`。
+ */
+const panRows = reactive<
+  Array<{ platform: PanPlatform; label: string; saved: boolean; verified: boolean | null; reason: string; busy: boolean }>
+>([
+  { platform: 'quark', label: '夸克网盘', saved: false, verified: null, reason: '', busy: false },
+  { platform: 'uc', label: 'UC 网盘', saved: false, verified: null, reason: '', busy: false },
+  { platform: 'baidu', label: '百度网盘', saved: false, verified: null, reason: '', busy: false },
 ]);
 const panMsg = ref('');
 const panErr = ref('');
@@ -305,9 +314,32 @@ async function refreshPanRows(): Promise<void> {
   await Promise.all(
     panRows.map(async (row) => {
       const st = await panLoginStatus(row.platform);
-      if (st) row.saved = st.saved;
+      if (!st) return;
+      row.saved = st.saved;
+      // 状态接口不返回校验结论（避免每次进设置都打三家接口）；未校验就保持 null
+      if (!st.saved) { row.verified = null; row.reason = ''; }
     }),
   );
+}
+
+/** `#944` 清除登录（换账号）：清 cookie + 删浏览器 profile，之后重新「扫码登录 → 我已扫码」 */
+async function doPanClear(platform: PanPlatform): Promise<void> {
+  panErr.value = '';
+  panMsg.value = '';
+  const row = panRows.find((r) => r.platform === platform);
+  if (!row) return;
+  row.busy = true;
+  try {
+    await closePanLogin(platform);
+    row.saved = false;
+    row.verified = null;
+    row.reason = '';
+    panMsg.value = `${row.label} 的登录已清除（Cookie 与浏览器登录数据都删了）。要换账号就重新点「扫码登录」，扫完点「我已扫码」——会重新校验登录态。`;
+  } catch (e) {
+    panErr.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    row.busy = false;
+  }
 }
 
 /** 弹出登录窗（这一步会开一个有头浏览器窗口，扫码在那边完成） */
@@ -336,9 +368,16 @@ async function doPanHarvest(platform: PanPlatform): Promise<void> {
   row.busy = true;
   try {
     const r = await harvestPanLogin(platform);
+    row.verified = r.verified === true ? true : r.loggedIn ? false : null;
+    row.reason = r.verifyReason ?? '';
     if (r.loggedIn && r.saved) {
       row.saved = true;
-      panMsg.value = `${r.label} 已登录，Cookie 已保存（${r.count} 条）。回到详情页重新打开该片即可，不用重启。`;
+      panMsg.value = r.verified
+        ? `${r.label} 已登录，服务端校验通过（${r.count} 条 Cookie）。回到详情页重新打开该片即可，不用重启。`
+        : `${r.label} 的 Cookie 已保存，但校验没走通：${r.verifyReason ?? '原因未知'}。播放可能失败，请稍后重试或重新扫码。`;
+    } else if (r.verifyReason) {
+      // `#944` 服务端校验明确否定（如 UC `31004 token invalid`）——优先展示接口原文
+      panErr.value = `${r.label} 校验未通过：${r.verifyReason}。请在浏览器窗口里确认已扫码并同意登录，再点一次「我已扫码」。`;
     } else if (r.missing?.length) {
       panErr.value = `还没登录完成：缺 ${r.missing.join(' / ')}。请在浏览器窗口里扫码并确认登录，再点一次「我已扫码」。`;
     } else {
@@ -2355,9 +2394,13 @@ watch(section, (s) => {
               style="display: flex; gap: 8px; align-items: center"
             >
               <span style="width: 76px">{{ p.label }}</span>
-              <span class="tag" :class="p.saved ? 'green' : ''">{{ p.saved ? '已登录' : '未登录' }}</span>
+              <span class="tag" :class="p.saved ? 'green' : ''">{{ !p.saved ? '未登录' : p.verified === false ? '已保存·未校验' : '已登录' }}</span>
               <button class="btn sm" :disabled="p.busy" @click="doPanLogin(p.platform)">扫码登录</button>
               <button class="btn sm" :disabled="p.busy" @click="doPanHarvest(p.platform)">我已扫码</button>
+              <button
+                class="btn sm" :disabled="p.busy || !p.saved" :data-tip="'清除 Cookie 与浏览器登录数据，换账号用'"
+                @click="doPanClear(p.platform)"
+              >清除登录</button>
             </div>
             <div v-if="panMsg" class="hint" style="color: var(--acc)">{{ panMsg }}</div>
             <div v-if="panErr" class="hint err">{{ panErr }}</div>

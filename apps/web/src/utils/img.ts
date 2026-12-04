@@ -204,7 +204,7 @@ export function coverSwapMode(prevOwner: string, nextOwner: string, prevShown: s
 
 export function imgSrc(
   url: unknown,
-  opts: { sourceId?: string; referer?: string; cover?: boolean; ua?: string; sameOrigin?: boolean } = {},
+  opts: { sourceId?: string; referer?: string; cover?: boolean; ua?: string; sameOrigin?: boolean; pan?: boolean } = {},
 ): string {
   const split = splitImageUrlTail(String(url ?? '').trim());
   const u = split.url;
@@ -267,6 +267,11 @@ export function imgSrc(
   // 兜底：非「IP 进 URL」形态时，源显式给的 Host 仍原样带给代理（不影响 CF 以外站点）
   else if (split.host) p.set('h', split.host);
   if (opts.cover) p.set('cover', '1');
+  /**
+   * `#943` 网盘 CDN 直链要带登录 Cookie（浏览器设不了）⇒ 让服务端代取。
+   * 见 `packages/core/src/net/pan-cdn.ts` 头的实测数据（无 Cookie 412 / 带 Cookie 206）。
+   */
+  if (opts.pan) p.set('pan', '1');
   /**
    * `#702`：`imageProxyOrigin` 非空时给出**绝对地址**（换 origin，独占另一组连接）。
    * ⚠️ `#914` **只适用于 `<img>`**：它靠浏览器不给图片套 CORS 才能跨源。

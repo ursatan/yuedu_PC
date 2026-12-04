@@ -19,7 +19,8 @@
     "./self-fetch": "./src/diag/self-fetch.ts",
     "./site-customize": "./src/site-customize.ts",
     "./tts": "./src/tts/index.ts",
-    "./export": "./src/export/index.ts"
+    "./export": "./src/export/index.ts",
+    "./pan-cdn": "./src/net/pan-cdn.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

@@ -49,7 +49,7 @@ import { loadTvboxCookies, saveTvboxCookies, type PanPlatform, type TvboxCookies
 import { cleanupPanWorkspaces, DEFAULT_MIN_AGE_MS } from './tvbox-pan-cleanup';
 import {
   PAN_PLATFORMS,
-  closePanLogin,
+  clearPanLogin,
   harvestPanLogin,
   isPanPlatform,
   panLoginStatus,
@@ -107,6 +107,8 @@ import {
   // `B6` 质量分排序/_dead 跳过判定
   effectiveSourceQuality,
   isSourceHealthDeadActive,
+  // `#943` 网盘 CDN 直链识别（缺 Cookie 会 412，必须服务端代取）
+  panPlatformOfUrl,
 } from '@yuedu/core';
 import type { LocalBookImport, ReadSession, SiteCustomize, UnifiedDetail, SourceHealth } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
@@ -5019,11 +5021,16 @@ app.post<{ Body: { platform?: string } }>('/api/tvbox/pan-login/harvest', async 
   return r;
 });
 
+/**
+ * `#944` **清除网盘登录**（换账号入口）：关窗 + 删浏览器 profile + 从 `byPan` 删除并落盘。
+ * 旧语义只关窗 ⇒ 用户「清了还在」：下次扫码复用旧 profile，harvest 读回的还是旧账号 cookie。
+ */
 app.delete<{ Querystring: { platform?: string } }>('/api/tvbox/pan-login', async (req, reply) => {
   const platform = req.query?.platform;
   if (!isPanPlatform(platform)) return reply.code(400).send({ error: 'BAD_PLATFORM' });
-  await closePanLogin(platform);
-  return { ok: true };
+  const r = await clearPanLogin(platform, DATA_DIR);
+  app.log.info(`[pan-login] ${platform} 已清除（原 cookie=${r.hadCookie ? '有' : '无'}，profile=${r.profileCleared ? '已删' : '未删'}）`);
+  return r;
 });
 
 /**
@@ -8581,7 +8588,7 @@ function queuedDecodeImage(
   return run;
 }
 
-app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; retry?: string; cs?: string; ty?: string; dnsIp?: string; h?: string; ua?: string } }>('/api/proxy', async (req, reply) => {
+app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; retry?: string; cs?: string; ty?: string; dnsIp?: string; h?: string; ua?: string; pan?: string } }>('/api/proxy', async (req, reply) => {
   // `#326` **本路由唯一的 CORS 例外：回显 `Origin: null`**（`/api/*` 白名单判据不动，见 `cors.ts`）。
   //
   // 为什么需要：RSS 正文里的 `<script>`（源作者写的播放器/加载器，如饭团动漫的
@@ -8725,6 +8732,24 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
    * 前端 `splitImageUrlTail` 拆出来当 `ua` 参数传进来，这里覆盖默认 UA。
    * 限定 200 字防滥用（本路由本来就接受任意 `u`，UA 只是同一个信任级别）。
    */
+  /**
+   * `#943` **网盘直链必须带登录 Cookie**（实测：同一 URL 无 Cookie → 412 / 262B HTML，
+   * 带 Cookie → 206 / 512B / 魔数 `1a45dfa3`）。而浏览器 `<video>`/`hls.js` 设不了 Cookie 头，
+   * 所以前端把这类地址标 `pan=1` 交给本路由，由服务端按 host 判定平台、从自己的网盘 cookie
+   * 库里取登录态注入（Cookie 不出服务端，也不进 URL）。
+   */
+  const panWanted = typeof req.query.pan === 'string' && req.query.pan !== '0';
+  if (panWanted) {
+    const platform = panPlatformOfUrl(raw);
+    const panCookie = platform ? String(loadTvboxCookies(DATA_DIR).byPan?.[platform] ?? '').trim() : '';
+    if (panCookie) {
+      headers['Cookie'] = panCookie;
+      // 网盘 CDN 对 Referer 也挑剔；缺省给平台首页（有源侧 Referer 时不覆盖）
+      if (!Object.keys(headers).some((k) => k.toLowerCase() === 'referer')) {
+        headers['Referer'] = platform === 'baidu' ? 'https://pan.baidu.com/' : platform === 'uc' ? 'https://drive.uc.cn/' : 'https://pan.quark.cn/';
+      }
+    }
+  }
   const uaOverride = typeof req.query.ua === 'string' ? req.query.ua.trim() : '';
   if (uaOverride && uaOverride.length <= 200) headers['User-Agent'] = uaOverride;
   // 区段请求必须要求「不压缩」：一旦上游 gzip 了切片，字节偏移就不再对应文件偏移

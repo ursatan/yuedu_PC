@@ -27,7 +27,13 @@
  * 而且它拿到的 cookie 也只能写回 Android 的 SharedPreferences —— PC 侧读不到。
  */
 import { loadTvboxCookies, saveTvboxCookies, type PanCookies, type PanPlatform } from './tvbox-cookies';
-import { closeLoginWindow, harvestLoginCookies, loginWindowStatus, openLoginWindow } from './browser-login';
+import {
+  clearLoginBrowserData,
+  closeLoginWindow,
+  harvestLoginCookies,
+  loginWindowStatus,
+  openLoginWindow,
+} from './browser-login';
 
 export interface PanPlatformSpec {
   label: string;
@@ -37,6 +43,13 @@ export interface PanPlatformSpec {
   hosts: string[];
   /** 登录成功的判断：至少要有这些 cookie 之一 */
   required: string[];
+  /**
+   * `#944` **服务端校验**端点：cookie 齐了不等于登录成功
+   * （实测 UC 缺 `st` 时 `pc-api.uc.cn/…/member` 回 401 `code:31004 token [st invalid]`，
+   *  而关键 cookie `__puus` 明明在）。所以「已登录」必须由接口点头，不能只看名字。
+   */
+  verifyUrl: string;
+  verifyReferer: string;
 }
 
 export const PAN_PLATFORMS: Record<PanPlatform, PanPlatformSpec> = {
@@ -46,6 +59,8 @@ export const PAN_PLATFORMS: Record<PanPlatform, PanPlatformSpec> = {
     hosts: ['quark.cn'],
     // 夸克 Web 登录态的几个关键 cookie（`__puus` 是网盘 API 真正认的那个）
     required: ['__puus', '__pus'],
+    verifyUrl: 'https://drive-pc.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=',
+    verifyReferer: 'https://pan.quark.cn/',
   },
   uc: {
     label: 'UC 网盘',
@@ -58,12 +73,16 @@ export const PAN_PLATFORMS: Record<PanPlatform, PanPlatformSpec> = {
     url: 'https://drive.uc.cn/account/wxlogin',
     hosts: ['uc.cn'],
     required: ['__puus', '__pus'],
+    verifyUrl: 'https://pc-api.uc.cn/1/clouddrive/member?pr=UCBrowser&fr=pc&uc_param_str=',
+    verifyReferer: 'https://drive.uc.cn/',
   },
   baidu: {
     label: '百度网盘',
     url: 'https://pan.baidu.com/',
     hosts: ['baidu.com'],
     required: ['BDUSS', 'STOKEN'],
+    verifyUrl: 'https://pan.baidu.com/api/quota?clienttype=0&app_id=250528&web=1',
+    verifyReferer: 'https://pan.baidu.com/',
   },
 };
 
@@ -141,7 +160,69 @@ export interface PanHarvestResult {
   saved?: boolean;
   /** 缺哪个关键 cookie（给人话） */
   missing?: string[];
+  /** `#944` 服务端校验是否通过（cookie 齐 ≠ 登录有效） */
+  verified?: boolean;
+  /** `#944` 校验结论原文（成功也写，UI 直接显示） */
+  verifyReason?: string;
   error?: string;
+}
+
+
+export interface PanVerifyResult {
+  /** 接口点头 = 真登录 */
+  ok: boolean;
+  /** 人话结论（成功/失败都写，UI 直接展示） */
+  reason: string;
+  /** 账号/vip 之类的补充信息（拿得到就带） */
+  account?: string;
+}
+
+/**
+ * `#944` **服务端校验登录态**。
+ *
+ * 为什么必须有：`harvest` 原来只检查「关键 cookie 在不在」，而 cookie 存在 ≠ 登录有效 ——
+ * 实测用户 UC 已扫码、`__puus` 在，但 `pc-api.uc.cn/1/clouddrive/member` 回
+ * `401 {"code":31004,"message":"token [st invalid]"}`。UI 上却显示「已登录」，
+ * 用户后面播不了会以为是产品坏了。
+ *
+ * 判定口径：**调各盘的 member/quota 接口**，看 `code/errno` 是否为 0。
+ * 网络层失败（超时/DNS）不算「登录无效」—— 那种情况返回 ok=false 但 reason 写「未校验（网络）」，
+ * 由调用方决定是否仍然保存（当前策略：保存但标记未校验，避免网络抖动把用户挡在门外）。
+ */
+export async function verifyPanCookie(platform: PanPlatform, cookie: string): Promise<PanVerifyResult> {
+  const spec = PAN_PLATFORMS[platform];
+  const ck = String(cookie ?? '').trim();
+  if (!ck) return { ok: false, reason: '没有 cookie' };
+  try {
+    const r = await fetch(spec.verifyUrl, {
+      headers: {
+        Cookie: ck,
+        // 桌面 UA：三家都拿它当默认浏览器
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Referer: spec.verifyReferer,
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    const text = await r.text();
+    let json: Record<string, unknown> = {};
+    try {
+      json = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      return { ok: false, reason: `校验接口返回的不是 JSON（HTTP ${r.status}）` };
+    }
+    const code = Number(json['code'] ?? json['errno'] ?? -1);
+    const msg = String(json['message'] ?? json['errmsg'] ?? '').slice(0, 120);
+    if (r.ok && code === 0) {
+      const data = (json['data'] ?? {}) as Record<string, unknown>;
+      const member = String(data['member_type'] ?? '');
+      return { ok: true, reason: '登录态有效', ...(member ? { account: `会员类型 ${member}` } : {}) };
+    }
+    return { ok: false, reason: `登录态无效：HTTP ${r.status} code=${code}${msg ? ` · ${msg}` : ''}` };
+  } catch (e) {
+    // 网络层失败：不判死，交给调用方保存并标「未校验」
+    return { ok: false, reason: `未校验（网络）：${String(e instanceof Error ? e.message : e).slice(0, 80)}` };
+  }
 }
 
 /**
@@ -170,6 +251,25 @@ export async function harvestPanLogin(platform: PanPlatform, dataDir: string): P
     };
   }
 
+  /**
+   * `#944` **必须再让接口点头**，不能只看 cookie 名字齐不齐。
+   * 实测反例：用户 UC 已扫码、`__puus` 在，`pc-api.uc.cn/…/member` 却回
+   * `401 code:31004 token [st invalid]` —— 只看名字就会误标「已登录」。
+   */
+  const v = await verifyPanCookie(platform, cookie);
+  const networkOnly = v.reason.startsWith('未校验（网络）');
+  if (!v.ok && !networkOnly) {
+    return {
+      ok: true,
+      platform,
+      label: spec.label,
+      loggedIn: false,
+      verified: false,
+      verifyReason: v.reason,
+      count: h.cookies.length,
+      error: v.reason,
+    };
+  }
   const cfg = loadTvboxCookies(dataDir);
   const byPan: PanCookies = { ...(cfg.byPan ?? {}), [platform]: cookie };
   saveTvboxCookies(dataDir, { ...cfg, byPan });
@@ -178,10 +278,42 @@ export async function harvestPanLogin(platform: PanPlatform, dataDir: string): P
     platform,
     label: spec.label,
     loggedIn: true,
+    verified: v.ok,
+    verifyReason: v.reason,
     count: h.cookies.length,
     cookieLen: cookie.length,
     saved: true,
   };
+}
+
+/**
+ * `#944` **清除网盘登录**（换账号的唯一正确入口）。
+ *
+ * 三件事一起做，缺一件都会「清了还在」：
+ *  ① 关窗；
+ *  ② **删浏览器 profile** —— 否则下次「扫码登录」复用旧 profile，`harvest` 读回来的还是旧账号的
+ *     cookie（用户换 UC 账号时最容易被这个坑住：看着重新扫了码，存的还是上一个人）；
+ *  ③ 从 `byPan` 里删掉该平台并落盘 —— 注入链路立刻失效，源侧不会再拿旧凭证去撞。
+ *
+ * 返回 `hadCookie` 供 UI 区分「本来就没登录」和「刚清掉」。
+ */
+export async function clearPanLogin(
+  platform: PanPlatform,
+  dataDir: string,
+): Promise<{ ok: boolean; hadCookie: boolean; profileCleared: boolean }> {
+  await closePanLogin(platform);
+  let profileCleared = false;
+  try {
+    profileCleared = await clearLoginBrowserData(panSessionId(platform));
+  } catch {
+    profileCleared = false;
+  }
+  const cfg = loadTvboxCookies(dataDir);
+  const byPan: PanCookies = { ...(cfg.byPan ?? {}) };
+  const hadCookie = Boolean(byPan[platform]);
+  delete byPan[platform];
+  saveTvboxCookies(dataDir, { ...cfg, byPan });
+  return { ok: true, hadCookie, profileCleared };
 }
 
 /** 关闭登录窗（保留 profile：下次打开仍是登录态） */
