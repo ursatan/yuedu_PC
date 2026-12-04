@@ -44,3 +44,22 @@ test('#907 对偶：位移 <1px 不动；输入非数 ⇒ 不动', () => {
   assert.equal(comicAdoptDelta(Number.NaN, 620, 0), null);
   assert.equal(comicAdoptDelta(20, 620, Number.NaN), null);
 });
+
+/**
+ * `#893` 实测补的第三类「回跳」：**图片加载出真实宽高比**后，
+ * 视口上方占位变高，scrollTop 不动 ⇒ 顶部那张图从第 9 张退回第 7 张。
+ * 复用同一套补偿算术：只补「锚点实际位移 − 用户自己滚过的距离」。
+ */
+test('#893 图片尺寸落地：视口上方占位变高 ⇒ 按高度差补回 scrollTop', () => {
+  // 锚点图在视口顶部 -200px；它上面的图加载后把锚点推下 3909px
+  assert.equal(comicAdoptDelta(-200, 3709, 0), 3909);
+});
+
+test('#893 图片尺寸落地：浏览器已自己补过 / 用户自己滚过 ⇒ 不重复补', () => {
+  // 原生滚动锚定已生效：锚点位置没变
+  assert.equal(comicAdoptDelta(-200, -200, 0), null);
+  // 期间用户自己向下滚了 700px：期望位置 = -200-700，实测 -900 ⇒ 差值为 0
+  assert.equal(comicAdoptDelta(-200, -900, 700), null);
+  // 非数输入仍不动
+  assert.equal(comicAdoptDelta(-200, Number.NaN, 0), null);
+});

@@ -2617,10 +2617,24 @@ const comicQueue = new ComicImageQueue({
     const i = Number(iText);
     if (!Number.isFinite(ch) || !Number.isFinite(i) || i < 0) return;
     const k = comicKey(ch, i);
+    const hadDim = !!comicDims.value[k];
+    /**
+     * `#893` 图片加载出真实宽高比后，**视口上方的占位高度会变大**。
+     * 浏览器原生滚动锚定在这里兜不住（真机/无头实测：scrollTop 不动、顶部图从第 9 张退回第 7 张），
+     * 观感就是用户报的「滚着滚着向后跳」。
+     *
+     * 在写入 `comicDims`（触发重渲染）**之前**记下当前顶部锚点，`nextTick` 后再量一次：
+     * 锚点相对视口的位移减去用户在这段时间自己滚的量，就是要补的 `scrollTop`。
+     * 若浏览器已经自己补过，前后位移相抵 ⇒ 差值为 0，不会双补。
+     */
+    const body = pageBodyEl.value;
+    const anchor = !hadDim && u.dim && comicMergeOn.value && !comicAnchorBusy.value && body ? comicAnchor() : null;
+    const stAtDim = anchor && body ? body.scrollTop : 0;
     if (u.status === 'idle') delete comicStatus.value[k];
     else comicStatus.value[k] = u.status;
     if (u.dim) comicDims.value[k] = u.dim;
     if (u.status === 'ok' && u.url) comicUrl.value[k] = u.url;
+    if (anchor) void nextTick(() => pinComicAnchor(anchor, stAtDim));
   },
 });
 
@@ -2911,6 +2925,33 @@ function comicAnchor(): { ch: number; i: number; topRel: number } | null {
     }
   }
   return null;
+}
+
+/** 指定图片相对正文视口顶部的偏移（`#893` 图片尺寸落地后的锚点复量）。 */
+function comicImgTopRel(ch: number, i: number): number | null {
+  const body = pageBodyEl.value;
+  if (!body) return null;
+  const el = body.querySelector<HTMLElement>(`.rd-comic .rd-imgwrap[data-cch="${ch}"][data-ci="${i}"]`);
+  if (!el) return null;
+  return el.getBoundingClientRect().top - body.getBoundingClientRect().top;
+}
+
+/**
+ * `#893` 图片占位高度变化后把顶部锚点拉回原位。
+ *
+ * 与 `comicAdopt`/前插补偿同一套算术（`comicAdoptDelta`）：
+ * 只补「锚点相对视口的实际位移 − 用户自己滚过的距离」，浏览器已补过就是 0。
+ */
+function pinComicAnchor(anchor: { ch: number; i: number; topRel: number }, stAtDim: number): void {
+  if (comicAnchorBusy.value) return;
+  const body = pageBodyEl.value;
+  if (!body) return;
+  const afterTop = comicImgTopRel(anchor.ch, anchor.i);
+  if (afterTop === null) return;
+  const userDelta = body.scrollTop - stAtDim;
+  const dy = comicAdoptDelta(anchor.topRel, afterTop, userDelta);
+  if (dy !== null) body.scrollTop += dy;
+  comicLastSt = body.scrollTop;
 }
 
 /**
