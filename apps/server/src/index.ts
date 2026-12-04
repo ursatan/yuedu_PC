@@ -6643,42 +6643,76 @@ function enqueueHealthJob(
   }
   const concurrency = Math.max(1, Math.min(6, opts.concurrency ?? 3));
   verifyQueueTail = verifyQueueTail.then(async () => {
-    if (job.ac.signal.aborted) {
+    // `#952` 排队期间被取消 ⇒ 直接结束（旧实现要等队首，UI 上像「点了没反应」）
+    if (job.state === 'cancelled' || job.ac.signal.aborted) {
       job.state = 'cancelled';
       job.endedAt = Date.now();
       return;
     }
     job.state = 'running';
     try {
-      let cursor = 0;
-      const worker = async (): Promise<void> => {
-        while (!job.ac.signal.aborted) {
-          const idx = cursor++;
-          const id = ids[idx];
-          if (!id) return;
+      /**
+       * `#952` **体检也走批处理子进程**（用户实测：点体检 86s 仍「排队中 0/3」，
+       * 同时 `[stall]` 一直报 `sync-http t=67s` / `l1-eval t=30s`）。
+       *
+       * 真因：旧实现在**主进程**跑 `hub.verifySource`，而源 JS 的 `java.ajax` 是**同步 curl**
+       * （`#887` 同类）——一条 20s 的同步请求就把事件循环按死，3 个 worker 全推不动，
+       * UI 0 进度，`cancel` 请求也进不来。`/api/sources/verify-batch` 早为此外包了子进程
+       * （`#746` B1），体检这条链路漏了。
+       *
+       * 现在按 `chunk = concurrency` 分批交给 `batchRunner.verify`：主进程只做外呼与写库，
+       * 每批完成即更新 `done`（UI 有进度），取消在批间生效。
+       */
+      const useChild = batchProcessEnabled();
+      const chunkSize = Math.max(1, concurrency);
+      for (let i = 0; i < ids.length; i += chunkSize) {
+        // `job.state` 在本函数里被收窄成 'running'，取消是路由从外部改的 ⇒ 这里按字符串比较
+        if ((job.state as string) === 'cancelled' || job.ac.signal.aborted) break;
+        const chunk = ids.slice(i, i + chunkSize);
+        let out: Array<{ id: string; outcome: unknown }> = [];
+        if (useChild) {
           try {
-            const outcome = await hub.verifySource(id, {
-              ...(opts.keyword ? { keyword: opts.keyword } : {}),
-              signal: job.ac.signal,
-            });
-            job.results.push({ id, health: sourceHealthStore.apply(id, outcome) });
-            job.done += 1;
+            const r = (await batchRunner.verify(
+              { ids: chunk, opts: { ...(opts.keyword ? { keyword: opts.keyword } : {}), concurrency: chunk.length } },
+              10 * 60_000,
+            )) as { results: Array<{ id: string; outcome: unknown }>; changed?: Array<{ id: string; comment?: string; group?: string }> };
+            out = r.results ?? [];
+            // 打标在子进程内存里算，主进程按 `changed` 回放并落盘（与 verify-batch 同一口径）
+            for (const m of r.changed ?? []) {
+              const hit = hub.sources.list().find((x) => x.id === m.id);
+              if (!hit) continue;
+              const raw = { ...((hit.raw ?? {}) as Record<string, unknown>) };
+              if (m.comment !== undefined) raw['bookSourceComment'] = m.comment;
+              if (m.group !== undefined) raw['bookSourceGroup'] = m.group;
+              try { hub.replaceSource(m.id, raw); } catch { /* 回放失败保留主进程原 raw */ }
+            }
           } catch (e) {
-            if (job.ac.signal.aborted) return; // 中止：不把 AbortError 记成体检失败
-            job.results.push({
-              id,
-              health: sourceHealthStore.apply(id, {
-                ok: false,
-                message: String(e instanceof Error ? e.message : e),
-                respondTime: 0,
-                stages: {},
-              }),
-            });
-            job.done += 1;
+            console.warn(`[health-job] ${job.id} 子进程批次失败，回退主进程：${e instanceof Error ? e.message : String(e)}`);
+            out = [];
           }
         }
-      };
-      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        if (!out.length) {
+          out = await Promise.all(
+            chunk.map(async (id) => {
+              try {
+                const outcome = await hub.verifySource(id, {
+                  ...(opts.keyword ? { keyword: opts.keyword } : {}),
+                  signal: job.ac.signal,
+                });
+                return { id, outcome };
+              } catch (e) {
+                if (job.ac.signal.aborted) return { id, outcome: null as unknown };
+                return { id, outcome: { ok: false, message: String(e instanceof Error ? e.message : e), respondTime: 0, stages: {} } };
+              }
+            }),
+          );
+        }
+        for (const r of out) {
+          if (!r.outcome) continue; // 中止产生的空结果不计入
+          job.results.push({ id: r.id, health: sourceHealthStore.apply(r.id, r.outcome as never) });
+          job.done += 1;
+        }
+      }
       /**
        * `#946` **结果按「传入顺序」排**，不是按完成顺序。
        *

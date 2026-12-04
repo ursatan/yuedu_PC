@@ -2427,7 +2427,7 @@ watch(section, (s) => {
               v-model="netdiskCookieBySite" class="inp" rows="2" spellcheck="false"
               placeholder="按站点覆盖（可选，每行一条：站点名=该网盘的 Cookie）"
             ></textarea>
-            <div style="display: flex; gap: 8px; align-items: center">
+            <div style="display: flex; gap: 8px; align-items: center; justify-content: flex-end">
               <button class="btn sm primary" @click="doSaveNetdiskCookie">保存</button>
               <span v-if="netdiskCookieSaved" class="hint" style="color: var(--acc)">已保存（下次打开详情生效）</span>
               <span v-if="netdiskCookieErr" class="hint err">{{ netdiskCookieErr }}</span>
@@ -3753,7 +3753,7 @@ watch(section, (s) => {
 }
 .pan-name { width: 76px; flex: none; }
 .pan-state { flex: none; white-space: nowrap; }
-.pan-ops { display: flex; gap: 8px; flex-wrap: nowrap; }
+.pan-ops { display: flex; gap: 8px; flex-wrap: nowrap; margin-left: auto; }
 .pan-ops .btn { white-space: nowrap; flex: none; }
 </style>
 
