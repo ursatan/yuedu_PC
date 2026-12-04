@@ -242,3 +242,18 @@ test('对偶：非本机回环 / 没有 url 参数 ⇒ 原样返回（不猜）'
   const twice = `http://localhost:7778/?url=${encodeURIComponent(`http://127.0.0.1:7778/?url=${encodeURIComponent(inner)}`)}`;
   assert.equal(unwrapSpiderLocalProxy(twice), inner);
 });
+
+/** `#945` wexguard 系 spider 的本地代理：真地址被拆成 domain/path 两段 base64。 */
+test('★ 拆 wex 本地代理（domain+path 双 base64）', () => {
+  const url =
+    'http://127.0.0.1:9978/proxy?do=WexAiYueYue' +
+    '&domain=' + encodeURIComponent(Buffer.from('http://chw.ycblhs.com').toString('base64')) +
+    '&path=' + encodeURIComponent(Buffer.from('/vod/m3u8/2/2026/11/201926/4606791/index3.m3u8').toString('base64')) +
+    '&type=wexfnw.m3u8';
+  assert.equal(unwrapSpiderLocalProxy(url), 'http://chw.ycblhs.com/vod/m3u8/2/2026/11/201926/4606791/index3.m3u8');
+});
+
+test('对偶：wex 形态里 base64 解不出 http 前缀 ⇒ 原样返回', () => {
+  const bad = 'http://127.0.0.1:9978/proxy?domain=' + encodeURIComponent(Buffer.from('abc').toString('base64')) + '&path=' + encodeURIComponent(Buffer.from('/x').toString('base64'));
+  assert.equal(unwrapSpiderLocalProxy(bad), bad);
+});

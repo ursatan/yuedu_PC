@@ -246,6 +246,26 @@ export function unwrapSpiderLocalProxy(rawUrl: string): string {
     }
     const loopback = /^(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)$/i.test(u.hostname);
     if (!loopback) return cur;
+    /**
+     * 形态 B（`#945` wexguard 系）：`http://127.0.0.1:9978/proxy?do=X&domain=<b64>&path=<b64>&ck=…&type=…`
+     * —— 也是「spider 自己起的代理」，但它把真地址拆成两段 base64。
+     * 实测（2026-12-04）：解出的 `http://chw.ycblhs.com/vod/m3u8/…/index3.m3u8` **200 m3u8**
+     * （带 Referer 反而 403），所以只要还原，不需要那个代理进程。
+     */
+    const domainB64 = u.searchParams.get('domain');
+    const pathB64 = u.searchParams.get('path');
+    if (domainB64 && pathB64) {
+      try {
+        const domain = Buffer.from(domainB64, 'base64').toString('utf8').trim().replace(/\/+$/, '');
+        const path = Buffer.from(pathB64, 'base64').toString('utf8').trim();
+        if (/^https?:\/\//i.test(domain) && path.startsWith('/')) {
+          cur = `${domain}${path}`;
+          continue;
+        }
+      } catch {
+        /* 解不出来就按原样返回 */
+      }
+    }
     const inner = u.searchParams.get('url');
     if (!inner || !/^https?:\/\//i.test(inner)) return cur;
     cur = inner.trim();
