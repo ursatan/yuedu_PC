@@ -51,12 +51,25 @@ export interface JarRuntimeOptions {
   onLog?: (msg: string) => void;
 }
 
+export interface JarProxyResult {
+  status: number;
+  mime: string;
+  headers?: Record<string, string>;
+  body: Buffer;
+}
+
 export interface TvboxJarRuntime extends JarRuntime {
   dispose(): void;
   /** 诊断：当前已加载的 jar */
   currentJar(): string | undefined;
   /** 诊断：池内进程数 / 复用次数 / 新建次数 */
   stats(): { pools: number; reused: number; created: number; jars: string[] };
+  /**
+   * `#941` 接管 spider 的 `proxy://`：按 TVBox 本地代理约定调用静态
+   * `proxy(Map)`（优先 `ProxyOrigin` 分发，其次站点类自己），返回流式响应。
+   * 需先 `prepare()` 对应站点。
+   */
+  proxy(params: Record<string, string>): Promise<JarProxyResult>;
 }
 
 /** 判断是 DEX jar（只有 classes.dex）还是普通 JVM jar（有 .class） */
@@ -115,7 +128,13 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
   const jars = createJarStore({ dir: join(opts.cacheRoot, 'jars') });
   const dex = createDexTool({ assetsDir: join(opts.cacheRoot, 'dex2jar'), java: opts.java, onLog: log });
   /** `#941` 脱壳 guard dex → 可加载 jar；需要 `-noverify` */
-  const guardDex = createGuardDexTool({ assetsDir: join(opts.cacheRoot, 'dex2jar'), java: opts.java, onLog: log });
+  const guardDex = createGuardDexTool({
+    assetsDir: join(opts.cacheRoot, 'dex2jar'),
+    sourceDir: opts.sidecarAssets,
+    ...(opts.java ? { java: opts.java } : {}),
+    ...(opts.javac ? { javac: opts.javac } : {}),
+    onLog: log,
+  });
   const guardJars = new Set<string>();
 
   let libsPromise: Promise<string[]> | undefined;
@@ -126,6 +145,8 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
   let reused = 0;
   let created = 0;
   let lastJar: string | undefined;
+  /** 最近一次 prepare 的站点类名（`proxy://` 找不到 ProxyOrigin 时兜底直调） */
+  let lastClass: string | undefined;
   /** 当前源的 `ext`（spider 的 init 需要它当 API 地址/配置） */
   let currentExtend = '';
   /** `#903` 当前网盘 cookie（按平台），随每次调用下发 —— 见 prepare 里的说明 */
@@ -275,6 +296,7 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
       const libJars = await libs();
       const stubJar = await stubs(libJars);
       await ensureSidecar(jarPath, stubJar, libJars);
+      lastClass = className;
       return { jarPath, className };
     },
 
@@ -293,9 +315,59 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
       return r.data;
     },
 
+    async proxy(params) {
+      const sc = lastJar ? pools.get(lastJar)?.sc : undefined;
+      if (!sc || !sc.running) throw new Error('JVM 侧车未启动（请先调用 prepare）');
+      // 与 TVBox 一致：优先 `ProxyOrigin.proxy(Map)`（按 do 分发），其次站点类自身 proxy
+      const classes = ['com.github.catvod.spider.ProxyOrigin', lastClass].filter(
+        (v, i, a): v is string => !!v && a.indexOf(v) === i,
+      );
+      let lastErr = 'proxy 调用失败';
+      for (const className of classes) {
+        const r = await sc.call({
+          className,
+          method: 'proxy',
+          args: [params],
+          extend: currentExtend,
+          ...(Object.keys(currentPanCookies).length ? { panCookies: currentPanCookies } : {}),
+          ...(currentPrefs ? { prefs: currentPrefs.values, prefsFile: currentPrefs.file } : {}),
+        });
+        if (!r.ok) {
+          lastErr = r.data || lastErr;
+          continue;
+        }
+        if (!r.data) {
+          lastErr = `${className}.proxy 返回空`;
+          continue;
+        }
+        try {
+          const j = JSON.parse(r.data) as {
+            status?: unknown;
+            mime?: unknown;
+            headers?: unknown;
+            body?: unknown;
+          };
+          const headers: Record<string, string> = {};
+          if (j.headers && typeof j.headers === 'object') {
+            for (const [k, v] of Object.entries(j.headers as Record<string, unknown>)) headers[k] = String(v);
+          }
+          return {
+            status: Number(j.status) || 200,
+            mime: String(j.mime ?? 'application/octet-stream'),
+            ...(Object.keys(headers).length ? { headers } : {}),
+            body: Buffer.from(String(j.body ?? ''), 'base64'),
+          };
+        } catch {
+          lastErr = `${className}.proxy 返回无法解析：${String(r.data).slice(0, 120)}`;
+        }
+      }
+      throw new Error(lastErr);
+    },
+
     dispose() {
       for (const jarPath of [...pools.keys()]) disposePool(jarPath);
       lastJar = undefined;
+      lastClass = undefined;
     },
   };
 }

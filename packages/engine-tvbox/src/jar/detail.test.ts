@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import {unwrapSpiderLocalProxy, orderPlayGroups, parseCatvodDetail, parseCatvodPlay, parsePlayGroups, toUnifiedDetail} from './detail';
+import {unwrapSpiderLocalProxy, orderPlayGroups, parseCatvodDetail, parseCatvodPlay, parsePlayGroups, rewriteProxyUrl, toUnifiedDetail} from './detail';
 
 test('parsePlayGroups：两条线路 × 各 2 集', () => {
   const g = parsePlayGroups('线路A$$$线路B', '第1集$http://a/1.m3u8#第2集$http://a/2.m3u8$$$第1集$http://b/1.m3u8');
@@ -145,6 +145,18 @@ test('★ parseCatvodPlay：url 是 [清晰度, 地址] 数组时取地址，不
   }));
   assert.equal(p.url, 'proxy://do=bili&aid=17882189&cid=29193382&qn=16&type=mpd');
   assert.equal(p.needParse, false);
+});
+
+test('★ #941 rewriteProxyUrl：proxy:// → 本地 jar 代理路由，参数与 sid 都保留', () => {
+  const u = rewriteProxyUrl('proxy://do=bili&aid=17882189&cid=29193382&qn=16&type=mpd', 'tvbox:bilixiqu');
+  assert.match(u, /^\/api\/tvbox\/jar-proxy\?/);
+  const q = new URLSearchParams(u.slice(u.indexOf('?') + 1));
+  assert.equal(q.get('do'), 'bili');
+  assert.equal(q.get('aid'), '17882189');
+  assert.equal(q.get('cid'), '29193382');
+  assert.equal(q.get('qn'), '16');
+  assert.equal(q.get('type'), 'mpd');
+  assert.equal(q.get('sid'), 'tvbox:bilixiqu');
 });
 
 test('★ parseCatvodPlay：数组里没有 scheme 时取末项（上游约定末项是地址）', () => {

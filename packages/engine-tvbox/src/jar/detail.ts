@@ -254,6 +254,21 @@ export function unwrapSpiderLocalProxy(rawUrl: string): string {
 }
 
 /**
+ * `#941` 把 `proxy://do=bili&…` 改写成**本仓的本地代理路由**。
+ *
+ * TVBox 原约定是 `http://127.0.0.1:<ProxyOrigin.b>/proxy?do=…`，由 App 进程内的
+ * NanoHTTPD 调 spider 的静态 `proxy(Map)`。我们的 sidecar 是独立 JVM，没有这个 HTTP 服务，
+ * 因此在 server 暴露 `/api/tvbox/jar-proxy`（同样按 `do` 分发、回写 status/mime/body），
+ * 这里只负责生成**相对地址**（浏览器按页面源解析，hls.js/ffprobe 也能直接用）。
+ */
+export function rewriteProxyUrl(rawUrl: string, sourceId: string): string {
+  const q = String(rawUrl ?? '').trim().replace(/^proxy:\/\//i, '').replace(/^\?/, '');
+  const params = new URLSearchParams(q);
+  if (sourceId) params.set('sid', sourceId);
+  return `/api/tvbox/jar-proxy?${params.toString()}`;
+}
+
+/**
  * 取播放响应里的地址字段。
  *
  * `url` 不只可能是字符串：B 站系 spider 实测返回 **`["流畅 360P","proxy://do=bili&…"]`**

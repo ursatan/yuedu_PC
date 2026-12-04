@@ -71,14 +71,22 @@ public class SpiderRunner {
                     seedPrefs((java.util.Map<?, ?>) prefsRaw, str(req.get("prefsFile")));
                 }
                 Class<?> c = Class.forName(cls, true, loader);
-                Object inst = c.getDeclaredConstructor().newInstance();
+                Method m = findMethod(c, method, argv);
+                // `#941` `proxy://` 接管：`ProxyOrigin.proxy(Map)` / `Bili.proxy(Map)` 都是
+                // **静态方法**，没有实例态可初始化；给它们 new 实例还会顺带跑 `init()`
+                // （实测 Bili.init 在只有 ProxyOrigin 的请求里因 InitOrigin.context 为空而 NPE）。
+                boolean isStatic = Modifier.isStatic(m.getModifiers());
+                Object inst = isStatic ? null : c.getDeclaredConstructor().newInstance();
                 // ★ 真实 TVBox 是 `init(context)` 之后再调 home/category 等方法；
                 //   不少 spider 在 init 里缓存 Context 或读配置，不 init 直接调会 NPE
                 //   （实测 AliShare：Context.getPackageName() 的空接收者）。
-                if (!"init".equals(method)) { initGlobal(); initIfPossible(c, inst, extend); }
-                Method m = findMethod(c, method, argv);
+                if (!"init".equals(method) && inst != null) { initGlobal(); initIfPossible(c, inst, extend); }
                 Object result = m.invoke(inst, argv);
-                String data = result == null ? "" : String.valueOf(result);
+                // `#941` 代理类方法返回 `Object[]{status, mime, InputStream[, headers]}`，
+                // 不能 `String.valueOf` 成 `[Ljava.lang.Object;@…`；转成可回传的信封。
+                String data = result instanceof Object[] && isProxyResult((Object[]) result)
+                        ? proxyEnvelope((Object[]) result)
+                        : result == null ? "" : String.valueOf(result);
                 out.println("{\"id\":" + Json.quote(id) + ",\"ok\":true,\"data\":" + Json.quote(data) + "}");
             } catch (Throwable t) {
                 Throwable cause = (t instanceof InvocationTargetException && t.getCause() != null)
@@ -398,6 +406,58 @@ public class SpiderRunner {
             if (ok) return m;
         }
         throw new NoSuchMethodException(name);
+    }
+
+    /**
+     * `#941` TVBox 本地代理约定：`proxy(Map)` 返回
+     * `Object[]{int status, String mime, InputStream body[, Map headers]}`。
+     * 判定只认这个形状（status 是数字 + body 是流），避免误伤普通 Object[] 返回。
+     */
+    private static boolean isProxyResult(Object[] a) {
+        return a.length >= 3 && a[0] instanceof Number && a[2] instanceof InputStream;
+    }
+
+    /** 把代理返回值序列化成 `{status,mime,headers,body(base64)}` 字符串（外层仍是协议 data 字段） */
+    private static String proxyEnvelope(Object[] a) throws IOException {
+        int status = ((Number) a[0]).intValue();
+        String mime = a[1] == null ? "application/octet-stream" : String.valueOf(a[1]);
+        byte[] body = readAll((InputStream) a[2]);
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"status\":").append(status)
+                .append(",\"mime\":").append(Json.quote(mime))
+                .append(",\"body\":").append(Json.quote(Base64.getEncoder().encodeToString(body)));
+        if (a.length > 3 && a[3] instanceof Map) {
+            sb.append(",\"headers\":{");
+            boolean first = true;
+            for (Object e0 : ((Map<?, ?>) a[3]).entrySet()) {
+                Map.Entry<?, ?> e = (Map.Entry<?, ?>) e0;
+                if (e.getKey() == null || e.getValue() == null) continue;
+                if (!first) sb.append(',');
+                first = false;
+                sb.append(Json.quote(String.valueOf(e.getKey()))).append(':')
+                        .append(Json.quote(String.valueOf(e.getValue())));
+            }
+            sb.append('}');
+        }
+        return sb.append('}').toString();
+    }
+
+    /** 8KB 缓冲读完；代理响应可能很大，超过 64MB 直接报错而不是悄悄截断 */
+    private static byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        long total = 0;
+        try {
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                total += n;
+                if (total > 64L * 1024 * 1024) throw new IOException("proxy 响应超过 64MB");
+            }
+        } finally {
+            try { in.close(); } catch (Throwable ignore) { }
+        }
+        return out.toByteArray();
     }
 
     private static String str(Object o) { return o == null ? "" : String.valueOf(o); }

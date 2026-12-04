@@ -39,7 +39,7 @@ import { categoryList, expandTemplate, parseClass, parseDrpyRule } from './drpy/
 import { parseDrpyDetail, planDrpyDetail } from './drpy/detail';
 import { isLazyScript, normalizeLazyOutput, runLazy } from './drpy/lazy';
 import { catvodPageInfo, parseCatvodList, toUnifiedItems, type CatvodFilterGroup } from './jar/response';
-import { parseCatvodDetail, parseCatvodPlay, toUnifiedDetail } from './jar/detail';
+import { parseCatvodDetail, parseCatvodPlay, rewriteProxyUrl, toUnifiedDetail } from './jar/detail';
 import { loadCatvodGraph, type CatvodModuleLoader } from './catvod/loader';
 import { runCatvod } from './catvod/run';
 import { harvestIkanbotPage, repairCatvodRequest } from './catvod/compat';
@@ -483,7 +483,15 @@ export class TvBoxEngine implements RuleEngine<CompiledTvBoxSite, unknown> {
     if (!headers['Referer'] && !headers['referer'] && /bilivideo|bilibili|hdslb|upos-sz/i.test(play.url)) {
       headers['Referer'] = 'https://www.bilibili.com';
     }
-    const url = this.repairPlayUrl(play.url);
+    /**
+     * `#941` `proxy://` 是 spider 的**本地代理**协议（B 站系返回
+     * `proxy://do=bili&aid=…&type=mpd`）。交给播放器前换成 server 的同构路由，
+     * 由 `/api/tvbox/jar-proxy` 调静态 `proxy(Map)` 并回写 MPD/流。
+     */
+    const resolved = /^proxy:\/\//i.test(play.url)
+      ? rewriteProxyUrl(play.url, ctx.sourceId)
+      : play.url;
+    const url = this.repairPlayUrl(resolved);
     return {
       url,
       ...(Object.keys(headers).length ? { headers } : {}),

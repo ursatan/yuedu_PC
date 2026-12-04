@@ -13,7 +13,10 @@
  *   3. 移除 d2j-smali 写回时不支持的注解（AnnotationDefault / Target / Documented），
  *      但保留 `Retention(RUNTIME)` —— 否则 Gson 读不到 `@SerializedName`；
  *   4. 用 dex2jar 转 jar 后，把 AnnotationDefault 对应的注解类从「原始 dex 直转 jar」
- *      覆盖回来（Gson 会调 `alternate()`，缺默认值会 IncompleteAnnotationException）。
+ *      覆盖回来（Gson 会调 `alternate()`，缺默认值会 IncompleteAnnotationException）；
+ *   5. 再跑 `GuardJarFix`（ASM）修正接口静态/默认方法引用：
+ *      `invoke-static Comparator.comparing` 被 dex2jar 写成 Methodref，JVM 要求
+ *      InterfaceMethodref，否则运行期 `IncompatibleClassChangeError`。
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -27,19 +30,22 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 
 import { readZip } from '@yuedu/core';
 import { createDexTool } from './dex';
 import { findJavaBin } from './index';
 
 /** 修复逻辑版本：改算法必须 +1，否则旧 jar 会命中缓存 */
-export const GUARD_DEX_VERSION = 1;
+export const GUARD_DEX_VERSION = 2;
 
 export interface GuardDexOptions {
   /** dex2jar 资产目录（与 createDexTool 同一个） */
   assetsDir: string;
+  /** 包内 assets 目录（`GuardJarFix.java` 所在）；缺省 `resolve('assets')` */
+  sourceDir?: string;
   java?: string;
+  javac?: string;
   jar?: string;
   onLog?: (msg: string) => void;
 }
@@ -276,9 +282,36 @@ export function createGuardDexTool(opts: GuardDexOptions): GuardDexTool {
   const assetsDir = resolve(opts.assetsDir);
   const cacheRoot = join(assetsDir, 'guard-dex', `v${GUARD_DEX_VERSION}`);
   const java = findJavaBin('java', opts.java);
+  const javac = findJavaBin('javac', opts.javac);
   const jar = findJavaBin('jar', opts.jar);
   const dexTool = createDexTool({ assetsDir, java, ...(opts.onLog ? { onLog: opts.onLog } : {}) });
   const log = (m: string): void => opts.onLog?.(m);
+  const sourceFile = join(resolve(opts.sourceDir ?? 'assets'), 'GuardJarFix.java');
+  let fixerPromise: Promise<string> | undefined;
+
+  /** 编译并缓存 `GuardJarFix`（改源码后按内容哈希自动重编） */
+  const ensureFixer = (): Promise<string> => {
+    if (fixerPromise) return fixerPromise;
+    fixerPromise = (async () => {
+      if (!existsSync(sourceFile)) throw new Error(`找不到 GuardJarFix.java：${sourceFile}`);
+      const src = readFileSync(sourceFile);
+      const dir = join(assetsDir, 'guard-dex', 'tools', sha(src));
+      const stamp = join(dir, '.compiled');
+      if (existsSync(stamp)) return dir;
+      mkdirSync(dir, { recursive: true });
+      const toolDir = await dexTool.ensure();
+      execFileSync(javac, ['-encoding', 'UTF-8', '-cp', join(toolDir, 'lib', '*'), '-d', dir, sourceFile], {
+        stdio: 'pipe',
+        timeout: 120_000,
+      });
+      writeFileSync(stamp, sha(src));
+      return dir;
+    })().catch((e) => {
+      fixerPromise = undefined; // 失败允许重试
+      throw e;
+    });
+    return fixerPromise;
+  };
 
   const cached = (jarPath: string): string | undefined => {
     try {
@@ -312,6 +345,7 @@ export function createGuardDexTool(opts: GuardDexOptions): GuardDexTool {
     const smaliDir = join(work, 'smali');
     const fixedDex = join(work, 'classes.fixed.dex');
     const fixedJar = join(work, 'fixed.jar');
+    const patchedJar = join(work, 'fixed.patched.jar');
 
     log(`[guard-dex] dex ${dexBuf.length}B → ${work}`);
     if (!existsSync(rawJar)) {
@@ -324,6 +358,16 @@ export function createGuardDexTool(opts: GuardDexOptions): GuardDexTool {
     run(['-cp', cp, 'com.googlecode.d2j.smali.SmaliCmd', smaliDir, '-o', fixedDex]);
     run(['-cp', cp, 'com.googlecode.dex2jar.tools.Dex2jarCmd', '-f', '-o', fixedJar, fixedDex]);
 
+    // 接口静态/默认方法的常量池归属修正（Comparator.comparing 等），见文件头第 5 条
+    const fixerDir = await ensureFixer();
+    rmSync(patchedJar, { force: true });
+    const fixOut = execFileSync(
+      java,
+      ['-cp', [fixerDir, join(toolDir, 'lib', '*')].join(delimiter), 'GuardJarFix', fixedJar, patchedJar],
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' },
+    );
+    log(`[guard-dex] 接口方法归属修正：${String(fixOut).trim()}`);
+
     // 注解类用 raw jar 覆盖：保留 AnnotationDefault（Gson SerializedName.alternate 等）。
     // 用「解包到 staging → 覆盖 → jar cf」而不是 `jar uf`：Windows 上 -C + 多条目
     // 偶发「找不到文件」，重建最稳。
@@ -333,7 +377,7 @@ export function createGuardDexTool(opts: GuardDexOptions): GuardDexTool {
       const staging = join(work, 'staging');
       rmSync(staging, { recursive: true, force: true });
       mkdirSync(staging, { recursive: true });
-      const fixed = readZip(readFileSync(fixedJar));
+      const fixed = readZip(readFileSync(patchedJar));
       if (!fixed.ok) throw new Error(`修复后 jar 解包失败：${fixed.reason}`);
       for (const e of fixed.entries) {
         const target = join(staging, e.name);
@@ -355,7 +399,7 @@ export function createGuardDexTool(opts: GuardDexOptions): GuardDexTool {
       rmSync(tmp, { force: true });
       log(`[guard-dex] 覆盖注解类 ${restored} 个`);
     } else {
-      copyFileSync(fixedJar, outJar);
+      copyFileSync(patchedJar, outJar);
     }
     return outJar;
   };

@@ -78,3 +78,42 @@ test('库库音乐源：playerContent 说 parse>0 且没配外部解析 ⇒ 明�
     /RULE_PARSE@parse/,
   );
 });
+
+/**
+ * `#941` B 站戏曲：`playerContent.url` 是 `proxy://do=bili&…`。
+ * 引擎必须把它换成 server 的本地代理路由，并把源 id 带上（`/api/tvbox/jar-proxy` 靠它找回 jar）。
+ */
+test('★ #941 B 站戏曲：proxy:// 播放地址 → /api/tvbox/jar-proxy（带 sid）', async () => {
+  const site = {
+    key: 'tvbox:bilixiqu',
+    name: '🅱哔哩┃戏曲🅱',
+    type: 3,
+    api: 'csp_KuKuMusic',
+    jar: 'http://example.com/spider.jar',
+  };
+  const rt: JarRuntime = {
+    async prepare() {
+      return { jarPath: '/tmp/spider.jar', className: 'com.github.catvod.spider.Bili' };
+    },
+    async call() {
+      return JSON.stringify({
+        parse: 0,
+        url: ['流畅 360P', 'proxy://do=bili&aid=17882189&cid=29193382&qn=16&type=mpd'],
+      });
+    },
+  };
+  const engine = new TvBoxEngine({ jarRuntime: rt });
+  const compiled = engine.compile(site);
+  const ctx = { sourceId: 'tvbox:bilixiqu' } as unknown as EngineContext;
+  const out = await engine.play(
+    compiled.rule!,
+    { action: 'play', id: JSON.stringify({ flag: 'B站', url: '吕剧 小姑贤$17882189+29193382+16+流畅 360P' }) },
+    ctx,
+  );
+  const u = new URL(out.url, 'http://localhost');
+  assert.equal(u.pathname, '/api/tvbox/jar-proxy');
+  assert.equal(u.searchParams.get('do'), 'bili');
+  assert.equal(u.searchParams.get('sid'), 'tvbox:bilixiqu');
+  assert.equal(u.searchParams.get('aid'), '17882189');
+  assert.equal(out.format, 'unknown');
+});
