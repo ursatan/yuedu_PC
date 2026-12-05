@@ -2706,3 +2706,43 @@ export async function clearSearchHistory(): Promise<number> {
   if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
   return Number(j.cleared ?? 0);
 }
+
+/* ── `#965` 资源缓存（`#964` 的对外面板） ── */
+
+export interface AssetStats {
+  count: number;
+  bytes: number;
+  stale: number;
+  broken: number;
+  oldestFetchedAt: number | null;
+  byKind: Record<string, { count: number; bytes: number }>;
+  ttlDays: number;
+  maxBytes: number;
+  jslibMirror: { count: number; bytes: number };
+  manifest: string;
+}
+
+export async function getAssetStats(): Promise<AssetStats> {
+  const r = await fetchOrExplain(`${BASE}/assets/stats`, {});
+  return (await r.json()) as AssetStats;
+}
+
+export async function setAssetTtl(ttlDays: number): Promise<{ ttlDays: number }> {
+  const r = await fetchOrExplain(`${BASE}/assets/config`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ttlDays }),
+  });
+  const j = (await r.json()) as { ttlDays?: number; error?: string };
+  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  return { ttlDays: Number(j.ttlDays ?? ttlDays) };
+}
+
+export async function cleanAssets(scope: 'all' | 'stale' | 'kind', kind?: string): Promise<{ removed: number; bytes: number }> {
+  const r = await fetchOrExplain(`${BASE}/assets/clean`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ scope, ...(kind ? { kind } : {}) }),
+  });
+  return (await r.json()) as { removed: number; bytes: number };
+}

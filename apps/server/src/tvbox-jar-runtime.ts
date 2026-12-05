@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import fs, { mkdirSync, readFileSync } from 'node:fs';
 import path, { join } from 'node:path';
 
-import { readZip } from '@yuedu/core';
+import { readZip, AssetStore, DEFAULT_ASSET_TTL_DAYS, ttlDaysToMs } from '@yuedu/core';
 import { classNameOf, type JarRuntime } from '@yuedu/engine-tvbox';
 import { cookieForSite, injectCookieIntoExt, type PanCookies } from './tvbox-cookies';
 import { extractPrefs, type PrefsValue } from './tvbox-prefs';
@@ -39,6 +39,8 @@ import {
 export interface JarRuntimeOptions {
   /** 缓存根（建议 `<DATA_DIR>/tvbox-assets`） */
   cacheRoot: string;
+  /** `#964` 外部注入的资产索引（服务端要开 `/api/assets/*`，必须与运行时共用同一份） */
+  assets?: AssetStore;
   /**
    * `#893`/`#896` 网盘 cookie 读取器（每次 prepare 现读，配置改了不用重启）。
    * `global/bySite` 是用户手填的那一条；`byPan` 是扫码登录拿到的按平台 cookie。
@@ -145,9 +147,39 @@ export function normalizeExtForSpider(ext: unknown): string {
   return String(ext).trim();
 }
 
+/** `#964` 读 TTL 配置（`<data>/assets/config.json` 的 `ttlDays`）；坏文件 ⇒ 默认 7 天 */
+function readTtlDays(cacheRoot: string): number {
+  try {
+    const f = join(cacheRoot, '..', 'assets', 'config.json');
+    const j = JSON.parse(fs.readFileSync(f, 'utf8')) as { ttlDays?: unknown };
+    const n = Number(j.ttlDays);
+    return [3, 7, 30, 0].includes(n) ? n : DEFAULT_ASSET_TTL_DAYS;
+  } catch {
+    return DEFAULT_ASSET_TTL_DAYS;
+  }
+}
+
+/**
+ * `#966` **日志降噪**（用户 2026-12-05 反馈）：
+ *  · `[cookie] 未注入` 原来每个源每次调用都打一次 ⇒ 同一个源只提示一次；
+ *  · `[guard-dex] ARM 包命中已脱壳产物` 原来每次 prepare 都打 ⇒ 同一个 jar 只打一次；
+ *  · JVM 启动时的 `-Xverify:none/-noverify deprecated` 属第三方 warning ⇒ 直接过滤（不改参数，
+ *    因为 `-noverify` 是脱壳 jar 的必需项）。
+ */
+const cookieNoInjectLogged = new Set<string>();
+const guardHitLogged = new Set<string>();
+const JVM_NOISE = /-Xverify:none and -noverify were deprecated|Options .* were deprecated in JDK 13/i;
+
 export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime {
   const log = (m: string): void => opts.onLog?.(m);
-  const jars = createJarStore({ dir: join(opts.cacheRoot, 'jars') });
+  /**
+   * `#964` 资产索引：`data/assets/manifest.json`。
+   * TTL 读 `data/assets/config.json`（`{ttlDays:3|7|30|0}`），缺省 7 天；0 = 永久（不主动刷新）。
+   */
+  const assets =
+    opts.assets ??
+    new AssetStore({ root: join(opts.cacheRoot, '..'), defaultTtlMs: ttlDaysToMs(readTtlDays(opts.cacheRoot)) });
+  const jars = createJarStore({ dir: join(opts.cacheRoot, 'jars'), assets });
   const dex = createDexTool({ assetsDir: join(opts.cacheRoot, 'dex2jar'), java: opts.java, onLog: log });
   /** `#941` 脱壳 guard dex → 可加载 jar；需要 `-noverify` */
   const guardDex = createGuardDexTool({
@@ -237,7 +269,10 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
         return join(dir, `${key}.properties`);
       })(),
       ...(guardJars.has(jarPath) ? { jvmArgs: ['-noverify'] } : {}),
-      onStderr: (line) => log(`[jvm] ${line}`),
+      onStderr: (line) => {
+        if (JVM_NOISE.test(line)) return; // `#966` 过滤 JDK13+ 的 derpecated 噪声
+        log(`[jvm] ${line}`);
+      },
     });
     sc.addJars(jarPath, stubJar, ...libJars);
     await sc.start();
@@ -271,7 +306,11 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
           extVal = r.ext;
           log(`[cookie] 站点「${(site as { name?: string }).name ?? ''}」已注入字段：${r.fields.join(', ')}`);
         } else if (r.note) {
-          log(`[cookie] 站点「${(site as { name?: string }).name ?? ''}」未注入：${r.note}`);
+          const who = `${(site as { key?: string }).key ?? ''}|${(site as { name?: string }).name ?? ''}`;
+          if (!cookieNoInjectLogged.has(who)) {
+            cookieNoInjectLogged.add(who);
+            log(`[cookie] 站点「${(site as { name?: string }).name ?? ''}」未注入：${r.note}`);
+          }
         }
       }
       currentExtend = String(extVal ?? '').trim();
@@ -321,7 +360,22 @@ export function createTvboxJarRuntime(opts: JarRuntimeOptions): TvboxJarRuntime 
             + '重启后即可使用；否则请改用纯 Java spider 的配置，或在 Android 端使用',
           );
         }
-        log(`[guard-dex] ARM 包命中已脱壳产物：${payload}`);
+        if (!guardHitLogged.has(payload)) {
+          guardHitLogged.add(payload);
+          log(`[guard-dex] ARM 包命中已脱壳产物：${payload}`);
+        }
+        // `#964` 登记为 guard 资产：统计可见，清理时**永不自动淘汰**（重下成本高/可能下不到）
+        try {
+          assets.put(`guard:${payload}`, {
+            kind: 'guard',
+            path: assets.relative(payload),
+            size: fs.statSync(payload).size,
+            fetchedAt: Date.now(),
+            state: 'ok',
+          });
+        } catch {
+          /* 登记失败不影响运行 */
+        }
         /**
          * 产物有两种形态，必须分开处理（实测：`#941` 的缓存目录里 `classes.jar` 已经是
          * dex2jar 转好的 JVM jar，**包内没有 `classes.dex`** ⇒ 再走 `guardDex.prepare` 会报

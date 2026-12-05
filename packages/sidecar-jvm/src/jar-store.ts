@@ -21,6 +21,7 @@
  * - 下载失败**不缓存**（下次重试），与 dex 工具同一纪律。
  */
 import { createHash } from 'node:crypto';
+import type { AssetStore } from '@yuedu/core';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -62,12 +63,19 @@ export interface JarStoreOptions {
   maxBytes?: number;
   /** 下载 UA（缺省用 TVBox 的 okhttp 串；站点常按 UA 分发） */
   userAgent?: string;
+  /**
+   * `#964` 资产索引（可选）。给了就按「本地优先 + TTL + stale-while-revalidate」走：
+   *  · 未过期 ⇒ 直接用，不打网络；
+   *  · 过期 ⇒ **先返回旧 jar**，后台重拉（成功替换、失败留旧标 stale）；
+   *  · 索引缺失/文件不存在 ⇒ 同步下载（与旧行为一致）。
+   */
+  assets?: AssetStore;
 }
 
 export interface JarStore {
   readonly dir: string;
   /** 确保 jar 在本地可用，返回绝对路径 */
-  ensure(raw: string): Promise<{ path: string; from: 'local' | 'cache' | 'download'; ref: JarRef }>;
+  ensure(raw: string): Promise<{ path: string; from: 'local' | 'cache' | 'download'; ref: JarRef; stale?: boolean }>;
   /** 只查缓存 */
   cached(raw: string): string | undefined;
   /** 已缓存的条目数 */
@@ -140,13 +148,32 @@ export function createJarStore(opts: JarStoreOptions): JarStore {
     return existsSync(file) && statSync(file).size > 0 ? file : undefined;
   };
 
+
+  /** 下载 + 形态/md5/大小校验（`#964` 抽出，供首次下载与后台重拉共用） */
+  async function downloadVerified(ref: JarRef): Promise<Buffer> {
+    const buf = await fetchBytes(ref.url);
+    if (!buf.length) throw new Error('下载到空文件');
+    // 不是 zip（PK）也不是 dex（dex\n）⇒ 站点给的是网页/错误页，绝不能进缓存
+    const isZip = buf.length > 3 && buf[0] === 0x50 && buf[1] === 0x4b;
+    const isDex = buf.length > 8 && buf.toString('latin1', 0, 4) === 'dex\n';
+    if (!isZip && !isDex) {
+      const head = buf.subarray(0, 60).toString('utf8').replace(/\s+/g, ' ');
+      throw new Error(`下载到的不是 jar（可能被站点换成网页/错误页）：${head.slice(0, 60)}`);
+    }
+    if (buf.length > maxBytes) throw new Error(`jar 超过 ${(maxBytes / 1024 / 1024).toFixed(0)}MB 上限`);
+    if (ref.md5) {
+      const got = md5Of(buf);
+      if (got !== ref.md5) throw new Error(`md5 不匹配（期望 ${ref.md5}，实际 ${got}）`);
+    }
+    return buf;
+  }
+
   return {
     dir,
     cached,
     size() {
       return Object.keys(readIndex()).length;
     },
-
     async ensure(raw: string) {
       const ref = parseJarRef(raw);
       if (ref.kind === 'clan') {
@@ -159,23 +186,45 @@ export function createJarStore(opts: JarStoreOptions): JarStore {
       }
 
       const hit = cached(raw);
-      if (hit) return { path: hit, from: 'cache', ref };
-
-      const buf = await fetchBytes(ref.url);
-      if (!buf.length) throw new Error('下载到空文件');
-      // 不是 zip（PK）也不是 dex（dex\n）⇒ 站点给的是网页/错误页，绝不能进缓存
-      const isZip = buf.length > 3 && buf[0] === 0x50 && buf[1] === 0x4b;
-      const isDex = buf.length > 8 && buf.toString('latin1', 0, 4) === 'dex\n';
-      if (!isZip && !isDex) {
-        const head = buf.subarray(0, 60).toString('utf8').replace(/\s+/g, ' ');
-        throw new Error(`下载到的不是 jar（可能被站点换成网页/错误页）：${head.slice(0, 60)}`);
+      if (hit) {
+        /**
+         * `#964` **离线优先 + SWR**：命中缓存直接返回，不再每次打网络。
+         * 超过 TTL 时先返回旧文件，后台重拉（`refresh` 内部保证同 key 去重）。
+         */
+        const assets = opts.assets;
+        const key = `jar:${ref.md5 ?? md5Of(Buffer.from(ref.url))}`;
+        if (!assets) return { path: hit, from: 'cache', ref };
+        const entry = assets.get(key);
+        if (!entry) {
+          // 老缓存（#964 之前下的）：补登记，按「刚取过」计，避免第一次就触发全量重拉
+          assets.put(key, {
+            kind: 'jar',
+            path: assets.relative(hit),
+            size: statSync(hit).size,
+            fetchedAt: Date.now(),
+            state: 'ok',
+            ...(ref.md5 ? { sha256: undefined } : {}),
+            url: ref.url,
+          });
+          assets.touch(key);
+          return { path: hit, from: 'cache', ref };
+        }
+        assets.touch(key);
+        if (!assets.needsRefresh(entry)) return { path: hit, from: 'cache', ref };
+        // 过期：先给旧的（stale），后台刷新
+        void assets.refresh(key, async () => {
+          const buf = await downloadVerified(ref);
+          const { file } = targetOf(ref);
+          mkdirSync(dir, { recursive: true });
+          const tmp = `${file}.part-${process.pid}-${Date.now()}`;
+          writeFileSync(tmp, buf);
+          renameSync(tmp, file);
+          return { entry: { size: buf.length, url: ref.url, state: 'ok' } };
+        });
+        return { path: hit, from: 'cache', ref, stale: true };
       }
-      if (buf.length > maxBytes) throw new Error(`jar 超过 ${(maxBytes / 1024 / 1024).toFixed(0)}MB 上限`);
 
-      if (ref.md5) {
-        const got = md5Of(buf);
-        if (got !== ref.md5) throw new Error(`md5 不匹配（期望 ${ref.md5}，实际 ${got}）`);
-      }
+      const buf = await downloadVerified(ref);
 
       const { file, key } = targetOf(ref);
       mkdirSync(dir, { recursive: true });
@@ -187,6 +236,14 @@ export function createJarStore(opts: JarStoreOptions): JarStore {
       const idx = readIndex();
       idx[key] = { file: file.slice(dir.length + 1), at: Date.now(), ...(ref.md5 ? { md5: ref.md5 } : {}) };
       writeIndex(idx);
+      opts.assets?.put(`jar:${ref.md5 ?? md5Of(Buffer.from(ref.url))}`, {
+        kind: 'jar',
+        path: opts.assets.relative(file),
+        size: buf.length,
+        fetchedAt: Date.now(),
+        state: 'ok',
+        url: ref.url,
+      });
       return { path: file, from: 'download', ref };
     },
   };

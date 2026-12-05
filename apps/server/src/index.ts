@@ -111,6 +111,7 @@ import {
   panPlatformOfUrl,
 } from '@yuedu/core';
 import type { LocalBookImport, ReadSession, SiteCustomize, UnifiedDetail, SourceHealth } from '@yuedu/core';
+import { AssetStore, DEFAULT_ASSET_TTL_DAYS, ttlDaysToMs, ASSET_TTL_DAYS } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 // ★ `#228` / `#217`：本地书「文件名 → 磁盘路径」的唯一实现（可单测，见 local-book-file.ts 头）
 import {
@@ -217,6 +218,8 @@ import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction, shouldRetryUpstream5
 import { coverFailureSampler, hostOf, isTimeoutLikeError, shouldNoteCoverFailure } from './proxy-failure-log';
 // `#780` ①：上游**响应头**预算分档（图片类 10s / 普通 20s / range 60s）—— 唯一实现
 import { isImageProxyRequest, proxyHeaderTimeoutMs } from './proxy-timeout';
+// `#968` URL 守卫 + `#967` 失败负缓存/主机短断路
+import { createFailureGate, guardProxyUrl } from './proxy-guard';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
 import { recordCrash, recentCrashes, listCrashLogs } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
@@ -634,6 +637,12 @@ const looksLikeChallengePage = (h: string): boolean => isChallengePage(String(h 
  * `#658` 验证窗**按源冷却**：同一源 2 分钟内不重复开窗（详见调用点注释）。
  * 用户实测 138阅读网：详情/目录/正文三个不同 URL 轮流撞盾 ⇒ 按 URL 去重等于没去重。
  */
+/**
+ * `#967` 代理失败负缓存：同 URL 15 分钟内不再重试、同 host 60 秒内失败 3 次则短路 5 分钟。
+ * ★ 不改用户 2026-11-05 定下的 10s 图片超时预算，只避免「反复等满 10s」。
+ */
+const proxyFailureGate = createFailureGate();
+
 const VERIFY_POPUP_COOLDOWN_MS = 120_000;
 const verificationPopupAt = new Map<string, number>();
 /**
@@ -973,8 +982,34 @@ if (sidecarAssets.missing) {
 } else {
   console.log(`[tvbox-jar] 适配层资产：${sidecarAssets.dir}`);
 }
+/**
+ * `#964` 资产索引：jar / 脱壳产物 统一登记到 `data/assets/manifest.json`。
+ * 服务端与 jar 运行时**共用同一个实例**（同一份 manifest，避免并发写坏）。
+ */
+/**
+ * `#964` TTL 配置落盘 `data/assets/config.json`（`{ttlDays}`）。读坏 ⇒ 默认 7 天。
+ * 只允许 `3/7/30/0`（0=永久），与设置页选项一致。
+ */
+function assetConfigFile(): string {
+  return path.join(DATA_DIR, 'assets', 'config.json');
+}
+function readAssetTtlDays(): number {
+  try {
+    const j = JSON.parse(fs.readFileSync(assetConfigFile(), 'utf8')) as { ttlDays?: unknown };
+    const n = Number(j.ttlDays);
+    return (ASSET_TTL_DAYS as readonly number[]).includes(n) ? n : DEFAULT_ASSET_TTL_DAYS;
+  } catch {
+    return DEFAULT_ASSET_TTL_DAYS;
+  }
+}
+
+const assetStore = new AssetStore({
+  root: DATA_DIR,
+  defaultTtlMs: ttlDaysToMs(readAssetTtlDays()),
+});
 const tvboxJarRuntime = createTvboxJarRuntime({
   cacheRoot: path.join(DATA_DIR, 'tvbox-assets'),
+  assets: assetStore,
   // `#893` 网盘 cookie：每次 prepare 现读配置（用户改完立即生效，不用重启）
   cookies: () => loadTvboxCookies(DATA_DIR),
   sidecarAssets: sidecarAssets.dir,
@@ -2902,6 +2937,62 @@ setInterval(() => {
   const u = Math.round(process.memoryUsage().heapUsed / 1048576);
   if (u > memPeakHeapMB) memPeakHeapMB = u;
 }, 500).unref();
+
+/**
+ * `#965` **资源缓存**（`#964` 的对外面板）：
+ *  · `GET  /api/assets/stats`  条数/占用/stale/broken/按类型 + 远程 js 镜像占用 + TTL
+ *  · `POST /api/assets/clean`  `{scope:'all'|'stale'|'kind', kind?}`（guard/payload 永不自动删）
+ *  · `GET  /api/assets/config` / `POST {ttlDays:3|7|30|0}`
+ */
+app.get('/api/assets/stats', async () => {
+  const base = assetStore.stats();
+  // 远程 js 镜像不走 manifest（core 侧写入），这里按目录统计给个总览
+  let jsCount = 0;
+  let jsBytes = 0;
+  try {
+    const dir = path.join(DATA_DIR, 'jslib-mirror');
+    const walk = (d: string): void => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const p2 = path.join(d, e.name);
+        if (e.isDirectory()) walk(p2);
+        else {
+          jsCount += 1;
+          jsBytes += fs.statSync(p2).size;
+        }
+      }
+    };
+    walk(dir);
+  } catch {
+    /* 目录不存在 ⇒ 视为 0 */
+  }
+  return { ...base, jslibMirror: { count: jsCount, bytes: jsBytes }, manifest: assetStore.manifestPath() };
+});
+
+app.post<{ Body: { scope?: 'all' | 'stale' | 'kind'; kind?: string } }>('/api/assets/clean', async (req) => {
+  const scope = req.body?.scope === 'all' ? 'all' : req.body?.scope === 'kind' ? 'kind' : 'stale';
+  const kind = req.body?.kind as Parameters<typeof assetStore.clean>[1];
+  const r = assetStore.clean(scope, kind);
+  console.log(`[assets] 清理 scope=${scope}${kind ? ` kind=${kind}` : ''} ⇒ 删除 ${r.removed} 项 / ${(r.bytes / 1048576).toFixed(1)}MB`);
+  return { ok: true, ...r };
+});
+
+app.get('/api/assets/config', async () => ({ ttlDays: readAssetTtlDays(), options: ASSET_TTL_DAYS }));
+
+app.post<{ Body: { ttlDays?: number } }>('/api/assets/config', async (req, reply) => {
+  const n = Number(req.body?.ttlDays);
+  if (!(ASSET_TTL_DAYS as readonly number[]).includes(n)) {
+    return reply.code(400).send({ error: 'ttlDays 只接受 3 / 7 / 30 / 0（0=永久）' });
+  }
+  try {
+    fs.mkdirSync(path.dirname(assetConfigFile()), { recursive: true });
+    fs.writeFileSync(assetConfigFile(), JSON.stringify({ ttlDays: n }, null, 1));
+    assetStore.setTtlDays(n);
+    console.log(`[assets] TTL 改为 ${n === 0 ? '永久' : `${n} 天`}`);
+    return { ok: true, ttlDays: n };
+  } catch (e) {
+    return reply.code(500).send({ error: `写入失败：${e instanceof Error ? e.message : String(e)}` });
+  }
+});
 
 app.get('/api/diag', async (req) => {
   const reset = (req.query as { reset?: string } | undefined)?.reset;
@@ -8781,6 +8872,23 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
   }
   const raw = req.query.u ?? '';
   /**
+   * `#968` **先守卫再请求**：`www.sudugu.orghttp://…` 这类拼接坏链根本不该发请求。
+   * `#967` **负缓存/主机短路**：已经确认取不到的 URL/host 立刻失败，不再等满图片预算。
+   */
+  {
+    const guard = guardProxyUrl(raw);
+    if (!guard.ok) {
+      console.warn(`[proxy] 源规则 URL 非法（${guard.reason}）：${String(raw).slice(0, 120)}`);
+      return reply.code(400).send({ error: `URL 非法：${guard.reason}`, url: String(raw).slice(0, 200) });
+    }
+    if (proxyFailureGate.hostBlocked(guard.url)) {
+      return reply.code(504).send({ error: '该图床近期连续失败，已临时跳过（5 分钟后自动恢复）', url: guard.url });
+    }
+    if (proxyFailureGate.urlBlocked(guard.url)) {
+      return reply.code(504).send({ error: '该资源近期取不到，已临时跳过（15 分钟后自动重试）', url: guard.url });
+    }
+  }
+  /**
    * `#780` ③：封面失败**采样**日志（只观测）。
    * 目的：补上「14/40 到底是 404、429、5xx 还是超时」这个缺失维度 ——
    * 401/403/404 本来就有 `[proxy] 上游 …换 Referer` 痕迹，而 5xx/429/超时此前完全静默。
@@ -8797,6 +8905,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
       ms: Date.now() - proxyFailStartedAt,
       url: raw,
     });
+    // `#967` 无论是否被采样限流，都要进负缓存（限流只影响日志，不影响策略）
+    proxyFailureGate.noteFail(String(raw));
     if (line) console.warn(line);
   };
   /**
@@ -9182,6 +9292,11 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
      * 一句话：**502 只留给真正的中介故障**；上游明确的拒绝（403/404/429）原样透传，
      * 让读状态码的调用方（页内脚本）能区分「限流」与「加载失败」。
      */
+    /**
+     * `#967` 上游这次通了 ⇒ 清掉该 URL 的失败记录与该 host 的连续失败计数
+     * （否则「修好了还被短路 5 分钟」）。
+     */
+    if (res.status < 400) proxyFailureGate.noteOk(String(raw));
     const action = proxyStatusAction(res.status);
     if (action === 'gateway-502') {
       noteProxyFailure(res.status);

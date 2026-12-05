@@ -83,3 +83,4 @@ export * from './net';
  * 订阅源（`type===2`）缺这条通路 ⇒ 正文 HTML 进沙箱 iframe，Chromium 无原生 HLS ⇒ 黑屏 0:00。
  */
 export * from './content/media-extract';
+export * from './assets/store';

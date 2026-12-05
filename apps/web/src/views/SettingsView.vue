@@ -19,6 +19,8 @@ import CacheGovernancePanel from '../components/CacheGovernancePanel.vue';
 import EpgSourcesPanel from '../components/EpgSourcesPanel.vue';
 import TtsEnginePanel from '../components/TtsEnginePanel.vue';
 import { getTvboxCookies, getTvboxParse, saveTvboxCookies, saveTvboxParse } from '../api';
+// `#965` 资源缓存（jar / 脱壳产物 / 远程 js 镜像）
+import { cleanAssets as cleanAssetsApi, getAssetStats, setAssetTtl, type AssetStats } from '../api';
 import { closePanLogin, harvestPanLogin, panLoginStatus, startPanLogin, type PanPlatform } from '../api';
 import { listSiteCustomize, removeSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 // `#635` 启停（本机偏好）+ 列表展示用纯逻辑（源归属 / 更新时间 / 内容摘要）
@@ -542,6 +544,7 @@ const SECTIONS = [
   // `#208` ⑤：源分享（直链上传规则 —— 决定「分享口令」把源文件传到哪个网盘）
   { id: 'share', name: '源分享' },
   // `#210`：自动化与运维（定时更新书架 / 性能面板 / 崩溃日志）
+  { id: 'assets', name: '资源缓存' },
   { id: 'ops', name: '运维' },
   /**
    * `#209`：**桌面端专属**分区（托盘/快捷键/文件关联/开机自启）。
@@ -554,6 +557,7 @@ const SECTIONS = [
 const section = ref('appearance');
 function go(s: string) {
   section.value = s;
+  if (s === 'assets' && !assetStats.value) void refreshAssets();
 }
 
 /* ------------------------------------------------------------------ *
@@ -912,6 +916,55 @@ const opsMsg = ref<{ kind: 'ok' | 'err' | 'warn'; text: string } | null>(null);
 const opsBusy = ref<'' | 'run' | 'save'>('');
 const intervalDraft = ref(60);
 let opsTimer: ReturnType<typeof setInterval> | null = null;
+
+/* `#965` 资源缓存：统计 / TTL / 清理（数据来自 `/api/assets/*`） */
+const assetStats = ref<AssetStats | null>(null);
+const assetTtl = ref<number>(7);
+const assetBusy = ref(false);
+const assetMsg = ref('');
+function fmtAssetBytes(n: number): string {
+  if (!n || n < 0) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+async function refreshAssets(): Promise<void> {
+  assetBusy.value = true;
+  try {
+    assetStats.value = await getAssetStats();
+    assetTtl.value = assetStats.value.ttlDays;
+    assetMsg.value = '';
+  } catch (e) {
+    assetMsg.value = `读取失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    assetBusy.value = false;
+  }
+}
+async function saveAssetTtl(): Promise<void> {
+  assetBusy.value = true;
+  try {
+    const r = await setAssetTtl(assetTtl.value);
+    assetMsg.value = r.ttlDays === 0 ? '已设为永久（不主动刷新）' : `已设为 ${r.ttlDays} 天`;
+    await refreshAssets();
+  } catch (e) {
+    assetMsg.value = `保存失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    assetBusy.value = false;
+  }
+}
+async function cleanAssets(scope: 'all' | 'stale'): Promise<void> {
+  assetBusy.value = true;
+  try {
+    const r = await cleanAssetsApi(scope);
+    assetMsg.value = `已清理 ${r.removed} 项 · 释放 ${fmtAssetBytes(r.bytes)}`;
+    await refreshAssets();
+  } catch (e) {
+    assetMsg.value = `清理失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    assetBusy.value = false;
+  }
+}
 
 /* `#558` 源医生巡检间隔（四档，默认 7 天）。配置不随 5s 轮询刷 —— 它只在用户改时才变 */
 const patrolCfg = ref<PatrolConfig | null>(null);
@@ -2867,6 +2920,52 @@ watch(section, (s) => {
           </button>
           <span class="hint">保存后「分享口令」立刻改用这条（不用重启服务）。</span>
         </div>
+      </template>
+
+      <!-- `#965` 资源缓存：jar / 脱壳产物 / 远程 js 镜像的统计、时效与清理 -->
+      <template v-else-if="section === 'assets'">
+        <h3>资源缓存</h3>
+        <div class="sh-sub">
+          TVBox / JAR 源依赖的 jar、脱壳产物，以及远程 js 脚本，都会**存到本机**，断网也能继续用。
+          超过时效会在后台自动重拉：重拉成功替换旧的；失败但旧的还能用就继续用；旧的已经坏了才清掉。
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info"><b>缓存时效</b><span>到期后下次使用会在后台重拉；「永久」表示不主动刷新（失败时才重拉）</span></div>
+          <select v-model.number="assetTtl" data-assets-ttl @change="saveAssetTtl" :disabled="assetBusy">
+            <option :value="3">3 天</option>
+            <option :value="7">7 天（默认）</option>
+            <option :value="30">30 天</option>
+            <option :value="0">永久</option>
+          </select>
+        </div>
+
+        <div class="setting-row" v-if="assetStats">
+          <div class="setting-info">
+            <b>当前占用</b>
+            <span>
+              {{ assetStats.count }} 项 · {{ fmtAssetBytes(assetStats.bytes) }}
+              <template v-if="assetStats.jslibMirror.count">
+                （另有远程 js 镜像 {{ assetStats.jslibMirror.count }} 个 / {{ fmtAssetBytes(assetStats.jslibMirror.bytes) }}）
+              </template>
+            </span>
+          </div>
+          <div class="hint">
+            <span v-if="assetStats.stale">过期 {{ assetStats.stale }}</span>
+            <span v-if="assetStats.broken">· 损坏 {{ assetStats.broken }}</span>
+            <span v-if="!assetStats.stale && !assetStats.broken">全部在时效内</span>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info"><b>清理</b><span>清理后下次用到会自动重拉；脱壳产物（离线资产）不会被自动删除</span></div>
+          <div class="btn-row">
+            <button class="btn sm" data-assets-clean-stale :disabled="assetBusy" @click="cleanAssets('stale')">清理过期</button>
+            <button class="btn sm" data-assets-clean-all :disabled="assetBusy" @click="cleanAssets('all')">全部清理</button>
+            <button class="btn sm" data-assets-refresh :disabled="assetBusy" @click="refreshAssets">刷新统计</button>
+          </div>
+        </div>
+        <div class="hint" v-if="assetMsg">{{ assetMsg }}</div>
       </template>
 
       <!-- `#210` 运维：定时更新书架 / 性能面板 / 崩溃日志（数据全部来自服务端，浏览器桌面端都能用） -->
