@@ -68,3 +68,30 @@ runner：windows-latest（40min 超时）
 
 - 新增 `.github/workflows/release.yml`（`#970`）；公开快照已推（`e8ba8d2`）。
 - 无其它代码改动。
+
+---
+
+## 5. 结案（21:25~21:40）
+
+**① 体积/压缩：结案，不做。**
+用户判定收益不大 ⇒ 不拆分、不压缩。理由已固化在 §1/§2：jsdom×3 是「自包含」必然，
+上限 ~14MB，而 zip 112MB 里 Electron 运行时占 ~100MB，边际收益 4~6MB；压缩还要改补丁脚本、
+牺牲行号排障。**后续不再重提**，除非出现「启动明显变慢」的实测证据。
+
+**② CI dry-run 实测通过（不发布）。**
+
+```
+run 47525416191  workflow_dispatch  dry_run=true  → success
+步骤：Checkout ✓ pnpm ✓ Node ✓ Install ✓ Verify version ✓ Build server ✓ Prepare dist ✓
+     Guard(无源) ✓ electron-builder ✓ Upload artifact ✓ Publish(skipped) ✓
+artifact：yuedu-1.0.26120502-win  112.4MB（与本机 zip 112.5MB 一致）
+Releases：未新增（仍 11 条，最新 v1.0.26120502）
+```
+
+**首跑发现并修掉的问题**：`Verify version` 用了 `github.event.inputs.tag || github.ref_name`，
+手动触发时 `ref_name=main` ⇒ 与 `v1.0.26120502` 不等 ⇒ 直接失败。
+修法：按事件类型取 tag（push 用 `ref_name`，dispatch 只用输入框；留空则跳过校验）。
+
+**另一个环境问题**：本机 `git push` 走 HTTP 代理持续 `CONNECT tunnel failed, response 502`，
+而 `api.github.com` 正常 ⇒ 本次公开仓 `main` 的两次更新改用 **Contents API**（`PUT /contents`）完成，
+本地 `public` 分支暂时落后于远端，下次数通时再 `push --force` 对齐。

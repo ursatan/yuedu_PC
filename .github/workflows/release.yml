@@ -59,7 +59,8 @@ jobs:
         shell: bash
         run: |
           PKG=$(node -p "require('./apps/desktop/package.json').version")
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          # push 事件用 ref_name（tag）；手动触发只用输入框里的 tag（留空=按 package.json 走，不校验）
+          if [ "${{ github.event_name }}" = "push" ]; then TAG="${{ github.ref_name }}"; else TAG="${{ github.event.inputs.tag }}"; fi
           echo "pkg=$PKG tag=$TAG"
           if [ -n "$TAG" ] && [ "$TAG" != "v$PKG" ] && [ "$TAG" != "$PKG" ]; then
             echo "::error::tag($TAG) 与 package.json version($PKG) 不一致，请先改版本号再打 tag"
