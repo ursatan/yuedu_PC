@@ -130,7 +130,7 @@ test('`#956` 未命中标准 jar 的 Guard 源：**入库并延后判定**（不
   // 用户口径：95 站已通约 40%，判据应看 jar 实体而不是类名 ⇒ 先入库，首次使用时判定
   assert.equal(r.rows.length, 1);
   assert.equal(r.skipped, 0);
-  assert.equal((r.triage as Record<string, unknown> | undefined)?.['guardDeferred'], 1);
+  assert.equal((r.triage as unknown as Record<string, unknown> | undefined)?.['guardDeferred'], 1);
   assert.equal(r.rows[0]?.runtime, 'jar');
 });
 
@@ -160,7 +160,7 @@ test('`#941` 17 条 Guard 命中映射：改写成标准类并指向标准 jar',
   assert.equal(r.skipped, 0);
   assert.equal(r.triage?.total, 5);
   assert.equal(r.triage?.jar, 5);
-  assert.equal((r.triage as Record<string, unknown> | undefined)?.['guardDeferred'], 2);
+  assert.equal((r.triage as unknown as Record<string, unknown> | undefined)?.['guardDeferred'], 2);
   assert.equal(r.rows[0]?.runtime, 'jar', '预览逐项标注实际运行时');
 });
 
