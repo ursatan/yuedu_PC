@@ -1,0 +1,101 @@
+# `#970` 打正式包并发布到 GitHub Releases（win 绿色 zip）
+#
+# 触发方式：
+#   1) 打 tag：`git tag v<版本> && git push origin v<版本>`（公开仓）；
+#   2) 手动：Actions → release → Run workflow（填 tag，只出 artifact 不发布时可改 inputs）。
+#
+# 前置：公开树里必须能跑通 `build-server.mjs` / `prepare-dist.mjs`（脚本已在白名单内）；
+# 版本号以 `apps/desktop/package.json` 的 `version` 为准，tag 必须与之一致（下方有校验）。
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（如 v1.0.26120503；留空则用 package.json 版本）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.24.0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install deps
+        run: pnpm install --frozen-lockfile
+
+      # 版本一致性：tag（或手动输入）必须等于 package.json 的 version，避免「包名/关于页/Release」三处不一致
+      - name: Verify version
+        shell: bash
+        run: |
+          PKG=$(node -p "require('./apps/desktop/package.json').version")
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "pkg=$PKG tag=$TAG"
+          if [ -n "$TAG" ] && [ "$TAG" != "v$PKG" ] && [ "$TAG" != "$PKG" ]; then
+            echo "::error::tag($TAG) 与 package.json version($PKG) 不一致，请先改版本号再打 tag"
+            exit 1
+          fi
+          echo "VERSION=$PKG" >> "$GITHUB_ENV"
+
+      - name: Build server bundle
+        run: node apps/desktop/build-server.mjs
+
+      - name: Prepare release assets (web + dist, 不携带任何源)
+        env:
+          YUEDU_RELEASE: '1'
+        run: node apps/desktop/prepare-dist.mjs
+
+      - name: Guard — 产物不得包含源
+        run: node scripts/check-release-clean.mjs apps/desktop/web-dist apps/desktop
+
+      - name: Package (electron-builder → win zip)
+        working-directory: apps/desktop
+        run: npx --yes electron-builder --win --config.directories.output=release-ci
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yuedu-${{ env.VERSION }}-win
+          path: apps/desktop/release-ci/*.zip
+          retention-days: 7
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: YueDu ${{ env.VERSION }}
+          files: apps/desktop/release-ci/*.zip
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            Windows x64 绿色包（免安装）。解压后运行 `YueDu.exe`；`YueDu.exe --server-only` 为纯服务端形态。
+
+            - 版本号规则：`1.0.<YYMMDD><两位序号>`；本包 `${{ env.VERSION }}`
+            - **不含任何源**：源须自行导入，首次启动自动创建空库
+            - 产物由 CI 构建：`pnpm install` → `build-server.mjs` → `prepare-dist.mjs` → `electron-builder`
