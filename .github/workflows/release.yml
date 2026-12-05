@@ -17,6 +17,11 @@ on:
         description: '要发布的 tag（如 v1.0.26120503；留空则用 package.json 版本）'
         required: false
         default: ''
+      dry_run:
+        description: '只构建、不发布（测试用）'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
@@ -85,6 +90,8 @@ jobs:
           retention-days: 7
 
       - name: Publish GitHub Release
+        # 只有「推 tag」或「手动跑且 dry_run=false」才发布；测试跑只留 artifact
+        if: github.event_name == 'push' || inputs.dry_run == false
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
