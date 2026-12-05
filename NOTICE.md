@@ -15,7 +15,17 @@
   - **首次启动自动创建**空库与表结构，无需手动建表；
   - 空库不影响使用：应用照常启动，源列表为空，在「源管理」导入 JSON 或手动新建即可。
 
+## 发布产物与校验
+
+- 发布包（GitHub Releases 的 `YueDu-<版本>-win.zip`）在构建时以**发布模式**生成：
+  `YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`（不拷源语料、清掉上次开发构建残留）；
+- 打包前后都会跑 `pnpm check:release`（`scripts/check-release-clean.mjs`）：**exit 0 才允许发布**，
+  判据是「产物里不存在源文件/源目录」，而不是全文搜某个字段名；
+- 首次启动自动创建空库 `data/yuedu.db`；源由使用者自行导入。发布包内不含 `data/seed/`、
+  `data/jslib-mirror/`、任何 `*.db` 或第三方 jsLib 镜像。
+
 ## 第三方组件与许可
+
 
 | 组件 / 项目 | 用途 | 许可 |
 |-|-|-|

@@ -39,6 +39,15 @@ pnpm --filter @yuedu/server start
 pnpm --filter @yuedu/desktop dist   # 绿色 zip（唯一发布产物；YueDu.exe 加 --server-only 即服务端形态）
 ```
 
+## 发布版本
+
+正式版以 **GitHub Releases** 分发，只有「绿色 zip」（`YueDu-<版本>-win.zip`），免安装：
+
+- 版本号规则 `1.0.<YYMMDD><两位序号>`（同日第二版 `…02`），三处一致：`apps/desktop/package.json`
+  = 「设置 · 关于」显示值 = zip 名；
+- 发布包里**不含任何源**（打包前由 `pnpm check:release` 硬校验，见下节）；
+- 解压后运行 `YueDu.exe` 即桌面端；`YueDu.exe --server-only` 为纯服务端形态。
+
 ## 校验
 
 ```bash

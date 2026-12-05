@@ -571,6 +571,7 @@ const APP_VERSION = __APP_VERSION__;
  * 逐轮过程记录（含实测结论与踩坑）在仓库 `docs/rounds/`，这里不搬。
  */
 const CHANGELOG: Array<{ date: string; text: string }> = [
+  { date: '2026-12-05', text: '正式版改由 GitHub Releases 分发（只发绿色 zip）；发布前自动校验产物不含任何源；README / NOTICE 补齐发布说明与版本号规则' },
   { date: '2026-12-04', text: '书源体检改为分批跑 + 逐条回写（不再卡「排队中」）；失败原因分类（网络/规则/选择器/未配置）；网盘播前自动清理 /TV；网盘登录支持 115 与阿里云盘；导入不再按类名拦 Guard 源，ARM 加固源自动禁用并标注' },
   { date: '2026-12-03', text: 'TVBox 站点源订阅导入（多仓拆单仓）；本地包 / 本地蜘蛛移入 TVBox 页；导入框只按 Esc 与 ✕ 关闭' },
   { date: '2026-12-01', text: '网盘扫码登录与 Cookie 文件落盘；荐片「加载更多」修复；漫画章节交界跳章修复；网页全屏 Esc 不再黑屏' },
