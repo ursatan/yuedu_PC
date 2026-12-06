@@ -1,5 +1,7 @@
 # 正式发版流程（`#970`，2026-12-06 定稿）
 
+> 全流程入口是 [`notes-eod.md`](notes-eod.md)（口令「做日终总结」）；本文件只细化**发版/CI** 这一段。
+
 > **唯一正式的对外发版路径**：本地只负责「升版本 + 推快照 + 打 tag」，出包与挂 Release 全在 CI 完成。
 > 工作流：`.github/workflows/release.yml`（`windows-latest` · `permissions: contents: write` · **不需要任何 secret**）。
 
