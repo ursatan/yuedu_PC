@@ -3246,6 +3246,14 @@ export const useReaderStore = defineStore('reader', () => {
      * 语义与 `readFirstDirect` 完全一致 —— 关闭/返回整关回列表（见 closeTopLayer）。
      */
     rssArticle.value = true; // `#414`
+    /**
+     * 用户 2026-12-06：单链接订阅源（源仓库(官方纯净)/月見乃依）**首次点击仍先铺详情页**再自动进正文。
+     * 真因：`ReaderOverlay` 铺详情页的判据是 `r.detail && !r.directRead`（模板 7815 行），
+     * 而这里只置了 `rssArticle`、没置 `directRead` ⇒ 合成详情 `detail` 一到位就铺出详情页。
+     * `readFirstDirect` 里一直是「先 openDetail 再武装 directRead」，openWeb 这条路漏了同一件事。
+     * 置位后：过渡期只有「加载中…」，首章/网页到位即正文 —— 与用户要求一致（无详情页中间态）。
+     */
+    directRead.value = true;
     detail.value = { title, chapters: [{ title, payload }] };
     chapterIdx.value = 0;
     lastReadIdx.value = 0;

@@ -365,3 +365,17 @@ maccms 全量 **62/62**。
 - **B** 壳层加「导航拦截」：把 iframe 的 document URL 变成 `/api/webview?u=…`（同源 3000），
   再把落在该前缀下的导航 302 回外壳 ⇒ 保留现有 UI，但要新增一个端点与防循环逻辑；
 - **C** 保持现状，遇到 SPA 源提示「用浏览器打开」。
+
+---
+
+## 15. 单链接订阅源首次点击仍进详情页（20:21，已修）
+
+`ReaderOverlay` 铺详情页的判据是 `r.detail && !r.directRead`（模板 7815 行）。
+`readFirstDirect` 一直是「先 openDetail 再武装 `directRead`」，而 **`openWeb` 这条路漏了武装** ——
+单链接源（源仓库(官方纯净) / 月見乃依）走 `openWeb` 时 `detail` 一到位就铺出详情页，
+网页取完后自动跳正文 ⇒ 用户看到「首次：卡片→详情→正文；二次：直接正文」。
+
+修法（`stores/reader.ts` 的 `openWeb`）：在合成 `detail` 之前置 `directRead = true`，
+过渡期只显示「加载中…」，网页到位即正文 —— 与 `#344` 的同一语义，也与用户要求「无需详情页」一致。
+
+- web typecheck 0；构建 49.50s；`web-dist` 已同步（静态资源热生效，不用重启服务）。
