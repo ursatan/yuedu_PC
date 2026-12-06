@@ -219,10 +219,39 @@ export function buildStorageShim(opts: { snapshot?: string; key?: string } = {})
     'try{obj[name].getItem("__yuedu_probe__");return;}catch(e){}',
     'try{Object.defineProperty(obj,name,{value:mk(),configurable:false,enumerable:true,writable:false});}catch(e){}',
     '}',
+    /**
+     * 用户 2026-12-06（`miyao.html` 密钥页）：沙箱 iframe 里**访问 `window.caches` 会抛**
+     * `SecurityError: Cache storage is disabled because the context is sandboxed…`。
+     * 那一页的第一句就是 `if ('caches' in window) { caches.keys()… }` ⇒ 抛错把整个内联脚本打断，
+     * 后面的密钥生成/「复制密钥」全不执行（症状：密钥整块消失，页面只剩两个静态按钮）。
+     * 修法：给它一个 **no-op 替身**（页面只是想清缓存，清不掉无副作用）。
+     */
+    'try{void window.caches.keys;}catch(e){',
+    'try{Object.defineProperty(window,"caches",{value:{',
+    'keys:function(){return Promise.resolve([]);},',
+    'delete:function(){return Promise.resolve(true);},',
+    'has:function(){return Promise.resolve(false);},',
+    'match:function(){return Promise.resolve(undefined);},',
+    'open:function(){return Promise.resolve({});}',
+    '},configurable:true});}catch(e2){}',
+    '}',
     'patch(window,"localStorage");',
     'patch(window,"sessionStorage");',
-    // document.cookie：读抛错才垫（get/set 都要 —— 写 cookie 与读同样常见）
-    'try{void document.cookie;}catch(e){',
+    /**
+     * 用户 2026-12-06 实测（`miyao.html` 密钥页）：**沙箱 iframe（不透明源）里
+     * 读 `document.cookie` 在 Chromium 下返回空串而不抛错，但「写」会抛 SecurityError**
+     * ⇒ 旧的「读抛错才垫」永远不触发 ⇒ 页面脚本 `setCookie()` 抛错中断，
+     * 后半段的 `innerText=密钥` / 显示「复制密钥」全部不执行（症状：密钥整块消失）。
+     * 修法：不透明源（`location.origin === 'null'`）**无条件**垫；其余仍按「读抛错」自门控。
+     */
+    'var __opaque=false;try{__opaque=(location.origin==="null");}catch(e){__opaque=true;}',
+    'if(__opaque){',
+    'var c="";',
+    'Object.defineProperty(document,"cookie",{',
+    'get:function(){return c;},',
+    'set:function(v){try{v=String(v);var i=v.indexOf("=");var k=i<0?v:v.slice(0,i);var pair=k+"="+(i<0?"":v.slice(i+1));var parts=c?c.split("; "):[];var rep=false;for(var j=0;j<parts.length;j++){if(parts[j].indexOf(k+"=")===0){parts[j]=pair;rep=true;break;}}if(!rep)parts.push(pair);c=parts.join("; ");}catch(e2){}},',
+    'configurable:false,enumerable:true});',
+    '}else try{void document.cookie;}catch(e){',
     'try{var c="";',
     'Object.defineProperty(document,"cookie",{',
     'get:function(){return c;},',

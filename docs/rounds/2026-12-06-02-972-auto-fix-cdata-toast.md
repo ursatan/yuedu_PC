@@ -154,3 +154,31 @@ payload.link 是 http(s)  →  reader.openWeb(sourceId, link, title)   // 补壳
 
 - web typecheck 0；`apps/web` 用例 **799/799**（+2）；
 - 前端重建 56.50s，`web-dist` 已同步；3000 现为 `index-BKaQKKzd.js`（静态资源热生效，无需重启服务）。
+
+---
+
+## 9. 密钥页仍空白 —— 真凶是 `window.caches`（14:05 追查，已修并实测）
+
+用无头 Edge + **与阅读页完全相同的 sandbox** 复现（`srcdoc` + `allow-scripts` 无 `allow-same-origin`），
+在裸页里装 `window.onerror` 抓到真错误：
+
+```
+Uncaught SecurityError: Failed to read the 'caches' property from 'Window':
+Cache storage is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag.
+```
+
+`miyao.html` 的第一句就是 `if ('caches' in window) { caches.keys()… }` ⇒ 抛错把**整个内联脚本**打断
+⇒ 后面的 `autoGenerateKey()` 根本没执行 ⇒ 密钥块与「复制密钥」按钮都不出现（不是我们丢了脚本）。
+
+**修法**（`html-shell.ts` 的存储垫片段）：沙箱里给 `window.caches` 一个 **no-op 替身**
+（`keys→[]` / `delete→true` / `has→false` / `match→undefined` / `open→{}`），页面「清缓存」无实际副作用。
+另外顺手把 cookie 垫片改成**不透明源无条件垫**：Chromium 在沙箱里读 `document.cookie` 返回空串
+而不抛，只有**写**才抛 ⇒ 旧的「读抛错才垫」永远不触发。
+
+**实测（同一 sandbox，修后）**：
+
+```
+{"probe":"3bejJGpf+HObg9ADDjmTVbQ9MhVgix4M8xIpcMhkbGN8…","btn":"block"}
+```
+
+密钥串正常生成、复制按钮 `display:block`。回归锁 3 条（脚本保留 / cookie 垫片 / caches 替身）。
