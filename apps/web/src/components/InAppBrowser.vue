@@ -28,6 +28,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { buildHtmlDoc } from '../utils/html-shell';
+import { fetchWebSource } from '../utils/web-doc';
+// 用户 2026-12-06：**应用内浏览器也接嗅探**（页面里的视频/直播流直接起播放器）
+import { collectMediaCandidates, inferPlayFormat } from '@yuedu/core/media-extract';
+import { usePlayerStore } from '../stores/player';
 import { dataUrlHtml } from '../utils/data-url';
 import { dispatchSchemeImport } from '../utils/scheme-import';
 // `#453` 内嵌真浏览器出口（**不 import Electron API**，能力探测由它负责）
@@ -320,6 +324,47 @@ function onKey(e: KeyboardEvent): void {
 }
 
 /** 把「当前浏览的 host」登记给主进程（清空 = 不接管任何站点） */
+/**
+ * 用户 2026-12-06：**把嗅探引进应用内浏览器**。
+ *
+ * 做法与阅读页同一条判据：取当前页原文（`/api/proxy`，带 sid 才有防盗链头）→
+ * `collectMediaCandidates()`（core 唯一实现，已按「HLS 优先 / 预览片段降权」排序）→ 起播放器。
+ * 多候选**整组进选集**（同一页里的多集/多线路可切换），不是只播第一条。
+ */
+const player = usePlayerStore();
+const sniffing = ref(false);
+async function sniffHere(): Promise<void> {
+  const u = cur.value;
+  if (!u || !/^https?:\/\//i.test(u) || sniffing.value) return;
+  sniffing.value = true;
+  try {
+    const raw = await fetchWebSource(u, String(props.sourceId ?? ''));
+    const cands = collectMediaCandidates(raw).filter((x) => /^https?:\/\//i.test(x));
+    if (!cands.length) {
+      err.value = '这个页面没有嗅探到可播放的媒体地址（可能是纯网页/需要点击后才加载）';
+      return;
+    }
+    const items = cands.map((x, i) => {
+      const f = inferPlayFormat(x);
+      return { url: x, ...(f && f !== 'unknown' ? { format: f } : {}), title: `候选 ${i + 1}` };
+    });
+    const f0 = items[0]?.format;
+    player.openDirect({
+      title: shownTitle.value || u,
+      sourceId: String(props.sourceId ?? ''),
+      url: items[0]!.url,
+      ...(f0 ? { format: f0 } : {}),
+      items,
+      index: 0,
+    });
+    err.value = '';
+  } catch (e) {
+    err.value = `嗅探失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    sniffing.value = false;
+  }
+}
+
 function syncInAppScope(u: string): void {
   let host = '';
   try { host = new URL(u).host; } catch { host = ''; }
@@ -399,6 +444,11 @@ watch(cur, (u) => {
           @keydown.enter="submitUrl"
         />
         <button v-if="cur && siteHost" class="iab-btn" data-iab-site title="站点定制（CSS/JS · 阅读模式）" @click="siteDlgOpen = true">🎨</button>
+        <button
+          v-if="cur" class="iab-btn" :disabled="sniffing"
+          title="嗅探本页媒体地址（多个候选会进播放器选集）"
+          @click="sniffHere"
+        >{{ sniffing ? '嗅探中…' : '嗅探' }}</button>
         <button v-if="cur" class="iab-btn" title="用本机真浏览器打开（需要浏览器 Cookie 的源用这个）" @click="emit('open-external', cur)">
           本机 ↗
         </button>

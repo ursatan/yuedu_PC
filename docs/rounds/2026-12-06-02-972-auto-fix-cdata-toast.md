@@ -485,3 +485,34 @@ maccms 全量 **62/62**。
 - 用例总数 **801/801**；web typecheck 0；构建 49.8s，`web-dist` 已同步。
 
 > ⚠️ 生效条件：主进程/preload 改了（`apps/desktop/main.js` / `preload.js`）⇒ **要重启桌面应用**（不是重启 3000）。
+
+---
+
+## 19. 应用内浏览器：子帧深链（导入书源）+ 页面嗅探（22:26~23:05）
+
+### 19.1 `yuedu://booksource/importonline?src=…` 在 InAppBrowser 里唤不起
+
+- 之前只有**阅读页**（顶层文档）能唤起：深链走 `will-navigate`；
+- 应用内浏览器的页面在 **iframe（子帧）** 里 ⇒ 主窗口 `will-navigate` 收不到 ⇒ 用户看到"点了没反应"。
+
+修法（`apps/desktop/main.js`）：
+
+1. 新增 `mainWindow.webContents.on('will-frame-navigate')`：命中 `yuedu:` / `legado:` ⇒
+   `preventDefault()` + `sendSchemeUrl(u)`（判型仍在 web 侧 `scheme-import.ts` 唯一实现）；
+2. `setWindowOpenHandler` 里**深链优先**：`yuedu:`/`legado:` 一律转渲染进程，**不再** `shell.openExternal`
+   （否则会真的去拉起系统注册的应用/浏览器）。
+
+### 19.2 应用内浏览器接嗅探
+
+工具条新增「嗅探」按钮（`InAppBrowser.vue`）：
+
+- 取当前页原文 `fetchWebSource(cur, sourceId)`（带 sid ⇒ 防盗链头生效）；
+- `collectMediaCandidates()`（core 唯一实现，已按 **HLS 优先 / 预览片段降权** 排序）；
+- 多候选整组进播放器**选集**（`player.openDirect({items,index})`），不是只播第一条；
+- 没嗅到 ⇒ 明确提示（不静默）；失败 ⇒ 带原因。
+
+### 19.3 门禁
+
+web typecheck 0 · 用例 **801/801** · 构建 50.5s · `web-dist` 已同步。
+
+> ⚠️ 生效条件：`main.js` / `preload.js` 改动需要**重启桌面应用**（不是重启 3000）。

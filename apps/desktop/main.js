@@ -2138,6 +2138,19 @@ function createWindow() {
     if (isMain && !String(url).startsWith('file://')) showOffline();
   });
   /**
+   * 用户 2026-12-06：应用内浏览器里点「导入书源」生成的是 `yuedu://booksource/importonline?src=…`，
+   * 这类**深链发生在 iframe 里** ⇒ 主窗口的 `will-navigate` 收不到（只有阅读页这种顶层能唤起）。
+   * `will-frame-navigate` 覆盖所有子帧：命中 `yuedu:` / `legado:` 就转回渲染进程。
+   */
+  mainWindow.webContents.on('will-frame-navigate', (e, url) => {
+    const u = String(url || '');
+    if (/^(yuedu|legado):/i.test(u)) {
+      e.preventDefault();
+      sendSchemeUrl(u);
+    }
+  });
+
+  /**
    * 外链走系统浏览器（阅读站广告/跳转不污染桌面窗口）。
    *
    * ★ 用户 2026-12-06：**应用内浏览器开着时，站内新窗口链接要留在当前页**（不要跳系统浏览器）。
@@ -2146,6 +2159,11 @@ function createWindow() {
    */
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     const u = String(url || '');
+    // 深链（导入书源/替换规则）绝不能交给系统浏览器：转回渲染进程，判型仍在 web 侧唯一实现
+    if (/^(yuedu|legado):/i.test(u)) {
+      sendSchemeUrl(u);
+      return { action: 'deny' };
+    }
     if (!u.startsWith(URL_BASE)) {
       let host = '';
       try { host = new URL(u).host; } catch { host = ''; }
