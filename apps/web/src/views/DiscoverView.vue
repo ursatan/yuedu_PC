@@ -887,6 +887,18 @@ function openDetail(it: Record<string, unknown>) {
 function readFirst(it: Record<string, unknown>) {
   // `#356`：与 `openDetail` 同一条纪律 —— 订阅源一律直达，不经过详情页
   if (isRss.value) {
+    /**
+     * 用户 2026-12-06：`单 URL 订阅源`（源仓库(官方纯净)/月見乃依）点「打开」后正文标题变成「(无标题)」。
+     * 真因：卡片点击走 `openWeb`（带标题），而这里的「打开」**没有 webViewOnly 判断**，
+     * 落到 `readFirstDirect` ⇒ 合成单章的标题取不到 ⇒ 无标题。
+     * 修法：与 `openDetail` 完全同判据 —— webViewOnly + http(s) 链接就走 `openWeb`。
+     */
+    const link = String((it.payload as { link?: string } | undefined)?.link ?? '');
+    const src = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
+    if (isWebViewOnly(src ?? { webViewOnly: false }) && /^https?:\/\//i.test(link)) {
+      void reader.openWeb(b.value.sourceId, link, String(it.title ?? src?.name ?? link));
+      return;
+    }
     void reader.readFirstDirect(b.value.sourceId, it);
     return;
   }

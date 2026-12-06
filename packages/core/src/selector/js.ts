@@ -3334,7 +3334,14 @@ function hoistStmts(names: Iterable<string>, target = 'globalThis'): string {
 /** 扫描脚本里的声明名：函数声明（可提升，前置挂）与 var 声明（语句赋值，后置挂）分开 */
 function scanDecls(code: string, fns: Set<string>, vars: Set<string>): void {
   const fnRe = /(?:^|[;{}(),=\n])\s*function\s+([A-Za-z_$][\w$]*)\s*\(/g;
-  const varRe = /(?:^|[;{}\n])\s*var\s+([A-Za-z_$][\w$]*)/g;
+  /**
+   * 用户 2026-12-06 实测（订阅源「˃̶͈ ꇴ ˂̶͈」报 `imd is not defined`）：
+   * 原来只收 `var`，而**上游 Rhino 里 jsLib 顶层的 `let/const` 也是可见的**
+   * （源作者普遍写 `let imd='http://…'`）⇒ 规则代码引用时我们这边拿不到。
+   * 这里把 `let/const` 一并收进 `__yueduLibScope`；`collect` 里每个名字都有
+   * `typeof n !== 'undefined'` 守卫，块内作用域里的同名变量取不到就自动跳过，不会误挂。
+   */
+  const varRe = /(?:^|[;{}\n])\s*(?:var|let|const)\s+([A-Za-z_$][\w$]*)/g;
   let m: RegExpExecArray | null;
   while ((m = fnRe.exec(code))) fns.add(m[1] as string);
   while ((m = varRe.exec(code))) vars.add(m[1] as string);

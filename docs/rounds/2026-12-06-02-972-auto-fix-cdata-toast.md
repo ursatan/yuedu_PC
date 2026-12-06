@@ -64,3 +64,46 @@
 | `apps/web` | 797/797 |
 | 构建 | web ✓ 30.89s · bundle 17.8MB（`batch-child` 补丁 6 处）· `web-dist` 已同步 |
 | 3000 | 新 `index-BM-YNIjl.js` |
+
+---
+
+## 7. 用户提供源名后复现并修复（12-06 11:47~12:20）
+
+### 7.1 `˃̶͈ ꇴ ˂̶͈`：`imd is not defined` —— **根因在 jsLib 的 `let/const` 没进作用域**
+
+- 规则原文从库里取到（`raw.jsLib` 23KB 内联脚本，顶层写着 `let img=…; let imd=…; let imo=…`），
+  `ruleArticles` 用 `` `img`${imd}` `` 引用它。
+- 真因：`packages/core/src/selector/js.ts` 的 `scanDecls()` **只收 `var`**（`varRe` 只匹配 `var`），
+  而 `__yueduLibScope` 只挂被扫到的名字 ⇒ jsLib 顶层的 `let imd` 落在工厂函数内部、对外不可见。
+  上游 Rhino 里顶层 `let` 是可见的（源作者普遍这么写），所以我们这边必然 `imd is not defined`。
+- 修法：`varRe` 扩成 `(?:var|let|const)`；`collect` 里每个名字本就有 `typeof !== 'undefined'` 守卫，
+  块内同名变量取不到会自动跳过，不会误挂到作用域对象上。
+
+**实测**（重启 3000 后）：
+
+```
+源 ˃̶͈ ꇴ ˂̶͈ → category：items 6，无 error（修前 502 "imd is not defined"）
+首页 / 主页 / 赞赏支持 …（标题、链接均正常）
+```
+
+### 7.2 源仓库(官方纯净) / 月見乃依：「打开」进入标题变成「(无标题)」 —— 判据不一致
+
+两个源都是 `singleUrl: true` + `webViewOnly: true`（网页型订阅）：
+
+- 卡片点击 → `openDetail` 的 RSS 分支**先判 webViewOnly** ⇒ `reader.openWeb()`（带标题）；
+- 「打开」按钮 → `readFirst` 的 RSS 分支**没有这个判断** ⇒ `readFirstDirect()`（合成单章，标题取不到）；
+- 于是同一个卡片两条入口，一个标题正常、一个「(无标题)」。
+
+修法：`readFirst` 与 `openDetail` **同判据**（webViewOnly + http(s) 链接 ⇒ `openWeb`）。
+「首次点击经过详情页」的观感同源：`readFirstDirect` 内部会先 `openDetail` 再跳章，详情慢时过渡期铺的就是详情页。
+
+### 7.3 验证
+
+| 项 | 结果 |
+|---|---|
+| `pnpm -r` 相关 typecheck | core / engine-rss / web 全绿 |
+| core 用例 | 1406/1406 |
+| engine-rss 用例 | 143/143 |
+| 3000 重启后实测 | `˃̶͈ ꇴ ˂̶͈` category **6 条、0 错误**（修前 502） |
+
+> 注：为让 3000 加载新 bundle，本轮**重启了 3000**（原命令 `node --max-old-space-size=4096 apps/desktop/server-bundle.mjs`，已原样拉起）。
