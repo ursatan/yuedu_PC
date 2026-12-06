@@ -618,3 +618,41 @@ Web 端（无真视图）仍无法捕获，维持「MSE 静态嗅探拿不到」
 
 web typecheck 0 · 用例 **801/801** · 构建 45.3s · `web-dist` 已同步。
 ⚠️ `main.js`/`preload.js` 有改动 ⇒ **需重启桌面应用**。
+
+---
+
+## 23. Web 端：网页型订阅源回到「阅读页壳」（23:36）
+
+实测结论（用户 Web 端）：`InAppBrowser` 的「壳模式」在浏览器里**仍然点不动**，导入也唤不起 ——
+跨域 iframe 的点击不可见 + 壳取页慢（9s 级）时又退回原生，等于白折腾。
+
+而**阅读页那条路是本仓已验证可用的**：`reader.openWeb()` = `/api/proxy` 取页 + `buildHtmlDoc` 补壳 +
+导航桥（源仓库 / 月見乃依 此前都能正常跳转、导入链接也能点）。差别只在**谁持有那个壳**。
+
+处置（`DiscoverView` 的 RSS 分支，`openDetail` 与 `readFirst` 两处同判据）：
+
+```
+webViewOnly 源 且有 http(s) link：
+  · 桌面端（embeddedAvailable() 为真，有真 WebContentsView）⇒ InAppBrowser（原生点击可见、跨站可开）
+  · Web 端（无真视图）                                        ⇒ reader.openWeb() 回阅读页壳
+```
+
+`InAppBrowser` 的「壳 / 链接」按钮保留（Web 端其它场景仍可用），桌面端继续隐藏。
+
+### 回答「能不能自写 iframe 透传点击」
+
+**对第三方跨域页面：不能。** 同源策略下父页读不到 `contentDocument`、也拦不到内部的
+`window.open` / `location.href`。「透传点击」的前提是**文档由我们生成**：
+
+| 做法 | 点击可见 | 代价 |
+|---|---|---|
+| `srcdoc` + 注入导航桥（阅读页壳） | ✅ | 每次跳转整页重取（秒级）；SPA 运行环境被削弱 |
+| 同源托管（`/api/proxy` 直出 + `allow-same-origin`） | ✅ 且能读 DOM | 第三方页面跑在我们的 origin ⇒ 可读写 localStorage / 带身份调 `/api/*`，**XSS 级风险**，不接受 |
+| 第三方 `src` 直连 | ❌ | 无风险，但 `_blank` 点不动（现状） |
+| 桌面端 `WebContentsView` + 主进程拦截 | ✅ 且无 XSS | 需要桌面应用 |
+
+⇒ 所以「自写 iframe 透传点击」在 Web 端等价于「壳层」，没有第三种可能；这条路的代价我们已经量化过。
+
+### 门禁
+
+web typecheck 0 · 用例 **801/801** · 构建 42.1s · `web-dist` 已同步（刷新即生效）。

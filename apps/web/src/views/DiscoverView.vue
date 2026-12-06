@@ -15,6 +15,7 @@ import FilterDropdown from '../components/FilterDropdown.vue';
 import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 /* `#437` 启动页外链 → **应用内浏览器**（源作者的原话：「所有外链一律走内置浏览器」） */
 import InAppBrowser from '../components/InAppBrowser.vue';
+import { embeddedAvailable } from '../utils/embedded-webview';
 // `#310` 门控判据唯一实现（与源管理页/聚合搜索/换源搜索同一份，见 utils/source-gate.ts）
 import { searchUsable, isWebViewOnly } from '../utils/source-gate';
 /* `#448` 站地址 / 同站判定 / 「像不像页面」—— 与阅读页正文内跳转共用**同一份**判据 */
@@ -876,6 +877,18 @@ function openDetail(it: Record<string, unknown>) {
        * 脚本/前端路由/Cookie 全部按浏览器原生走；其余订阅源仍走阅读页壳（保住划词/样式/离线）。
        */
       if (src && isWebViewOnly(src)) {
+        /**
+         * 用户 2026-12-06（Web 端实测）：InAppBrowser 的「壳模式」在浏览器里仍点不动
+         * （跨域 iframe 的点击不可见；壳取页 >8s 时又退回原生）。
+         * 而**阅读页那条通路是本仓已验证可用的**（`openWeb` = `/api/proxy` + `buildHtmlDoc` 壳 + 导航桥，
+         * 源仓库/月見乃依此前都能正常跳转）⇒ 按运行环境分流：
+         *   · 桌面端（有真视图）⇒ InAppBrowser（原生点击可见、跨站也能开）；
+         *   · Web 端 ⇒ 回到阅读页壳（用户原话「回到阅读器打开」）。
+         */
+        if (!embeddedAvailable()) {
+          void reader.openWeb(b.value.sourceId, link, String(it.title ?? src.name ?? link));
+          return;
+        }
         webOpen.value = { url: link, title: String(it.title ?? src.name ?? link) };
         return;
       }
@@ -917,6 +930,18 @@ function readFirst(it: Record<string, unknown>) {
     const src = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
     if (/^https?:\/\//i.test(link)) {
       if (src && isWebViewOnly(src)) {
+        /**
+         * 用户 2026-12-06（Web 端实测）：InAppBrowser 的「壳模式」在浏览器里仍点不动
+         * （跨域 iframe 的点击不可见；壳取页 >8s 时又退回原生）。
+         * 而**阅读页那条通路是本仓已验证可用的**（`openWeb` = `/api/proxy` + `buildHtmlDoc` 壳 + 导航桥，
+         * 源仓库/月見乃依此前都能正常跳转）⇒ 按运行环境分流：
+         *   · 桌面端（有真视图）⇒ InAppBrowser（原生点击可见、跨站也能开）；
+         *   · Web 端 ⇒ 回到阅读页壳（用户原话「回到阅读器打开」）。
+         */
+        if (!embeddedAvailable()) {
+          void reader.openWeb(b.value.sourceId, link, String(it.title ?? src.name ?? link));
+          return;
+        }
         webOpen.value = { url: link, title: String(it.title ?? src.name ?? link) };
         return;
       }
