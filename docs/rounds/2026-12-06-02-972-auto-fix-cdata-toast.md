@@ -516,3 +516,39 @@ maccms 全量 **62/62**。
 web typecheck 0 · 用例 **801/801** · 构建 50.5s · `web-dist` 已同步。
 
 > ⚠️ 生效条件：`main.js` / `preload.js` 改动需要**重启桌面应用**（不是重启 3000）。
+
+---
+
+## 20. InAppBrowser 壳模式（按源）+ 链接提取 + 嗅探先问引擎（22:45~23:20）
+
+用户环境确认：**浏览器打开 127.0.0.1:3000**（无 Electron 主进程桥）⇒ 桌面端那套 `allow-popups` + host 作用域用不上。
+
+### 20.1 方案 1：网页壳模式（**按源开关**，默认关）
+
+- 工具条「壳·关/壳·开」，偏好存 `yuedu-iab-shell:<sourceId>`（按源记忆，不污染其它源）；
+- 开 ⇒ `/api/proxy` 取页 + `buildHtmlDoc` ⇒ 导航桥可见点击 ⇒ 同页 `goTo`；
+  站内 `<a target="_blank">` 也能在同一页打开；
+- **8 秒超时 + 取页失败自动退回原生直连**（并提示原因），避免上次那种白屏死住；
+- 关（默认）⇒ 完全保持现状的原生 `src` 语义（站内 tab 原生切换，不受影响）。
+
+### 20.2 方案 3：提取本页链接（零风险兜底）
+
+工具条「链接」：`/api/proxy` 再取一份原文 → `DOMParser` 列出所有 `<a>`（最多 300 条）→ 点一条当前页 `goTo`。
+不碰原页面运行环境，跨域点不动的场景也能用。
+
+### 20.3 嗅探：先问引擎，再扫原文，并识别 MSE
+
+用户实测「月見乃依 `bangumi.nl/watch/udcglNnR7e0ah3CI`：页面能播，嗅探报地址无法加载」。
+取证：原文 31KB、**0 条媒体**；引擎 `content` 给 111KB，`<video src="blob:https://bangumi.nl/…">`。
+
+⇒ 该站是 **MSE（blob:）播放**，播放器在页内用 JS 拉流转成 blob，**静态嗅探必然为空**。
+
+修法（`InAppBrowser.sniffHere`）：
+
+1. 先走引擎 `content`（源规则解析链接）→ 有 `media.url` 直接起播放器（含 alternatives 进选集）；
+2. 否则扫页面原文（`collectMediaCandidates`，HLS 优先/预览降权）；
+3. 若原文含 `<video src="blob:">` ⇒ 明确提示「MSE 播放，静态嗅探拿不到直链」，不再误报「地址无法加载或格式不支持」。
+
+### 20.4 门禁
+
+web typecheck 0 · 用例 **801/801** · 构建 41s · `web-dist` 已同步（浏览器刷新即生效）。

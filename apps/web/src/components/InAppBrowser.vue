@@ -28,7 +28,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { buildHtmlDoc } from '../utils/html-shell';
-import { fetchWebSource } from '../utils/web-doc';
+import { fetchWebDoc, fetchWebSource } from '../utils/web-doc';
 // 用户 2026-12-06：**应用内浏览器也接嗅探**（页面里的视频/直播流直接起播放器）
 import { collectMediaCandidates, inferPlayFormat } from '@yuedu/core/media-extract';
 import { usePlayerStore } from '../stores/player';
@@ -44,7 +44,7 @@ import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 import { hostOfUrl, siteCustomizeHeadHtml, siteCustomizePayload, type SiteCustomize } from '@yuedu/core/site-customize';
 import SiteCustomizeDialog from './SiteCustomizeDialog.vue';
 /** `#583` 面板里的 `qmRun` RPC：脚本求值仍在**引擎侧**（源 jsLib 只有服务端有） */
-import { evalSourceUi } from '../api';
+import { evalSourceUi, runAction } from '../api';
 
 const props = defineProps<{
   /** 初始地址（父组件用 `v-if` 控制挂载 ⇒ 挂载即打开） */
@@ -77,6 +77,55 @@ const webFrame = ref<HTMLIFrameElement | null>(null);
 const useView = ref(false);
 /** 「应用内打开」订阅的退订函数（用户 2026-12-06） */
 let offInAppOpen: () => void = () => undefined;
+
+/**
+ * 用户 2026-12-06「方案 1」：**网页壳模式（按源开关）**。
+ *
+ * 为什么需要：跨域 `src` 直连时我们读不到 DOM ⇒ `target="_blank"` 点了没反应；
+ * 壳模式（`/api/proxy` 取页 + `buildHtmlDoc`）能注入导航桥 ⇒ 点击可见、可同页跳。
+ * 代价：SPA 的运行环境会被削弱，所以**默认关闭、按源手动开**，并对静态页推荐开启。
+ */
+const shellKey = computed(() => `yuedu-iab-shell:${String(props.sourceId ?? 'anon')}`);
+const shellMode = ref(false);
+const shellDocLoading = ref(false);
+const shellDoc = ref('');
+
+function loadShellPref(): void {
+  try { shellMode.value = localStorage.getItem(shellKey.value) === '1'; } catch { shellMode.value = false; }
+}
+function toggleShellMode(): void {
+  shellMode.value = !shellMode.value;
+  try {
+    if (shellMode.value) localStorage.setItem(shellKey.value, '1');
+    else localStorage.removeItem(shellKey.value);
+  } catch { /* 隐私模式：本会话内仍生效 */ }
+  void loadShellDoc();
+}
+
+/** 取壳文档（8 秒超时 ⇒ 回落到原生直连，绝不把用户吊死在白屏上） */
+async function loadShellDoc(): Promise<void> {
+  shellDoc.value = '';
+  if (!shellMode.value) return;
+  const u = cur.value;
+  if (!u || !/^https?:\/\//i.test(u)) return;
+  shellDocLoading.value = true;
+  const started = Date.now();
+  try {
+    const doc = await Promise.race([
+      fetchWebDoc(u, String(props.sourceId ?? '')),
+      new Promise<string>((_, rej) => setTimeout(() => rej(new Error('壳模式取页超时（8s）')), 8000)),
+    ] as const);
+    if (Date.now() - started > 8000) throw new Error('壳模式取页超时（8s）');
+    shellDoc.value = doc;
+  } catch (e) {
+    // 失败 ⇒ 关掉壳（本会话），退回原生直连；提示原因，不静默
+    shellMode.value = false;
+    shellDoc.value = '';
+    err.value = `壳模式失败，已退回原生直连：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    shellDocLoading.value = false;
+  }
+}
 /** 真 view 的占位元素（bounds 从它量） */
 const host = ref<HTMLDivElement | null>(null);
 /** 真 view 的当前地址（iframe 模式下用本地栈，view 模式下用原生历史） */
@@ -116,11 +165,12 @@ async function applyCustomizeToView(u: string): Promise<void> {
   await embeddedInject({ sourceId: props.sourceId, ...p });
 }
 
-const doc = computed(() =>
-  inlineHtml.value == null
-    ? ''
-    : buildHtmlDoc(inlineHtml.value, { extraHead: siteCustomizeHeadHtml(siteCfg.value) }),
-);
+const doc = computed(() => {
+  if (inlineHtml.value != null) {
+    return buildHtmlDoc(inlineHtml.value, { extraHead: siteCustomizeHeadHtml(siteCfg.value) });
+  }
+  return shellMode.value ? shellDoc.value : '';
+});
 const src = computed(() => (inlineHtml.value != null ? '' : cur.value));
 onBeforeUnmount(onSiteCustomizeChange(() => {
   if (useView.value) void applyCustomizeToView(viewUrl.value);
@@ -338,10 +388,49 @@ async function sniffHere(): Promise<void> {
   if (!u || !/^https?:\/\//i.test(u) || sniffing.value) return;
   sniffing.value = true;
   try {
-    const raw = await fetchWebSource(u, String(props.sourceId ?? ''));
+    const sid = String(props.sourceId ?? '');
+    /**
+     * ① **先问引擎**（`content` 动作用源规则解析这个链接）：能拿到 `media` 最准，
+     *    带宽高/防盗链头都由引擎负责。
+     */
+    if (sid) {
+      try {
+        const r = (await runAction(sid, 'content', {
+          id: JSON.stringify({ link: u, title: shownTitle.value || u }),
+        })) as { media?: { url?: string; alternatives?: string[]; format?: string } };
+        const m = r?.media;
+        if (m?.url) {
+          const all = [m.url, ...(m.alternatives ?? [])].filter((x) => /^https?:\/\//i.test(String(x)));
+          const items = [...new Set(all)].map((x, i) => {
+            const f = inferPlayFormat(x);
+            return { url: x, ...(f && f !== 'unknown' ? { format: f } : {}), title: `候选 ${i + 1}` };
+          });
+          player.openDirect({
+            title: shownTitle.value || u,
+            sourceId: sid,
+            url: items[0]!.url,
+            ...(items[0]!.format ? { format: items[0]!.format } : {}),
+            items,
+            index: 0,
+          });
+          err.value = '';
+          return;
+        }
+      } catch {
+        /* 引擎解析不了 ⇒ 落到页面原文扫描 */
+      }
+    }
+    const raw = await fetchWebSource(u, sid);
     const cands = collectMediaCandidates(raw).filter((x) => /^https?:\/\//i.test(x));
     if (!cands.length) {
-      err.value = '这个页面没有嗅探到可播放的媒体地址（可能是纯网页/需要点击后才加载）';
+      /**
+       * 用户 2026-12-06（月見乃依 `bangumi.nl/watch/…`）：页面能播但嗅探报「地址无法加载」。
+       * 真因：该页 `<video src="blob:…">`（MSE）—— 播放器在页内用 JS 拉流转成 blob，
+       * **原始 HTML 里没有任何可播直链**，静态扫描必然为空。
+       */
+      err.value = /<video[^>]+src="blob:/i.test(raw)
+        ? '这个页面用 MSE（blob:）播放，播放器在页内自行拉流 —— 静态嗅探拿不到直链，请在页内直接用播放器播放。'
+        : '这个页面没有嗅探到可播放的媒体地址（可能是纯网页/需要点击后才加载）';
       return;
     }
     const items = cands.map((x, i) => {
@@ -365,6 +454,51 @@ async function sniffHere(): Promise<void> {
   }
 }
 
+/**
+ * 用户 2026-12-06「方案 3」：**提取本页链接**（零风险兜底）。
+ *
+ * 跨域 src 直连时点击不可见，但我们可以**再取一份原文**（`/api/proxy`，带 sid），
+ * 用 DOMParser 列出所有 `<a>`，点一条就在当前页 `goTo()` —— 等价于「复制地址→粘地址栏」自动化。
+ * 不碰原页面运行环境，也不影响站内 tab 的原生切换。
+ */
+const linksOpen = ref(false);
+const linksBusy = ref(false);
+const pageLinks = ref<Array<{ href: string; text: string }>>([]);
+async function extractLinks(): Promise<void> {
+  const u = cur.value;
+  if (!u || !/^https?:\/\//i.test(u) || linksBusy.value) return;
+  linksBusy.value = true;
+  try {
+    const raw = await fetchWebSource(u, String(props.sourceId ?? ''));
+    const dom = new DOMParser().parseFromString(raw, 'text/html');
+    const base = (() => { try { return new URL(u).origin; } catch { return ''; } })();
+    const seen = new Set<string>();
+    const out: Array<{ href: string; text: string }> = [];
+    for (const a of Array.from(dom.querySelectorAll('a[href]'))) {
+      let href = String(a.getAttribute('href') ?? '').trim();
+      if (!href || href.startsWith('javascript:') || href.startsWith('#')) continue;
+      try { href = new URL(href, u).toString(); } catch { continue; }
+      if (!/^https?:\/\//i.test(href) || seen.has(href)) continue;
+      seen.add(href);
+      const text = (a.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 60) || href;
+      out.push({ href, text });
+      if (out.length >= 300) break;
+    }
+    pageLinks.value = out;
+    linksOpen.value = true;
+    if (!out.length) err.value = `没提取到链接（页面可能全靠 JS 生成）：${base}`;
+  } catch (e) {
+    err.value = `提取链接失败：${e instanceof Error ? e.message : String(e)}`;
+  } finally {
+    linksBusy.value = false;
+  }
+}
+
+function openExtracted(href: string): void {
+  linksOpen.value = false;
+  goTo(href);
+}
+
 function syncInAppScope(u: string): void {
   let host = '';
   try { host = new URL(u).host; } catch { host = ''; }
@@ -384,6 +518,8 @@ onMounted(async () => {
     if (/^https?:\/\//i.test(t)) goTo(t);
   });
   syncInAppScope(String(props.url ?? ''));
+  loadShellPref();
+  if (shellMode.value) void loadShellDoc();
   const u = String(props.url ?? '');
   // `#568` iframe 通路：先把定制解析出来（`doc` computed 依赖它；真 view 走 navigated 事件）
   if (!(u && /^https?:\/\//i.test(u) && embeddedAvailable())) void resolveSiteCfg(u);
@@ -425,6 +561,7 @@ watch(
 watch(cur, (u) => {
   syncInAppScope(u);
   if (!useView.value) void resolveSiteCfg(u);
+  if (shellMode.value) void loadShellDoc();
 });
 </script>
 
@@ -444,6 +581,16 @@ watch(cur, (u) => {
           @keydown.enter="submitUrl"
         />
         <button v-if="cur && siteHost" class="iab-btn" data-iab-site title="站点定制（CSS/JS · 阅读模式）" @click="siteDlgOpen = true">🎨</button>
+        <button
+          v-if="cur" class="iab-btn" :class="{ on: shellMode }"
+          title="网页壳模式：接管站内点击（静态站点推荐；SPA 请保持关闭）"
+          @click="toggleShellMode"
+        >{{ shellMode ? '壳·开' : '壳·关' }}</button>
+        <button
+          v-if="cur" class="iab-btn" :disabled="linksBusy"
+          title="提取本页所有链接（跨域页面点不动时的兜底）"
+          @click="extractLinks"
+        >{{ linksBusy ? '…' : '链接' }}</button>
         <button
           v-if="cur" class="iab-btn" :disabled="sniffing"
           title="嗅探本页媒体地址（多个候选会进播放器选集）"
@@ -503,11 +650,46 @@ watch(cur, (u) => {
         title="源内联页面"
       ></iframe>
       <div v-else class="iab-empty">（没有可显示的地址）</div>
+      <div v-if="shellDocLoading" class="iab-loading">壳模式取页中…（超过 8 秒会自动退回原生）</div>
+      <div v-if="linksOpen" class="iab-links">
+        <div class="iab-links-bar">
+          <b>本页链接</b><span class="muted">{{ pageLinks.length }} 条</span>
+          <span style="flex:1"></span>
+          <button class="iab-btn" @click="linksOpen = false">关闭</button>
+        </div>
+        <div class="iab-links-list">
+          <button v-for="l in pageLinks" :key="l.href" type="button" class="iab-link" @click="openExtracted(l.href)">
+            <span class="t">{{ l.text }}</span>
+            <span class="u">{{ l.href }}</span>
+          </button>
+          <div v-if="!pageLinks.length" class="empty">没有链接</div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.iab-btn.on { color: var(--brand); border-color: var(--brand); }
+.iab-loading {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding: 10px 14px; border-radius: var(--r); background: var(--bg-1);
+  border: 1px solid var(--border-strong); font-size: 12.5px; color: var(--text-1); z-index: 3;
+}
+.iab-links {
+  position: absolute; inset: 52px 12px 12px; display: flex; flex-direction: column;
+  background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r);
+  box-shadow: var(--shadow); z-index: 4; overflow: hidden;
+}
+.iab-links-bar { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.iab-links-list { flex: 1; overflow: auto; padding: 6px; }
+.iab-link {
+  display: block; width: 100%; text-align: left; padding: 7px 8px; border-radius: 6px;
+  background: transparent; border: 1px solid transparent; cursor: pointer; color: var(--text-0);
+}
+.iab-link:hover { background: var(--bg-2); border-color: var(--border); }
+.iab-link .t { display: block; font-size: 13px; }
+.iab-link .u { display: block; font-size: 11.5px; color: var(--faint); margin-top: 2px; word-break: break-all; }
 .iab-mask {
   position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45);
   display: flex; align-items: center; justify-content: center; z-index: 70;
