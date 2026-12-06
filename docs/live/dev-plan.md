@@ -138,6 +138,11 @@
    （tag `v<版本>`，标题 `YueDu <版本>`，正文列本版要点）；
 5. 日终文档 `docs/rounds/<date>-<seq>-<#issue>-eod.md` 收口。
 
+### ★ 正式发版 = CI 全自动（`#970`）
+
+**唯一正式路径**：本地只「升版本 → 推公开快照 → 打 tag」，出包与挂 Release 全在 CI。
+完整步骤/判据/已知坑见 [`notes-release.md`](notes-release.md)（三步：改 `package.json` → push 快照 → `git tag v<版本> && git push origin v<版本>`）。
+
 ### ★ 发版检查清单（`#153` 落地；**打正式包前逐条过**）
 
 | # | 检查 | 命令 / 判据 |
