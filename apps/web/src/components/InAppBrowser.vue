@@ -43,6 +43,7 @@ import {
 import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 import { hostOfUrl, siteCustomizeHeadHtml, siteCustomizePayload, type SiteCustomize } from '@yuedu/core/site-customize';
 import SiteCustomizeDialog from './SiteCustomizeDialog.vue';
+import SniffBadge from './SniffBadge.vue';
 /** `#583` 面板里的 `qmRun` RPC：脚本求值仍在**引擎侧**（源 jsLib 只有服务端有） */
 import { evalSourceUi, runAction } from '../api';
 
@@ -89,6 +90,8 @@ const shellKey = computed(() => `yuedu-iab-shell:${String(props.sourceId ?? 'ano
 const shellMode = ref(false);
 const shellDocLoading = ref(false);
 const shellDoc = ref('');
+/** 壳文档对应的地址（只对当前地址生效；换页时旧文档不再套用） */
+const shellDocUrl = ref('');
 
 function loadShellPref(): void {
   try { shellMode.value = localStorage.getItem(shellKey.value) === '1'; } catch { shellMode.value = false; }
@@ -105,6 +108,7 @@ function toggleShellMode(): void {
 /** 取壳文档（8 秒超时 ⇒ 回落到原生直连，绝不把用户吊死在白屏上） */
 async function loadShellDoc(): Promise<void> {
   shellDoc.value = '';
+  shellDocUrl.value = '';
   if (!shellMode.value) return;
   const u = cur.value;
   if (!u || !/^https?:\/\//i.test(u)) return;
@@ -113,14 +117,19 @@ async function loadShellDoc(): Promise<void> {
   try {
     const doc = await Promise.race([
       fetchWebDoc(u, String(props.sourceId ?? '')),
-      new Promise<string>((_, rej) => setTimeout(() => rej(new Error('壳模式取页超时（8s）')), 8000)),
+      // 用户 2026-12-06：8s 太短（该站子页实测 9.2s）⇒ 超时判定会把壳关掉，反而让后续点击全失效。
+      new Promise<string>((_, rej) => setTimeout(() => rej(new Error('壳模式取页超时（25s）')), 25000)),
     ] as const);
-    if (Date.now() - started > 8000) throw new Error('壳模式取页超时（8s）');
+    if (Date.now() - started > 25000) throw new Error('壳模式取页超时（25s）');
     shellDoc.value = doc;
+    shellDocUrl.value = u;
   } catch (e) {
-    // 失败 ⇒ 关掉壳（本会话），退回原生直连；提示原因，不静默
-    shellMode.value = false;
+    /**
+     * 失败**只对当前地址**退回原生直连，**不关壳开关**（用户 2026-12-06 实测：
+     * 关掉壳 ⇒ 之后每一页的点击都失效，得重新点开关）。壳开着，下一页仍会尝试。
+     */
     shellDoc.value = '';
+    shellDocUrl.value = '';
     err.value = `壳模式失败，已退回原生直连：${e instanceof Error ? e.message : String(e)}`;
   } finally {
     shellDocLoading.value = false;
@@ -169,7 +178,8 @@ const doc = computed(() => {
   if (inlineHtml.value != null) {
     return buildHtmlDoc(inlineHtml.value, { extraHead: siteCustomizeHeadHtml(siteCfg.value) });
   }
-  return shellMode.value ? shellDoc.value : '';
+  // 只对**当前地址**套用壳文档（换页时先回落原生，取到新壳后再切）
+  return shellMode.value && shellDocUrl.value === cur.value ? shellDoc.value : '';
 });
 const src = computed(() => (inlineHtml.value != null ? '' : cur.value));
 onBeforeUnmount(onSiteCustomizeChange(() => {
@@ -393,11 +403,13 @@ async function sniffHere(): Promise<void> {
      * ① **先问引擎**（`content` 动作用源规则解析这个链接）：能拿到 `media` 最准，
      *    带宽高/防盗链头都由引擎负责。
      */
+    let engineHtml = '';
     if (sid) {
       try {
         const r = (await runAction(sid, 'content', {
           id: JSON.stringify({ link: u, title: shownTitle.value || u }),
-        })) as { media?: { url?: string; alternatives?: string[]; format?: string } };
+        })) as { media?: { url?: string; alternatives?: string[]; format?: string }; html?: string };
+        engineHtml = typeof r?.html === 'string' ? r.html : '';
         const m = r?.media;
         if (m?.url) {
           const all = [m.url, ...(m.alternatives ?? [])].filter((x) => /^https?:\/\//i.test(String(x)));
@@ -428,7 +440,7 @@ async function sniffHere(): Promise<void> {
        * 真因：该页 `<video src="blob:…">`（MSE）—— 播放器在页内用 JS 拉流转成 blob，
        * **原始 HTML 里没有任何可播直链**，静态扫描必然为空。
        */
-      err.value = /<video[^>]+src="blob:/i.test(raw)
+      err.value = /<video[^>]+src="blob:/i.test(`${raw}\n${engineHtml}`)
         ? '这个页面用 MSE（blob:）播放，播放器在页内自行拉流 —— 静态嗅探拿不到直链，请在页内直接用播放器播放。'
         : '这个页面没有嗅探到可播放的媒体地址（可能是纯网页/需要点击后才加载）';
       return;
@@ -591,11 +603,6 @@ watch(cur, (u) => {
           title="提取本页所有链接（跨域页面点不动时的兜底）"
           @click="extractLinks"
         >{{ linksBusy ? '…' : '链接' }}</button>
-        <button
-          v-if="cur" class="iab-btn" :disabled="sniffing"
-          title="嗅探本页媒体地址（多个候选会进播放器选集）"
-          @click="sniffHere"
-        >{{ sniffing ? '嗅探中…' : '嗅探' }}</button>
         <button v-if="cur" class="iab-btn" title="用本机真浏览器打开（需要浏览器 Cookie 的源用这个）" @click="emit('open-external', cur)">
           本机 ↗
         </button>
@@ -650,7 +657,9 @@ watch(cur, (u) => {
         title="源内联页面"
       ></iframe>
       <div v-else class="iab-empty">（没有可显示的地址）</div>
-      <div v-if="shellDocLoading" class="iab-loading">壳模式取页中…（超过 8 秒会自动退回原生）</div>
+      <div v-if="shellDocLoading" class="iab-loading">壳模式取页中…（慢页最多等 25 秒；失败只影响这一页）</div>
+      <!-- 用户 2026-12-06：嗅探入口抽成共享组件（与阅读页同一枚「嗅」徽标） -->
+      <SniffBadge v-if="cur && !linksOpen" :busy="sniffing" @click="sniffHere" />
       <div v-if="linksOpen" class="iab-links">
         <div class="iab-links-bar">
           <b>本页链接</b><span class="muted">{{ pageLinks.length }} 条</span>
