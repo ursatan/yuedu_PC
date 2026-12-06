@@ -21,10 +21,15 @@
  * 而用户的原话是「按钮组，持久化（记忆布局）」，记的是**布局这件事**。
  * 切源/换分类同样**不该**重置它。
  */
-export type DiscoverViewMode = 'grid' | 'list' | 'wide';
+/**
+ * 内容区布局。`auto` = 用户 2026-12-06 新增的**自动模式**：
+ * 按封面**实际朝向**（竖版/横版比例）在「多列」与「横屏」之间自动选；
+ * 列表视图内部也按每张封面的真实比例决定缩略图形状（高度不变）。
+ */
+export type DiscoverViewMode = 'auto' | 'grid' | 'list' | 'wide';
 
 /** 全部合法值 —— 新增模式时**只改这一处**，白名单校验与 UI 按钮组都靠它对齐 */
-export const DISCOVER_VIEW_MODES: readonly DiscoverViewMode[] = ['grid', 'list', 'wide'] as const;
+export const DISCOVER_VIEW_MODES: readonly DiscoverViewMode[] = ['auto', 'grid', 'list', 'wide'] as const;
 
 /** 默认布局（用户没选过、或存的���是坏值） */
 export const DEFAULT_VIEW_MODE: DiscoverViewMode = 'grid';

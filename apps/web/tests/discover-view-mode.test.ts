@@ -37,13 +37,14 @@ function stubStorage(initial: Record<string, string> = {}): { map: Map<string, s
 
 const serial = { concurrency: false }; // 顶层 test() 默认并发，而这几条**共享 globalThis.localStorage**
 
-test('★ 合法值原样通过（三个模式都要认）', serial, () => {
+test('★ 合法值原样通过（四个模式都要认）', serial, () => {
   stubStorage();
   for (const m of DISCOVER_VIEW_MODES) {
     assert.equal(normalizeViewMode(m), m, `${m} 应被认作合法布局`);
   }
-  assert.deepEqual([...DISCOVER_VIEW_MODES], ['grid', 'list', 'wide'],
-    '模式清单就是这三个（用户 2026-10-01：多列 / 列表 / 横屏；瀑布已移除）');
+  assert.deepEqual([...DISCOVER_VIEW_MODES], ['auto', 'grid', 'list', 'wide'],
+    '模式清单：自动（2026-12-06 新增）/ 多列 / 列表 / 横屏；瀑布已移除');
+  assert.equal(normalizeViewMode('auto'), 'auto', '自动模式必须能持久化（否则刷新就丢）');
 });
 
 test('★★ 非法值必须回落默认，**不能**被当成合法值放行', serial, () => {

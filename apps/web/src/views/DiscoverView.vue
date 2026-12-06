@@ -33,6 +33,9 @@ import { matchSourceGroup, sourceGroupOptions } from '../source-groups';
 import { matchSourceQuery, SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
 // 封面统一走服务端代理（防盗链 Referer + 源图片解密 + 动图原样透传）——见 utils/img.ts
 import { imgSrc } from '../utils/img';
+// 用户 2026-12-06：自动布局 —— 按封面真实朝向在「多列 / 横屏」之间选，列表内缩略图同样按真实比例
+import { coverAspect, looksLandscape, LANDSCAPE_MIN_RATIO } from '../utils/cover-aspect';
+import type { DiscoverViewMode } from '../utils/discover-view-mode';
 import { itemAuthor, itemIdentity, itemLastChapter, itemSearchOnlyKeyword } from '../utils/list-item';
 // `#404` 启动页 java 垫片回传的 toast（源脚本我写的提示）走全局 toast
 import { toast } from '../toast';
@@ -272,8 +275,32 @@ const viewMode = computed({
   get: () => b.value.viewMode,
   // ⚠️ 必须走 store 的 `setViewMode`（它负责写 localStorage）——
   // 组件里直接 `b.viewMode = v` 的话刷新页面布局就又回去了（用户 2026-10-01 明确要求「持久化」）。
-  set: (v: 'grid' | 'list' | 'wide') => { disc.setViewMode(kind.value, v); },
+  set: (v: DiscoverViewMode) => { disc.setViewMode(kind.value, v); },
 });
+/**
+ * 自动模式（用户 2026-12-06）：
+ * · 整页布局：这批封面**横版占多数** ⇒ 用「横屏」，否则「多列」（竖版海报）；
+ * · 判定只看**已加载完成**的封面（`recordCoverAspect` 在 `<img>` onload 时记录），
+ *   样本 < 3 张时先按竖版显示，避免首屏一两张横图就把整页抖成横版。
+ */
+const autoIsLandscape = computed(() => looksLandscape(b.value.items.map((it) => String(it.cover ?? ''))));
+const autoGridClass = computed(() => (autoIsLandscape.value ? 'wide-grid' : 'cinema-grid'));
+
+/**
+ * 列表视图里**每张封面按真实比例**给宽高（用户 2026-12-06：
+ * 「列表内的封面图片也自动选择（保持当前封面图片样式高度不变）」）。
+ *
+ * · 高度**固定 126px**（= `.item-card .cover` 现有高度，不动）；宽度随比例走，最多 224px；
+ * · 横版才覆盖，竖版/未知一律返回空对象 ⇒ 继续用 CSS 的 84×126（不闪、不猜）。
+ */
+const LIST_COVER_HEIGHT = 126;
+function listCoverStyle(it: { cover?: unknown }): Record<string, string> {
+  const r = coverAspect(String(it.cover ?? ''));
+  if (!r || r < LANDSCAPE_MIN_RATIO) return {};
+  const w = Math.min(Math.round(LIST_COVER_HEIGHT * r), 224);
+  return { height: `${LIST_COVER_HEIGHT}px`, width: `${w}px` };
+}
+
 const sources = computed(() => disc.sourcesOf(kinds.value));
 
 const kindLabel = computed(() => {
@@ -1275,6 +1302,13 @@ watch(
         <button class="cat-chip on">{{ activeCatLabel }}</button>
         <span class="m-cnt">共 {{ b.items.length }} 项 · 同步于 {{ syncTime() }}</span>
         <div class="seg" role="group" aria-label="内容区布局">
+          <!-- 用户 2026-12-06：自动模式 —— 按封面实际横竖比例在「多列/横屏」间自选；列表内缩略图同理 -->
+          <span
+            :class="{ on: viewMode === 'auto' }"
+            title="自动：按封面实际比例选布局（竖版→多列，横版→横屏）"
+            data-view-auto
+            @click="viewMode = 'auto'"
+          >⟠ 自动</span>
           <span :class="{ on: viewMode === 'grid' }" @click="viewMode = 'grid'">▦ 多列</span>
           <span :class="{ on: viewMode === 'list' }" @click="viewMode = 'list'">☰ 列表</span>
           <span :class="{ on: viewMode === 'wide' }" @click="viewMode = 'wide'">▣ 横屏</span>
@@ -1306,7 +1340,12 @@ watch(
         referrerpolicy="no-referrer"
       ></iframe>
       <!-- 内容区：多列海报 -->
-      <div v-else-if="viewMode === 'grid' && b.items.length" class="poster-grid cinema-grid">
+      <div
+        v-else-if="(viewMode === 'grid' || viewMode === 'auto') && b.items.length"
+        class="poster-grid"
+        :class="viewMode === 'auto' ? autoGridClass : 'cinema-grid'"
+        :data-auto-layout="viewMode === 'auto' ? (autoIsLandscape ? 'wide' : 'grid') : null"
+      >
         <!-- `#176`：`:key` 必须是**内容身份**而不是数组下标。下标在切分类时两批数据完全相同
              （0,1,2…），Vue 会认为是「同一批节点」⇒ 只更新属性、不重建 DOM ⇒ 封面 `<img>`
              实例被复用，旧图在新图解码完成前一直留着（用户实测「看到之前图片残留」）。
@@ -1363,7 +1402,7 @@ watch(
                触发面用**整张卡片** hover（移入封面太难点中），见样式段 `.item-card:hover .cover-actions`。 -->
           <div class="cover-wrap">
             <!-- `#163`：同上（列表视图）。作者同样取 `payload.author`，不是 `it.author` —— 见上面网格处的注释 -->
-            <CoverImage class="cover" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="authorOf(it)" :index="i" @click="openDetail(it)" />
+            <CoverImage class="cover" :style="listCoverStyle(it)" :cover="String(it.cover ?? '')" :source-id="b.sourceId" :title="String(it.title ?? '')" :author="authorOf(it)" :index="i" @click="openDetail(it)" />
             <!-- `#366` RSS 卡片：去掉「详情」按钮（#335 订阅源没有详情页语义），只留「打开」且居中 -->
             <div class="cover-actions" :class="{ solo: isRss }">
               <button v-if="!isRss" class="cover-btn ghost" @click.stop="openDetail(it)">ⓘ 详情</button>

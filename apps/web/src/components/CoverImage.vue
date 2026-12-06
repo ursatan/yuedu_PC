@@ -55,6 +55,7 @@ import { useReaderStore } from '../stores/reader';
 import { coverSwapMode, imgSrc } from '../utils/img';
 import { BUILT_IN_DEFAULT_COVER_PATH } from '../utils/default-cover-core';
 import { defaultCoverBg } from '../utils/default-cover';
+import { recordCoverAspect } from '../utils/cover-aspect';
 import {
   coverAuthorLayout,
   coverHorizontalLayout,
@@ -188,6 +189,8 @@ function preload(url: string, tk: number, keepOnError: boolean): Promise<void> {
   return new Promise<void>((resolve) => {
     const im = new Image();
     im.onload = () => {
+      // 用户 2026-12-06「自动布局」需要真实朝向：这里顺手记一笔（零额外请求）
+      recordCoverAspect(url, im.naturalWidth, im.naturalHeight);
       if (tk !== token) { resolve(); return; }   // 已被更新的请求取代 ⇒ 丢弃
       state.value = 'success';
       shown.value = url;
