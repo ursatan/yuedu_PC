@@ -534,8 +534,14 @@ export async function runAction(
    * 上面的浮层已经说清了，这里不再重复打扰。
    */
   if (!need) showNetChallengeNotice(j);
-  if (!r.ok) throw new Error(describeRunError(j, r.status));
+  /**
+   * 用户 2026-12-06 实测（RSS「˃̶͈ ꇴ ˂̶͈」）：源脚本的**校验/密钥提示只出现在 cmd 窗口**。
+   * 真因：`showRunToasts` 只在 `r.ok` 之后调用 —— 而校验失败时源脚本会抛错（500），
+   * toast 恰好是**唯一**能说明「为什么失败」的原话（「请于登录ui输入源作者名」「密钥格式错误」）。
+   * ⇒ 失败分支也要先把 toast 弹出来，再抛错误。
+   */
   showRunToasts(j);
+  if (!r.ok) throw new Error(describeRunError(j, r.status));
   showNetTruncatedNotice(j);
   return j;
 }

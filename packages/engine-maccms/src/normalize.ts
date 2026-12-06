@@ -137,7 +137,7 @@ export function normalizeCmsList(raw: unknown): NormalizedCmsList {
   const limit = toNum(dataBag.limit, pageObj?.pagesize, obj.pagesize, obj.limit) || 20;
   const total = toNum(dataBag.total, pageObj?.recordcount, obj.recordcount, obj.total);
 
-  return { page, pageCount, limit, total, list, classes: clsArr };
+  return { page, pageCount, limit, total, list: stripCdataDeep(list), classes: clsArr };
 }
 
 /**
@@ -164,20 +164,45 @@ export function normalizeCmsPlayFields(v: CmsVod): CmsVod {
 }
 
 /** 规范化详情响应为单条 vod（兼容 {status,page,data:[vod]} / {code,page,data:[vod]} / data.list / data.vod / 单条对象） */
+/**
+ * `#972` 用户 2026-12-06「大地资源」回归：站点把接口从 JSON 换成了 XML（rss 5.1），
+ * 字段值带着 `<![CDATA[…]]>` 包装（`<name><![CDATA[义姐不良]]></name>`）。
+ * XML 路径已在 `xml.ts` 的 `stripCdata()` 剥掉；这里再加一道**对所有字符串字段**的兜底：
+ * 有的站点会在 JSON 值里塞同样的标记（或引擎走了非 XML 分支），漏一处就会在 UI 露出 `<![CDATA[`。
+ */
+export function stripCdataDeep<T>(v: T): T {
+  const clean = (s: string): string => {
+    let out = s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+    out = out.replace(/<!\[CDATA\[/g, '').replace(/\]\]>/g, '');
+    return out;
+  };
+  const walk = (x: unknown): unknown => {
+    if (typeof x === 'string') return clean(x);
+    if (Array.isArray(x)) return x.map(walk);
+    if (isObj(x)) {
+      const o = x as Record<string, unknown>;
+      for (const k of Object.keys(o)) o[k] = walk(o[k]);
+      return o;
+    }
+    return x;
+  };
+  return walk(v) as T;
+}
+
 export function normalizeCmsDetail(raw: unknown): CmsVod | null {
   const obj = asObj(raw);
 
-  if (Array.isArray(obj.data) && obj.data.length) return obj.data[0] as CmsVod;
+  if (Array.isArray(obj.data) && obj.data.length) return stripCdataDeep(obj.data[0] as CmsVod);
 
   const dataBag = isObj(obj.data) ? (obj.data as Record<string, unknown>) : obj;
   const listArr = Array.isArray(dataBag.list) ? (dataBag.list as CmsVod[]) : [];
-  if (listArr.length) return listArr[0]!;
+  if (listArr.length) return stripCdataDeep(listArr[0]!);
 
   const vod = (dataBag as { vod?: unknown }).vod;
   if (Array.isArray(vod) && vod.length) return vod[0] as CmsVod;
   if (isObj(vod)) return vod as CmsVod;
 
-  if (isObj(obj) && ('vod_id' in obj || 'vod_name' in obj)) return obj as CmsVod;
+  if (isObj(obj) && ('vod_id' in obj || 'vod_name' in obj)) return stripCdataDeep(obj as CmsVod);
   return null;
 }
 

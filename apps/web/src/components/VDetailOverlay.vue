@@ -16,6 +16,8 @@ import { usePlayerStore, type PlayItem } from '../stores/player';
 import { useAudioStore, type AudioChapter } from '../stores/audio';
 import { useSourcesStore } from '../stores/sources';
 import CoverImage from './CoverImage.vue'; /* `#163` 封面统一出口 */
+// 用户 2026-12-06：详情页封面也按**真实比例**显示（横版剧照不再被裁成竖海报）
+import { coverAspect, LANDSCAPE_MIN_RATIO } from '../utils/cover-aspect';
 import RichIntro from './RichIntro.vue';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { imgSrc } from '../utils/img';
@@ -275,8 +277,12 @@ function toggleFav(): void {
 }
 function metaLine(): string {
   const m = detail.value?.meta ?? {};
+  /** 用户 2026-12-06：站点给的空值/0 值不该显示（实测「年份：0 · 导演：<![CDATA[]]>」） */
+  const clean = (v: unknown): string => String(v ?? '').replace(/<!\[CDATA\[|\]\]>/g, '').trim();
+  const blank = (s: string): boolean => !s || s === '0' || s === '-' || s === '—';
   return Object.entries(m)
-    .filter(([, v]) => v)
+    .map(([k, v]) => [k, clean(v)] as const)
+    .filter(([, v]) => !blank(v))
     .map(([k, v]) => `${k}：${v}`)
     .join(' · ');
 }
@@ -296,6 +302,18 @@ watch(
   { immediate: true },
 );
 onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
+
+/** 用户 2026-12-06：封面为横版（真实比例 ≥1.15）时，保持**高度不变**、按比例放宽（上限 300px） */
+const posterAutoStyle = computed(() => {
+  const cov = String(detail.value?.cover ?? session.value?.cover ?? '');
+  const r = coverAspect(cov);
+  if (!r || r < LANDSCAPE_MIN_RATIO) return {};
+  // 竖版基准高度 = 170 × 3/2 = 255；横版按比例放宽，宽度上限 320（16:9 ≈ 320×180），
+  // **不裁切**：宽高同时按 r 计算，`object-fit: cover` 此时不会切掉画面。
+  const h = 255;
+  const w = Math.min(Math.round(h * r), 320);
+  return { width: `${w}px`, height: `${Math.round(w / r)}px` };
+});
 </script>
 
 <template>
@@ -325,7 +343,7 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
 
           <!-- Hero -->
           <div class="vd-hero">
-            <div class="vd-poster" :class="{ ph: !detail?.cover }">
+            <div class="vd-poster" :class="{ ph: !detail?.cover }" :style="posterAutoStyle">
               <!-- `#163`：CoverImage 自带「无封面 / 强制默认 / 加载失败」三种回落，
                    原来那个 v-else 占位块（片名前两字）由生成的默认封面替代。
                    ⚠️ **刻意不传 `author`**：这里 `detail` 是 `VodDetail`（不是 `UnifiedItem`），

@@ -31,11 +31,24 @@ function decodeEntities(s: string): string {
     .replace(/&amp;/g, '&');
 }
 
+/**
+ * 去掉 XML CDATA 包装 —— 实测「大地资源」这类站点的 XML 接口：
+ *   `<name><![CDATA[义姐不良…]]></name>`、`<note><![CDATA[HD]]></note>`
+ * 以前直接把原文塞进字段 ⇒ UI 上出现「名称：<![CDATA[义姐不良…]]>」「目录：<![CDATA[HD]]>」，
+ * 详情页还会拼成 `<![CDATA[义姐不良…]]><![CDATA[HD]]>`。
+ * 规则：先取 `CDATA[...]` 内部，再清掉残留的空/残缺标记。
+ */
+export function stripCdata(s: string): string {
+  let out = s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+  out = out.replace(/<!\[CDATA\[/g, '').replace(/\]\]>/g, '');
+  return out.trim();
+}
+
 /** 取第一个标签的内部文本（不含属性），无则 undefined */
 function tagText(block: string, tag: string): string | undefined {
   const m = block.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'i'));
   if (!m) return undefined;
-  const t = decodeEntities(m[1]!.trim());
+  const t = decodeEntities(stripCdata(m[1]!));
   return t.length ? t : undefined;
 }
 
@@ -115,7 +128,7 @@ export function cmsXmlToJson(body: string): CmsXmlResult {
     const urls: string[] = [];
     for (const dm of v.matchAll(/<dd\s+([^>]*)>([\s\S]*?)<\/dd>/gi)) {
       const flag = tagAttr(`<dd ${dm[1]!}>`, 'dd', 'flag') ?? '默认';
-      const eps = decodeEntities(dm[2]!.trim());
+      const eps = decodeEntities(stripCdata(dm[2]!));
       if (!eps) continue;
       froms.push(flag);
       urls.push(eps);

@@ -16,6 +16,8 @@ import { useSourcesStore } from '../stores/sources';
 import MediaPlayer from './MediaPlayer.vue';
 import { cleanupPanTemp, type PanPlatform } from '../api';
 import { imgSrc } from '../utils/img';
+// 用户 2026-12-06：播放页头部封面也按真实比例（横版不再压成竖条）；标题过长必须截断 + 悬浮全名
+import { coverAspect, LANDSCAPE_MIN_RATIO } from '../utils/cover-aspect';
 import { pushEscLayer } from '../utils/esc-layer';
 
 const p = usePlayerStore();
@@ -193,6 +195,17 @@ watch(
   { immediate: true },
 );
 onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
+
+/**
+ * 用户 2026-12-06：横版封面**高度不变（42px）**、宽度按真实比例（上限 84px）。
+ * 比例来自 `coverAspect`（同一 URL 在发现页/详情页加载过就有记录）；未知则维持 30×42。
+ */
+const coverAutoStyle = computed(() => {
+  const r = coverAspect(String(p.session?.cover ?? ''));
+  if (!r || r < LANDSCAPE_MIN_RATIO) return {};
+  const w = Math.min(Math.round(42 * r), 84);
+  return { width: `${w}px` };
+});
 </script>
 
 <template>
@@ -201,12 +214,12 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
     <div class="pl-panel">
       <div class="pl-head">
         <img
-          v-if="p.session.cover" class="pl-cover"
+          v-if="p.session.cover" class="pl-cover" :style="coverAutoStyle"
           :src="imgSrc(p.session.cover, { sourceId: p.session.sourceId, cover: true })" alt=""
           @error="($event.target as HTMLImageElement).style.display = 'none'"
         />
         <div class="pl-titlewrap">
-          <div class="pl-title">{{ p.session.title }}</div>
+          <div class="pl-title" :data-tip="p.session.title">{{ p.session.title }}</div>
           <div class="pl-sub">
             <span v-if="p.cur" class="tag cy" :data-tip="p.cur.title">{{ p.cur.title }}</span>
             <span v-if="p.session.subtitle" class="tag">{{ p.session.subtitle }}</span>
@@ -343,8 +356,11 @@ onBeforeUnmount(() => { popEsc?.(); popEsc = null; });
   padding: 10px 14px; border-bottom: 1px solid var(--border);
 }
 .pl-cover { width: 30px; height: 42px; object-fit: cover; border-radius: 5px; flex: none; background: var(--bg-3); }
-.pl-titlewrap { min-width: 0; }
-.pl-title { font-size: 14.5px; font-weight: 700; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-titlewrap { min-width: 0; flex: 1 1 auto; overflow: hidden; }
+/* 用户 2026-12-06：长标题把右侧按钮挤到换行 ⇒ 标题只占剩余空间、按钮一律不换行不收缩 */
+.pl-head .btn { flex: none; white-space: nowrap; }
+.pl-head > span[style*="flex: 1"] { flex: 0 0 8px !important; }
+.pl-title { font-size: 14.5px; font-weight: 700; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .pl-sub { display: flex; gap: 6px; align-items: center; margin-top: 3px; flex-wrap: wrap; }
 .pl-idx { font-size: 11.5px; color: var(--faint); font-family: var(--mono); }
 /* `position: relative`：选集浮层以**播放区**为边界（用户 B：不再挤压视频） */

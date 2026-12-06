@@ -148,3 +148,37 @@ test('detail 的 id 为 JSON payload 时解出纯 vod_id', async () => {
   assert.ok(detailUrl?.includes('ids=193483'), `ids 参数应为纯 vod_id，实际: ${detailUrl}`);
   assert.ok(!detailUrl?.includes('%7B'), '不应把 JSON 花括号带进 ids');
 });
+
+/**
+ * 用户 2026-12-06 实测「大地资源」回归：XML 里的 `CDATA` 必须被剥掉。
+ *
+ * 症状：名称显示成 `<![CDATA[义姐不良…]]>`、目录 `HD：` 前带标记、
+ * 详情页拼成 `<![CDATA[义姐不良…]]><![CDATA[HD]]>`、年份 0 / 导演空。
+ */
+test('cmsXmlToJson：CDATA 包装必须剥掉（名称/备注/简介/导演）', () => {
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<rss>
+  <list page="1" pagecount="1" recordcount="1">
+    <video>
+      <id>250796</id>
+      <name><![CDATA[义姐不良]]></name>
+      <note><![CDATA[HD]]></note>
+      <year><![CDATA[2024]]></year>
+      <director><![CDATA[]]></director>
+      <actor><![CDATA[张三]]></actor>
+      <content><![CDATA[深夜的<街道>]]></content>
+      <dl><dd flag="dadim3u8"><![CDATA[正片$https://v1.ddcdnbf.com/a/index.m3u8]]></dd></dl>
+    </video>
+  </list>
+</rss>`;
+  const j = cmsXmlToJson(xml);
+  const v = j.list?.[0] as Record<string, unknown>;
+  assert.equal(v.vod_name, '义姐不良');
+  assert.equal(v.vod_remarks, 'HD');
+  assert.equal(v.vod_year, '2024');
+  assert.equal(v.vod_director, undefined, '空 CDATA ⇒ 视为无值，不能留标记');
+  assert.equal(v.vod_actor, '张三');
+  assert.equal(v.vod_content, '深夜的<街道>');
+  assert.ok(String(v.vod_play_url).includes('正片$https://v1.ddcdnbf.com'), '播放串也要剥 CDATA');
+  assert.doesNotMatch(JSON.stringify(j), /CDATA/);
+});

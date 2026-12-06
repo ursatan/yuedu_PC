@@ -189,8 +189,12 @@ function preload(url: string, tk: number, keepOnError: boolean): Promise<void> {
   return new Promise<void>((resolve) => {
     const im = new Image();
     im.onload = () => {
-      // 用户 2026-12-06「自动布局」需要真实朝向：这里顺手记一笔（零额外请求）
+      // 用户 2026-12-06「自动布局」需要真实朝向：这里顺手记一笔（零额外请求）。
+      // ★ 必须**同时记原始源地址**：调用方（DiscoverView）查的是 `it.cover`，
+      //   而这里是 `imgSrc()` 之后的代理地址（`/api/proxy?u=…`）—— 只记后者必然查不到，
+      //   表现就是「封面明明是横图，自动模式却一直判成竖版」。
       recordCoverAspect(url, im.naturalWidth, im.naturalHeight);
+      if (props.cover) recordCoverAspect(String(props.cover), im.naturalWidth, im.naturalHeight);
       if (tk !== token) { resolve(); return; }   // 已被更新的请求取代 ⇒ 丢弃
       state.value = 'success';
       shown.value = url;
