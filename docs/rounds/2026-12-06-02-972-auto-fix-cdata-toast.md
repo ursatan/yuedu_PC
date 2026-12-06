@@ -107,3 +107,50 @@
 | 3000 重启后实测 | `˃̶͈ ꇴ ˂̶͈` category **6 条、0 错误**（修前 502） |
 
 > 注：为让 3000 加载新 bundle，本轮**重启了 3000**（原命令 `node --max-old-space-size=4096 apps/desktop/server-bundle.mjs`，已原样拉起）。
+
+---
+
+## 8. 「书源密钥」页丢密钥 + 单链接源直开阅读页（12-06 13:25 追加）
+
+### 8.1 密钥页为什么缺内容
+
+`http://gedem.uaa.cn.mt/miyao.html` 的密钥**不是服务端渲染的**，而是页面内联脚本现算：
+
+```js
+function autoGenerateKey(){ let key=generateKey(); setCookie('token',key);
+  document.getElementById('result').innerText=key;
+  document.getElementById('copyButton').style.display='block'; }
+autoGenerateKey();
+```
+
+而我们原来把 RSS 卡片一律当「文章」走引擎正文抽取（`readFirstDirect`）——**脚本被丢掉**
+⇒ 只剩「密钥生成 / 重新生成密钥」两个静态元素，密钥与「复制密钥」按钮都不出现。
+
+上游 `ReadRssActivity` 是**用 WebView 打开这一页**（脚本照跑），所以正确做法是走 `openWeb`。
+
+### 8.2 改法：RSS 卡片有 link 就开「网页型阅读页」
+
+`DiscoverView.openDetail` / `readFirst` 的 RSS 分支统一成：
+
+```
+payload.link 是 http(s)  →  reader.openWeb(sourceId, link, title)   // 补壳 + iframe 允许脚本
+否则                      →  reader.readFirstDirect(...)            // 极少数无 link 的合成卡片
+```
+
+- 顺带满足用户第 2 条：**不再进 `openDetail`**（`readFirstDirect` 内部就是先 openDetail 再跳章，
+  首次详情慢时会看到「详情页 + 目录 1 项」的过渡态）；
+- `webViewOnly` 判断被这条更强的判据涵盖，不再单独分支。
+
+### 8.3 补壳侧确认（新增 2 条回归锁）
+
+`apps/web/tests/html-shell-keep-script-973.test.ts`：
+
+| 断言 | 意义 |
+|---|---|
+| `buildHtmlDoc` 输出含页面自己的 `autoGenerateKey` 与「复制密钥」DOM | 补壳**不得**吞掉内联脚本 |
+| 输出含 `Object.defineProperty(document,"cookie"` 垫片 | 沙箱里读 `document.cookie` 会 `SecurityError`，页面 `setCookie()` 必须不抛 |
+
+### 8.4 门禁
+
+- web typecheck 0；`apps/web` 用例 **799/799**（+2）；
+- 前端重建 56.50s，`web-dist` 已同步；3000 现为 `index-BKaQKKzd.js`（静态资源热生效，无需重启服务）。

@@ -856,13 +856,23 @@ function openDetail(it: Record<string, unknown>) {
    * （上游 `ReadRssActivity` 点文章就是直接进正文）⇒ 判据顺序本身就是缺陷，不是源的问题。
    */
   if (isRss.value) {
+    /**
+     * 用户 2026-12-06：RSS 卡片有 `link` 时**一律开网页型阅读页**（`openWeb`），不再走
+     * `readFirstDirect`（它内部先 `openDetail` 再跳章 —— 既慢，又把「网页」当「文章」抽取）。
+     *
+     * 为什么必须这样：上游 `ReadRssActivity` 就是把订阅卡片当**网页**打开，
+     * 而 `readFirstDirect` 走的是引擎正文抽取 —— **脚本被丢掉**。
+     * 实测「˃̶͈ ꇴ ˂̶͈」的「书源密钥」页（`miyao.html`）：密钥与「复制密钥」按钮都是
+     * 页面脚本 `autoGenerateKey()` 现算现写的 ⇒ 抽取式正文里只剩标题和两个按钮，密钥整块消失。
+     * 走 `openWeb`（补壳 + iframe 允许脚本）才与上游一致。
+     */
     const link = String((it.payload as { link?: string } | undefined)?.link ?? '');
     const src = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
-    if (src && isWebViewOnly(src) && /^https?:\/\//i.test(link)) {
-      void reader.openWeb(b.value.sourceId, link, String(it.title ?? src.name ?? link));
+    if (/^https?:\/\//i.test(link)) {
+      void reader.openWeb(b.value.sourceId, link, String(it.title ?? src?.name ?? link));
       return;
     }
-    // `#344`：卡片点击**直达阅读页**（跳过详情页过渡）—— RSS 源不该走「卡片→详情→阅读」两跳
+    // 没有 link（极少数合成卡片）⇒ 退回直达
     void reader.readFirstDirect(b.value.sourceId, it);
     return;
   }
@@ -895,7 +905,7 @@ function readFirst(it: Record<string, unknown>) {
      */
     const link = String((it.payload as { link?: string } | undefined)?.link ?? '');
     const src = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
-    if (isWebViewOnly(src ?? { webViewOnly: false }) && /^https?:\/\//i.test(link)) {
+    if (/^https?:\/\//i.test(link)) {
       void reader.openWeb(b.value.sourceId, link, String(it.title ?? src?.name ?? link));
       return;
     }
