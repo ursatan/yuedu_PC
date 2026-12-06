@@ -108,7 +108,28 @@ export function toMedia(u0: string, base: string, alts: readonly string[] = []):
  * 播放器常见变量/JSON 键（值里必须像个媒体地址，避免把 `src: "a.js"` 之类当播放地址）
  */
 const MEDIA_KEY_RE =
-  /["']?(url_next|videoUrl|playUrl|play_url|video_url|m3u8url|m3u8|hls|file|source|src|url)["']?\s*[:=]\s*["']([^"'\s]{6,})["']/gi;
+  /["']?(url_next|hlsUrl|hls_url|videoUrl|video_url|playUrl|play_url|m3u8url|m3u8Url|m3u8|hls|file|source|src|url)["']?\s*[:=]\s*["']([^"'\s]{6,})["']/gi;
+
+/**
+ * **预览/花絮片段**（用户 2026-12-06，Jable🔞：嗅探到 8 秒、实际正片 1 小时）。
+ *
+ * 实测该页 HTML 里同时有：
+ *  · 正片：`var hlsUrl = '…/63830/63830.m3u8'`（1h+）
+ *  · 侧栏"相关视频"的预览：`…/contents/videos_screenshots/22000/22141/22141_preview.mp4`（8s）
+ * 旧实现「先到先得」⇒ ④ 裸 URL 扫到第一个 `_preview.mp4` 就当成了主播放地址。
+ * 这里把「明显是预览」的候选**降到最后**（不直接丢：极端站点只有预览时仍能播，不至于全黑）。
+ */
+export function isPreviewClip(u: string): boolean {
+  const s = String(u ?? '').toLowerCase();
+  return /(?:^|[\/_-])preview[\/_.-]/.test(s) || /_preview\.(?:mp4|webm|m3u8)(?:$|[?#])/.test(s);
+}
+
+/** 候选排序权重：HLS（正片首选）0 < 其它 1 < 预览 2；同权重保持原顺序（稳定） */
+function mediaRank(u: string): number {
+  if (isPreviewClip(u)) return 2;
+  if (/\.m3u8(?:$|[?#])|\/hls\/|format=m3u8/i.test(u)) return 0;
+  return 1;
+}
 
 /** JSON/JS 串里的 URL 反向转义（`https:\/\/` → `https://`） */
 export function unescapeJsUrl(s: string): string {
@@ -255,7 +276,14 @@ export function collectMediaCandidates(raw: string, literal?: string): string[] 
       if (/^https?:\/\/\S+$/.test(line)) push(line);
     }
   }
-  return out;
+  /**
+   * **正片优先**：HLS 排最前、预览片段排最后，其余保持原顺序（`sort` 稳定，MacCMS 多集顺序不变）。
+   * 这一步是「嗅探到 8 秒预览」与「多集只拿到第 1 集」两类缺陷的共同收口点。
+   */
+  return out
+    .map((u, i) => ({ u, i, r: mediaRank(u) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.u);
 }
 
 /**

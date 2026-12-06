@@ -231,3 +231,62 @@ Jable  最近更新      → items 12，标题无 CDATA、link 正常
   期望「多视频进选集」。现有基础设施已在：`media.alternatives` → `episodeLike` 分支
   （`ReaderOverlay.openSniffPlayer`）可把多条候选提升为选集；还差**候选排序/过滤**（`.m3u8` 优先、
   预览时长过滤）。需要该页 HTML（或允许我抓 `https://jable02.net/videos/fns-281/`）后定规则。
+
+---
+
+## 11. 嗅探强化 + CMS XML 增强（17:30~18:00，抓了真实页面）
+
+### 11.1 Jable 页面实测：8 秒来自「相关视频的预览片段」
+
+抓 `https://jable02.net/videos/fns-281/`（92KB）后直接看清两条：
+
+| 类型 | 地址 | 说明 |
+|---|---|---|
+| **正片** | `var hlsUrl = '…/hls/UaJo…/63830.m3u8'` | 1 小时+，HLS |
+| 侧栏预览 | `…/videos_screenshots/22000/22141/22141_preview.mp4` | **8 秒**，相关视频缩略预览 |
+
+旧实现「先到先得」：④ 裸 URL 扫到第一个 `_preview.mp4` 就当主地址 ⇒ 用户看到 8 秒。
+（`var hlsUrl = …` 也没进②号键名表 —— `MEDIA_KEY_RE` 里只有 `hls`，没有 `hlsUrl`。）
+
+**修法**（`core/content/media-extract.ts`）：
+
+1. `MEDIA_KEY_RE` 补 `hlsUrl|hls_url|video_url|m3u8Url`；
+2. 新增 `isPreviewClip(u)`（`_preview.mp4` / `/preview/` 等命名）；
+3. `collectMediaCandidates()` 收尾统一**稳定排序**：HLS `0` < 其它 `1` < 预览 `2`；
+   MacCMS 多集（全是 m3u8）顺序**不变**（回归锁覆盖）。
+
+真实页面验证（`tmp/jable-page.html`，候选 24 条）：
+
+```
+0 [主] https://jable02.net/pumpres/43,…/hls/UaJo…/63830.m3u8
+2 [预览] …/videos_screenshots/9000/9623/…_preview.mp4
+```
+
+### 11.2 当前「进播放列表」的来源盘点（问答用）
+
+| 来源 | 进入方式 | 说明 |
+|---|---|---|
+| `liveSniff.items`（页内观察桥） | `openDirect(items,index)` | 页内切过的每一集都在，**优先级最高** |
+| `navSniffMedia`（NAV 页级嗅探） | `openDirect` | 嗅探条显示的直链 |
+| `chapter.media.alternatives`（同源） | `episodeLike` ⇒ 选集 | MacCMS/RSS 单章多集：`第01集$url#…` |
+| 目录 `chapters` | `openPlayerAt` | 书源/影视源「目录即选集」 |
+| 当前章 `media.url` | 播放器 resolve | 单集/单链接 |
+
+四类都在 `ReaderOverlay.openSniffPlayer` 里按优先级串联，本轮只在**候选排序**层面加约束，未改任何串联逻辑。
+
+### 11.3 CMS XML 增强（`engine-maccms/src/xml.ts`）
+
+| 项 | 旧 | 新 |
+|---|---|---|
+| video 块 | 只认裸 `<video>` | `<video id="…">` 带属性也认 |
+| 分类表 | 只认 `<type id>` | `<ty id>` 也认（苹果CMS 各分支） |
+| 扩展字段 | 无 | `vod_pubdate`(`<last>`) / `vod_score`(`<score>/<hits>`) / `vod_duration`(`<len>`) |
+| 分类名 | 仅来自分类表 | 兜底用条目内 `<type>名称</type>` |
+
+用例：`xml-variants-977.test.ts` 3 条；maccms 全量 **61/61**。
+
+### 11.4 门禁 & 实测
+
+- core / engine-maccms typecheck 0；
+- 新用例：嗅探 3 条、XML 变体 3 条全绿；
+- 3409 实例：Jable `content` 返回**正片 HLS**（`…/hls/CNjH…`），不再是预览 mp4。

@@ -74,7 +74,8 @@ export function cmsXmlToJson(body: string): CmsXmlResult {
 
   // 分类：<type id="1" ...>名称</type>（跳过 <type>xxx</type> 无 id 的写法）
   const classes: Array<{ type_id: string; type_name: string }> = [];
-  for (const m of body.matchAll(/<type\s+[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/type>/gi)) {
+  // 站点实现有 `<type id>` 与 `<ty id>` 两种（苹果CMS 各分支）；两种都收
+  for (const m of body.matchAll(/<t(?:ype|y)\s+[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/t(?:ype|y)>/gi)) {
     const name = decodeEntities(m[2]!.trim());
     if (m[1] && name) classes.push({ type_id: m[1], type_name: name });
   }
@@ -97,7 +98,8 @@ export function cmsXmlToJson(body: string): CmsXmlResult {
 
   // video 块 → CmsVod 形状
   const list: Array<Record<string, unknown>> = [];
-  for (const vm of body.matchAll(/<video>([\s\S]*?)<\/video>/gi)) {
+  // `<video>` 也可能带属性（部分分支输出 `<video id="…">`）
+  for (const vm of body.matchAll(/<video\b[^>]*>([\s\S]*?)<\/video>/gi)) {
     const v = vm[1]!;
     const item: Record<string, unknown> = {
       vod_id: tagText(v, 'id') ?? tagText(v, 'vid') ?? '',
@@ -116,12 +118,19 @@ export function cmsXmlToJson(body: string): CmsXmlResult {
       vod_douban: tagText(v, 'douban'),
       vod_content: tagText(v, 'content') ?? tagText(v, 'info') ?? tagText(v, 'des'),
       vod_blurb: tagText(v, 'blurb'),
+      // 分支差异：`<last>` 上映/更新时间、`<score>`/`<hits>` 评分热度、`<len>`/`<duration>` 时长
+      vod_pubdate: tagText(v, 'last') ?? tagText(v, 'pubdate'),
+      vod_score: tagText(v, 'score') ?? tagText(v, 'hits'),
+      vod_duration: tagText(v, 'len') ?? tagText(v, 'duration'),
     };
     // 分类名：XML 里 <type> 分类 id——用 class 表回填 type_name
     const tid = tagText(v, 'tid') ?? tagAttr(v, 'video', 'tid');
     if (tid) item.vod_tid = tid;
     const cls = classes.find((c) => c.type_id === tid);
-    if (cls) item.type_name = cls.type_name;
+    if (cls && cls.type_name) item.type_name = cls.type_name;
+    // 少数字段直接给分类名（`<type>电影</type>`），此时不作为分类 id 处理
+    const typeName = tagText(v, 'type');
+    if (typeName && !item['type_name']) item.type_name = typeName;
 
     // 播放组：<dl><dd flag="来源名">集1$url#集2$url</dd>...</dl>
     const froms: string[] = [];
