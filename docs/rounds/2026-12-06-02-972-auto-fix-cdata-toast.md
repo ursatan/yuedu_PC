@@ -656,3 +656,38 @@ webViewOnly 源 且有 http(s) link：
 ### 门禁
 
 web typecheck 0 · 用例 **801/801** · 构建 42.1s · `web-dist` 已同步（刷新即生效）。
+
+---
+
+## 24. 桌面端（start-desktop.bat / 3100）三项（23:48~00:10）
+
+> 注：`start-desktop.bat` 默认端口 **3100**（不是 3000），静态资源同 `apps/desktop/web-dist`。
+
+### 24.1 桌面端仍显示「壳 / 链接」按钮
+
+判据从 `!useView` 改成 **`!embeddedAvailable()`**：`useView` 是挂载后才置位的 ref，
+首帧渲染时仍是 false ⇒ 按钮先画出来（用户看到的"桌面端也有这两个按钮"）。
+按能力判据就不会有这一帧误差。
+
+### 24.2 导入对话框仍被浏览器遮挡
+
+真视图是原生层，`z-index:1400` 无效。之前只在 `InAppBrowser` 自己收到 `yueduNav` 时关自己，
+但桌面端的深链是从**主进程 `setWindowOpenHandler`** 直接发 `yuedu:scheme-url` 进 `SchemeImportHost`
+—— 那条路没人关浏览器。
+新增 `utils/in-app-browser-host.ts`：`InAppBrowser` 挂载时登记 closer，`SchemeImportHost.onLegadoUrl`
+**打开任何导入对话框前先 `closeInAppBrowser()`**。
+
+### 24.3 嗅探徽标跑到主界面右下角
+
+`SniffBadge` 是 `position:absolute`，而 `.iab` 没有定位上下文 ⇒ 相对视口定位。
+给 `.iab` 补 `position: relative`，徽标回到应用内浏览器右下角。
+
+### 24.4 跨站卡片偶发 `ERR_ABORTED (-3)`
+
+同一次点击同时触发「主进程转回的 inapp-open」与「页面自身导航」⇒ 两次 `loadURL` 互踩。
+`navTo()` 增加 **1.2 秒内同 URL 去重**，失败再重试一次。
+
+### 24.5 门禁
+
+web typecheck 0 · 用例 **801/801** · 构建 51.3s · `web-dist` 已同步；
+`main.js` / `preload.js` 本轮未改（前一轮改过，仍需重启桌面应用）。

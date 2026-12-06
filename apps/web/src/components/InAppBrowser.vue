@@ -44,6 +44,7 @@ import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 import { hostOfUrl, siteCustomizeHeadHtml, siteCustomizePayload, type SiteCustomize } from '@yuedu/core/site-customize';
 import SiteCustomizeDialog from './SiteCustomizeDialog.vue';
 import SniffBadge from './SniffBadge.vue';
+import { registerInAppBrowserCloser } from '../utils/in-app-browser-host';
 /** `#583` 面板里的 `qmRun` RPC：脚本求值仍在**引擎侧**（源 jsLib 只有服务端有） */
 import { evalSourceUi, runAction } from '../api';
 
@@ -234,8 +235,25 @@ async function refreshStatus(): Promise<void> {
   }
 }
 
+let lastNavAt = 0;
+let lastNavUrl = '';
+
+/**
+ * 用户 2026-12-06：桌面端跨站卡片偶发
+ * `ERR_ABORTED (-3) loading 'https://…'`。
+ * 成因：同一次点击会同时触发「主进程转回的 inapp-open」与「页面自身的导航」⇒ 两次 `loadURL` 互踩，
+ * 前一次被 abort 就显示成失败页。处置：**1.2 秒内同 URL 只发一次**；失败再补一次重试。
+ */
 async function navTo(u: string): Promise<void> {
-  const r = await embeddedNav({ sourceId: props.sourceId, url: u });
+  const now = Date.now();
+  if (u === lastNavUrl && now - lastNavAt < 1200) return;
+  lastNavUrl = u;
+  lastNavAt = now;
+  let r = await embeddedNav({ sourceId: props.sourceId, url: u });
+  if (!r.ok) {
+    await new Promise((res) => setTimeout(res, 300));
+    r = await embeddedNav({ sourceId: props.sourceId, url: u });
+  }
   if (r.ok) {
     viewUrl.value = r.url || u;
     input.value = viewUrl.value;
@@ -564,6 +582,8 @@ function syncInAppScope(u: string): void {
 }
 
 onMounted(async () => {
+  // 桌面端：让「导入前关掉浏览器」找得到我（见 utils/in-app-browser-host.ts）
+  registerInAppBrowserCloser(() => emit('close'));
   window.addEventListener('message', onMessage);
   window.addEventListener('keydown', onKey);
   /**
@@ -595,6 +615,7 @@ onMounted(async () => {
   goTo(u);
 });
 onBeforeUnmount(() => {
+  registerInAppBrowserCloser(null);
   offInAppOpen();
   setInAppScope([]);
   window.removeEventListener('message', onMessage);
@@ -640,12 +661,12 @@ watch(cur, (u) => {
         />
         <button v-if="cur && siteHost" class="iab-btn" data-iab-site title="站点定制（CSS/JS · 阅读模式）" @click="siteDlgOpen = true">🎨</button>
         <button
-          v-if="cur && !useView" class="iab-btn" :class="{ on: shellMode }"
+          v-if="cur && !embeddedAvailable()" class="iab-btn" :class="{ on: shellMode }"
           title="网页壳模式：接管站内点击（静态站点推荐；SPA 请保持关闭）"
           @click="toggleShellMode"
         >{{ shellMode ? '壳·开' : '壳·关' }}</button>
         <button
-          v-if="cur && !useView" class="iab-btn" :disabled="linksBusy"
+          v-if="cur && !embeddedAvailable()" class="iab-btn" :disabled="linksBusy"
           title="提取本页所有链接（跨域页面点不动时的兜底）"
           @click="extractLinks"
         >{{ linksBusy ? '…' : '链接' }}</button>
@@ -750,6 +771,7 @@ watch(cur, (u) => {
   display: flex; align-items: center; justify-content: center; z-index: 70;
 }
 .iab {
+  position: relative; /* SniffBadge / 链接面板以它为定位基准（否则飘到主界面右下角） */
   width: min(920px, 94vw); height: min(84vh, 760px); background: var(--bg);
   display: flex; flex-direction: column; overflow: hidden;
 }

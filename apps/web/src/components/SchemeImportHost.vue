@@ -20,6 +20,7 @@ import type { ImportFormatHint } from '../api';
 import { toast } from '../toast';
 import { useSourcesStore } from '../stores/sources';
 import { classifySchemeImport, detectJsonImportType, setSchemeImportHandler } from '../utils/scheme-import';
+import { closeInAppBrowser } from '../utils/in-app-browser-host';
 import ImportReplaceRulesDialog from './ImportReplaceRulesDialog.vue';
 import ImportSourcesDialog from './ImportSourcesDialog.vue';
 
@@ -75,6 +76,11 @@ function openSourceImportByText(text: string, format: ImportFormatHint = 'auto')
  * path/host 归类与 JSON 判型在 `utils/scheme-import.ts`（上游语义唯一实现）；这里只做 IO 与提示。
  */
 async function onLegadoUrl(raw: string): Promise<void> {
+  /**
+   * 用户 2026-12-06：桌面端导入对话框被应用内浏览器（原生 WebContentsView）遮挡 ⇒
+   * 打开任何导入对话框前**先关掉它**（z-index 对原生层无效）。
+   */
+  closeInAppBrowser();
   const { action, src } = classifySchemeImport(raw);
   switch (action.kind) {
     case 'invalid':
