@@ -11,6 +11,19 @@
 | 2 | 推公开快照 | `TREE=$(node scripts/build-public-tree.mjs main)` → `git branch -f public $(git commit-tree "$TREE" -m "chore: 公开快照 <版本>")` → `git push --force origin public:main` |
 | 3 | **打 tag 并推** | `git tag v1.0.2612xxxx && git push origin v1.0.2612xxxx` ⇒ 触发 CI |
 
+## 版本号：前两位也有规则
+
+`<MAJOR>.<MINOR>.<YYMMDD><NN>`，例 `1.0.26120502`：
+
+| 位 | 何时变 | 说明 |
+|---|---|---|
+| `MAJOR`（现 `1`） | **仅不向后兼容时 +1** | 用户数据需迁移（DB schema 破坏性变更）、备份/源规则契约不兼容、产品形态根本改变。日常功能/修复**永不**动它 |
+| `MINOR`（现 `0`） | **能力线级**新增才 +1 | 新增一整套引擎 / 新平台形态（如 Android 端）/ 新分发形态；单批功能不算 |
+| `YYMMDD+NN` | **每次发版必变** | 每天 `01` 起，同日第二版 `02`；跨天换日期；前两位升级时它照常生成，不回零、不复用 |
+
+- 前两位变更**必须用户拍板**并记入当轮 rounds（它会改变外部对版本的认知）；
+- 示例：新增 Android 端能力线 ⇒ `1.1.26121001`；破坏性数据迁移 ⇒ `2.0.26121001`。
+
 配套（发版当轮必做）：关于页 `CHANGELOG` 补一条；README / NOTICE 有变化才改；日终文档收口。
 
 ## CI 做了什么
