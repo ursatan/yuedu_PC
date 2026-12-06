@@ -16,6 +16,7 @@ import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 /* `#437` 启动页外链 → **应用内浏览器**（源作者的原话：「所有外链一律走内置浏览器」） */
 import InAppBrowser from '../components/InAppBrowser.vue';
 import { embeddedAvailable } from '../utils/embedded-webview';
+import { getRssOpenMode, setRssOpenMode, type RssOpenMode } from '../utils/rss-open-mode';
 // `#310` 门控判据唯一实现（与源管理页/聚合搜索/换源搜索同一份，见 utils/source-gate.ts）
 import { searchUsable, isWebViewOnly } from '../utils/source-gate';
 /* `#448` 站地址 / 同站判定 / 「像不像页面」—— 与阅读页正文内跳转共用**同一份**判据 */
@@ -795,6 +796,34 @@ function onRefreshContent(): void {
   void disc.refreshContent(kind.value);
 }
 
+/**
+ * 用户 2026-12-06「增加开关：可走阅读页 / 可走 InAppBrowser」——**按源记忆**。
+ * 默认自动：桌面端（有真视图）走应用内浏览器；Web 端走阅读页壳。
+ */
+const rssOpenMode = ref<RssOpenMode>('auto');
+const curIsWebOnlyRss = computed(() => {
+  if (kind.value !== 'rss') return false;
+  const s = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
+  return !!s && isWebViewOnly(s);
+});
+watch(
+  () => b.value.sourceId,
+  (id) => {
+    rssOpenMode.value = getRssOpenMode(String(id ?? ''));
+  },
+  { immediate: true },
+);
+function setRssOpenModeForCur(mode: RssOpenMode): void {
+  rssOpenMode.value = mode;
+  setRssOpenMode(String(b.value.sourceId ?? ''), mode);
+}
+/** 该走哪个容器：`reader` 阅读页 / `inapp` 应用内浏览器 */
+function wantInApp(): boolean {
+  if (rssOpenMode.value === 'inapp') return true;
+  if (rssOpenMode.value === 'reader') return false;
+  return embeddedAvailable();
+}
+
 function openLogin(): void {
   if (!b.value.sourceId) return;
   // 「只填了网站域名/登录页链接」的源：点登录就打开网站做人工登录或安全验证
@@ -885,7 +914,7 @@ function openDetail(it: Record<string, unknown>) {
          *   · 桌面端（有真视图）⇒ InAppBrowser（原生点击可见、跨站也能开）；
          *   · Web 端 ⇒ 回到阅读页壳（用户原话「回到阅读器打开」）。
          */
-        if (!embeddedAvailable()) {
+        if (!wantInApp()) {
           void reader.openWeb(b.value.sourceId, link, String(it.title ?? src.name ?? link));
           return;
         }
@@ -938,7 +967,7 @@ function readFirst(it: Record<string, unknown>) {
          *   · 桌面端（有真视图）⇒ InAppBrowser（原生点击可见、跨站也能开）；
          *   · Web 端 ⇒ 回到阅读页壳（用户原话「回到阅读器打开」）。
          */
-        if (!embeddedAvailable()) {
+        if (!wantInApp()) {
           void reader.openWeb(b.value.sourceId, link, String(it.title ?? src.name ?? link));
           return;
         }
@@ -1385,6 +1414,12 @@ watch(
           <!-- ⚠️ 「瀑布」已按用户 2026-10-01 要求移除（「移除瀑布，保留多列」）。
                它原来只是个 `seg-disabled` 占位、从没实现过 ⇒ 留着假按钮只会让人以为有这功能。
                真要做瀑布（高度不等的卡片按需摆放）再往这里加一项，别「顺手放回来」。 -->
+        </div>
+        <!-- 用户 2026-12-06：网页型订阅源的**打开方式开关**（按源记忆，默认自动） -->
+        <div v-if="curIsWebOnlyRss" class="seg" role="group" aria-label="打开方式" data-rss-open-mode>
+          <span :class="{ on: rssOpenMode === 'auto' }" title="自动：桌面端用应用内浏览器，Web 端用阅读页" @click="setRssOpenModeForCur('auto')">⟠ 自动</span>
+          <span :class="{ on: rssOpenMode === 'reader' }" title="在阅读页里打开（点击/导入可用；SPA 可能不全）" @click="setRssOpenModeForCur('reader')">▤ 阅读页</span>
+          <span :class="{ on: rssOpenMode === 'inapp' }" title="在应用内浏览器里打开（页面原生；Web 端点击受限）" @click="setRssOpenModeForCur('inapp')">▣ 浏览器</span>
         </div>
         <span style="flex: 1"></span>
         <button class="btn sm" :disabled="b.refreshing || b.loading" title="重新加载当前分类的内容卡片（不动分类栏）" @click="onRefreshContent">{{ b.refreshing ? "⟳ 刷新中…" : "↻ 刷新" }}</button>
