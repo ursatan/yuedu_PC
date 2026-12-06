@@ -28,6 +28,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { buildHtmlDoc } from '../utils/html-shell';
+import { fetchWebDoc } from '../utils/web-doc';
 import { dataUrlHtml } from '../utils/data-url';
 import { dispatchSchemeImport } from '../utils/scheme-import';
 // `#453` 内嵌真浏览器出口（**不 import Electron API**，能力探测由它负责）
@@ -110,11 +111,24 @@ async function applyCustomizeToView(u: string): Promise<void> {
   await embeddedInject({ sourceId: props.sourceId, ...p });
 }
 
-const doc = computed(() =>
-  inlineHtml.value == null
-    ? ''
-    : buildHtmlDoc(inlineHtml.value, { extraHead: siteCustomizeHeadHtml(siteCfg.value) }),
-);
+/**
+ * 用户 2026-12-06（源仓库(官方纯净)）：卡片「源仓库主站 / 备用地址一」点了**没有任何反应**。
+ *
+ * 真因（本组件 405 行原本就写着这条限制）：iframe 通路里页面是**跨域 src 直连**，
+ * `<a target="_blank">` 被浏览器静默拦掉、我们又读不到它的 DOM ⇒ 点不动。
+ *
+ * 修法：iframe 通路改走**同源壳层**（`/api/proxy` 取页 + `buildHtmlDoc`），
+ * 壳层自带导航桥 —— 点击 `<a>` 会 `postMessage({yueduNav})`，本组件转 `goTo()` 重新取页。
+ * 真浏览器 view 通路不受影响（它本来就能原生点开）。
+ * 代价（与原注释一致）：壳层会削弱站点原生 JS/接口环境，重 JS 站点仍建议用「本机 ↗」。
+ */
+const shellDoc = ref('');
+const doc = computed(() => {
+  if (inlineHtml.value != null) {
+    return buildHtmlDoc(inlineHtml.value, { extraHead: siteCustomizeHeadHtml(siteCfg.value) });
+  }
+  return shellDoc.value;
+});
 const src = computed(() => (inlineHtml.value != null ? '' : cur.value));
 onBeforeUnmount(onSiteCustomizeChange(() => {
   if (useView.value) void applyCustomizeToView(viewUrl.value);
@@ -211,6 +225,26 @@ function startBoundsSync(): void {
 }
 
 /* ---------------- iframe / srcdoc 通路（回落，行为不变） ---------------- */
+
+watch(
+  () => [useView.value, cur.value] as const,
+  async ([isView, u]) => {
+    if (isView) return;
+    if (!u || !/^https?:\/\//i.test(u) || inlineHtml.value != null) {
+      shellDoc.value = '';
+      return;
+    }
+    try {
+      shellDoc.value = await fetchWebDoc(u, String(props.sourceId ?? ''));
+      err.value = '';
+    } catch (e) {
+      // 取页失败 ⇒ 清空壳，退回 `src` 直连（至少让浏览器自己试）
+      shellDoc.value = '';
+      err.value = e instanceof Error ? e.message : String(e);
+    }
+  },
+  { immediate: true },
+);
 
 function goTo(url: string, push = true): void {
   const u = String(url ?? '').trim();
@@ -409,16 +443,6 @@ watch(cur, (u) => {
              真正「页内跳转」需把抓取改写成同源壳层渲染（本仓 `html-shell` 的导航桥），
              那会牺牲站点的原生 JS/接口环境（GitHub 这类重 JS 站点），见 backlog。 -->
       <iframe
-        v-else-if="src"
-        ref="webFrame"
-        :key="'src-' + nonce"
-        class="iab-frame"
-        :src="src"
-        sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-same-origin"
-        referrerpolicy="no-referrer"
-        title="内置浏览器"
-      ></iframe>
-      <iframe
         v-else-if="doc"
         ref="webFrame"
         :key="'doc-' + nonce"
@@ -427,6 +451,16 @@ watch(cur, (u) => {
         sandbox="allow-scripts allow-popups allow-forms allow-presentation"
         referrerpolicy="no-referrer"
         title="源内联页面"
+      ></iframe>
+      <iframe
+        v-else-if="src"
+        ref="webFrame"
+        :key="'src-' + nonce"
+        class="iab-frame"
+        :src="src"
+        sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-same-origin"
+        referrerpolicy="no-referrer"
+        title="内置浏览器"
       ></iframe>
       <div v-else class="iab-empty">（没有可显示的地址）</div>
     </div>
