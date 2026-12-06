@@ -735,3 +735,27 @@ web typecheck 0 · 用例 **801/801** · 构建 36.6s · `web-dist` 已同步（
 ### 门禁
 
 web typecheck 0 · 用例 **801/801** · 构建 56.7s · `web-dist` 已同步（前端改动，刷新即可）。
+
+---
+
+## 27. InAppBrowser：桌面端嗅探入口 / 宽度 / 蒙版（12-07 07:50）
+
+### 27.1 桌面端右下角没有「嗅」
+
+桌面端走 `WebContentsView`（**原生层**，画在 HTML 之上）⇒ `position:absolute` 的徽标被整块盖住，
+用户看不到也点不到。处置：徽标只在非真视图时渲染（`!useView`）；真视图时把入口放到**工具条**（`🎬 嗅探`），
+工具条属于 HTML，不被原生层覆盖。
+
+### 27.2 宽度 +50%
+
+`width: min(920px, 94vw)` → `min(1380px, 96vw)`，高度 `min(760px, 84vh)` → `min(820px, 88vh)`。
+起因：agedm 这类宽页面在 920 宽下右侧 overflow。
+
+### 27.3 蒙版与详情页一致
+
+`.iab-mask` 从「纯 45% 压暗」改成与 `VDetailOverlay .vd-mask` **同一套**：
+`background: rgba(0,0,0,0.5)` + `backdrop-filter: blur(10px)`（含 `-webkit-` 前缀）。
+
+### 门禁
+
+web typecheck 0 · 用例 **801/801** · 构建 36.4s · `web-dist` 已同步。

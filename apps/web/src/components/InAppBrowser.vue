@@ -704,6 +704,11 @@ watch(cur, (u) => {
           title="提取本页所有链接（跨域页面点不动时的兜底）"
           @click="extractLinks"
         >{{ linksBusy ? '…' : '链接' }}</button>
+        <button
+          v-if="cur && useView" class="iab-btn" :disabled="sniffing"
+          title="嗅探本页媒体（真视图下浮层会被原生层盖住，故入口在工具条）"
+          @click="sniffHere"
+        >{{ sniffing ? '…' : '🎬 嗅探' }}</button>
         <button v-if="cur" class="iab-btn" title="用本机真浏览器打开（需要浏览器 Cookie 的源用这个）" @click="emit('open-external', cur)">
           本机 ↗
         </button>
@@ -760,8 +765,9 @@ watch(cur, (u) => {
       <div v-else class="iab-empty">（没有可显示的地址）</div>
       <div v-if="suspended" class="iab-empty">（导入中…关闭对话框后回到这里）</div>
       <div v-if="shellDocLoading" class="iab-loading">壳模式取页中…（慢页最多等 25 秒；失败只影响这一页）</div>
-      <!-- 用户 2026-12-06：嗅探入口抽成共享组件（与阅读页同一枚「嗅」徽标） -->
-      <SniffBadge v-if="cur && !linksOpen" :busy="sniffing" @click="sniffHere" />
+      <!-- 用户 2026-12-06：嗅探入口抽成共享组件（与阅读页同一枚「嗅」徽标）
+           ⚠️ 桌面端真视图是**原生层**，会盖住 HTML 浮层 ⇒ 此时把入口放到工具条（useView 分支）。 -->
+      <SniffBadge v-if="cur && !linksOpen && !useView" :busy="sniffing" @click="sniffHere" />
       <div v-if="linksOpen" class="iab-links">
         <div class="iab-links-bar">
           <b>本页链接</b><span class="muted">{{ pageLinks.length }} 条</span>
@@ -802,12 +808,20 @@ watch(cur, (u) => {
 .iab-link .t { display: block; font-size: 13px; }
 .iab-link .u { display: block; font-size: 11.5px; color: var(--faint); margin-top: 2px; word-break: break-all; }
 .iab-mask {
-  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45);
+  position: fixed; inset: 0;
+  /**
+   * 用户 2026-12-07：「出现时加蒙版 + 高斯模糊，和详情页那个效果一样」。
+   * 与 `VDetailOverlay .vd-mask` / `ReaderOverlay .se-mask-detail` 同一套：50% 压暗 + blur(10px)。
+   */
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   display: flex; align-items: center; justify-content: center; z-index: 70;
 }
 .iab {
   position: relative; /* SniffBadge / 链接面板以它为定位基准（否则飘到主界面右下角） */
-  width: min(920px, 94vw); height: min(84vh, 760px); background: var(--bg);
+  /* 用户 2026-12-07：窄了（agedm 等宽页面右侧 overflow）⇒ 宽度 +50%（920 → 1380），高度同步放大 */
+  width: min(1380px, 96vw); height: min(88vh, 820px); background: var(--bg);
   display: flex; flex-direction: column; overflow: hidden;
 }
 /* `#583` 源面板半宽（920 → 460；窄屏仍按 94vw 自适应） */
