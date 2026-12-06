@@ -869,6 +869,16 @@ function openDetail(it: Record<string, unknown>) {
     const link = String((it.payload as { link?: string } | undefined)?.link ?? '');
     const src = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
     if (/^https?:\/\//i.test(link)) {
+      /**
+       * 用户 2026-12-06（「嘟嘟噜 动漫」实测）：SPA 页面在阅读页壳（`srcdoc`）里会**自己导航**，
+       * 相对地址解析成 `about:srcdoc/…` ⇒ 导航失败 ⇒ Chrome 铺「This page couldn't load」。
+       * 方案 A（用户选定）：`webViewOnly` 的网页型订阅源改走**应用内真浏览器视图**（`InAppBrowser`），
+       * 脚本/前端路由/Cookie 全部按浏览器原生走；其余订阅源仍走阅读页壳（保住划词/样式/离线）。
+       */
+      if (src && isWebViewOnly(src)) {
+        webOpen.value = { url: link, title: String(it.title ?? src.name ?? link) };
+        return;
+      }
       void reader.openWeb(b.value.sourceId, link, String(it.title ?? src?.name ?? link));
       return;
     }
@@ -906,6 +916,10 @@ function readFirst(it: Record<string, unknown>) {
     const link = String((it.payload as { link?: string } | undefined)?.link ?? '');
     const src = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
     if (/^https?:\/\//i.test(link)) {
+      if (src && isWebViewOnly(src)) {
+        webOpen.value = { url: link, title: String(it.title ?? src.name ?? link) };
+        return;
+      }
       void reader.openWeb(b.value.sourceId, link, String(it.title ?? src?.name ?? link));
       return;
     }

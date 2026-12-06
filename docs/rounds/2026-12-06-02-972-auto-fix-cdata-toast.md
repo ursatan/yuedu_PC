@@ -379,3 +379,48 @@ maccms 全量 **62/62**。
 过渡期只显示「加载中…」，网页到位即正文 —— 与 `#344` 的同一语义，也与用户要求「无需详情页」一致。
 
 - web typecheck 0；构建 49.50s；`web-dist` 已同步（静态资源热生效，不用重启服务）。
+
+---
+
+## 16. 直播收藏按源隔离 / 删源清收藏 / 切仓导入直播源 / SPA 走真浏览器（21:04~21:40）
+
+### 16.1 收藏计数与隔离
+
+现场：`平台直播` 的收藏页 0 条，页签角标却是 **1**。
+真因：角标用的是 `favorites.size`（存储里的**原始键数**），而列表用的是「当前清单里能匹配到的键」——
+源更新后频道名/URL 变了（`liveChannelKey = name\0url`），旧键匹配不上 ⇒ 出现「收藏 1 / 0 个收藏」。
+存储本身**已经是按源隔离**（`yuedu-live-favorites:<sourceId>`），问题只在这一处计数口径。
+
+修法：
+- `LiveView` 新增 `favoriteMatchedCount`（只数**当前清单里真实存在**的键），页签角标改用它；
+- 新增 `clearLiveFavorites(sourceId)`，`removeSource()` 删源成功后调用 ⇒ **收藏随源删除**。
+
+### 16.2 切仓启用：直播源不清理、重导时同地址忽略
+
+- 核查结论：切仓清理只走 `deleteSourceCascade(id)` → `hub.sources`（**站点源台账**），
+  直播源在独立的 `liveStore`（`data/live-sources.json`）⇒ **本来就不在清理范围内**（已在代码里写明判据）；
+- 但激活端点此前**只导入 `sites`**，`lives` 段只在「手动导入配置」两个端点里处理 ⇒ 切回旧仓时直播源一个不回来；
+- 修法：`activate` 里收集各线路的 `parsed.lives`，用
+  `liveStore.applyImported(items, now, { skipExisting: true })` 导入 —— **同地址已存在就忽略**（不覆盖用户改过的名称/分组），没有才新增；
+- 返回体新增 `lives: { added, updated, skipped, total }`（没有 lives 段时不出现）。
+
+用例：`live-store.test.ts` 新增 skipExisting 场景；直播相关 **66/66**。
+
+### 16.3 SPA 源走真浏览器视图（用户选定方案 A）
+
+`DiscoverView` 的 RSS 分支：`payload.link` 是 http(s) 且源 `webViewOnly` ⇒
+`webOpen = { url, title }`（`InAppBrowser`，桌面端挂 `WebContentsView` 真视图），
+其余 RSS 源仍走阅读页壳（保住划词/样式/离线）。
+
+**对「源仓库(官方纯净)」的影响**（用户提问）：它也是 `singleUrl + webViewOnly` ⇒ **同样改走浏览器视图**：
+
+| 方面 | 阅读页壳（旧） | 浏览器视图（新） |
+|---|---|---|
+| 页面脚本/前端路由 | 常失败（`about:srcdoc` 导航） | ✅ 原生正常 |
+| Cookie/存储 | 内存垫片 | ✅ 浏览器原生 |
+| 划词/字号/阅读样式 | ✅ | ❌ |
+| 导入链接（`legado://import`） | 导航桥 | ✅ `InAppBrowser` 既有 `dispatchSchemeImport` |
+| 工具栏 | 阅读页条 | 浏览器条（前进/后退/刷新/关闭） |
+
+源仓库本身是静态索引页，用浏览器视图**没有功能退化**，导入链接照样可点（`InAppBrowser` 的同一套派发器）。
+若你希望"静态页面仍回阅读页、只有 SPA 走浏览器"，需要再加一个**按源开关**（我建议放在源详情里，默认「自动」）。

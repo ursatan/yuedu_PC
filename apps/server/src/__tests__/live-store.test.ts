@@ -25,7 +25,7 @@ test('applyImported：首次新增、二次按 url 更新且保留 addedAt、id 
       [{ name: '央视', url: 'https://x/live.m3u', type: 0, group: '甲仓', ua: 'okhttp/3.12.0' }],
       1000,
     );
-    assert.deepEqual(first, { added: 1, updated: 0, total: 1 });
+    assert.deepEqual(first, { added: 1, updated: 0, skipped: 0, total: 1 });
     const [a] = store.list();
     assert.equal(a?.id, liveIdOf('https://x/live.m3u'));
     assert.equal(a?.group, '甲仓');
@@ -36,7 +36,7 @@ test('applyImported：首次新增、二次按 url 更新且保留 addedAt、id 
       [{ name: '央视（新）', url: 'https://x/live.m3u', type: 0, group: '乙仓' }],
       2000,
     );
-    assert.deepEqual(second, { added: 0, updated: 1, total: 1 });
+    assert.deepEqual(second, { added: 0, updated: 1, skipped: 0, total: 1 });
     const [b] = store.list();
     assert.equal(b?.id, a?.id, '同 url 必须落到同一条');
     assert.equal(b?.name, '央视（新）');
@@ -191,5 +191,28 @@ test('`#920` update：改名/清空分组；本地源地址保持不变', () => 
     assert.equal(next?.name, '新名字');
     assert.equal(next?.group, undefined);
     assert.equal(next?.url, `local:${next?.file}`);
+  });
+});
+
+/**
+ * 用户 2026-12-06：切仓启用时重新导入该仓的直播源，**同地址已存在就忽略**
+ * （不覆盖用户改过的名称/分组），没有才新增。
+ */
+test('applyImported(skipExisting)：已存在的同 URL 忽略，新的照常新增', () => {
+  withStore((store) => {
+    store.applyImported([{ name: '旧名', url: 'https://x/a.m3u', type: 0, group: '我改过' }], 1000);
+    const r = store.applyImported(
+      [
+        { name: '仓里的名字', url: 'https://x/a.m3u', type: 0, group: '仓分组' },
+        { name: '新源', url: 'https://x/b.m3u', type: 0 },
+      ],
+      2000,
+      { skipExisting: true },
+    );
+    assert.deepEqual(r, { added: 1, updated: 0, skipped: 1, total: 2 });
+    const a = store.list().find((s) => s.url === 'https://x/a.m3u');
+    assert.equal(a?.name, '旧名', '已存在的不能被仓里的名字覆盖');
+    assert.equal(a?.group, '我改过', '分组也不能被覆盖');
+    assert.ok(store.list().some((s) => s.url === 'https://x/b.m3u'), '新地址要正常导入');
   });
 });

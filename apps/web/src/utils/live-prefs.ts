@@ -194,3 +194,17 @@ export function saveLiveFavorites(sourceId: string, keys: Iterable<string>): boo
     return false;
   }
 }
+
+/**
+ * 用户 2026-12-06：**收藏随直播源删除而删除**。
+ * 收藏本来按源隔离（`yuedu-live-favorites:<sourceId>`），但删源时没人清这个键 ⇒
+ * 同名/同 id 的源重新导入后会「继承」旧收藏，且计数与实际频道对不上。
+ */
+export function clearLiveFavorites(sourceId: string): void {
+  if (!sourceId) return;
+  try {
+    localStorage.removeItem(liveFavoritesKey(sourceId));
+  } catch {
+    /* 隐私模式/配额异常：清不掉不影响主流程 */
+  }
+}

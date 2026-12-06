@@ -4421,6 +4421,13 @@ app.post<{ Params: { id: string } }>(
       preview: { new: number; update: number; dup: number; errors: number };
       error?: string;
     }> = [];
+    /**
+     * 用户 2026-12-06：切仓启用时**要重新导入该仓的直播源**。
+     * 旧实现只导 `sites`（`hub.importRows`），`lives` 段只在「手动导入配置」那两个端点里处理 ⇒
+     * 切回旧仓后直播源一个都不回来。
+     * 去重口径按用户原话：**同地址/同文件已存在就忽略**（不覆盖用户改过的名称/分组），没有才新增。
+     */
+    const importedLives: Array<{ url: string; name: string }> = [];
     const nextRefs: Array<{ id: string; sig: string }> = [];
     /** 同一共享站可能被多条线路先后导入（后者覆盖前者）⇒ 台账按 id 只留最后一次指纹 */
     const nextById = new Map<string, string>();
@@ -4440,6 +4447,9 @@ app.post<{ Params: { id: string } }>(
         group: line.name,
         sourceLabel: line.name,
       });
+      for (const lv of parsed.lives ?? []) {
+        if (lv && typeof lv.url === 'string' && lv.url) importedLives.push({ url: lv.url, name: String(lv.name ?? '') });
+      }
       const res = parsed.rows.length
         ? hub.importRows(parsed.rows, { dedupe: 'overwrite' })
         : { inserted: 0, updated: 0, skipped: 0, failed: 0, results: [] as Array<{ id: string; ok: boolean; action?: string }> };
@@ -4484,6 +4494,19 @@ app.post<{ Params: { id: string } }>(
     for (const ref of nextRefs) sourceLayer.remember(ref.id);
     sourceLayer.persist();
     await sourceLayer.whenIdle();
+
+    /**
+     * ★ 直播源**不在清理范围内**（用户 2026-12-06 确认口径）：
+     * 清理只针对 `hub.sources`（站点源台账），直播源存在独立的 `liveStore`（`data/live-sources.json`），
+     * 本条注释是判据声明 —— 以后若给 `deleteSourceCascade` 加直播清理，必须先改这里与用户确认。
+     */
+    const livesImported = importedLives.length
+      ? liveStore.applyImported(
+          importedLives.map((l) => ({ url: l.url, name: l.name, type: 0 })) as never,
+          Date.now(),
+          { skipExisting: true },
+        )
+      : undefined;
 
     // ---- 清理上一仓：只删「台账里有、新一批没有、raw 指纹未变」的源 ----
     const prev = tvboxActiveStore.get();
@@ -4538,6 +4561,7 @@ app.post<{ Params: { id: string } }>(
       removed: removedIds.length,
       kept,
       totalSources: nextRefs.length,
+      ...(livesImported ? { lives: livesImported } : {}),
       lines,
       errors: walked.errors,
       active: publicActiveRepo(active),

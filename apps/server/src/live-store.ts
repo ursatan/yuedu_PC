@@ -50,6 +50,8 @@ export interface LiveSourceRecord {
 export interface LiveImportResult {
   added: number;
   updated: number;
+  /** `skipExisting` 口径下「同地址已存在、按忽略处理」的条数 */
+  skipped?: number;
   total: number;
 }
 
@@ -91,7 +93,11 @@ export interface LiveStore {
   file: string;
   list(): LiveSourceRecord[];
   /** 导入时合并（按 url 去重）：同 url 更新字段，保留首次 addedAt */
-  applyImported(items: readonly ImportLiveRow[], now?: number): LiveImportResult;
+  /**
+   * 按来源导入（TVBox `lives` 段）：`skipExisting` = **同地址已存在就忽略**（保留用户改过的名称/分组），
+   * 用户 2026-12-06 的切仓口径（「同地址/同文件直播源忽略，没有就正常导入」）。
+   */
+  applyImported(items: readonly ImportLiveRow[], now?: number, opts?: { skipExisting?: boolean }): LiveImportResult;
   /** `#920` 新建/覆盖本地文件直播源（按名称去重，重复导入不新增） */
   saveLocal(input: LiveSourceInput, now?: number): LiveSourceSaveResult;
   /** `#920` 新建/覆盖在线直播源，并保存清单快照 */
@@ -251,15 +257,17 @@ export function createLiveStore(dir: string): LiveStore {
   return {
     file,
     list,
-    applyImported(items, now = Date.now()) {
+    applyImported(items, now = Date.now(), opts) {
       const current = list();
       const byUrl = new Map(current.map((s) => [s.url, s]));
       let added = 0;
       let updated = 0;
+      let skipped = 0;
       for (const it of items) {
         const url = str(it.url);
         if (!/^https?:\/\//i.test(url)) continue;
         const old = byUrl.get(url);
+        if (old && opts?.skipExisting) { skipped += 1; continue; }
         const base: LiveSourceRecord = old ?? {
           id: liveIdOf(url),
           name: str(it.name) || '直播源',
@@ -293,7 +301,7 @@ export function createLiveStore(dir: string): LiveStore {
       }
       const next = [...byUrl.values()];
       persist(next);
-      return { added, updated, total: items.length };
+      return { added, updated, skipped, total: items.length };
     },
     saveLocal(input, now = Date.now()) {
       const name = str(input.name) || str(input.sourceName) || '本地直播源';

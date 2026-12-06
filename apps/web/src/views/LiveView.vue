@@ -41,7 +41,7 @@ import {
   type TimelineViewSnapshot,
 } from '../utils/live-timeline';
 import {
-  loadLiveFavorites,
+  loadLiveFavorites, clearLiveFavorites,
   loadLiveLastSourceId,
   loadLiveLines,
   loadLiveMergeChannels,
@@ -583,6 +583,19 @@ const shownGroups = computed(() => {
   return out;
 });
 /** 收藏 tab：按收藏顺序把键解析回当前清单里的频道（清单刷新后已消失的自动隐藏） */
+/**
+ * 收藏计数（用户 2026-12-06：计数只统计**该源当前清单里真实存在**的收藏）。
+ * 旧实现用 `favorites.size` —— 源更新后频道 URL/名称变了，旧键匹配不上，
+ * 于是出现「收藏 1 / 0 个收藏」的自相矛盾。
+ */
+const favoriteMatchedCount = computed(() => {
+  const keys = new Set<string>();
+  for (const g of playlist.value?.groups ?? []) for (const c of g.channels) keys.add(chKey(c));
+  let n = 0;
+  for (const k of favorites.value) if (keys.has(k)) n += 1;
+  return n;
+});
+
 const favoriteChannels = computed(() => {
   const byKey = new Map<string, LiveChannelItem>();
   for (const g of playlist.value?.groups ?? []) {
@@ -1030,6 +1043,7 @@ async function removeSource(): Promise<void> {
   )) return;
   try {
     await deleteLiveSource(s.id);
+    clearLiveFavorites(s.id); // 收藏随源删除（用户 2026-12-06）
     await loadSources();
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e);
@@ -1360,7 +1374,7 @@ onUnmounted(() => {
       <div class="side-tabs">
         <button type="button" :class="{ on: tab === 'list' }" @click="tab = 'list'">列表</button>
         <button type="button" :class="{ on: tab === 'favorites' }" @click="tab = 'favorites'">
-          收藏<span v-if="favorites.size" class="tab-n">{{ favorites.size }}</span>
+          收藏<span v-if="favoriteMatchedCount" class="tab-n">{{ favoriteMatchedCount }}</span>
         </button>
       </div>
 
