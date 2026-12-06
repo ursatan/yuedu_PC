@@ -290,3 +290,44 @@ Jable  最近更新      → items 12，标题无 CDATA、link 正常
 - core / engine-maccms typecheck 0；
 - 新用例：嗅探 3 条、XML 变体 3 条全绿；
 - 3409 实例：Jable `content` 返回**正片 HLS**（`…/hls/CNjH…`），不再是预览 mp4。
+
+---
+
+## 12. 追问「CMS XML 增强 → JSON 是否也有？」（19:56）
+
+### 12.1 三项增强的适用面
+
+| 增强项 | XML | JSON | 说明 |
+|---|---|---|---|
+| `<video id="…">` 带属性 | ✅ 新增 | — | JSON 本来就是对象数组，无此语法 |
+| `<ty id>` 分类表 | ✅ 新增 | — | JSON 用 `class: [{type_id,type_name}]`，无此差异 |
+| `last/score/len` 字段映射 | ✅ 新增 | ✅ **本来就有** | JSON 原生就是 `vod_pubdate / vod_score / vod_duration` |
+| CDATA 剥离 | ✅ | ✅ | `stripCdataDeep()` 在 `normalizeCmsDetail` / `normalizeCmsList` 两条路都跑 |
+
+### 12.2 真缺口在「展示层」，对两种格式都成立
+
+`engine-maccms` 的 `detail()` 只把 年份/地区/导演/主演 放进 `meta` ⇒
+**JSON 源的 `vod_pubdate/vod_score/vod_duration` 一直没显示**（不是解析问题，是没输出）。
+
+本轮统一补进 `meta`（与格式无关）：
+
+```
+年份（numish：0 不显示） · 地区 · 语言（vod_language ?? vod_lang） ·
+导演 · 主演 · 上映(vod_pubdate) · 评分(vod_score) · 时长(vod_duration) · 集数(vod_total)
+```
+
+- `vod_lang` 是 **JSON 键名**，XML 走 `<language>`（→ `vod_language`）⇒ 两个键都认；
+- `sane()` 过滤空串/`0`/`-`/`暂无`/`1970-01-01`，`numish()` 用于年份与集数。
+
+### 12.3 实测
+
+3409 实例（新 bundle）跑「大地资源3」（XML 源）`detail(250796)`：
+
+```
+title    水果派25080113D：斗罗大陆3D女神…
+subtitle HD
+meta     {"上映":"2026-01-13 13:44:39"}     ← 年份 0 已过滤，上映正常显示
+```
+
+JSON 分支由用例锁定（`engine.test.ts` 新增：语言/上映/评分/时长/集数 + `vod_year=0` 不占位）。
+maccms 全量 **62/62**。

@@ -881,11 +881,25 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
       subtitle: v.vod_remarks ? String(v.vod_remarks) : undefined,
       summary: v.vod_blurb || v.vod_content ? String(v.vod_blurb || v.vod_content) : undefined,
       tags: v.type_name ? [String(v.type_name)] : undefined,
+      /**
+       * 详情页信息行（`年份 · 地区 · 导演 · 主演 …`）。
+       *
+       * 用户 2026-12-06「CMS 引擎 XML 增强 → JSON 是否也有？」：
+       * 这些字段**与格式无关** —— JSON 分支本来就有 `vod_pubdate/vod_score/vod_duration/vod_lang`，
+       * XML 分支现在也会产出（`<last>/<score>/<len>`），所以统一在这里补齐；
+       * 空值与占位 `0` 一律不显示（站点常给 `vod_year=0`、`vod_lang=""`）。
+       */
       meta: {
-        ...(v.vod_year ? { 年份: String(v.vod_year) } : {}),
-        ...(v.vod_area ? { 地区: String(v.vod_area) } : {}),
-        ...(v.vod_director ? { 导演: String(v.vod_director) } : {}),
-        ...(v.vod_actor ? { 主演: String(v.vod_actor) } : {}),
+        ...(numish(v.vod_year) ? { 年份: String(v.vod_year) } : {}),
+        ...(sane(v.vod_area) ? { 地区: String(v.vod_area) } : {}),
+        // ★ JSON 用 `vod_lang`，XML 用 `<language>`（→ `vod_language`）⇒ 两个键都认
+        ...(sane(v.vod_language ?? v.vod_lang) ? { 语言: String(v.vod_language ?? v.vod_lang) } : {}),
+        ...(sane(v.vod_director) ? { 导演: String(v.vod_director) } : {}),
+        ...(sane(v.vod_actor) ? { 主演: String(v.vod_actor) } : {}),
+        ...(sane(v.vod_pubdate) ? { 上映: String(v.vod_pubdate) } : {}),
+        ...(sane(v.vod_score) ? { 评分: String(v.vod_score) } : {}),
+        ...(sane(v.vod_duration) ? { 时长: String(v.vod_duration) } : {}),
+        ...(numish(v.vod_total) ? { 集数: String(v.vod_total) } : {}),
       },
       chapters,
       raw: v,
@@ -939,4 +953,19 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
     // 其他：交给外部解析（parse = 1）
     return { url: raw, format: inferFormat(raw) };
   }
+}
+
+/**
+ * 字段展示判据：非空、非 `0`、非占位符。
+ * 站点普遍给 `vod_year=0` / `vod_lang=""` / `vod_pubdate="1970-01-01"`，直接显示只会占位。
+ */
+function sane(v: unknown): boolean {
+  const s = String(v ?? '').trim();
+  return !!s && s !== '0' && s !== '-' && s !== '暂无' && s !== '1970-01-01';
+}
+
+/** 数字类字段：`0` 视为空（年份/集数） */
+function numish(v: unknown): boolean {
+  const s = String(v ?? '').trim();
+  return sane(v) && /^\d+$/.test(s) && Number(s) > 0;
 }

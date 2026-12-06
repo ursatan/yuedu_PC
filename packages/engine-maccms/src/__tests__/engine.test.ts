@@ -507,3 +507,39 @@ test('home：所有候选都失败 → 报错（不静默返回空首页）', as
   const http = mockHttp({ 'ac=never-matched': { code: 0 } });
   await assert.rejects(() => engine.home(engine.compile(SOURCE).rule!, { action: 'home' }, makeCtx(http)), /no mock for/);
 });
+
+/**
+ * 用户 2026-12-06「CMS XML 增强 → JSON 是否也有？」：
+ * 语言/上映/评分/时长/集数**与格式无关**，JSON 分支同样要显示；
+ * 并且 JSON 用的是 `vod_lang`（不是 `vod_language`），空值/`0` 不占位。
+ */
+test('detail：JSON 分支同样展示 语言/上映/评分/时长/集数（且过滤 0 值）', async () => {
+  const http = mockHttp({
+    'ac=detail&ids=7': {
+      code: 1,
+      list: [
+        {
+          vod_id: 7,
+          vod_name: '测试片',
+          vod_year: '0',            // 站点占位 ⇒ 不显示
+          vod_area: '日本',
+          vod_lang: '日语',          // ★ JSON 键名（XML 是 <language>）
+          vod_pubdate: '2026-01-13 13:44:39',
+          vod_score: '8.6',
+          vod_duration: '01:58:00',
+          vod_total: 12,
+          vod_play_from: 'm3u8',
+          vod_play_url: '第1集$https://a/1.m3u8',
+        },
+      ],
+    },
+  });
+  const d = await engine.detail(engine.compile(SOURCE).rule!, { action: 'detail', id: '7' }, makeCtx(http));
+  assert.equal(d.meta?.['年份'], undefined, 'vod_year=0 不该占位');
+  assert.equal(d.meta?.['地区'], '日本');
+  assert.equal(d.meta?.['语言'], '日语');
+  assert.equal(d.meta?.['上映'], '2026-01-13 13:44:39');
+  assert.equal(d.meta?.['评分'], '8.6');
+  assert.equal(d.meta?.['时长'], '01:58:00');
+  assert.equal(d.meta?.['集数'], '12');
+});
