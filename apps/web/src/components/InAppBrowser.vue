@@ -216,6 +216,11 @@ function onViewEvent(ev: WebviewEvent): void {
     void applyCustomizeToView(u);
   }
   if (ev.type === 'title' && ev.title) viewTitle.value = ev.title;
+  if (ev.type === 'media' && u) {
+    if (!capturedMedia.value.includes(u)) {
+      capturedMedia.value = [...capturedMedia.value, u].slice(-50);
+    }
+  }
 }
 
 async function refreshStatus(): Promise<void> {
@@ -374,7 +379,13 @@ function onMessage(e: MessageEvent): void {
   const u = String(n?.url ?? '');
   if (!u) return;
   if (n?.kind === 'legado') {
-    dispatchSchemeImport(u);
+    /**
+     * 用户 2026-12-06：桌面端对话框/播放器被本组件遮挡。
+     * 真因：桌面端走 `WebContentsView`（**原生层**，永远画在 HTML 之上），`z-index` 对它无效。
+     * 处置：交棒前**先关闭本组件**（卸载 ⇒ detach view），对话框自然在最上层。
+     */
+    emit('close');
+    setTimeout(() => dispatchSchemeImport(u), 0);
     return;
   }
   goTo(u);
@@ -393,12 +404,45 @@ function onKey(e: KeyboardEvent): void {
  */
 const player = usePlayerStore();
 const sniffing = ref(false);
+/**
+ * 真视图（桌面端）网络层捕获到的媒体地址（`type:'media'` 事件，见 main.js `hookMediaCapture`）。
+ * 用处：MSE（`<video src="blob:">`）页面的直链只存在于运行时，静态 HTML 里没有 ⇒ 只能靠它。
+ */
+const capturedMedia = ref<string[]>([]);
 async function sniffHere(): Promise<void> {
   const u = cur.value;
   if (!u || !/^https?:\/\//i.test(u) || sniffing.value) return;
   sniffing.value = true;
   try {
     const sid = String(props.sourceId ?? '');
+    /**
+     * ① 真视图网络层抓到过媒体 ⇒ **直接用它**（MSE 页唯一可行路径；优先 .m3u8）。
+     */
+    const captured = [...capturedMedia.value].filter((x) => /^https?:\/\//i.test(x));
+    if (captured.length) {
+      const ordered = captured
+        .map((x, i) => ({ x, i }))
+        .sort((a, b) => {
+          const rank = (u2: string): number => (/\.m3u8([?#]|$)/i.test(u2) ? 0 : 1);
+          return rank(a.x) - rank(b.x) || a.i - b.i;
+        })
+        .map((o) => o.x);
+      const items = ordered.map((x, i) => {
+        const f = inferPlayFormat(x);
+        return { url: x, ...(f && f !== 'unknown' ? { format: f } : {}), title: `候选 ${i + 1}` };
+      });
+      emit('close');
+      player.openDirect({
+        title: shownTitle.value || u,
+        sourceId: sid,
+        url: items[0]!.url,
+        ...(items[0]!.format ? { format: items[0]!.format } : {}),
+        items,
+        index: 0,
+      });
+      err.value = '';
+      return;
+    }
     /**
      * ① **先问引擎**（`content` 动作用源规则解析这个链接）：能拿到 `media` 最准，
      *    带宽高/防盗链头都由引擎负责。
@@ -417,6 +461,7 @@ async function sniffHere(): Promise<void> {
             const f = inferPlayFormat(x);
             return { url: x, ...(f && f !== 'unknown' ? { format: f } : {}), title: `候选 ${i + 1}` };
           });
+          emit('close'); // 同上：真视图会盖住播放器浮层
           player.openDirect({
             title: shownTitle.value || u,
             sourceId: sid,
@@ -450,6 +495,7 @@ async function sniffHere(): Promise<void> {
       return { url: x, ...(f && f !== 'unknown' ? { format: f } : {}), title: `候选 ${i + 1}` };
     });
     const f0 = items[0]?.format;
+    emit('close'); // 同上：真视图会盖住播放器浮层
     player.openDirect({
       title: shownTitle.value || u,
       sourceId: String(props.sourceId ?? ''),
@@ -594,12 +640,12 @@ watch(cur, (u) => {
         />
         <button v-if="cur && siteHost" class="iab-btn" data-iab-site title="站点定制（CSS/JS · 阅读模式）" @click="siteDlgOpen = true">🎨</button>
         <button
-          v-if="cur" class="iab-btn" :class="{ on: shellMode }"
+          v-if="cur && !useView" class="iab-btn" :class="{ on: shellMode }"
           title="网页壳模式：接管站内点击（静态站点推荐；SPA 请保持关闭）"
           @click="toggleShellMode"
         >{{ shellMode ? '壳·开' : '壳·关' }}</button>
         <button
-          v-if="cur" class="iab-btn" :disabled="linksBusy"
+          v-if="cur && !useView" class="iab-btn" :disabled="linksBusy"
           title="提取本页所有链接（跨域页面点不动时的兜底）"
           @click="extractLinks"
         >{{ linksBusy ? '…' : '链接' }}</button>

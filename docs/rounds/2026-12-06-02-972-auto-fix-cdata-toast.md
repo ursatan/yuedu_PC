@@ -582,3 +582,39 @@ web typecheck 0 · 用例 **801/801** · 构建 41s · `web-dist` 已同步（�
 ### 21.4 门禁
 
 web typecheck 0 · 用例 **801/801** · 构建 45.4s · `web-dist` 已同步 · 浏览器刷新即生效。
+
+---
+
+## 22. 桌面端四项（23:28~00:00）
+
+桌面端走 `WebContentsView`（**原生层**），这一轮的坑几乎都来自「z-index 对原生层无效」和「跨站窗口被丢给系统浏览器」。
+
+### 22.1 桌面端隐藏「壳 / 链接」
+
+两者都是 Web 端兜底（跨域点击不可见时的补救）。桌面真视图**点击本来就可见**（主进程接 window-open），
+按用户口径：`v-if="cur && !useView"` ⇒ 桌面端不渲染这两个按钮。
+
+### 22.2 导入对话框 / 播放器被 InAppBrowser 遮挡
+
+真视图是原生层，永远画在 HTML 之上 ⇒ `z-index:1400` 的导入对话框照样被盖住。
+处置：**交棒前先 `emit('close')`**（卸载 ⇒ `webviewDetach`），对话框/播放器自然在最上层。
+覆盖三处：深链导入、引擎嗅探成功、网络层捕获成功后起播放器。
+
+### 22.3 嘟嘟噜卡片（指向**其它站点**）点了没反应
+
+原来 `setWindowOpenHandler` 只认「当前 host」⇒ 稀饭/B站/AGE 这些跨站地址被 `shell.openExternal` 丢掉。
+改为：**只要应用内浏览器开着**（`inAppScopeHosts.size > 0`），任何 http(s) 新窗口都转回界面在应用内打开；
+浏览器没开时行为不变（阅读页广告仍走系统浏览器）。
+
+### 22.4 MSE 页面（月見乃依）桌面端嗅探
+
+静态 HTML 无直链、`<video src="blob:">` ⇒ 只能从**网络层**拿。
+新增 `hookMediaCapture()`：每个 partition 装一次 `webRequest.onBeforeRequest`，
+把 `.m3u8/.mp4/.mpd/.flv` 请求以 `{type:'media', url}` 上报（`WebviewEventType` 增加 `'media'`）。
+渲染进程收集最近 50 条，嗅探时**优先使用**（HLS 排前）⇒ 桌面端 MSE 页可直接起播放器+选集。
+Web 端（无真视图）仍无法捕获，维持「MSE 静态嗅探拿不到」的明确提示。
+
+### 22.5 门禁
+
+web typecheck 0 · 用例 **801/801** · 构建 45.3s · `web-dist` 已同步。
+⚠️ `main.js`/`preload.js` 有改动 ⇒ **需重启桌面应用**。

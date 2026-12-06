@@ -28,7 +28,7 @@ export interface WebviewBounds {
   height: number;
 }
 
-export type WebviewEventType = 'navigate' | 'open' | 'navigated' | 'title';
+export type WebviewEventType = 'navigate' | 'open' | 'navigated' | 'title' | 'media';
 
 export interface WebviewEvent {
   /** 会话键（`src:<sourceId>` / `anon`） */

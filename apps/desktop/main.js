@@ -1405,6 +1405,30 @@ function hookViewEvents(key, view) {
 }
 
 /** 造一只新 view（**不带池登记** —— 登记与否由调用方决定） */
+/**
+ * 用户 2026-12-06（月見乃依 MSE 页）：`<video src="blob:">` 的页面在**静态 HTML** 里没有直链，
+ * 真浏览器里又只能靠网络层看到真实流。这里给每个 partition **装一次** `webRequest` 监听，
+ * 把媒体请求（m3u8/mp4/mpd/flv）以 `{type:'media', url}` 上报给渲染进程（嗅探用）。
+ * 每个 partition 只允许一个 `onBeforeRequest`，所以用 Set 防重复注册（同源多 view 共用一个 session）。
+ */
+const mediaHookedPartitions = new Set();
+
+function hookMediaCapture(key, view) {
+  const sess = view.webContents.session;
+  const part = sess.storagePath || viewpoolLib.partitionFor(key);
+  if (mediaHookedPartitions.has(part)) return;
+  mediaHookedPartitions.add(part);
+  try {
+    sess.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, cb) => {
+      const u = String(details.url || '');
+      if (/\.(m3u8|mp4|mpd|flv)([?#]|$)/i.test(u)) reportWebviewEvent({ key, type: 'media', url: u });
+      cb({});
+    });
+  } catch (e) {
+    log('[webview] 媒体请求监听注册失败：', msg(e));
+  }
+}
+
 function createView(k) {
   const v = new WebContentsView({
     webPreferences: {
@@ -1416,6 +1440,7 @@ function createView(k) {
   });
   v.webContents.setUserAgent(UA_CHROME);
   hookViewEvents(k, v);
+  hookMediaCapture(k, v);
   return v;
 }
 
@@ -2167,7 +2192,13 @@ function createWindow() {
     if (!u.startsWith(URL_BASE)) {
       let host = '';
       try { host = new URL(u).host; } catch { host = ''; }
-      if (host && inAppScopeHosts.has(host)) {
+      /**
+       * 用户 2026-12-06（桌面端「嘟嘟噜」实测）：站内卡片指向的是**其它站点**（稀饭/B站/AGE…），
+       * 只按「当前 host」放行会把它们丢给系统浏览器（用户看到"点了没反应"）。
+       * 口径改为：**只要应用内浏览器开着**（scope 非空），任何 http(s) 新窗口都在应用内打开；
+       * 浏览器没开时行为不变（阅读页广告仍走系统浏览器）。
+       */
+      if (inAppScopeHosts.size > 0) {
         try { mainWindow.webContents.send('yuedu:inapp-open', { url: u }); } catch { /* 界面没起来 */ }
         return { action: 'deny' };
       }
