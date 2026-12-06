@@ -709,3 +709,29 @@ web typecheck 0 · 用例 **801/801** · 构建 51.3s · `web-dist` 已同步；
 ### 门禁
 
 web typecheck 0 · 用例 **801/801** · 构建 36.6s · `web-dist` 已同步（刷新即生效，无需重启）。
+
+---
+
+## 26. 导入后要回到原浏览页（12-07 07:39）
+
+用户：桌面端点「导入源」后 `InAppBrowser` 被**完全关闭**，导入完还得重新找回来。
+
+真因：上一轮为绕开「原生层遮挡」用的是**关闭**（`emit('close')`），代价就是丢了浏览上下文。
+
+修法：改成 **挂起 / 恢复**（`utils/in-app-browser-host.ts` 重写为 `InAppBrowserHost`）：
+
+| 时机 | 动作 |
+|---|---|
+| 打开导入对话框前 | `suspendInAppBrowser()` ⇒ `webviewDetach`（只从窗口摘下，**不销毁**：页面/滚动/登录态都在） |
+| 导入对话框关闭 / 导入完成 | `resumeInAppBrowser()` ⇒ `syncBounds()` ⇒ `webviewAttach`，回到原页原位置 |
+| 起播放器前 | 同样挂起；`player.session` 变空 ⇒ 自动恢复 |
+
+配套：
+
+- `InAppBrowser` 挂起时显示「（导入中…关闭对话框后回到这里）」占位；
+- 深链（`yueduNav`）分支不再 `emit('close')`，改挂起；
+- `SchemeImportHost` 的两个对话框 `@close` 统一走 `onImportOverlayClosed()`（关两个 + resume）。
+
+### 门禁
+
+web typecheck 0 · 用例 **801/801** · 构建 56.7s · `web-dist` 已同步（前端改动，刷新即可）。

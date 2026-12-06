@@ -20,7 +20,7 @@ import type { ImportFormatHint } from '../api';
 import { toast } from '../toast';
 import { useSourcesStore } from '../stores/sources';
 import { classifySchemeImport, detectJsonImportType, setSchemeImportHandler } from '../utils/scheme-import';
-import { closeInAppBrowser } from '../utils/in-app-browser-host';
+import { suspendInAppBrowser, resumeInAppBrowser } from '../utils/in-app-browser-host';
 import ImportReplaceRulesDialog from './ImportReplaceRulesDialog.vue';
 import ImportSourcesDialog from './ImportSourcesDialog.vue';
 
@@ -80,7 +80,7 @@ async function onLegadoUrl(raw: string): Promise<void> {
    * 用户 2026-12-06：桌面端导入对话框被应用内浏览器（原生 WebContentsView）遮挡 ⇒
    * 打开任何导入对话框前**先关掉它**（z-index 对原生层无效）。
    */
-  closeInAppBrowser();
+  suspendInAppBrowser();
   const { action, src } = classifySchemeImport(raw);
   switch (action.kind) {
     case 'invalid':
@@ -136,6 +136,13 @@ async function onLegadoUrl(raw: string): Promise<void> {
   }
 }
 
+/** 导入浮层（两个对话框）关掉后：恢复被挂起的应用内浏览器（用户 2026-12-06） */
+function onImportOverlayClosed(): void {
+  srcImportOpen.value = false;
+  replaceImportOpen.value = false;
+  resumeInAppBrowser();
+}
+
 onMounted(() => setSchemeImportHandler((u) => void onLegadoUrl(u)));
 onBeforeUnmount(() => setSchemeImportHandler(null));
 </script>
@@ -146,7 +153,7 @@ onBeforeUnmount(() => setSchemeImportHandler(null));
     v-if="replaceImportOpen"
     :initial-text="replaceImportText"
     :initial-url="replaceImportUrl"
-    @close="replaceImportOpen = false"
+    @close="onImportOverlayClosed"
     @imported="onReplaceImported"
   />
   <!-- `#343` 唤起导入：书源 / 订阅源 ⇒ 打开导入对话框走**预览**（不静默导入） -->
@@ -155,7 +162,7 @@ onBeforeUnmount(() => setSchemeImportHandler(null));
     :initial-url="srcImportUrl"
     :initial-text="srcImportText"
     :initial-format="srcImportFormat"
-    @close="srcImportOpen = false"
+    @close="onImportOverlayClosed"
     @imported="onSourcesImported"
   />
 </template>

@@ -44,7 +44,7 @@ import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 import { hostOfUrl, siteCustomizeHeadHtml, siteCustomizePayload, type SiteCustomize } from '@yuedu/core/site-customize';
 import SiteCustomizeDialog from './SiteCustomizeDialog.vue';
 import SniffBadge from './SniffBadge.vue';
-import { registerInAppBrowserCloser } from '../utils/in-app-browser-host';
+import { registerInAppBrowserHost } from '../utils/in-app-browser-host';
 /** `#583` 面板里的 `qmRun` RPC：脚本求值仍在**引擎侧**（源 jsLib 只有服务端有） */
 import { evalSourceUi, runAction } from '../api';
 
@@ -402,7 +402,12 @@ function onMessage(e: MessageEvent): void {
      * 真因：桌面端走 `WebContentsView`（**原生层**，永远画在 HTML 之上），`z-index` 对它无效。
      * 处置：交棒前**先关闭本组件**（卸载 ⇒ detach view），对话框自然在最上层。
      */
-    emit('close');
+    /**
+     * 用户 2026-12-06：导入完要回到原浏览页 ⇒ 只**挂起**（detach），不关闭。
+     * 恢复由 `SchemeImportHost` 在对话框关闭时调 `resumeInAppBrowser()`。
+     */
+    suspended.value = true;
+    if (useView.value) void embeddedDetach({ sourceId: props.sourceId });
     setTimeout(() => dispatchSchemeImport(u), 0);
     return;
   }
@@ -411,6 +416,21 @@ function onMessage(e: MessageEvent): void {
 function onKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') emit('close');
 }
+
+/** 起播放器前挂起真视图（否则原生层会盖住播放器）；播放器关闭后自动恢复 */
+function suspendForPlayer(): void {
+  suspended.value = true;
+  if (useView.value) void embeddedDetach({ sourceId: props.sourceId });
+}
+watch(
+  () => player.session,
+  (s2, prev) => {
+    if (prev && !s2 && suspended.value) {
+      suspended.value = false;
+      if (useView.value) syncBounds();
+    }
+  },
+);
 
 /** 把「当前浏览的 host」登记给主进程（清空 = 不接管任何站点） */
 /**
@@ -427,6 +447,8 @@ const sniffing = ref(false);
  * 用处：MSE（`<video src="blob:">`）页面的直链只存在于运行时，静态 HTML 里没有 ⇒ 只能靠它。
  */
 const capturedMedia = ref<string[]>([]);
+/** 因导入对话框等浮层而挂起（桌面端 detach，浮层关掉后恢复） */
+const suspended = ref(false);
 async function sniffHere(): Promise<void> {
   const u = cur.value;
   if (!u || !/^https?:\/\//i.test(u) || sniffing.value) return;
@@ -479,7 +501,7 @@ async function sniffHere(): Promise<void> {
             const f = inferPlayFormat(x);
             return { url: x, ...(f && f !== 'unknown' ? { format: f } : {}), title: `候选 ${i + 1}` };
           });
-          emit('close'); // 同上：真视图会盖住播放器浮层
+          suspendForPlayer();
           player.openDirect({
             title: shownTitle.value || u,
             sourceId: sid,
@@ -513,7 +535,7 @@ async function sniffHere(): Promise<void> {
       return { url: x, ...(f && f !== 'unknown' ? { format: f } : {}), title: `候选 ${i + 1}` };
     });
     const f0 = items[0]?.format;
-    emit('close'); // 同上：真视图会盖住播放器浮层
+    suspendForPlayer();
     player.openDirect({
       title: shownTitle.value || u,
       sourceId: String(props.sourceId ?? ''),
@@ -582,8 +604,20 @@ function syncInAppScope(u: string): void {
 }
 
 onMounted(async () => {
-  // 桌面端：让「导入前关掉浏览器」找得到我（见 utils/in-app-browser-host.ts）
-  registerInAppBrowserCloser(() => emit('close'));
+  /**
+   * 桌面端：导入前**挂起**我（`webviewDetach`），导入后**恢复**（attach 回原页）。
+   * 用户 2026-12-06：之前是直接关掉，导完还得重新找回来。
+   */
+  registerInAppBrowserHost({
+    suspend: () => {
+      suspended.value = true;
+      if (useView.value) void embeddedDetach({ sourceId: props.sourceId });
+    },
+    resume: () => {
+      suspended.value = false;
+      if (useView.value) syncBounds(); // attach 回占位元素 ⇒ 原页面/滚动位置保留
+    },
+  });
   window.addEventListener('message', onMessage);
   window.addEventListener('keydown', onKey);
   /**
@@ -615,7 +649,7 @@ onMounted(async () => {
   goTo(u);
 });
 onBeforeUnmount(() => {
-  registerInAppBrowserCloser(null);
+  registerInAppBrowserHost(null);
   offInAppOpen();
   setInAppScope([]);
   window.removeEventListener('message', onMessage);
@@ -724,6 +758,7 @@ watch(cur, (u) => {
         title="源内联页面"
       ></iframe>
       <div v-else class="iab-empty">（没有可显示的地址）</div>
+      <div v-if="suspended" class="iab-empty">（导入中…关闭对话框后回到这里）</div>
       <div v-if="shellDocLoading" class="iab-loading">壳模式取页中…（慢页最多等 25 秒；失败只影响这一页）</div>
       <!-- 用户 2026-12-06：嗅探入口抽成共享组件（与阅读页同一枚「嗅」徽标） -->
       <SniffBadge v-if="cur && !linksOpen" :busy="sniffing" @click="sniffHere" />
