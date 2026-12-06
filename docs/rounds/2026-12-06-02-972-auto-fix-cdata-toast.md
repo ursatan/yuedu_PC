@@ -447,3 +447,41 @@ maccms 全量 **62/62**。
 
 代价（与原注释一致）：壳层会削弱站点原生 JS/接口环境，重 JS 站点仍建议「本机 ↗」；
 而 SPA 类（嘟嘟噜）在**桌面真 view** 通路下不受影响。
+
+---
+
+## 18. 应用内浏览器：站内跳转留在当前页（21:53~22:30）
+
+用户复现得很清楚：**把链接粘进地址栏能打开，点卡片/按钮没反应**；`源仓库` 里点开某一页后 tab 切换正常。
+⇒ 不是网络、不是页面问题，而是**「新窗口请求」被拦掉**这一步。
+
+### 18.1 两层拦截
+
+| 层 | 行为 |
+|---|---|
+| iframe `sandbox` | 没有 `allow-popups` ⇒ `target="_blank"` / `window.open` 被 Chromium **静默拦下**（点不动） |
+| Electron 主进程 | 即便放行，`mainWindow.webContents.setWindowOpenHandler` 会对非本应用 URL 调 `shell.openExternal` ⇒ **跳系统浏览器**（用户明确不要） |
+
+（月見乃依的卡片同理：它自己 `window.open` 走的是同一道闸。）
+
+### 18.2 改法（不动页面 DOM，不再走壳层）
+
+1. **src iframe 按能力给 `allow-popups`**：只有桌面桥可用（Electron）时才给；
+   浏览器端**仍不给**（给了只会新开标签页）。`allow-popups-to-escape-sandbox` **永不**给。
+2. **主进程分流**：渲染进程把「当前在应用内浏览的 host」登记到主进程（`yuedu:inapp-scope`）；
+   `setWindowOpenHandler` 命中这些 host ⇒ `send('yuedu:inapp-open', {url})` 并在**同一页**打开，
+   其它外链仍 `shell.openExternal`（阅读页广告不受影响）。
+3. **界面侧**：`InAppBrowser` 订阅 `onInAppOpen` ⇒ `goTo(url)`（同页跳转）；
+   地址变化时同步 host 作用域，卸载时清空。
+
+### 18.3 为什么不再用「同源壳层」
+
+上一轮试过壳层接管点击，代价是**每次站内跳转都整页重取**（实测 9.2 秒），tab 切换白屏、SPA 回归 ⇒ 已回滚（`14f0acf`）。
+本轮方案不碰 DOM，站内 tab 仍是原生切换。
+
+### 18.4 回归锁
+
+- `in-app-browser.test.ts` 新增：`:sandbox` 必须按 `embeddedAvailable()` 分支，含 `allow-popups`、**不含** `escape-sandbox`；
+- 用例总数 **801/801**；web typecheck 0；构建 49.8s，`web-dist` 已同步。
+
+> ⚠️ 生效条件：主进程/preload 改了（`apps/desktop/main.js` / `preload.js`）⇒ **要重启桌面应用**（不是重启 3000）。

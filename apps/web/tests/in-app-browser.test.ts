@@ -179,3 +179,20 @@ test('#392 唤起导入宿主必须**常驻且不受 r.open 门控**（否则非
   // 对偶：根节点仍是 v-if="r.open"（正是「导入宿主不能住这儿」的原因，别顺手改成常驻）
   assert.match(overlay, /<div class="se-mask" v-if="r\.open"/, 'ReaderOverlay 根节点仍是阅读态门控（本次结论的前提）');
 });
+
+/**
+ * 用户 2026-12-06：应用内浏览器里点 `target="_blank"` **不能跳系统浏览器**，要留在当前页。
+ *
+ * 实现分两半，这里锁「iframe 侧」这一半：
+ *  · 桌面端（有主进程桥）⇒ 给 `allow-popups`，让请求走到主进程的 `setWindowOpenHandler`；
+ *  · 浏览器端（无桥）⇒ **不给**（给了只会新开标签页，与「留在 Web 内」冲突）。
+ * 另一半（主进程 `yuedu:inapp-scope` + `yuedu:inapp-open`）在 `apps/desktop/main.js`。
+ */
+test('src iframe 的 allow-popups 只在桌面桥可用时给，且不许 escape-sandbox', () => {
+  const m = /:sandbox="([^"]+)"/.exec(IAB);
+  assert.ok(m && /embeddedAvailable\(\)/.test(m[1]!), '：sandbox 必须按能力探测（不能写成静态串）');
+  const expr = m![1]!;
+  assert.match(expr, /allow-popups'/, '桌面桥可用时要给 allow-popups');
+  assert.doesNotMatch(expr, /allow-popups-to-escape-sandbox/, '绝不允许逃出沙箱到用户浏览器');
+  assert.match(expr, /allow-same-origin/, '真实站点仍需自身 origin');
+});

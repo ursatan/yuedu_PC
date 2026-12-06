@@ -33,7 +33,7 @@ import { dispatchSchemeImport } from '../utils/scheme-import';
 // `#453` 内嵌真浏览器出口（**不 import Electron API**，能力探测由它负责）
 import {
   embeddedAvailable, embeddedAttach, embeddedDetach, embeddedInject, embeddedKeyOf, embeddedNav, embeddedOpen, embeddedStatus,
-  onEmbeddedEvent, type WebviewBounds, type WebviewEvent,
+  onEmbeddedEvent, onInAppOpen, setInAppScope, type WebviewBounds, type WebviewEvent,
 } from '../utils/embedded-webview';
 // `#568` P3 站点定制：iframe 通路走壳层注入；真 view 通路走 `webviewInject`
 import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
@@ -71,6 +71,8 @@ const webFrame = ref<HTMLIFrameElement | null>(null);
 
 /** 走真浏览器 view（拿不到就 false ⇒ 回落 iframe 通路） */
 const useView = ref(false);
+/** 「应用内打开」订阅的退订函数（用户 2026-12-06） */
+let offInAppOpen: () => void = () => undefined;
 /** 真 view 的占位元素（bounds 从它量） */
 const host = ref<HTMLDivElement | null>(null);
 /** 真 view 的当前地址（iframe 模式下用本地栈，view 模式下用原生历史） */
@@ -317,9 +319,26 @@ function onKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') emit('close');
 }
 
+/** 把「当前浏览的 host」登记给主进程（清空 = 不接管任何站点） */
+function syncInAppScope(u: string): void {
+  let host = '';
+  try { host = new URL(u).host; } catch { host = ''; }
+  setInAppScope(host ? [host] : []);
+}
+
 onMounted(async () => {
   window.addEventListener('message', onMessage);
   window.addEventListener('keydown', onKey);
+  /**
+   * 用户 2026-12-06：站内点击 `target=_blank` / `window.open` **要留在当前页**。
+   * iframe 通路靠两件事：① src iframe 打开 `allow-popups`（仅桌面桥可用时，浏览器模式维持原样）；
+   * ② 主进程把命中的作用域转回来，这里直接 `goTo()` 同页跳转。
+   */
+  offInAppOpen = onInAppOpen(({ url }) => {
+    const t = String(url ?? '');
+    if (/^https?:\/\//i.test(t)) goTo(t);
+  });
+  syncInAppScope(String(props.url ?? ''));
   const u = String(props.url ?? '');
   // `#568` iframe 通路：先把定制解析出来（`doc` computed 依赖它；真 view 走 navigated 事件）
   if (!(u && /^https?:\/\//i.test(u) && embeddedAvailable())) void resolveSiteCfg(u);
@@ -337,6 +356,8 @@ onMounted(async () => {
   goTo(u);
 });
 onBeforeUnmount(() => {
+  offInAppOpen();
+  setInAppScope([]);
   window.removeEventListener('message', onMessage);
   window.removeEventListener('keydown', onKey);
   offEvent?.();
@@ -357,6 +378,7 @@ watch(
 );
 // `#568` iframe 通路：地址一变就按新域名解析定制（真 view 由 `navigated` 事件驱动）
 watch(cur, (u) => {
+  syncInAppScope(u);
   if (!useView.value) void resolveSiteCfg(u);
 });
 </script>
@@ -401,20 +423,22 @@ watch(cur, (u) => {
              DOM/localStorage（正文壳层同理，见 ReaderOverlay 的 `.rd-html-frame`）；
            · src（真实站点）⇒ 给 allow-same-origin 让 cookie/存储按站点原生走，
              但**不给** allow-top-navigation ⇒ 站点无法把整个应用导航走。
-           ★ **也不给 allow-popups / allow-popups-to-escape-sandbox**（用户 2026-10-15 报障）：
-             跨域 iframe 的 DOM 我们读不到 ⇒ 站点的 `<a target="_blank">` / `window.open`
-             （如 ˃̶͈ ꇴ ˂̶͈ 发布页里的跳转）**只能由浏览器自己开**，`allow-popups-to-escape-sandbox`
-             更把它放进用户的日常浏览器标签页 —— 与「Web 端所有浏览尽量留在 Web 内」直接冲突。
-             ⚠️ 代价：这类链接**点了不再有任何反应**（浏览器静默拦下）—— 需要真浏览器请用「本机 ↗」。
-             真正「页内跳转」需把抓取改写成同源壳层渲染（本仓 `html-shell` 的导航桥），
-             那会牺牲站点的原生 JS/接口环境（GitHub 这类重 JS 站点），见 backlog。 -->
+           ★ **`allow-popups` 只在桌面端给、浏览器端不给**（用户 2026-12-06 最终口径）：
+             跨域 iframe 的 DOM 读不到 ⇒ `<a target="_blank">` / `window.open` 无法代点。
+             桌面端有主进程桥（`yuedu:inapp-scope`）：给 `allow-popups` 让请求走到
+             `setWindowOpenHandler`，命中「当前应用内浏览的 host」就**转回界面在**同一页打开
+             （`onInAppOpen` ⇒ `goTo`），不再跳系统浏览器。
+             ⚠️ **仍不给 `allow-popups-to-escape-sandbox`**（那会把页面丢进用户的日常浏览器）。
+             ⚠️ 浏览器端（无桥）保持不给：给了只会新开标签页 —— 与「留在 Web 内」冲突，
+                这类链接点了仍无反应，需要真浏览器请用「本机 ↗」。
+             曾试过「一律改同源壳层」来接管点击：站内 tab 变成整页重取（实测 9 秒）、SPA 直接白屏 ⇒ 已回滚。 -->
       <iframe
         v-else-if="src"
         ref="webFrame"
         :key="'src-' + nonce"
         class="iab-frame"
         :src="src"
-        sandbox="allow-scripts allow-forms allow-downloads allow-modals allow-same-origin"
+        :sandbox="embeddedAvailable() ? 'allow-scripts allow-forms allow-downloads allow-modals allow-same-origin allow-popups' : 'allow-scripts allow-forms allow-downloads allow-modals allow-same-origin'"
         referrerpolicy="no-referrer"
         title="内置浏览器"
       ></iframe>

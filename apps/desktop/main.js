@@ -2137,9 +2137,24 @@ function createWindow() {
     // ★ `#155`：file:// 离线页自身的加载失败不得再触发重载（防循环）
     if (isMain && !String(url).startsWith('file://')) showOffline();
   });
-  // 外链走系统浏览器（阅读站广告/跳转不污染桌面窗口）
+  /**
+   * 外链走系统浏览器（阅读站广告/跳转不污染桌面窗口）。
+   *
+   * ★ 用户 2026-12-06：**应用内浏览器开着时，站内新窗口链接要留在当前页**（不要跳系统浏览器）。
+   * 判据由渲染进程登记（`yuedu:inapp-scope` 传当前 host 列表）——主进程只做「命中就转回界面」，
+   * 不自己判同站（同站判据全仓只有一份，见 lib-webview-pool 头注）。
+   */
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url.startsWith(URL_BASE)) shell.openExternal(url);
+    const u = String(url || '');
+    if (!u.startsWith(URL_BASE)) {
+      let host = '';
+      try { host = new URL(u).host; } catch { host = ''; }
+      if (host && inAppScopeHosts.has(host)) {
+        try { mainWindow.webContents.send('yuedu:inapp-open', { url: u }); } catch { /* 界面没起来 */ }
+        return { action: 'deny' };
+      }
+      shell.openExternal(u);
+    }
     return { action: 'deny' };
   });
 
@@ -2856,6 +2871,18 @@ function safeUrl(wc) {
 }
 
 /** 把 view 挂进主窗口（内嵌显示）。bounds 是**相对窗口内容区**的 CSS 像素 */
+/**
+ * 应用内浏览器当前浏览的 host 集合（用户 2026-12-06）。
+ * 只有**命中这里的站点**的新窗口请求才转回界面；其它外链仍走系统浏览器（阅读页广告不污染窗口）。
+ */
+let inAppScopeHosts = new Set();
+
+ipcMain.handle('yuedu:inapp-scope', (_e, hosts) => {
+  const list = Array.isArray(hosts) ? hosts : [];
+  inAppScopeHosts = new Set(list.map((h) => String(h || '').trim()).filter(Boolean));
+  return { ok: true, hosts: [...inAppScopeHosts] };
+});
+
 ipcMain.handle('yuedu:webview-open', async (_e, payload) => {
   if (!VIEW_SUPPORTED) return { ok: false, error: 'NOT_SUPPORTED' };
   const { key, sourceId, url, bounds } = payload || {};

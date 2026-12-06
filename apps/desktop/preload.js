@@ -140,4 +140,12 @@ contextBridge.exposeInMainWorld('yuedu', {
    * `sameSite()` 回判（同一判据全仓只有一份），判同站再 `webviewNav` 放行。
    */
   onWebviewEvent: (cb) => subscribe('yuedu:webview-ev', cb),
+  /**
+   * 用户 2026-12-06：应用内浏览器里点击「新窗口链接」（`target=_blank` / `window.open`）
+   * **不要跳系统浏览器**，要留在当前页。渲染进程把"当前在应用内浏览的站点 host"登记上来，
+   * 主进程据此把同站的新窗口请求转成 `yuedu:inapp-open` 事件（原因见 main.js 的 handler）。
+   */
+  setInAppScope: (hosts) => ipcRenderer.invoke('yuedu:inapp-scope', hosts),
+  /** 订阅「应用内打开」：`{url}` */
+  onInAppOpen: (cb) => subscribe('yuedu:inapp-open', cb),
 });

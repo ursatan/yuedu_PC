@@ -75,6 +75,10 @@ interface WebviewBridge {
   /** `#456` 只读该会话 partition 里的 cookie（桌面端独有；回传服务端由本文件负责） */
   webviewCookies(o: { key?: string; sourceId?: string }): Promise<WebviewResult & { cookies?: WebviewCookie[] }>;
   onWebviewEvent(cb: (ev: WebviewEvent) => void): () => void;
+  /** 用户 2026-12-06：登记「当前在应用内浏览的 host」⇒ 命中站点的新窗口链接留在应用内 */
+  setInAppScope(hosts: string[]): Promise<{ ok?: boolean; hosts?: string[] }>;
+  /** 订阅「应用内打开」请求（主进程把 `target=_blank` / `window.open` 转回来） */
+  onInAppOpen(cb: (p: { url?: string }) => void): () => void;
 }
 
 function bridge(): WebviewBridge | null {
@@ -132,6 +136,23 @@ export const embeddedClose = (o: { sourceId?: string }): Promise<WebviewResult> 
 /** 订阅页内事件（返回退订函数）；浏览器里恒返回一个空退订 */
 export function onEmbeddedEvent(cb: (ev: WebviewEvent) => void): () => void {
   return bridge()?.onWebviewEvent(cb) ?? (() => undefined);
+}
+
+/**
+ * 应用内浏览器的**作用域登记**（用户 2026-12-06）。
+ *
+ * 为什么需要它：`target=_blank` / `window.open` 在 iframe 里要么被沙箱拦掉、要么被主进程
+ * 丢给系统浏览器（用户在应用内点一下就跑出浏览器，正是他反复报的那件事）。
+ * 做法：应用内浏览器把自己当前浏览的 host 告知主进程；主进程只在**命中这些 host** 时
+ * 把新窗口请求转回界面（`onInAppOpen`），其它外链仍走系统浏览器（阅读页广告不受影响）。
+ */
+export function setInAppScope(hosts: string[]): void {
+  void bridge()?.setInAppScope(hosts);
+}
+
+/** 订阅主进程转回的「应用内打开」请求 */
+export function onInAppOpen(cb: (p: { url?: string }) => void): () => void {
+  return bridge()?.onInAppOpen(cb) ?? (() => undefined);
 }
 
 /* ------------------------------------------------------------------ *
