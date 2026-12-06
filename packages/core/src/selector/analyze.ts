@@ -17,7 +17,7 @@ import { jsonGetString, jsonGetList, jsonGetObject } from './jsonpath';
 import { regexGetString, regexGetElements, regexGetElement, compileKotlinRegex } from './regex';
 import { attachJsonMapMethods } from './json-map';
 import { selectJsoupFrom } from './jsoup-select';
-import { parseHtml } from '../dom';
+import { parseHtml, parseXml } from '../dom';
 import { unescapeHtml4 } from './html-format';
 
 function isNode(v: unknown): v is Node {
@@ -142,6 +142,18 @@ function asNodes(v: unknown): Element[] {
   if (isNode(v)) return [v as Element];
   if (isElementDescriptor(v)) return [descriptorToNode(v)];
   if (typeof v === 'string') {
+    /**
+     * 用户 2026-12-06（订阅源「Jable🔞」）：XML feed 必须按**XML** 解析，不能走 HTML 解析器。
+     *
+     * 两条症状同一个根因：
+     *  · 卡片名称残留 `<![CDATA[ … ]]>`（HTML 解析把 CDATA 当普通文本）；
+     *  · `link@text` 恒空 —— HTML 规范里 `<link>` 是**空元素**（void），标签内的 URL 文本被丢弃
+     *    ⇒ payload.link 为空 ⇒ 正文报「文章缺少 link，无法抓取内容页」。
+     * XML 解析器下 `<link>https://…</link>` 的文本正常可取，CDATA 也会被还原成内容本身。
+     */
+    if (/^\s*(?:<\?xml|<rss[\s>]|<feed[\s>]|<rdf:RDF)/i.test(v)) {
+      return [parseXml(v).root];
+    }
     if (v.trim().startsWith('<') || /<[a-zA-Z]/.test(v)) {
       return [parseHtml(v).root];
     }

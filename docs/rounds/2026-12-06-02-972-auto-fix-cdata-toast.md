@@ -182,3 +182,52 @@ Cache storage is disabled because the context is sandboxed and lacks the 'allow-
 ```
 
 密钥串正常生成、复制按钮 `display:block`。回归锁 3 条（脚本保留 / cookie 垫片 / caches 替身）。
+
+---
+
+## 10. XML feed 按 XML 解析（Jable CDATA + link 空）· singleUrl 字符串判据（腾漫）（14:30~15:15）
+
+### 10.1 根因：XML feed 被 HTML 解析器处理
+
+`AnalyzeRule` 的字符串入口一律 `parseHtml()`。HTML 规范里 **`<link>` 是空元素（void）**，
+标签内的 URL 文本直接丢弃 ⇒ `link@text` 恒空；`<title><![CDATA[…]]></title>` 也被当普通文本。
+
+现场（`https://jable02.net/rss/` 最近更新，12 条）：
+
+| 字段 | 修前 | 修后 |
+|---|---|---|
+| 卡片名 | `<![CDATA[ FNS-281 超人見知り… ]]>` | `FNS-281 超人見知り…` |
+| `payload.link` | 空 ⇒ 正文报「文章缺少 link」 | `https://jable02.net/videos/fns-281/` |
+
+修法（`packages/core/src/selector/analyze.ts`）：字符串以 `<?xml` / `<rss` / `<feed` / `<rdf:RDF`
+开头时走 `parseXml()`（`text/xml`），其余仍是 `parseHtml()`。回归锁
+`__tests__/xml-feed-analyze-974.test.ts`（2 条）。
+
+> 顺带把「最近更新能进、其他分类不行」的差异也解释掉了：那是 `<link>` 解析结果不稳定，
+> 与分类无关；修后所有分类一致。
+
+### 10.2 腾漫 `SELECTOR_MISS`：`singleUrl` 存的是字符串
+
+库里 `raw.singleUrl === "true"`（Legado 导出把布尔写成串），而编译判据是 `=== true` ⇒ 恒假
+⇒ 单 URL 源被当普通 RSS 解析 `https://ac.qq.com/` 首页 ⇒ 0 条 +「非标准 RSS 2.0」。
+
+修法：`model/rss-source.ts` 新增 `isTruthyFlag()`（`true/'true'/1/'1'`），类型放宽为 `boolean|string|number`；
+回归锁 `single-url-string-975.test.ts`。
+
+**实测**（3409 临时实例，新 bundle）：
+
+```
+腾漫   cat（无名分类）→ items 1，title=腾漫，link=https://ac.qq.com/
+Jable  最近更新      → items 12，标题无 CDATA、link 正常
+```
+
+### 10.3 密钥页：用户已确认「正常打开」
+
+`window.caches` no-op 替身 + cookie 无条件垫生效（§9）。
+
+### 10.4 未做（下一轮，需要页面样本）
+
+- **Jable 嗅探只出 8 秒**：页面同时有「预览片段 mp4」与「正片 m3u8」，嗅探取到了前者；
+  期望「多视频进选集」。现有基础设施已在：`media.alternatives` → `episodeLike` 分支
+  （`ReaderOverlay.openSniffPlayer`）可把多条候选提升为选集；还差**候选排序/过滤**（`.m3u8` 优先、
+  预览时长过滤）。需要该页 HTML（或允许我抓 `https://jable02.net/videos/fns-281/`）后定规则。

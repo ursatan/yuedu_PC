@@ -36,7 +36,8 @@ export interface RssSourceRaw {
   loginCheckJs?: string | null;
   coverDecodeJs?: string | null;
   sortUrl?: string | null;
-  singleUrl?: boolean;
+  /** 库里可能是布尔、字符串 `'true'/'1'` 或数字 1（Legado 导出即如此） */
+  singleUrl?: boolean | string | number;
   /** 列表样式 0/1/2/3/4（0 默认） */
   articleStyle?: number;
   ruleArticles?: string | null;
@@ -90,6 +91,15 @@ export function detectRssSource(raw: unknown): boolean {
     typeof o.startHtml === 'string' ||
     typeof o.shouldOverrideUrlLoading === 'string'
   );
+}
+
+/**
+ * 「真」标记的宽松判据：`true / 'true' / 1 / '1'`。
+ * 用户 2026-12-06（腾漫）：库里 `singleUrl` 是字符串 `"true"`，旧判据 `=== true` 恒假
+ * ⇒ 单 URL 源被当普通 RSS 去解析首页 ⇒ 0 条 + `SELECTOR_MISS`。
+ */
+export function isTruthyFlag(v: unknown): boolean {
+  return v === true || v === 'true' || v === 1 || v === '1';
 }
 
 /** 编译后的规则（默认值对齐上游主构造器）。
@@ -204,8 +214,16 @@ export function compileRssSource(raw: RssSourceRaw): RssSourceRule {
     // 登录字段（`#314`）：上游 RssSource 继承 BaseSource 的 loginUrl/loginUi
     loginUrl: raw.loginUrl?.trim() || null,
     loginUi: raw.loginUi?.trim() || null,
-    // 单 URL 源（`#317`）——上游 `singleUrl` 的语义见接口上的注释。
-    singleUrlOnly: raw.singleUrl === true,
+    /**
+     * 单 URL 源（`#317`）——上游 `singleUrl` 的语义见接口上的注释。
+     *
+     * ★ 用户 2026-12-06（订阅源「腾漫」`https://ac.qq.com/`）：库里存的 `singleUrl` 是
+     * **字符串 `"true"`**（Legado 导出的 JSON 经常把布尔写成串），旧判据 `=== true` 恒假
+     * ⇒ 单 URL 源被当成普通 RSS 去解析 `ac.qq.com` 首页 ⇒ 0 条 + `SELECTOR_MISS`
+     * 「非标准 RSS 2.0 item 结构」。
+     * 放宽到 `true / 'true' / 1 / '1'`（**只认这四种**，`'false'` 仍是假）。
+     */
+    singleUrlOnly: isTruthyFlag(raw.singleUrl),
     // webView 专属字段：**注记**（不门控）。旧实现（`#307`）把这里当成整源门控，
     // 依据只读到上游的一半（`ReadRssViewModel.initData` 的 loadUrl 分支），
     // 漏了「`singleUrl` 分支在 `RssFragment.openRss` 里根本不进列表」与
