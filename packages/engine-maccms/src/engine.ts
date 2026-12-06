@@ -447,6 +447,15 @@ export class MacCmsEngine implements RuleEngine<CmsSource, unknown> {
       subtitle: v.vod_remarks ? String(v.vod_remarks) : undefined,
       summary: v.vod_blurb || v.vod_content ? String(v.vod_blurb || v.vod_content) : undefined,
       tags: v.type_name ? [String(v.type_name)] : undefined,
+      /**
+       * 用户 2026-12-06：语言 / 上映 / 评分 也要出现在**发现页卡片副标题**上（原来只在详情页）。
+       * 与详情 meta 同判据（`sane()` 过滤空占位），字段名用卡片侧可直接取用的中文键。
+       */
+      meta: {
+        ...(sane(v.vod_language ?? v.vod_lang) ? { 语言: String(v.vod_language ?? v.vod_lang) } : {}),
+        ...(sane(v.vod_pubdate) ? { 上映: String(v.vod_pubdate) } : {}),
+        ...(sane(v.vod_score) ? { 评分: String(v.vod_score) } : {}),
+      },
       layout: 'grid-card',
       payload: { vod_id: String(v.vod_id) },
       raw: v,

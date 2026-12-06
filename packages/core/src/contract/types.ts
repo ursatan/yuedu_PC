@@ -198,6 +198,12 @@ export interface UnifiedItem {
   subtitle?: string; // 作者 / 备注 / 更新至
   summary?: string; // 简介
   tags?: string[];
+  /**
+   * 列表卡片的附加信息（用户 2026-12-06：语言 / 上映 / 评分要显示在**卡片副标题**上）。
+   * 与 `UnifiedDetail.meta` 同一形状 —— 卡片侧 `cardLine3()` 直接按中文键取用。
+   * 引擎按需填（CMS 的 JSON/XML 两种格式都填）；空对象/缺省表示没有附加信息。
+   */
+  meta?: Record<string, string>;
   layout: ItemLayout;
 
   /**

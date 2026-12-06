@@ -331,3 +331,37 @@ meta     {"上映":"2026-01-13 13:44:39"}     ← 年份 0 已过滤，上映正
 
 JSON 分支由用例锁定（`engine.test.ts` 新增：语言/上映/评分/时长/集数 + `vod_year=0` 不占位）。
 maccms 全量 **62/62**。
+
+---
+
+## 13. 卡片副标题显示 语言/上映/评分（20:09）
+
+- `UnifiedItem` 新增可选 `meta`（与 `UnifiedDetail.meta` 同形状，用户要求卡片可见）；
+- `engine-maccms.toItem()` 填 `语言 / 上映 / 评分`（`sane()` 过滤占位；JSON 的 `vod_lang` 与 XML 的 `<language>` 都认）；
+- `DiscoverView.cardLine3()` 的影视分支：`最新集 · 语言 · 评分 · 上映(仅日期 10 位)`，
+  多了会截断在卡片宽度里（`data-tip` 悬浮仍看全文）。
+
+## 14. 「嘟嘟噜 动漫」`This page couldn't load`（20:40~21:05，已定性）
+
+源：`https://dudulu.moe/`，`singleUrl: true` + `webViewOnly: true`（整源一页，SPA）。
+
+取证三步：
+
+| 步骤 | 结果 |
+|---|---|
+| 服务端取页 `/api/proxy` | **200 / 269,990 字符 / 4.4s**（页面本身拿得到，不是网络问题） |
+| 把壳文档**当顶层页**在 Edge 打开 | 正常渲染：`<title>嘟嘟噜二次元理想乡…</title>`，正文有内容 |
+| 同一份文档放进**阅读页同款 sandbox iframe** | CDP 只看到主帧 `NAV` → 随后 **`DETACH`**（子帧被 detach），最终铺出 Chrome 的「This page couldn't load」 |
+
+结论（与站点无关，是我们的渲染容器）：
+
+1. 该页是 **SPA**，加载后会**自己导航**（`location.href` / 路由跳转）；页面里确有 `location.href` 用法；
+2. 正文渲染在 `srcdoc` 里 ⇒ 文档 URL 是 `about:srcdoc`，脚本写的相对地址（如 `/xxx`）
+   解析成 `about:srcdoc/xxx` ⇒ **导航失败** ⇒ Chrome 用错误页替换整个 iframe（正是 `DETACH`）；
+3. 我们的 NAV 桥只接管 `<a>` 点击，接管不了 `location.href` 赋值。
+
+**可选处置**（需用户选，涉及行为变化，本轮未改）：
+- **A** 网页型/SPA 订阅源改用**真浏览器视图**（`InAppBrowser`，与登录页同一套）⇒ 脚本、路由、Cookie 全正常，代价是脱离阅读页外壳（工具栏/离线/划词）；
+- **B** 壳层加「导航拦截」：把 iframe 的 document URL 变成 `/api/webview?u=…`（同源 3000），
+  再把落在该前缀下的导航 302 回外壳 ⇒ 保留现有 UI，但要新增一个端点与防循环逻辑；
+- **C** 保持现状，遇到 SPA 源提示「用浏览器打开」。

@@ -960,7 +960,16 @@ function cardLine2(it: Record<string, unknown>): string {
 function cardLine3(it: Record<string, unknown>): string {
   const tags = Array.isArray(it.tags) ? (it.tags as string[]).join(' · ') : '';
   const subtitle = it.subtitle ? String(it.subtitle).trim() : '';
-  if (String(it.kind) === 'video') return subtitle;       // 影视 ③：最新集
+  if (String(it.kind) === 'video') {
+    /**
+     * 影视 ③：最新集 + 语言 / 上映 / 评分（用户 2026-12-06：「放到卡片副标题上」）。
+     * · 这些值来自 `UnifiedItem.meta`（引擎列表项已下发；CMS 的 JSON/XML 两种格式都填）；
+     * · 上映只取日期部分（`2026-01-13 13:44:39` ⇒ `2026-01-13`），否则一行塞不下。
+     */
+    const m = (it.meta ?? {}) as Record<string, string>;
+    const date = String(m['上映'] ?? '').slice(0, 10);
+    return [subtitle, m['语言'], m['评分'], date].filter(Boolean).join(' · ');
+  }
   const last = latestChapterOf(it);
   // 书籍 ③：最新章节 + 其他信息（`tags` = 源 `kind` 规则给出的题材/状态等）
   return [last ? `最新：${last}` : '', tags].filter(Boolean).join(' · ');
