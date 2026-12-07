@@ -38,7 +38,8 @@ import {
   resolveTvboxSubscription,
 } from './tvbox-subscriptions';
 import {
-  closeAllSessions, closeSession, currentUrl, grabFrame, openSession, remoteSessionCount, sendInput,
+  closeAllSessions, closeSession, currentUrl, grabFrame, getSelection, openSession, remoteSessionCount,
+  sendInput, uploadFile,
 } from './remote-browser';
 // `#919` 当前启用仓库台账：切换仓库时只清理上一仓导入且未被用户改过的源
 import { createTvboxActiveStore, sourceSignature, staleSourceIds, type ActiveTvboxRepo } from './tvbox-active';
@@ -4351,7 +4352,10 @@ app.get<{ Querystring: { id?: string } }>('/api/remote-browser/frame', async (re
   try {
     const f = await grabFrame(id);
     if (!f.jpeg) return reply.code(500).send({ error: '截图失败（页面可能还没渲染）' });
-    return { ok: true, jpeg: f.jpeg, seq: f.seq, hover: f.hover, open: f.open, url: await currentUrl(id) };
+    return {
+      ok: true, jpeg: f.jpeg, seq: f.seq, hover: f.hover, open: f.open, filePick: f.filePick,
+      url: await currentUrl(id),
+    };
   } catch (e) {
     return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
   }
@@ -4369,6 +4373,28 @@ app.post<{ Body: { id?: string; ev?: unknown } }>('/api/remote-browser/input', a
 app.post<{ Body: { id?: string } }>('/api/remote-browser/close', async (req) => {
   await closeSession(String(req.body?.id ?? ''));
   return { ok: true };
+});
+
+app.post<{ Body: { id?: string } }>('/api/remote-browser/selection', async (req, reply) => {
+  try {
+    return { ok: true, text: await getSelection(String(req.body?.id ?? '')) };
+  } catch (e) {
+    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post<{ Body: { id?: string; name?: string; data?: string } }>('/api/remote-browser/upload', async (req, reply) => {
+  try {
+    await uploadFile(
+      String(req.body?.id ?? ''),
+      String(req.body?.name ?? 'upload.bin'),
+      String(req.body?.data ?? ''),
+      DATA_DIR,
+    );
+    return { ok: true };
+  } catch (e) {
+    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+  }
 });
 
 app.get('/api/remote-browser/status', async () => ({ ok: true, sessions: remoteSessionCount() }));

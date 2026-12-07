@@ -1040,3 +1040,40 @@ server/web typecheck 0 · 用例 **801/801** · 构建 34s · `web-dist` 已同�
 ### 36.3 门禁
 
 server/web typecheck 0 · 用例 **801/801** · 构建 33s · `web-dist` 已同步、bundle 已重建。
+
+---
+
+## 37. 远程：剪贴板 + 文件上传 + 绘制优化（12-07 21:30）
+
+### 37.1 剪贴板（走「本机剪贴板 + CDP 选区」，不碰 CDP Clipboard 权限）
+
+- **复制**：工具条「复制」→ `POST /api/remote-browser/selection`（`Runtime.evaluate(getSelection())`）
+  → 前端 `navigator.clipboard.writeText` 写入**本机**剪贴板；没选中会提示。
+- **粘贴**：工具条「粘贴」→ `navigator.clipboard.readText()` → `Input.insertText` 插到远端焦点处。
+- 选择这条路的理由：CDP 的 Clipboard 域需要 `Browser.grantPermissions`，无头下权限语义不稳；
+  而「选区在页面里读、剪贴在宿主做」既准确又不需要额外授权。
+
+### 37.2 文件上传
+
+- 后端每标签 `Page.setInterceptFileChooserDialog(enabled)` + `DOM.enable`；
+  `Page.fileChooserOpened` 记下 `backendNodeId`；
+- `/frame` 响应新增 `filePick`；前端底部出现「页面请求上传文件：选择文件…」；
+- 用户选文件 → base64 `POST /api/remote-browser/upload` → 服务端写 `data/remote-upload/` 临时文件
+  → `DOM.setFileInputFiles` 回填（只允许**确实弹过文件框**的会话，防任意写盘）。
+
+**实测**：`filePick = true` → `upload ok true`（data 页 `<input type=file>` 文件名被回填）。
+
+### 37.3 绘制优化（清晰度/流畅度续）
+
+`screencast` 画质 q58 → **q80**；取帧 260ms → **90ms → 50ms**；新增 `seq` 去重（画面不变不重绘）。
+本轮再把**解码/绘制**从「每帧 `new Image()` + onload」改成 **`createImageBitmap` + `requestAnimationFrame`**，
+主线程不再每帧排队解码。
+
+### 37.4 挂账（已写入 `docs/live/backlog.md` §5）
+
+`#973` 右键菜单/下载/音频/弱网降档 · `#974` 站点定制动态取页偶发失败 · `#975` 1080p 卡顿可试降分辨率或 WS 推帧 ·
+`#976` 段评字段对齐（用户暂缓）· `#977` 桌面端验收项。
+
+### 37.5 门禁
+
+server/web typecheck 0 · 用例 **801/801** · 构建 46.8s · `web-dist` 已同步、bundle 已重建。

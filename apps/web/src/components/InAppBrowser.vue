@@ -499,7 +499,18 @@ const remoteBusy = ref(false);
 
 /** 页面内当前悬停的链接（远程模式由服务端注入脚本上报） */
 const remoteHover = ref('');
+/** 一次性提示（复制/粘贴成功等），短暂显示在状态条 */
+const hoverTip = ref('');
+let hoverTipTimer: ReturnType<typeof setTimeout> | undefined;
+watch(hoverTip, (v) => {
+  if (hoverTipTimer) clearTimeout(hoverTipTimer);
+  if (!v) return;
+  hoverTipTimer = setTimeout(() => { hoverTip.value = ''; }, 2200);
+});
 let lastFrameSeq = -1;
+/** 页面请求上传文件（服务端拦截了 file chooser） */
+const remoteFilePick = ref(false);
+const remoteFileInput = ref<HTMLInputElement | null>(null);
 /** 中文输入法：隐藏输入框承接 IME 组合结果，再整段 `insertText` 到远端 */
 const remoteIme = ref<HTMLInputElement | null>(null);
 let remoteTimer: ReturnType<typeof setInterval> | undefined;
@@ -582,13 +593,15 @@ async function pullFrame(): Promise<void> {
   try {
     const r = await fetch(`/api/remote-browser/frame?id=${encodeURIComponent(remoteId.value)}`);
     const j = (await r.json()) as {
-      ok?: boolean; jpeg?: string; seq?: number; url?: string; hover?: string; open?: string; error?: string;
+      ok?: boolean; jpeg?: string; seq?: number; url?: string; hover?: string; open?: string;
+      filePick?: boolean; error?: string;
     };
     if (!j.ok || !j.jpeg) {
       if (j.error && /不存在|结束/.test(j.error)) await stopRemote();
       return;
     }
     if (j.hover !== undefined) remoteHover.value = j.hover ?? '';
+    if (j.filePick !== undefined) remoteFilePick.value = !!j.filePick;
     /**
      * 页面里点了「站外 / 新窗口」链接：服务端代理已 `preventDefault` 并上报 ⇒
      * 这里在**同一个远程浏览器**里打开（等价桌面端 setWindowOpenHandler 分流）。
@@ -603,18 +616,42 @@ async function pullFrame(): Promise<void> {
     /** 帧序号没变 ⇒ 画面没动，跳过重绘（视频/滚动时才真正画） */
     if (j.seq !== undefined && j.seq === lastFrameSeq) return;
     lastFrameSeq = j.seq ?? -1;
-    const img = new Image();
-    img.onload = () => {
-      if (c.width !== img.width || c.height !== img.height) {
-        c.width = img.width;
-        c.height = img.height;
-      }
-      const ctx = c.getContext('2d');
-      ctx?.drawImage(img, 0, 0);
-    };
-    img.src = `data:image/jpeg;base64,${j.jpeg}`;
+    /**
+     * 绘制优化（用户 2026-12-07「清晰度/流畅度不够」）：
+     * 旧写法每帧 `new Image()` + onload（主线程解码，帧率一高就排队）。
+     * 改 `createImageBitmap` + `requestAnimationFrame`：解码在 worker 侧，绘制合到下一帧。
+     */
+    void drawRemoteFrame(j.jpeg);
   } catch {
     /* 单帧失败继续下一帧 */
+  }
+}
+
+let pendingBitmap: ImageBitmap | null = null;
+let rafPending = false;
+async function drawRemoteFrame(b64: string): Promise<void> {
+  try {
+    const res = await fetch(`data:image/jpeg;base64,${b64}`);
+    const bmp = await createImageBitmap(await res.blob());
+    pendingBitmap?.close();
+    pendingBitmap = bmp;
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => {
+      rafPending = false;
+      const c = remoteCanvas.value;
+      const bmp2 = pendingBitmap;
+      pendingBitmap = null;
+      if (!c || !bmp2) return;
+      if (c.width !== bmp2.width || c.height !== bmp2.height) {
+        c.width = bmp2.width;
+        c.height = bmp2.height;
+      }
+      c.getContext('2d')?.drawImage(bmp2, 0, 0);
+      bmp2.close();
+    });
+  } catch {
+    /* 解码失败：下一帧再试 */
   }
 }
 
@@ -628,6 +665,72 @@ async function remoteInput(ev: unknown): Promise<void> {
     });
   } catch {
     /* 输入失败不阻塞后续 */
+  }
+}
+
+/** 复制：读远端选区文字 ⇒ 写入**本机**剪贴板 */
+async function remoteCopy(): Promise<void> {
+  if (!remoteId.value) return;
+  try {
+    const r = await fetch('/api/remote-browser/selection', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: remoteId.value }),
+    });
+    const j = (await r.json()) as { ok?: boolean; text?: string; error?: string };
+    if (!j.ok) throw new Error(j.error || '取选区失败');
+    const text = String(j.text ?? '');
+    if (!text) {
+      err.value = '页面上没有选中文字（先在远程页面里选中）';
+      return;
+    }
+    await navigator.clipboard.writeText(text);
+    err.value = '';
+    hoverTip.value = `已复制 ${text.length} 字到本机剪贴板`;
+  } catch (e) {
+    err.value = `复制失败：${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+/** 粘贴：读**本机**剪贴板 ⇒ 以文本插入远端焦点处 */
+async function remotePaste(): Promise<void> {
+  if (!remoteId.value) return;
+  try {
+    const text = await navigator.clipboard.readText();
+    if (!text) {
+      err.value = '剪贴板为空（或浏览器未授权读取）';
+      return;
+    }
+    void remoteInput({ kind: 'text', text });
+    hoverTip.value = `已粘贴 ${text.length} 字`;
+  } catch (e) {
+    err.value = `粘贴失败：${e instanceof Error ? e.message : String(e)}（浏览器可能禁止读取剪贴板）`;
+  }
+}
+
+/** 页面请求上传：把用户选的文件转 base64 交给服务端写临时文件再回填 */
+async function onRemoteFile(e: Event): Promise<void> {
+  const el = e.target as HTMLInputElement;
+  const f = el.files?.[0];
+  el.value = '';
+  if (!f || !remoteId.value) return;
+  try {
+    const buf = await f.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!);
+    const data = btoa(bin);
+    const r = await fetch('/api/remote-browser/upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: remoteId.value, name: f.name, data }),
+    });
+    const j = (await r.json()) as { ok?: boolean; error?: string };
+    if (!j.ok) throw new Error(j.error || '上传失败');
+    remoteFilePick.value = false;
+    hoverTip.value = `已上传 ${f.name}`;
+  } catch (e2) {
+    err.value = `上传失败：${e2 instanceof Error ? e2.message : String(e2)}`;
   }
 }
 
@@ -945,6 +1048,14 @@ watch(cur, (u) => {
           @click="toggleShellMode"
         >{{ shellMode ? '壳·开' : '壳·关' }}</button>
         <button
+          v-if="cur && remoteOn" class="iab-btn" title="复制远程页面里选中的文字到本机剪贴板"
+          @click="remoteCopy"
+        >复制</button>
+        <button
+          v-if="cur && remoteOn" class="iab-btn" title="把本机剪贴板文字粘贴到远程页面"
+          @click="remotePaste"
+        >粘贴</button>
+        <button
           v-if="cur && !embeddedAvailable()"
           class="iab-btn" :class="{ on: remoteOn }" :disabled="remoteBusy"
           title="远程浏览器（POC）：页面在服务端 Chromium 里跑，可点击、SPA 正常"
@@ -980,7 +1091,15 @@ watch(cur, (u) => {
             ref="remoteCanvas" class="iab-remote-canvas" tabindex="0"
             @click="remoteClick" @wheel="remoteWheel" @keydown="remoteKey"
           ></canvas>
-          <div v-if="remoteHover" class="iab-hover">{{ remoteHover }}</div>
+          <div v-if="hoverTip || remoteFilePick || remoteHover" class="iab-hover">
+            <template v-if="hoverTip">{{ hoverTip }}</template>
+            <template v-else-if="remoteFilePick">
+              页面请求上传文件：
+              <button type="button" class="iab-hover-btn" @click="remoteFileInput?.click()">选择文件…</button>
+            </template>
+            <template v-else>{{ remoteHover }}</template>
+          </div>
+          <input ref="remoteFileInput" type="file" class="iab-ime" @change="onRemoteFile" />
           <!-- 中文输入法承接框：不可见，只收 IME 提交结果（见 remoteImeInput） -->
           <input
             ref="remoteIme" class="iab-ime" type="text" autocomplete="off"
@@ -1051,10 +1170,14 @@ watch(cur, (u) => {
 .iab-remote-body { flex: 1 1 auto; display: flex; align-items: flex-start; justify-content: center; overflow: hidden; position: relative; }
 .iab-remote-canvas { max-width: 100%; max-height: 100%; height: auto; cursor: pointer; }
 /* 悬停链接状态条（远程模式）：服务端注入脚本上报，等价浏览器左下角提示 */
+.iab-hover-btn {
+  background: rgba(255, 255, 255, 0.16); color: #e8eaed; border: 0; border-radius: 5px;
+  padding: 1px 6px; font-size: 11.5px; cursor: pointer; margin-left: 4px; pointer-events: auto;
+}
 .iab-hover {
   position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 8px; font-size: 11.5px;
   background: rgba(0, 0, 0, 0.62); color: #d6d9de; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  pointer-events: none; z-index: 4;
+  z-index: 4;
 }
 /* 多标签条 */
 /* IME 承接框：视觉上不可见，但必须可聚焦（否则输入法不弹） */

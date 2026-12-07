@@ -18,6 +18,7 @@
  *  · 不做：文件上传下载、剪贴板、右键菜单、IAB 站点定制注入。
  */
 import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 
@@ -65,6 +66,8 @@ interface Session {
   tabs: TabState[];
   active: number;
   at: number;
+  /** 页面弹出的文件选择框（CDP 拦截后暂存，等前端上传文件再回填） */
+  fileChooser?: { backendNodeId: number; mode?: string };
   /** 页面里点击到的**站外/新窗口**链接：前端下一次取帧时据此同页打开（`Page.addScriptToEvaluateOnNewDocument` 上报） */
   pendingOpen?: string;
 }
@@ -153,6 +156,17 @@ async function installHooks(cdp: CdpClient, sid: string, tab: TabState, s: Sessi
     if (typeof p.sessionId === 'number') {
       void cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId }, sid).catch(() => undefined);
     }
+  });
+  /**
+   * 文件上传（用户 2026-12-07）：拦截 `input[type=file]` 的原生选择框，
+   * 记录 backendNodeId；等前端把文件传到服务端临时目录后，用 `DOM.setFileInputFiles` 回填。
+   */
+  await cdp.send('DOM.enable', {}, sid).catch(() => undefined);
+  await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true }, sid).catch(() => undefined);
+  cdp.subscribe('Page.fileChooserOpened', (params, sessionId) => {
+    if (sessionId !== sid) return;
+    const p = params as { backendNodeId?: number; mode?: string };
+    if (typeof p.backendNodeId === 'number') s.fileChooser = { backendNodeId: p.backendNodeId, mode: p.mode };
   });
   await cdp.send('Runtime.addBinding', { name: 'yueduHover' }, sid).catch(() => undefined);
   await cdp.send('Runtime.addBinding', { name: 'yueduOpen' }, sid).catch(() => undefined);
@@ -348,6 +362,7 @@ export async function grabFrame(id: string): Promise<{
   seq: number;
   hover: string;
   open: string;
+  filePick: boolean;
 }> {
   const { s, tab } = activeTab(id);
   s.at = Date.now();
@@ -363,7 +378,7 @@ export async function grabFrame(id: string): Promise<{
   }
   const open = s.pendingOpen ?? '';
   s.pendingOpen = undefined;
-  return { jpeg, seq: tab.seq ?? 0, hover: tab.hover ?? '', open };
+  return { jpeg, seq: tab.seq ?? 0, hover: tab.hover ?? '', open, filePick: !!s.fileChooser };
 }
 
 export type RemoteInput =
@@ -474,4 +489,38 @@ export function profileExists(sourceId: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** 读取页面当前选区文字（前端「复制」按钮用；空串表示没选） */
+export async function getSelection(id: string): Promise<string> {
+  const { s, tab } = activeTab(id);
+  try {
+    const r = await s.cdp.send<{ result?: { value?: string } }>(
+      'Runtime.evaluate',
+      { expression: 'String(window.getSelection ? window.getSelection().toString() : "")', returnByValue: true },
+      tab.sessionId,
+    );
+    return String(r.result?.value ?? '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 回填上传文件：`name` + base64 内容 ⇒ 写临时文件 ⇒ `DOM.setFileInputFiles`。
+ * 只接受页面**确实弹出过**文件选择框的会话（`fileChooser` 存在），避免任意写盘入口。
+ */
+export async function uploadFile(id: string, name: string, base64: string, tempDir: string): Promise<void> {
+  const s = requireSession(id);
+  const fc = s.fileChooser;
+  if (!fc) throw new Error('页面当前没有待上传的文件框');
+  const safe = String(name || 'upload.bin').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || 'upload.bin';
+  const dir = join(tempDir, 'remote-upload');
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, `${Date.now()}-${safe}`);
+  await writeFile(file, Buffer.from(base64, 'base64'));
+  const tab = s.tabs[s.active]!;
+  await s.cdp.send('DOM.setFileInputFiles', { files: [file], backendNodeId: fc.backendNodeId }, tab.sessionId);
+  s.fileChooser = undefined;
+  s.at = Date.now();
 }
