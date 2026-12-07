@@ -1,20 +1,21 @@
 /**
- * **远程浏览器（方案 A 的 POC）** —— 用户 2026-12-07 要求：「Web 端根本解决源仓库/月見乃依」。
+ * **远程浏览器（方案 A）** —— 用户 2026-12-07 要求：「Web 端根本解决源仓库/月見乃依」。
  *
  * ## 为什么需要它
  * Web 端（浏览器打开 127.0.0.1:3000）没有 Electron，嵌不了系统 WebView；跨域 iframe 又读不到 DOM、
  * 拦不到 `target="_blank"`。唯一能同时满足「点击可见 + SPA 正常 + 无 XSS 风险」的做法是：
  * **页面在服务端真 Chromium 里跑，前端只看画面、只发输入**。
  *
- * ## 实现（POC 边界）
- *  · 浏览器：`chrome-headless-shell`（本机渲染层已在用，见 `core/net/render.ts` 的 `findChromium`）；
- *  · 通道：CDP（`CdpClient`，与登录/过闸共用一套）；
- *  · 画面：`Page.captureScreenshot(jpeg)` 轮询（POC 用轮询，简单可靠；后续可换 `Page.startScreencast`）；
- *  · 输入：`Input.dispatchMouseEvent` / `dispatchKeyEvent` / `insertText`。
+ * ## 实现
+ *  · 浏览器：**完整** Chromium/Chrome/Edge（不能用 `chrome-headless-shell`，见 `findRemoteBrowser`）；
+ *  · 通道：CDP（`CdpClient`）；**每标签一个 page target**（`Target.createTarget` + `attachToTarget`）；
+ *  · 画面：`Page.captureScreenshot(jpeg)` 轮询（后续可换 `Page.startScreencast` 降 CPU）；
+ *  · 输入：`dispatchMouseEvent` / `dispatchKeyEvent` / `insertText`
+ *    （中文由前端隐藏输入框收 IME 组合结果后整段 `insertText`）。
  *
- * ## 明确不做（POC 范围外）
- *  · 多标签、文件上传下载、剪贴板、右键菜单、IAB 的站点定制注入；
- *  · 会话长期保活（默认 5 分钟空闲回收，最多 3 个并发会话）。
+ * ## 边界
+ *  · 一个会话最多 6 个标签；最多 3 个并发会话；5 分钟空闲回收；
+ *  · 不做：文件上传下载、剪贴板、右键菜单、IAB 站点定制注入。
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,29 +24,46 @@ import type { ChildProcess } from 'node:child_process';
 import { findChromium } from '@yuedu/core';
 import { CdpClient, profileDirForKey, sessionKeyOf, spawnBrowser } from './browser-session';
 
+const VIEW_W = 1280;
+const VIEW_H = 800;
+const IDLE_MS = 5 * 60_000;
+const MAX_SESSIONS = 3;
+const MAX_TABS = 6;
+
+/** 一个标签页（= 一个 CDP page target） */
+export interface RemoteTab {
+  id: string;
+  url: string;
+  title: string;
+}
+
+interface TabState extends RemoteTab {
+  targetId: string;
+  sessionId: string;
+}
+
 export interface RemoteSessionInfo {
   id: string;
   sourceId: string;
   url: string;
   width: number;
   height: number;
+  tabs: Array<RemoteTab & { active: boolean }>;
 }
 
 interface Session {
-  info: RemoteSessionInfo;
+  id: string;
+  sourceId: string;
   child: ChildProcess;
   cdp: CdpClient;
-  sessionId: string;
+  tabs: TabState[];
+  active: number;
   at: number;
 }
 
-const VIEW_W = 1280;
-const VIEW_H = 800;
-const IDLE_MS = 5 * 60_000;
-const MAX_SESSIONS = 3;
-
 const sessions = new Map<string, Session>();
 let seq = 0;
+let tabSeq = 0;
 let reaper: ReturnType<typeof setInterval> | undefined;
 
 function ensureReaper(): void {
@@ -82,43 +100,8 @@ function findRemoteBrowser(): string | null {
   return null;
 }
 
-/** 起一个远程会话（同源同地址复用；超过上限先回收最旧的） */
-export async function openSession(sourceId: string, url: string): Promise<RemoteSessionInfo> {
-  const exe = findRemoteBrowser();
-  if (!exe) throw new Error('本机没有可用的完整 Chromium/Edge（headless-shell 不能用于远程浏览）');
-  for (const [, s] of sessions) {
-    if (s.info.sourceId === sourceId && s.info.url === url) {
-      s.at = Date.now();
-      return s.info;
-    }
-  }
-  if (sessions.size >= MAX_SESSIONS) {
-    const oldest = [...sessions.entries()].sort((a, b) => a[1].at - b[1].at)[0];
-    if (oldest) await closeSession(oldest[0]);
-  }
-  const key = sessionKeyOf(sourceId);
-  const profileDir = profileDirForKey(key);
-  // POC：profile 目录沿用该源的 partition（登录态/过闸结果可复用）
-  /**
-   * 本机若有 HTTP(S)_PROXY（开发/沙箱环境常见），Chromium **不读环境变量**，必须显式传
-   * `--proxy-server`；否则同一条网卡在 Node fetch 里能通、浏览器里却是 `chrome-error`。
-   */
-  /**
-   * 用户 2026-12-07：`yckceo` 在远程浏览器里 `chrome-error`。
-   * 该主机对无头 UA 敏感 ⇒ 显式给一份桌面 Chrome UA（`spawnBrowser` 已带
-   * `--disable-blink-features=AutomationControlled`，`navigator.webdriver` 也是 false）。
-   */
-  const UA =
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-  const proxy = process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? '';
-  const proxyArg = /^https?:\/\//i.test(proxy) ? [`--proxy-server=${proxy}`] : [];
-  const { child, port, wsPath } = await spawnBrowser(exe, profileDir, {
-    headless: true,
-    extraArgs: [`--window-size=${VIEW_W},${VIEW_H}`, `--user-agent=${UA}`, ...proxyArg],
-    startTimeoutMs: 20_000,
-  });
-  const cdp = await CdpClient.connect(`ws://127.0.0.1:${port}${wsPath}`, 10_000, 3);
-  // 新开一个 page target（不复用浏览器默认页，避免与登录流程互踩）
+/** 开一个标签并接好域/视口 */
+async function attachTab(cdp: CdpClient, url: string): Promise<TabState> {
   const created = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
   const attached = await cdp.send<{ sessionId: string }>('Target.attachToTarget', {
     targetId: created.targetId,
@@ -132,24 +115,151 @@ export async function openSession(sourceId: string, url: string): Promise<Remote
     { width: VIEW_W, height: VIEW_H, deviceScaleFactor: 1, mobile: false },
     sessionId,
   );
-  await cdp.send('Page.navigate', { url }, sessionId);
-  await new Promise((r) => setTimeout(r, 1500));
+  if (url && url !== 'about:blank') await cdp.send('Page.navigate', { url }, sessionId);
+  return { id: `t${++tabSeq}`, targetId: created.targetId, sessionId, url, title: '' };
+}
 
+/** 同步某标签的地址与标题（失败保留旧值） */
+async function syncTabMeta(s: Session, tab: TabState): Promise<void> {
+  try {
+    const r = await s.cdp.send<{ result?: { value?: unknown } }>(
+      'Runtime.evaluate',
+      { expression: '[location.href, document.title]', returnByValue: true },
+      tab.sessionId,
+    );
+    const v = r.result?.value;
+    if (Array.isArray(v)) {
+      tab.url = String(v[0] ?? tab.url);
+      tab.title = String(v[1] ?? tab.title);
+    }
+  } catch {
+    /* 页面还在加载 */
+  }
+}
+
+async function sessionInfo(s: Session, brief = false): Promise<RemoteSessionInfo> {
+  if (!brief) for (const t of s.tabs) await syncTabMeta(s, t);
+  return {
+    id: s.id,
+    sourceId: s.sourceId,
+    url: s.tabs[s.active]?.url ?? '',
+    width: VIEW_W,
+    height: VIEW_H,
+    tabs: s.tabs.map((t, i) => ({ id: t.id, url: t.url, title: t.title, active: i === s.active })),
+  };
+}
+
+/** 起一个远程会话（同源同址复用；超过上限先回收最旧的） */
+export async function openSession(sourceId: string, url: string): Promise<RemoteSessionInfo> {
+  const exe = findRemoteBrowser();
+  if (!exe) throw new Error('本机没有可用的完整 Chromium/Edge（headless-shell 不能用于远程浏览）');
+  for (const [, s] of sessions) {
+    if (s.sourceId === sourceId && s.tabs[s.active]?.url === url) {
+      s.at = Date.now();
+      return await sessionInfo(s);
+    }
+  }
+  if (sessions.size >= MAX_SESSIONS) {
+    const oldest = [...sessions.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) await closeSession(oldest[0]);
+  }
+  const profileDir = profileDirForKey(sessionKeyOf(sourceId));
+  /**
+   * 本机若有 HTTP(S)_PROXY（开发/沙箱环境常见），Chromium **不读环境变量**，必须显式传
+   * `--proxy-server`；否则同一条网卡在 Node fetch 里能通、浏览器里却是 `chrome-error`。
+   */
+  const proxy = process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? '';
+  const proxyArg = /^https?:\/\//i.test(proxy) ? [`--proxy-server=${proxy}`] : [];
+  /**
+   * 用户 2026-12-07：`yckceo` 在远程浏览器里 `chrome-error`。该主机对无头 UA 敏感 ⇒
+   * 显式给桌面 Chrome UA（`spawnBrowser` 已带 `--disable-blink-features=AutomationControlled`）。
+   */
+  const UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const { child, port, wsPath } = await spawnBrowser(exe, profileDir, {
+    headless: true,
+    extraArgs: [`--window-size=${VIEW_W},${VIEW_H}`, `--user-agent=${UA}`, ...proxyArg],
+    startTimeoutMs: 20_000,
+  });
+  const cdp = await CdpClient.connect(`ws://127.0.0.1:${port}${wsPath}`, 10_000, 3);
+  const tab = await attachTab(cdp, url);
+  await new Promise((r) => setTimeout(r, 1500));
   const id = `rb-${++seq}`;
-  const info: RemoteSessionInfo = { id, sourceId, url, width: VIEW_W, height: VIEW_H };
-  sessions.set(id, { info, child, cdp, sessionId, at: Date.now() });
+  const s: Session = { id, sourceId, child, cdp, tabs: [tab], active: 0, at: Date.now() };
+  sessions.set(id, s);
   ensureReaper();
-  return info;
+  await syncTabMeta(s, tab);
+  return await sessionInfo(s, true);
+}
+
+/** 标签列表（含每个标签的当前地址与标题） */
+export async function listTabs(id: string): Promise<RemoteSessionInfo> {
+  const s = requireSession(id);
+  s.at = Date.now();
+  return await sessionInfo(s);
+}
+
+/** 新建标签并切过去（超过上限抛错） */
+export async function newTab(id: string, url?: string): Promise<RemoteSessionInfo> {
+  const s = requireSession(id);
+  s.at = Date.now();
+  if (s.tabs.length >= MAX_TABS) throw new Error(`最多 ${MAX_TABS} 个标签`);
+  const t = await attachTab(s.cdp, url && /^https?:\/\//i.test(url) ? url : 'about:blank');
+  s.tabs.push(t);
+  s.active = s.tabs.length - 1;
+  await new Promise((r) => setTimeout(r, 800));
+  await syncTabMeta(s, t);
+  return await sessionInfo(s);
+}
+
+/** 关闭某标签（只剩一个时不允许；请直接关整个浏览器） */
+export async function closeTab(id: string, tabId: string): Promise<RemoteSessionInfo> {
+  const s = requireSession(id);
+  s.at = Date.now();
+  const i = s.tabs.findIndex((t) => t.id === tabId);
+  if (i < 0) throw new Error('标签不存在');
+  if (s.tabs.length <= 1) throw new Error('最后一个标签不能关（请关闭整个浏览器）');
+  const [t] = s.tabs.splice(i, 1);
+  try {
+    await s.cdp.send('Target.closeTarget', { targetId: t!.targetId });
+  } catch {
+    /* 已经关掉 */
+  }
+  if (s.active >= s.tabs.length) s.active = s.tabs.length - 1;
+  else if (i < s.active) s.active -= 1;
+  return await sessionInfo(s);
+}
+
+/** 切标签 */
+export async function switchTab(id: string, tabId: string): Promise<RemoteSessionInfo> {
+  const s = requireSession(id);
+  s.at = Date.now();
+  const i = s.tabs.findIndex((t) => t.id === tabId);
+  if (i < 0) throw new Error('标签不存在');
+  s.active = i;
+  try {
+    await s.cdp.send('Target.activateTarget', { targetId: s.tabs[i]!.targetId });
+  } catch {
+    /* 无头模式下可能不支持；切 active 已足够 */
+  }
+  return await sessionInfo(s);
+}
+
+function activeTab(id: string): { s: Session; tab: TabState } {
+  const s = requireSession(id);
+  const tab = s.tabs[s.active];
+  if (!tab) throw new Error('远程会话没有活动标签');
+  return { s, tab };
 }
 
 /** 取一帧（JPEG base64）；顺带刷新活跃时间 */
 export async function grabFrame(id: string): Promise<string> {
-  const s = requireSession(id);
+  const { s, tab } = activeTab(id);
   s.at = Date.now();
   const r = await s.cdp.send<{ data?: string }>(
     'Page.captureScreenshot',
     { format: 'jpeg', quality: 62, fromSurface: true, captureBeyondViewport: false },
-    s.sessionId,
+    tab.sessionId,
   );
   return r.data ?? '';
 }
@@ -162,11 +272,11 @@ export type RemoteInput =
   | { kind: 'nav'; action: 'back' | 'forward' | 'reload' }
   | { kind: 'goto'; url: string };
 
-/** 转发一个输入事件 */
+/** 转发一个输入事件（打到当前活动标签） */
 export async function sendInput(id: string, ev: RemoteInput): Promise<void> {
-  const s = requireSession(id);
+  const { s, tab } = activeTab(id);
   s.at = Date.now();
-  const sid = s.sessionId;
+  const sid = tab.sessionId;
   if (ev.kind === 'click') {
     const base = { x: ev.x, y: ev.y, button: ev.button ?? 'left', clickCount: 1 };
     await s.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base }, sid);
@@ -194,22 +304,15 @@ export async function sendInput(id: string, ev: RemoteInput): Promise<void> {
   }
   if (ev.kind === 'goto') {
     await s.cdp.send('Page.navigate', { url: ev.url }, sid);
+    tab.url = ev.url;
   }
 }
 
-/** 当前地址（POC 用于工具栏显示；失败返回空串） */
+/** 当前地址（工具栏显示；失败返回空串） */
 export async function currentUrl(id: string): Promise<string> {
-  const s = requireSession(id);
-  try {
-    const r = await s.cdp.send<{ result?: { value?: string } }>(
-      'Runtime.evaluate',
-      { expression: 'location.href', returnByValue: true },
-      s.sessionId,
-    );
-    return String(r.result?.value ?? '');
-  } catch {
-    return '';
-  }
+  const { s, tab } = activeTab(id);
+  await syncTabMeta(s, tab);
+  return tab.url;
 }
 
 export async function closeSession(id: string): Promise<void> {

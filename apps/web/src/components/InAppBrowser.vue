@@ -481,6 +481,10 @@ const remoteOn = ref(false);
 const remoteId = ref('');
 const remoteCanvas = ref<HTMLCanvasElement | null>(null);
 const remoteBusy = ref(false);
+/** 远程标签栏（用户 2026-12-07：POC 转正第一项） */
+const remoteTabs = ref<Array<{ id: string; url: string; title: string; active: boolean }>>([]);
+/** 中文输入法：隐藏输入框承接 IME 组合结果，再整段 `insertText` 到远端 */
+const remoteIme = ref<HTMLInputElement | null>(null);
 let remoteTimer: ReturnType<typeof setInterval> | undefined;
 
 async function startRemote(): Promise<void> {
@@ -493,9 +497,13 @@ async function startRemote(): Promise<void> {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sourceId: String(props.sourceId ?? ''), url: u }),
     });
-    const j = (await r.json()) as { ok?: boolean; id?: string; error?: string };
+    const j = (await r.json()) as {
+      ok?: boolean; id?: string; error?: string;
+      tabs?: Array<{ id: string; url: string; title: string; active: boolean }>;
+    };
     if (!j.ok || !j.id) throw new Error(j.error || '远程浏览器启动失败');
     remoteId.value = j.id;
+    remoteTabs.value = j.tabs ?? [];
     remoteOn.value = true;
     err.value = '';
     stopRemoteLoop();
@@ -506,6 +514,49 @@ async function startRemote(): Promise<void> {
   } finally {
     remoteBusy.value = false;
   }
+}
+
+/** 远程标签操作（新建/关闭/切换）：每个都返回最新 tabs，直接覆盖 */
+async function remoteTabOp(path: 'new' | 'close' | 'switch', tabId?: string): Promise<void> {
+  if (!remoteId.value) return;
+  const body: Record<string, string> = { id: remoteId.value };
+  if (tabId) body['tabId'] = tabId;
+  try {
+    const r = await fetch(`/api/remote-browser/tab/${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const j = (await r.json()) as {
+      ok?: boolean; error?: string;
+      tabs?: Array<{ id: string; url: string; title: string; active: boolean }>;
+    };
+    if (!j.ok) {
+      if (j.error) err.value = j.error;
+      return;
+    }
+    if (j.tabs) remoteTabs.value = j.tabs;
+    await pullFrame();
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+/**
+ * 中文输入法（POC 转正第二项）。
+ * 画布上没法直接收 IME 组合串 ⇒ 用隐藏输入框承接：`compositionend` / `input` 时
+ * 把**已提交的文字**整段发给远端（`Input.insertText`），然后清空，避免重字。
+ */
+function remoteImeInput(e: Event): void {
+  const el = e.target as HTMLInputElement;
+  const text = el.value;
+  if (!text) return;
+  el.value = '';
+  void remoteInput({ kind: 'text', text });
+}
+
+function focusRemoteIme(): void {
+  remoteIme.value?.focus();
 }
 
 function stopRemoteLoop(): void {
@@ -587,6 +638,7 @@ function canvasPoint(e: MouseEvent): { x: number; y: number } {
 function remoteClick(e: MouseEvent): void {
   const p = canvasPoint(e);
   void remoteInput({ kind: 'click', x: p.x, y: p.y });
+  focusRemoteIme(); // 点一下就准备好接收键盘/输入法
 }
 
 /**
@@ -904,10 +956,32 @@ watch(cur, (u) => {
       <!-- `#453` 真浏览器 view：占位元素只提供位置与尺寸，真浏览器由主进程挂在这块区域上 -->
       <!-- 远程浏览器（POC）：服务端 Chromium 截图 + 输入转发（放在链首，优先于其它通路） -->
       <div v-if="remoteOn" class="iab-frame iab-remote">
-        <canvas
-          ref="remoteCanvas" class="iab-remote-canvas" tabindex="0"
-          @click="remoteClick" @wheel="remoteWheel" @keydown="remoteKey"
-        ></canvas>
+        <!-- 用户 2026-12-07：多标签（POC 转正）——标签条 + 切换/关闭/新建 -->
+        <div class="iab-tabs">
+          <button
+            v-for="t in remoteTabs" :key="t.id" type="button"
+            class="iab-tab" :class="{ on: t.active }" :title="t.url"
+            @click="remoteTabOp('switch', t.id)"
+          >
+            <span class="t">{{ (t.title || t.url || '新标签').slice(0, 18) }}</span>
+            <span
+              v-if="remoteTabs.length > 1" class="x" title="关闭标签"
+              @click.stop="remoteTabOp('close', t.id)"
+            >×</span>
+          </button>
+          <button type="button" class="iab-tab plus" title="新建标签（打开当前地址栏）" @click="remoteTabOp('new')">＋</button>
+        </div>
+        <div class="iab-remote-body">
+          <canvas
+            ref="remoteCanvas" class="iab-remote-canvas" tabindex="0"
+            @click="remoteClick" @wheel="remoteWheel" @keydown="remoteKey"
+          ></canvas>
+          <!-- 中文输入法承接框：不可见，只收 IME 提交结果（见 remoteImeInput） -->
+          <input
+            ref="remoteIme" class="iab-ime" type="text" autocomplete="off"
+            @input="remoteImeInput" @compositionend="remoteImeInput"
+          />
+        </div>
       </div>
       <div v-else-if="useView" ref="host" class="iab-frame iab-host"></div>
       <!-- ⚠️ 两种 sandbox 是有意不同的（回落通路，行为与 #453 之前一致）：
@@ -968,8 +1042,23 @@ watch(cur, (u) => {
   background: var(--bg);
 }
 .iab-suspend-tip { font-size: 12.5px; color: var(--muted); }
-.iab-remote { display: flex; align-items: flex-start; justify-content: center; overflow: auto; background: #1b1b1b; }
+.iab-remote { display: flex; flex-direction: column; background: #1b1b1b; overflow: hidden; }
+.iab-remote-body { flex: 1 1 auto; display: flex; align-items: flex-start; justify-content: center; overflow: auto; position: relative; }
 .iab-remote-canvas { max-width: 100%; height: auto; cursor: pointer; }
+/* 多标签条 */
+.iab-tabs { display: flex; gap: 4px; align-items: center; padding: 4px 6px; overflow-x: auto; background: var(--bg-1); border-bottom: 1px solid var(--border); }
+.iab-tab {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 180px;
+  padding: 3px 8px; border-radius: 6px; border: 1px solid transparent;
+  background: var(--bg-2); color: var(--text-1); font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.iab-tab.on { border-color: var(--brand); color: var(--text-0); }
+.iab-tab .t { overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
+.iab-tab .x { opacity: 0.6; padding: 0 2px; }
+.iab-tab .x:hover { opacity: 1; color: var(--bad, #e5534b); }
+.iab-tab.plus { background: transparent; color: var(--muted); }
+/* IME 承接框：视觉上不可见，但必须可聚焦（否则输入法不弹） */
+.iab-ime { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; }
 .iab-loading {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   padding: 10px 14px; border-radius: var(--r); background: var(--bg-1);

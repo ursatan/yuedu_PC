@@ -903,3 +903,45 @@ web typecheck 0 · 用例 **801/801** · 构建完成 · `web-dist` 已同步。
 ### 32.5 门禁
 
 web/server typecheck 0 · 用例 **801/801** · 构建 35.4s · `web-dist` 已同步、bundle 已重建。
+
+---
+
+## 33. 远程浏览器：多标签 + 中文输入法（12-07 14:11）
+
+### 33.1 多标签（后端）
+
+`remote-browser.ts` 重构为「会话 → 标签数组」：
+
+- `TabState` 各自持有 `targetId` 与 `sessionId`（每标签一个 CDP page target）；
+- 新路由：`GET /api/remote-browser/tabs`、`POST …/tab/new|close|switch`；
+- 每标签最多 6 个；`close` 到只剩一个时拒绝（避免"关空"）；`switch` 只改 `active`（无头下 `activateTarget` 可能不支持，已吞错）；
+- 标题/地址在 `sessionInfo()` 里逐标签 `Runtime.evaluate('[location.href, document.title]')` 回填。
+
+**实测**（3413）：
+
+```
+open  → tabs: [Example Domain (active)]
+new   → tabs: [Example Domain, 月見乃依]        ← 标题自动取回
+switch→ active = https://example.com/
+frame → 64,512B，URL 正确
+close → 剩 1 个标签（合法）
+```
+
+### 33.2 多标签（前端）
+
+画布上方新增标签条：每标签显示标题（≤18 字）+ `×`，右侧 `＋` 新建（打开当前地址栏）。
+切换/关闭/新建都会拿回最新 `tabs` 并立刻取帧。
+
+### 33.3 中文输入法
+
+画布收不到 IME 组合串 ⇒ 新增**隐藏输入框**承接：点画布后聚焦它，
+`input` / `compositionend` 时把已提交文字**整段** `insertText` 到远端，然后清空（避免重字）。
+英文与符号仍走 `keydown` 单字符路径（更接近真实按键）。
+
+### 33.4 仍属 POC 边界（未做）
+
+文件上传/下载、剪贴板读写、右键菜单、`Page.startScreencast`（现在仍是 260ms 轮询取帧，CPU 偏高）。
+
+### 33.5 门禁
+
+server/web typecheck 0 · 用例 **801/801** · 前端构建 66s · `web-dist` 已同步、bundle 已重建。
