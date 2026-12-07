@@ -596,6 +596,14 @@ const CHANGELOG: Array<{ date: string; text: string }> = [
   { date: '2026-11-06', text: '卷曲翻页、常亮 / 自动翻页、右键菜单、F11 全屏等阅读体验批' },
 ];
 
+/**
+ * 用户 2026-12-07：更新日志**只显示最近 9 条**，更早的收进 GitHub 上的
+ * `CHANGELOG.public.md`（「更多」按钮 → 系统浏览器新标签打开）。
+ * 为什么放仓库而不是塞进应用：日志会越来越长，全塞进 bundle 既占体积又改一次要发一次版。
+ */
+const CHANGELOG_VISIBLE = 9;
+const CHANGELOG_MORE_URL = 'https://github.com/ursatan/yuedu_PC/blob/main/CHANGELOG.public.md';
+
 /** 运行时主要第三方依赖（许可证取自各自 package.json，非推测） */
 const LICENSES: Array<{ name: string; license: string }> = [
   { name: 'Vue 3 / Vue Router / Pinia', license: 'MIT' },
@@ -3497,13 +3505,16 @@ watch(section, (s) => {
         <!-- 更新日志 -->
         <h4 class="about-h">更新日志</h4>
         <ul class="about-log" data-about-changelog>
-          <li v-for="e in CHANGELOG" :key="e.date">
+          <li v-for="e in CHANGELOG.slice(0, CHANGELOG_VISIBLE)" :key="e.date">
             <span class="date">{{ e.date }}</span>
             <span class="text">{{ e.text }}</span>
           </li>
         </ul>
-        <div class="about-note">
-          更早的记录见源码仓库 <code class="mono">docs/rounds/</code>（每轮一份，含实测结论与踩坑）。
+        <div class="about-note" data-about-changelog-more>
+          更早的记录：
+          <a :href="CHANGELOG_MORE_URL" target="_blank" rel="noopener noreferrer">在 GitHub 查看完整更新日志</a>
+          <span class="muted">（浏览器新标签打开 <code class="mono">CHANGELOG.public.md</code>）</span>。
+          逐轮开发细节见源码仓库 <code class="mono">docs/rounds/</code>（不随发布包分发）。
         </div>
 
         <!-- 开源许可 -->
@@ -3676,6 +3687,9 @@ watch(section, (s) => {
 .about-log .date { font-family: var(--mono); font-size: 11px; color: var(--faint); padding-top: 1px; }
 
 .about-note { font-size: 11px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
+/* 「更多」是外链（新标签打开 GitHub 上的完整日志）⇒ 给一点可见的链接色 */
+.about-note a { color: var(--brand); text-decoration: none; }
+.about-note a:hover { text-decoration: underline; }
 
 .lic-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
 .lic {
