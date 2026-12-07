@@ -978,3 +978,41 @@ Ctrl+A 再输入 Z → 标题 Z
 ### 34.3 门禁
 
 server/web typecheck 0 · 构建 59s · `web-dist` 已同步、bundle 已重建。
+
+---
+
+## 35. 远程模式：恢复守卫 / 双滚动条 / 悬停与点击上报 / screencast（12-07 14:45）
+
+### 35.1 关播放器后仍停在「已暂停」
+
+`player.open` 的 watch 会漏（播放器可能由别的入口关闭）。新增 **500ms 轮询守卫**：
+`suspended && !player.open && !siteDlgOpen` ⇒ 恢复（幂等）。桌面端与 Web 端共用。
+
+### 35.2 双滚动条
+
+`.iab-remote-body` 原来是 `overflow:auto`（外层滚）+ 画面里页面自身也有滚动条。
+改成 `overflow:hidden`，画布 `max-width/max-height:100%` 自适应 ⇒ 只剩页面自己的滚动。
+
+### 35.3 悬停链接 / 点击拦截（用户问「左下角地址能否拿到」）
+
+- **跨域 iframe 模式：拿不到**（同源策略，连 hover 事件都看不到）；
+- **远程模式：可以**。服务端在每标签 `Runtime.addBinding` + `Page.addScriptToEvaluateOnNewDocument` 注入：
+
+```js
+mouseover → yueduHover(href)        // 前端状态条显示（等价浏览器左下角）
+click     → 站外/`_blank` ⇒ preventDefault + yueduOpen(href)
+```
+
+`/frame` 响应顺带返回 `hover` 与 `open`；前端显示状态条，并在收到 `open` 时
+**在同一个远程浏览器里 `goto`**（等价桌面端的 window-open 分流）。
+
+### 35.4 screencast 降 CPU
+
+`Page.captureScreenshot` 定时轮询（260ms）→ `Page.startScreencast`（jpeg q58，变化才推），
+后端缓存最新帧并 `screencastFrameAck`；`/frame` 直接回缓存，没有时补一次截图。
+
+**实测**：4/4 帧有效，最大 61KB；`/frame` 响应新增 `hover`、`open` 字段。
+
+### 35.5 门禁
+
+server/web typecheck 0 · 用例 **801/801** · 构建 34s · `web-dist` 已同步、bundle 已重建。

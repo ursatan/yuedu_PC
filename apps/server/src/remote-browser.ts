@@ -40,6 +40,10 @@ export interface RemoteTab {
 interface TabState extends RemoteTab {
   targetId: string;
   sessionId: string;
+  /** 鼠标悬停到的链接（页面内 `mouseover` 上报，见 INJECT_JS） */
+  hover?: string;
+  /** screencast 推来的最新一帧（base64 jpeg）；没有时回落到一次性截图 */
+  frame?: string;
 }
 
 export interface RemoteSessionInfo {
@@ -59,6 +63,8 @@ interface Session {
   tabs: TabState[];
   active: number;
   at: number;
+  /** 页面里点击到的**站外/新窗口**链接：前端下一次取帧时据此同页打开（`Page.addScriptToEvaluateOnNewDocument` 上报） */
+  pendingOpen?: string;
 }
 
 const sessions = new Map<string, Session>();
@@ -100,8 +106,63 @@ function findRemoteBrowser(): string | null {
   return null;
 }
 
+
+/**
+ * 页面内注入（每个新文档都跑）：
+ *  · `mouseover` 上报当前悬停链接 ⇒ 前端状态栏显示（用户 2026-12-07 问「左下角地址能否拿到」）；
+ *  · `click` 拦截**站外/新窗口**链接 ⇒ 上报给宿主，由宿主在同一个远程浏览器里打开
+ *    （等价于桌面端的 `setWindowOpenHandler` 分流；跨域 iframe 做不到这件事，远程可以）。
+ */
+const INJECT_JS = `(function(){
+  if (window.__yueduInjected) return; window.__yueduInjected = true;
+  function report(fn, v){ try { fn && fn(String(v || '')); } catch (e) {} }
+  document.addEventListener('mouseover', function(e){
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    report(window.yueduHover, a ? a.href : '');
+  }, true);
+  document.addEventListener('click', function(e){
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    var blank = (a.target || '') === '_blank';
+    var cross = false;
+    try { cross = a.origin && a.origin !== location.origin; } catch (err) { cross = true; }
+    if (blank || cross) { e.preventDefault(); report(window.yueduOpen, a.href); }
+  }, true);
+})();`;
+
+/** 每个标签装一次 binding + 每次新文档注入脚本 */
+async function installHooks(cdp: CdpClient, sid: string, tab: TabState, s: Session): Promise<void> {
+  /**
+   * 用户 2026-12-07：「screencast 降 CPU」。
+   * 原来前端每 260ms 轮询一次 `Page.captureScreenshot`（每次都重新合成整页，CPU 明显）。
+   * 改成 `Page.startScreencast`：浏览器**只在画面变化时**推帧，我们缓存最新一帧，
+   * `/frame` 直接返回缓存（顺带 ack），CPU 从「定时合成」变成「变化才合成」。
+   */
+  await cdp
+    .send('Page.startScreencast', { format: 'jpeg', quality: 58, maxWidth: VIEW_W, maxHeight: VIEW_H, everyNthFrame: 1 }, sid)
+    .catch(() => undefined);
+  cdp.subscribe('Page.screencastFrame', (params, sessionId) => {
+    if (sessionId !== sid) return;
+    const p = params as { data?: string; sessionId?: number };
+    if (typeof p.data === 'string' && p.data) tab.frame = p.data;
+    if (typeof p.sessionId === 'number') {
+      void cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId }, sid).catch(() => undefined);
+    }
+  });
+  await cdp.send('Runtime.addBinding', { name: 'yueduHover' }, sid).catch(() => undefined);
+  await cdp.send('Runtime.addBinding', { name: 'yueduOpen' }, sid).catch(() => undefined);
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: INJECT_JS }, sid).catch(() => undefined);
+  cdp.subscribe('Runtime.bindingCalled', (params, sessionId) => {
+    if (sessionId !== sid) return;
+    const p = params as { name?: string; payload?: string };
+    const url = String(p.payload ?? '');
+    if (p.name === 'yueduHover') tab.hover = url;
+    else if (p.name === 'yueduOpen' && url) s.pendingOpen = url;
+  });
+}
+
 /** 开一个标签并接好域/视口 */
-async function attachTab(cdp: CdpClient, url: string): Promise<TabState> {
+async function attachTab(cdp: CdpClient, url: string, s?: Session): Promise<TabState> {
   const created = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
   const attached = await cdp.send<{ sessionId: string }>('Target.attachToTarget', {
     targetId: created.targetId,
@@ -115,8 +176,10 @@ async function attachTab(cdp: CdpClient, url: string): Promise<TabState> {
     { width: VIEW_W, height: VIEW_H, deviceScaleFactor: 1, mobile: false },
     sessionId,
   );
+  const tab: TabState = { id: `t${++tabSeq}`, targetId: created.targetId, sessionId, url, title: '' };
+  if (s) await installHooks(cdp, sessionId, tab, s);
   if (url && url !== 'about:blank') await cdp.send('Page.navigate', { url }, sessionId);
-  return { id: `t${++tabSeq}`, targetId: created.targetId, sessionId, url, title: '' };
+  return tab;
 }
 
 /** 同步某标签的地址与标题（失败保留旧值） */
@@ -182,10 +245,11 @@ export async function openSession(sourceId: string, url: string): Promise<Remote
     startTimeoutMs: 20_000,
   });
   const cdp = await CdpClient.connect(`ws://127.0.0.1:${port}${wsPath}`, 10_000, 3);
-  const tab = await attachTab(cdp, url);
-  await new Promise((r) => setTimeout(r, 1500));
   const id = `rb-${++seq}`;
-  const s: Session = { id, sourceId, child, cdp, tabs: [tab], active: 0, at: Date.now() };
+  const s: Session = { id, sourceId, child, cdp, tabs: [], active: 0, at: Date.now() };
+  const tab = await attachTab(cdp, url, s);
+  s.tabs.push(tab);
+  await new Promise((r) => setTimeout(r, 1500));
   sessions.set(id, s);
   ensureReaper();
   await syncTabMeta(s, tab);
@@ -204,7 +268,7 @@ export async function newTab(id: string, url?: string): Promise<RemoteSessionInf
   const s = requireSession(id);
   s.at = Date.now();
   if (s.tabs.length >= MAX_TABS) throw new Error(`最多 ${MAX_TABS} 个标签`);
-  const t = await attachTab(s.cdp, url && /^https?:\/\//i.test(url) ? url : 'about:blank');
+  const t = await attachTab(s.cdp, url && /^https?:\/\//i.test(url) ? url : 'about:blank', s);
   s.tabs.push(t);
   s.active = s.tabs.length - 1;
   await new Promise((r) => setTimeout(r, 800));
@@ -221,6 +285,7 @@ export async function closeTab(id: string, tabId: string): Promise<RemoteSession
   if (s.tabs.length <= 1) throw new Error('最后一个标签不能关（请关闭整个浏览器）');
   const [t] = s.tabs.splice(i, 1);
   try {
+    await s.cdp.send('Page.stopScreencast', {}, t!.sessionId).catch(() => undefined);
     await s.cdp.send('Target.closeTarget', { targetId: t!.targetId });
   } catch {
     /* 已经关掉 */
@@ -272,16 +337,27 @@ function activeTab(id: string): { s: Session; tab: TabState } {
   return { s, tab };
 }
 
-/** 取一帧（JPEG base64）；顺带刷新活跃时间 */
-export async function grabFrame(id: string): Promise<string> {
+/** 取一帧（JPEG base64）；顺带刷新活跃时间，并把页面里的悬停/点击上报一起带回前端 */
+export async function grabFrame(id: string): Promise<{
+  jpeg: string;
+  hover: string;
+  open: string;
+}> {
   const { s, tab } = activeTab(id);
   s.at = Date.now();
-  const r = await s.cdp.send<{ data?: string }>(
-    'Page.captureScreenshot',
-    { format: 'jpeg', quality: 62, fromSurface: true, captureBeyondViewport: false },
-    tab.sessionId,
-  );
-  return r.data ?? '';
+  let jpeg = tab.frame ?? '';
+  if (!jpeg) {
+    // screencast 还没推过帧（刚建标签/静止页）⇒ 补一次一次性截图
+    const r = await s.cdp.send<{ data?: string }>(
+      'Page.captureScreenshot',
+      { format: 'jpeg', quality: 62, fromSurface: true, captureBeyondViewport: false },
+      tab.sessionId,
+    );
+    jpeg = r.data ?? '';
+  }
+  const open = s.pendingOpen ?? '';
+  s.pendingOpen = undefined;
+  return { jpeg, hover: tab.hover ?? '', open };
 }
 
 export type RemoteInput =

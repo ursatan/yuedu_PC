@@ -429,6 +429,21 @@ function onKey(e: KeyboardEvent): void {
  * 不足以覆盖）。这里用「状态归零」作判据，宁可多恢复一次（resume 幂等）。
  */
 let autoResumeTimer: ReturnType<typeof setTimeout> | undefined;
+/**
+ * 用户 2026-12-07（Web 端实测）：远程模式下关掉播放页后仍停在「已暂停当前网页」。
+ * 单靠 `player.open` 的 watch 会漏（播放器可能由别的入口关闭）⇒ 再挂一个 500ms 轮询守卫：
+ * 只要 `suspended` 且「没播放器、没站点定制」，就恢复（幂等，多次调用无副作用）。
+ */
+let resumeGuard: ReturnType<typeof setInterval> | undefined;
+function ensureResumeGuard(): void {
+  if (resumeGuard) return;
+  resumeGuard = setInterval(() => {
+    if (!suspended.value) return;
+    if (player.open || siteDlgOpen.value) return;
+    suspended.value = false;
+    void reassureView();
+  }, 500);
+}
 watch(
   () => [suspended.value, player.open, siteDlgOpen.value] as const,
   ([susp, playing, dlg]) => {
@@ -483,6 +498,8 @@ const remoteCanvas = ref<HTMLCanvasElement | null>(null);
 const remoteBusy = ref(false);
 /** 远程标签栏（用户 2026-12-07：POC 转正第一项） */
 const remoteTabs = ref<Array<{ id: string; url: string; title: string; active: boolean }>>([]);
+/** 页面内当前悬停的链接（远程模式由服务端注入脚本上报） */
+const remoteHover = ref('');
 /** 中文输入法：隐藏输入框承接 IME 组合结果，再整段 `insertText` 到远端 */
 const remoteIme = ref<HTMLInputElement | null>(null);
 let remoteTimer: ReturnType<typeof setInterval> | undefined;
@@ -586,11 +603,17 @@ async function pullFrame(): Promise<void> {
   if (!remoteOn.value || !remoteId.value) return;
   try {
     const r = await fetch(`/api/remote-browser/frame?id=${encodeURIComponent(remoteId.value)}`);
-    const j = (await r.json()) as { ok?: boolean; jpeg?: string; url?: string; error?: string };
+    const j = (await r.json()) as { ok?: boolean; jpeg?: string; url?: string; hover?: string; open?: string; error?: string };
     if (!j.ok || !j.jpeg) {
       if (j.error && /不存在|结束/.test(j.error)) await stopRemote();
       return;
     }
+    if (j.hover !== undefined) remoteHover.value = j.hover ?? '';
+    /**
+     * 页面里点了「站外 / 新窗口」链接：服务端代理已 `preventDefault` 并上报 ⇒
+     * 这里在**同一个远程浏览器**里打开（等价桌面端 setWindowOpenHandler 分流）。
+     */
+    if (j.open) void remoteInput({ kind: 'goto', url: j.open });
     if (j.url && j.url !== viewUrl.value) {
       viewUrl.value = j.url;
       input.value = j.url;
@@ -838,6 +861,7 @@ function syncInAppScope(u: string): void {
 }
 
 onMounted(async () => {
+  ensureResumeGuard();
   /**
    * 桌面端：导入前**挂起**我（`webviewDetach`），导入后**恢复**（attach 回原页）。
    * 用户 2026-12-06：之前是直接关掉，导完还得重新找回来。
@@ -883,6 +907,8 @@ onMounted(async () => {
   goTo(u);
 });
 onBeforeUnmount(() => {
+  if (resumeGuard) clearInterval(resumeGuard);
+  resumeGuard = undefined;
   stopRemoteLoop();
   void stopRemote();
   registerInAppBrowserHost(null);
@@ -986,6 +1012,7 @@ watch(cur, (u) => {
             ref="remoteCanvas" class="iab-remote-canvas" tabindex="0"
             @click="remoteClick" @wheel="remoteWheel" @keydown="remoteKey"
           ></canvas>
+          <div v-if="remoteHover" class="iab-hover">{{ remoteHover }}</div>
           <!-- 中文输入法承接框：不可见，只收 IME 提交结果（见 remoteImeInput） -->
           <input
             ref="remoteIme" class="iab-ime" type="text" autocomplete="off"
@@ -1053,8 +1080,14 @@ watch(cur, (u) => {
 }
 .iab-suspend-tip { font-size: 12.5px; color: var(--muted); }
 .iab-remote { display: flex; flex-direction: column; background: #1b1b1b; overflow: hidden; }
-.iab-remote-body { flex: 1 1 auto; display: flex; align-items: flex-start; justify-content: center; overflow: auto; position: relative; }
-.iab-remote-canvas { max-width: 100%; height: auto; cursor: pointer; }
+.iab-remote-body { flex: 1 1 auto; display: flex; align-items: flex-start; justify-content: center; overflow: hidden; position: relative; }
+.iab-remote-canvas { max-width: 100%; max-height: 100%; height: auto; cursor: pointer; }
+/* 悬停链接状态条（远程模式）：服务端注入脚本上报，等价浏览器左下角提示 */
+.iab-hover {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 8px; font-size: 11.5px;
+  background: rgba(0, 0, 0, 0.62); color: #d6d9de; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: none; z-index: 4;
+}
 /* 多标签条 */
 .iab-tabs { display: flex; gap: 4px; align-items: center; padding: 4px 6px; overflow-x: auto; background: var(--bg-1); border-bottom: 1px solid var(--border); }
 .iab-tab {

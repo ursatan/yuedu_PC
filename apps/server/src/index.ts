@@ -4350,9 +4350,9 @@ app.post<{ Body: { sourceId?: string; url?: string } }>('/api/remote-browser/ope
 app.get<{ Querystring: { id?: string } }>('/api/remote-browser/frame', async (req, reply) => {
   const id = String(req.query?.id ?? '');
   try {
-    const jpeg = await grabFrame(id);
-    if (!jpeg) return reply.code(500).send({ error: '截图失败（页面可能还没渲染）' });
-    return { ok: true, jpeg, url: await currentUrl(id) };
+    const f = await grabFrame(id);
+    if (!f.jpeg) return reply.code(500).send({ error: '截图失败（页面可能还没渲染）' });
+    return { ok: true, jpeg: f.jpeg, hover: f.hover, open: f.open, url: await currentUrl(id) };
   } catch (e) {
     return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
   }
