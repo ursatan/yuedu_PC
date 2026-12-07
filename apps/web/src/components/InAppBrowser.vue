@@ -250,6 +250,11 @@ async function navTo(u: string): Promise<void> {
   lastNavUrl = u;
   lastNavAt = now;
   let r = await embeddedNav({ sourceId: props.sourceId, url: u });
+  if (!r.ok && /NO_VIEW|不存在/.test(String(r.error ?? ''))) {
+    // 视图被回收/摘掉 ⇒ 重新打开同一会话（partition 复用，登录态不丢），再导航
+    await embeddedOpen({ sourceId: props.sourceId, url: u });
+    r = await embeddedNav({ sourceId: props.sourceId, url: u });
+  }
   if (!r.ok) {
     await new Promise((res) => setTimeout(res, 300));
     r = await embeddedNav({ sourceId: props.sourceId, url: u });
@@ -433,7 +438,7 @@ watch(
       if (!suspended.value) return;
       // 导入对话框由 SchemeImportHost 自己恢复；这里只兜「没有别的浮层」的情况
       suspended.value = false;
-      if (useView.value) syncBounds();
+      void reassureView();
     }, 300);
   },
 );
@@ -462,10 +467,182 @@ watch(
   (s2, prev) => {
     if (prev && !s2 && suspended.value) {
       suspended.value = false;
-      if (useView.value) syncBounds();
+      void reassureView();
     }
   },
 );
+
+/* ------------------------------------------------------------------ *
+ * **远程浏览器（方案 A 的 POC）** —— 用户 2026-12-07
+ * 页面在服务端 Chromium 里跑，这里只画帧、只发输入：Web 端也能拿到「点击可见 + SPA 正常」。
+ * 仅在**非桌面真视图**时提供（桌面端已有原生 view，不需要它）。
+ * ------------------------------------------------------------------ */
+const remoteOn = ref(false);
+const remoteId = ref('');
+const remoteCanvas = ref<HTMLCanvasElement | null>(null);
+const remoteBusy = ref(false);
+let remoteTimer: ReturnType<typeof setInterval> | undefined;
+
+async function startRemote(): Promise<void> {
+  const u = cur.value;
+  if (!u || !/^https?:\/\//i.test(u) || remoteBusy.value) return;
+  remoteBusy.value = true;
+  try {
+    const r = await fetch('/api/remote-browser/open', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceId: String(props.sourceId ?? ''), url: u }),
+    });
+    const j = (await r.json()) as { ok?: boolean; id?: string; error?: string };
+    if (!j.ok || !j.id) throw new Error(j.error || '远程浏览器启动失败');
+    remoteId.value = j.id;
+    remoteOn.value = true;
+    err.value = '';
+    stopRemoteLoop();
+    remoteTimer = setInterval(() => void pullFrame(), 260);
+    await pullFrame();
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    remoteBusy.value = false;
+  }
+}
+
+function stopRemoteLoop(): void {
+  if (remoteTimer) clearInterval(remoteTimer);
+  remoteTimer = undefined;
+}
+
+async function stopRemote(): Promise<void> {
+  stopRemoteLoop();
+  const id = remoteId.value;
+  remoteId.value = '';
+  remoteOn.value = false;
+  if (id) {
+    try {
+      await fetch('/api/remote-browser/close', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+    } catch {
+      /* 关不掉也不影响界面 */
+    }
+  }
+}
+
+async function pullFrame(): Promise<void> {
+  if (!remoteOn.value || !remoteId.value) return;
+  try {
+    const r = await fetch(`/api/remote-browser/frame?id=${encodeURIComponent(remoteId.value)}`);
+    const j = (await r.json()) as { ok?: boolean; jpeg?: string; url?: string; error?: string };
+    if (!j.ok || !j.jpeg) {
+      if (j.error && /不存在|结束/.test(j.error)) await stopRemote();
+      return;
+    }
+    if (j.url && j.url !== viewUrl.value) {
+      viewUrl.value = j.url;
+      input.value = j.url;
+    }
+    const c = remoteCanvas.value;
+    if (!c) return;
+    const img = new Image();
+    img.onload = () => {
+      if (c.width !== img.width || c.height !== img.height) {
+        c.width = img.width;
+        c.height = img.height;
+      }
+      const ctx = c.getContext('2d');
+      ctx?.drawImage(img, 0, 0);
+    };
+    img.src = `data:image/jpeg;base64,${j.jpeg}`;
+  } catch {
+    /* 单帧失败继续下一帧 */
+  }
+}
+
+async function remoteInput(ev: unknown): Promise<void> {
+  if (!remoteId.value) return;
+  try {
+    await fetch('/api/remote-browser/input', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: remoteId.value, ev }),
+    });
+  } catch {
+    /* 输入失败不阻塞后续 */
+  }
+}
+
+/** canvas 坐标 → 远程视口坐标（帧是 1280×800 的设备像素） */
+function canvasPoint(e: MouseEvent): { x: number; y: number } {
+  const c = remoteCanvas.value!;
+  const rect = c.getBoundingClientRect();
+  return {
+    x: Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * c.width),
+    y: Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * c.height),
+  };
+}
+
+function remoteClick(e: MouseEvent): void {
+  const p = canvasPoint(e);
+  void remoteInput({ kind: 'click', x: p.x, y: p.y });
+}
+
+/**
+ * 键盘输入（POC 补的第一项）：canvas 聚焦后把可打印字符与常用控制键转发到远端。
+ * 中文输入法暂不支持（需要 CDP `Input.imeSetComposition`，见 backlog）。
+ */
+function remoteKey(e: KeyboardEvent): void {
+  if (!remoteOn.value) return;
+  const k = e.key;
+  if (k === 'Enter' || k === 'Backspace' || k === 'Tab' || k === 'Escape' || k.startsWith('Arrow')) {
+    e.preventDefault();
+    void remoteInput({ kind: 'key', key: k });
+    return;
+  }
+  if (k.length === 1 && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    void remoteInput({ kind: 'text', text: k });
+  }
+}
+
+function remoteWheel(e: WheelEvent): void {
+  e.preventDefault();
+  const p = canvasPoint(e);
+  void remoteInput({ kind: 'wheel', x: p.x, y: p.y, dy: Math.round(e.deltaY) });
+}
+
+function remoteNav(action: 'back' | 'forward' | 'reload'): void {
+  if (remoteOn.value) {
+    void remoteInput({ kind: 'nav', action });
+    return;
+  }
+  if (action === 'reload') reload();
+  else if (action === 'back') back();
+  else forward();
+}
+
+/**
+ * 用户 2026-12-07：站点定制对话框关闭后偶发**黑屏**、地址栏/刷新失效。
+ * 真因：真视图被 detach 后，attach 若落在「池已回收 / 会话键已重建」的窗口里会静默失败，
+ * 之后所有 `webviewNav` 都返回 `NO_VIEW` ⇒ 看起来就是"死了"。
+ * 兜底：attach 后确认状态，不存在就 `embeddedOpen` 重新拉起（同 url，页面与登录态按 partition 仍复用）。
+ */
+async function reassureView(): Promise<void> {
+  if (!useView.value) return;
+  syncBounds();
+  await new Promise((r) => setTimeout(r, 120));
+  try {
+    const st = await embeddedStatus({ sourceId: props.sourceId });
+    if (!st.ok || !st.exists) {
+      await embeddedOpen({ sourceId: props.sourceId, url: cur.value });
+      syncBounds();
+    }
+  } catch {
+    /* 兜底失败：用户可用地址栏重开 */
+  }
+}
 
 /** 把「当前浏览的 host」登记给主进程（清空 = 不接管任何站点） */
 /**
@@ -592,184 +769,6 @@ async function sniffHere(): Promise<void> {
   }
 }
 
-/**
- * 用户 2026-12-06「方案 3」：**提取本页链接**（零风险兜底）。
- *
- * 跨域 src 直连时点击不可见，但我们可以**再取一份原文**（`/api/proxy`，带 sid），
- * 用 DOMParser 列出所有 `<a>`，点一条就在当前页 `goTo()` —— 等价于「复制地址→粘地址栏」自动化。
- * 不碰原页面运行环境，也不影响站内 tab 的原生切换。
- */
-const linksOpen = ref(false);
-const linksBusy = ref(false);
-const pageLinks = ref<Array<{ href: string; text: string }>>([]);
-async function extractLinks(): Promise<void> {
-  const u = cur.value;
-  if (!u || !/^https?:\/\//i.test(u) || linksBusy.value) return;
-  linksBusy.value = true;
-  try {
-    const raw = await fetchWebSource(u, String(props.sourceId ?? ''));
-    const dom = new DOMParser().parseFromString(raw, 'text/html');
-    const base = (() => { try { return new URL(u).origin; } catch { return ''; } })();
-    const seen = new Set<string>();
-    const out: Array<{ href: string; text: string }> = [];
-    for (const a of Array.from(dom.querySelectorAll('a[href]'))) {
-      let href = String(a.getAttribute('href') ?? '').trim();
-      if (!href || href.startsWith('javascript:') || href.startsWith('#')) continue;
-      try { href = new URL(href, u).toString(); } catch { continue; }
-      if (!/^https?:\/\//i.test(href) || seen.has(href)) continue;
-      seen.add(href);
-      const text = (a.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 60) || href;
-      out.push({ href, text });
-      if (out.length >= 300) break;
-    }
-    pageLinks.value = out;
-    linksOpen.value = true;
-    if (!out.length) err.value = `没提取到链接（页面可能全靠 JS 生成）：${base}`;
-  } catch (e) {
-    err.value = `提取链接失败：${e instanceof Error ? e.message : String(e)}`;
-  } finally {
-    linksBusy.value = false;
-  }
-}
-
-function openExtracted(href: string): void {
-  linksOpen.value = false;
-  goTo(href);
-}
-
-/* ------------------------------------------------------------------ *
- * **远程浏览器（方案 A 的 POC）** —— 用户 2026-12-07
- * 页面在服务端 Chromium 里跑，这里只画帧、只发输入：Web 端也能拿到「点击可见 + SPA 正常」。
- * 仅在**非桌面真视图**时提供（桌面端已有原生 view，不需要它）。
- * ------------------------------------------------------------------ */
-const remoteOn = ref(false);
-const remoteId = ref('');
-const remoteCanvas = ref<HTMLCanvasElement | null>(null);
-const remoteBusy = ref(false);
-let remoteTimer: ReturnType<typeof setInterval> | undefined;
-
-async function startRemote(): Promise<void> {
-  const u = cur.value;
-  if (!u || !/^https?:\/\//i.test(u) || remoteBusy.value) return;
-  remoteBusy.value = true;
-  try {
-    const r = await fetch('/api/remote-browser/open', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sourceId: String(props.sourceId ?? ''), url: u }),
-    });
-    const j = (await r.json()) as { ok?: boolean; id?: string; error?: string };
-    if (!j.ok || !j.id) throw new Error(j.error || '远程浏览器启动失败');
-    remoteId.value = j.id;
-    remoteOn.value = true;
-    err.value = '';
-    stopRemoteLoop();
-    remoteTimer = setInterval(() => void pullFrame(), 260);
-    await pullFrame();
-  } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    remoteBusy.value = false;
-  }
-}
-
-function stopRemoteLoop(): void {
-  if (remoteTimer) clearInterval(remoteTimer);
-  remoteTimer = undefined;
-}
-
-async function stopRemote(): Promise<void> {
-  stopRemoteLoop();
-  const id = remoteId.value;
-  remoteId.value = '';
-  remoteOn.value = false;
-  if (id) {
-    try {
-      await fetch('/api/remote-browser/close', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
-    } catch {
-      /* 关不掉也不影响界面 */
-    }
-  }
-}
-
-async function pullFrame(): Promise<void> {
-  if (!remoteOn.value || !remoteId.value) return;
-  try {
-    const r = await fetch(`/api/remote-browser/frame?id=${encodeURIComponent(remoteId.value)}`);
-    const j = (await r.json()) as { ok?: boolean; jpeg?: string; url?: string; error?: string };
-    if (!j.ok || !j.jpeg) {
-      if (j.error && /不存在|结束/.test(j.error)) await stopRemote();
-      return;
-    }
-    if (j.url && j.url !== viewUrl.value) {
-      viewUrl.value = j.url;
-      input.value = j.url;
-    }
-    const c = remoteCanvas.value;
-    if (!c) return;
-    const img = new Image();
-    img.onload = () => {
-      if (c.width !== img.width || c.height !== img.height) {
-        c.width = img.width;
-        c.height = img.height;
-      }
-      const ctx = c.getContext('2d');
-      ctx?.drawImage(img, 0, 0);
-    };
-    img.src = `data:image/jpeg;base64,${j.jpeg}`;
-  } catch {
-    /* 单帧失败继续下一帧 */
-  }
-}
-
-async function remoteInput(ev: unknown): Promise<void> {
-  if (!remoteId.value) return;
-  try {
-    await fetch('/api/remote-browser/input', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: remoteId.value, ev }),
-    });
-  } catch {
-    /* 输入失败不阻塞后续 */
-  }
-}
-
-/** canvas 坐标 → 远程视口坐标（帧是 1280×800 的设备像素） */
-function canvasPoint(e: MouseEvent): { x: number; y: number } {
-  const c = remoteCanvas.value!;
-  const rect = c.getBoundingClientRect();
-  return {
-    x: Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * c.width),
-    y: Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * c.height),
-  };
-}
-
-function remoteClick(e: MouseEvent): void {
-  const p = canvasPoint(e);
-  void remoteInput({ kind: 'click', x: p.x, y: p.y });
-}
-
-function remoteWheel(e: WheelEvent): void {
-  e.preventDefault();
-  const p = canvasPoint(e);
-  void remoteInput({ kind: 'wheel', x: p.x, y: p.y, dy: Math.round(e.deltaY) });
-}
-
-function remoteNav(action: 'back' | 'forward' | 'reload'): void {
-  if (remoteOn.value) {
-    void remoteInput({ kind: 'nav', action });
-    return;
-  }
-  if (action === 'reload') reload();
-  else if (action === 'back') back();
-  else forward();
-}
-
 function syncInAppScope(u: string): void {
   let host = '';
   try { host = new URL(u).host; } catch { host = ''; }
@@ -788,7 +787,7 @@ onMounted(async () => {
     },
     resume: () => {
       suspended.value = false;
-      if (useView.value) syncBounds(); // attach 回占位元素 ⇒ 原页面/滚动位置保留
+      void reassureView(); // attach 回占位元素；失败则重新拉起（见 reassureView）
     },
   });
   window.addEventListener('message', onMessage);
@@ -875,10 +874,11 @@ watch(cur, (u) => {
           @click="toggleShellMode"
         >{{ shellMode ? '壳·开' : '壳·关' }}</button>
         <button
-          v-if="cur && !embeddedAvailable()" class="iab-btn" :disabled="linksBusy"
-          title="提取本页所有链接（跨域页面点不动时的兜底）"
-          @click="extractLinks"
-        >{{ linksBusy ? '…' : '链接' }}</button>
+          v-if="cur && !embeddedAvailable()"
+          class="iab-btn" :class="{ on: remoteOn }" :disabled="remoteBusy"
+          title="远程浏览器（POC）：页面在服务端 Chromium 里跑，可点击、SPA 正常"
+          @click="remoteOn ? stopRemote() : startRemote()"
+        >{{ remoteBusy ? '启动中…' : remoteOn ? '远程·开' : '远程' }}</button>
         <button
           v-if="cur && useView" class="iab-btn" :disabled="sniffing"
           title="嗅探本页媒体（真视图下浮层会被原生层盖住，故入口在工具条）"
@@ -904,7 +904,10 @@ watch(cur, (u) => {
       <!-- `#453` 真浏览器 view：占位元素只提供位置与尺寸，真浏览器由主进程挂在这块区域上 -->
       <!-- 远程浏览器（POC）：服务端 Chromium 截图 + 输入转发（放在链首，优先于其它通路） -->
       <div v-if="remoteOn" class="iab-frame iab-remote">
-        <canvas ref="remoteCanvas" class="iab-remote-canvas" @click="remoteClick" @wheel="remoteWheel"></canvas>
+        <canvas
+          ref="remoteCanvas" class="iab-remote-canvas" tabindex="0"
+          @click="remoteClick" @wheel="remoteWheel" @keydown="remoteKey"
+        ></canvas>
       </div>
       <div v-else-if="useView" ref="host" class="iab-frame iab-host"></div>
       <!-- ⚠️ 两种 sandbox 是有意不同的（回落通路，行为与 #453 之前一致）：
@@ -950,21 +953,7 @@ watch(cur, (u) => {
       <div v-if="shellDocLoading" class="iab-loading">壳模式取页中…（慢页最多等 25 秒；失败只影响这一页）</div>
       <!-- 用户 2026-12-06：嗅探入口抽成共享组件（与阅读页同一枚「嗅」徽标）
            ⚠️ 桌面端真视图是**原生层**，会盖住 HTML 浮层 ⇒ 此时把入口放到工具条（useView 分支）。 -->
-      <SniffBadge v-if="cur && !linksOpen && !useView" :busy="sniffing" @click="sniffHere" />
-      <div v-if="linksOpen" class="iab-links">
-        <div class="iab-links-bar">
-          <b>本页链接</b><span class="muted">{{ pageLinks.length }} 条</span>
-          <span style="flex:1"></span>
-          <button class="iab-btn" @click="linksOpen = false">关闭</button>
-        </div>
-        <div class="iab-links-list">
-          <button v-for="l in pageLinks" :key="l.href" type="button" class="iab-link" @click="openExtracted(l.href)">
-            <span class="t">{{ l.text }}</span>
-            <span class="u">{{ l.href }}</span>
-          </button>
-          <div v-if="!pageLinks.length" class="empty">没有链接</div>
-        </div>
-      </div>
+      <SniffBadge v-if="cur && !useView" :busy="sniffing" @click="sniffHere" />
     </div>
   </div>
 </template>
@@ -986,20 +975,6 @@ watch(cur, (u) => {
   padding: 10px 14px; border-radius: var(--r); background: var(--bg-1);
   border: 1px solid var(--border-strong); font-size: 12.5px; color: var(--text-1); z-index: 3;
 }
-.iab-links {
-  position: absolute; inset: 52px 12px 12px; display: flex; flex-direction: column;
-  background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r);
-  box-shadow: var(--shadow); z-index: 4; overflow: hidden;
-}
-.iab-links-bar { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
-.iab-links-list { flex: 1; overflow: auto; padding: 6px; }
-.iab-link {
-  display: block; width: 100%; text-align: left; padding: 7px 8px; border-radius: 6px;
-  background: transparent; border: 1px solid transparent; cursor: pointer; color: var(--text-0);
-}
-.iab-link:hover { background: var(--bg-2); border-color: var(--border); }
-.iab-link .t { display: block; font-size: 13px; }
-.iab-link .u { display: block; font-size: 11.5px; color: var(--faint); margin-top: 2px; word-break: break-all; }
 .iab-mask {
   position: fixed; inset: 0;
   /**

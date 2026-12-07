@@ -868,3 +868,38 @@ web typecheck 0 · 用例 **801/801** · 构建 33.6s · `web-dist` 已同步。
 ### 31.4 门禁
 
 web typecheck 0 · 用例 **801/801** · 构建完成 · `web-dist` 已同步。
+
+---
+
+## 32. 链接功能废弃 / 视图恢复兜底 / 下拉样式 / 远程 POC 补 UA+键盘（12-07 13:03）
+
+### 32.1 移除「链接」及其整套功能
+
+用户判定不便于使用 ⇒ 删除：工具条按钮、`extractLinks`、`linksOpen/pageLinks/linksBusy`、面板 DOM 与样式。
+（`InAppBrowser` 现在只有：地址栏、← → ⟳、壳（Web）、远程（Web）、🎬 嗅探（桌面）、本机 ↗、关闭。）
+
+### 32.2 站点定制关闭后黑屏 / 地址栏失效
+
+真因：真视图被 `detach` 后，`attach` 若落在「池已回收 / 会话键重建」的窗口里会**静默失败**，
+之后所有 `webviewNav` 返回 `NO_VIEW` ⇒ 看起来整个浏览器"死"了。
+兜底（`reassureView()`）：`syncBounds()` → 120ms 后查 `webviewStatus`；不存在就 `embeddedOpen(url)`
+重新拉起（partition 复用，登录态不丢）。挂起恢复、播放器关闭、站点定制关闭、自动恢复四处都改走它。
+`navTo()` 遇 `NO_VIEW` 也会先重新打开再导航（覆盖"地址栏回车/刷新无效"）。
+
+### 32.3 打开方式下拉的样式漏了
+
+模板有 `.openmode-menu`，但样式块里没写 ⇒ 三个选项被渲染成横排、把工具条挤下去（用户截图）。
+已补：按钮 + 绝对定位的纵向菜单（`min-width:158px`，右对齐）。
+
+### 32.4 远程 POC：UA + 键盘
+
+- **UA**：远程浏览器显式带桌面 Chrome UA（`--user-agent=Chrome/131`）。
+  实测 `yckceo` 从 `chrome-error` 变成正常：子页 136KB / 主站 76KB 帧，URL 正确；
+- **键盘**：canvas `tabindex=0` + `keydown` ⇒ 可打印字符走 `Input.insertText`，
+  Enter/Backspace/Tab/Esc/方向键走 `dispatchKeyEvent`。
+- 未做（仍属 POC 边界）：多标签、中文输入法（`Input.imeSetComposition`）、文件上传、剪贴板、
+  screencast 取代轮询。
+
+### 32.5 门禁
+
+web/server typecheck 0 · 用例 **801/801** · 构建 35.4s · `web-dist` 已同步、bundle 已重建。

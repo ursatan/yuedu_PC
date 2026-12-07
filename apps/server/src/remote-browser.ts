@@ -103,11 +103,18 @@ export async function openSession(sourceId: string, url: string): Promise<Remote
    * 本机若有 HTTP(S)_PROXY（开发/沙箱环境常见），Chromium **不读环境变量**，必须显式传
    * `--proxy-server`；否则同一条网卡在 Node fetch 里能通、浏览器里却是 `chrome-error`。
    */
+  /**
+   * 用户 2026-12-07：`yckceo` 在远程浏览器里 `chrome-error`。
+   * 该主机对无头 UA 敏感 ⇒ 显式给一份桌面 Chrome UA（`spawnBrowser` 已带
+   * `--disable-blink-features=AutomationControlled`，`navigator.webdriver` 也是 false）。
+   */
+  const UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   const proxy = process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY ?? '';
   const proxyArg = /^https?:\/\//i.test(proxy) ? [`--proxy-server=${proxy}`] : [];
   const { child, port, wsPath } = await spawnBrowser(exe, profileDir, {
     headless: true,
-    extraArgs: [`--window-size=${VIEW_W},${VIEW_H}`, ...proxyArg],
+    extraArgs: [`--window-size=${VIEW_W},${VIEW_H}`, `--user-agent=${UA}`, ...proxyArg],
     startTimeoutMs: 20_000,
   });
   const cdp = await CdpClient.connect(`ws://127.0.0.1:${port}${wsPath}`, 10_000, 3);

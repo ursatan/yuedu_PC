@@ -1895,4 +1895,18 @@ watch(
   .right-sep { margin: 4px 0; }
   .meta-bar { margin: 6px 0; }
 }
+
+/* 用户 2026-12-07：「打开方式」下拉（收进一个小按钮，避免挤占工具条） */
+.openmode { position: relative; flex: 0 0 auto; }
+.openmode-menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 30;
+  background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: 8px;
+  box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; min-width: 158px;
+}
+.openmode-menu button {
+  text-align: left; padding: 6px 10px; border-radius: 6px; background: none; border: 0;
+  color: var(--text-0); font-size: 12.5px; cursor: pointer; white-space: nowrap;
+}
+.openmode-menu button:hover { background: var(--bg-2); }
+.openmode-menu button.on { color: var(--brand); }
 </style>
