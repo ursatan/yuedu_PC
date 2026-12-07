@@ -425,7 +425,7 @@ function onKey(e: KeyboardEvent): void {
  */
 let autoResumeTimer: ReturnType<typeof setTimeout> | undefined;
 watch(
-  () => [suspended.value, !!player.session, siteDlgOpen.value] as const,
+  () => [suspended.value, player.open, siteDlgOpen.value] as const,
   ([susp, playing, dlg]) => {
     if (autoResumeTimer) clearTimeout(autoResumeTimer);
     if (!susp || playing || dlg) return;
@@ -434,7 +434,7 @@ watch(
       // 导入对话框由 SchemeImportHost 自己恢复；这里只兜「没有别的浮层」的情况
       suspended.value = false;
       if (useView.value) syncBounds();
-    }, 600);
+    }, 300);
   },
 );
 
@@ -506,7 +506,7 @@ async function sniffHere(): Promise<void> {
         const f = inferPlayFormat(x);
         return { url: x, ...(f && f !== 'unknown' ? { format: f } : {}), title: `候选 ${i + 1}` };
       });
-      emit('close');
+      suspendForPlayer();
       player.openDirect({
         title: shownTitle.value || u,
         sourceId: sid,

@@ -813,6 +813,21 @@ watch(
   },
   { immediate: true },
 );
+const openModeOpen = ref(false);
+const openModeLabel = computed(() =>
+  rssOpenMode.value === 'reader' ? '阅读页' : rssOpenMode.value === 'inapp' ? '浏览器' : '自动',
+);
+const openModeHint = computed(() =>
+  rssOpenMode.value === 'reader'
+    ? '当前：阅读页（点击/导入可用；SPA 可能显示不全）'
+    : rssOpenMode.value === 'inapp'
+      ? '当前：应用内浏览器（页面原生；Web 端跨域点击受限）'
+      : '当前：自动（桌面端=应用内浏览器，Web 端=阅读页）',
+);
+function pickOpenMode(mode: RssOpenMode): void {
+  setRssOpenModeForCur(mode);
+  openModeOpen.value = false;
+}
 function setRssOpenModeForCur(mode: RssOpenMode): void {
   rssOpenMode.value = mode;
   setRssOpenMode(String(b.value.sourceId ?? ''), mode);
@@ -1415,11 +1430,16 @@ watch(
                它原来只是个 `seg-disabled` 占位、从没实现过 ⇒ 留着假按钮只会让人以为有这功能。
                真要做瀑布（高度不等的卡片按需摆放）再往这里加一项，别「顺手放回来」。 -->
         </div>
-        <!-- 用户 2026-12-06：网页型订阅源的**打开方式开关**（按源记忆，默认自动） -->
-        <div v-if="curIsWebOnlyRss" class="seg" role="group" aria-label="打开方式" data-rss-open-mode>
-          <span :class="{ on: rssOpenMode === 'auto' }" title="自动：桌面端用应用内浏览器，Web 端用阅读页" @click="setRssOpenModeForCur('auto')">⟠ 自动</span>
-          <span :class="{ on: rssOpenMode === 'reader' }" title="在阅读页里打开（点击/导入可用；SPA 可能不全）" @click="setRssOpenModeForCur('reader')">▤ 阅读页</span>
-          <span :class="{ on: rssOpenMode === 'inapp' }" title="在应用内浏览器里打开（页面原生；Web 端点击受限）" @click="setRssOpenModeForCur('inapp')">▣ 浏览器</span>
+        <!-- 用户 2026-12-07：三个横排选项把工具条挤乱了 ⇒ 收成一个小下拉（只显示当前值） -->
+        <div v-if="curIsWebOnlyRss" class="openmode" data-rss-open-mode>
+          <button class="btn sm" :title="openModeHint" @click="openModeOpen = !openModeOpen">
+            打开：{{ openModeLabel }} ▾
+          </button>
+          <div v-if="openModeOpen" class="openmode-menu">
+            <button type="button" :class="{ on: rssOpenMode === 'auto' }" @click="pickOpenMode('auto')">⟠ 自动（默认）</button>
+            <button type="button" :class="{ on: rssOpenMode === 'reader' }" @click="pickOpenMode('reader')">▤ 阅读页</button>
+            <button type="button" :class="{ on: rssOpenMode === 'inapp' }" @click="pickOpenMode('inapp')">▣ 应用内浏览器</button>
+          </div>
         </div>
         <span style="flex: 1"></span>
         <button class="btn sm" :disabled="b.refreshing || b.loading" title="重新加载当前分类的内容卡片（不动分类栏）" @click="onRefreshContent">{{ b.refreshing ? "⟳ 刷新中…" : "↻ 刷新" }}</button>
