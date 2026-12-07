@@ -648,12 +648,22 @@ function remoteClick(e: MouseEvent): void {
 function remoteKey(e: KeyboardEvent): void {
   if (!remoteOn.value) return;
   const k = e.key;
-  if (k === 'Enter' || k === 'Backspace' || k === 'Tab' || k === 'Escape' || k.startsWith('Arrow')) {
+  // Ctrl=2 / Shift=8 / Alt=1 / Meta=4（CDP modifiers 位）
+  const mods = (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+  const named = k === 'Enter' || k === 'Backspace' || k === 'Tab' || k === 'Escape' ||
+    k === 'Delete' || k === 'Home' || k === 'End' || k === 'PageUp' || k === 'PageDown' || k.startsWith('Arrow');
+  if (named) {
     e.preventDefault();
-    void remoteInput({ kind: 'key', key: k });
+    void remoteInput({ kind: 'key', key: k, code: e.code, ...(mods ? { modifiers: mods } : {}) });
     return;
   }
-  if (k.length === 1 && !e.ctrlKey && !e.metaKey) {
+  // 快捷键（Ctrl/Cmd+A/C/V/X/Z…）：必须带 modifiers，否则远端只当普通字母
+  if ((e.ctrlKey || e.metaKey) && k.length === 1) {
+    e.preventDefault();
+    void remoteInput({ kind: 'key', key: k, code: e.code, modifiers: mods });
+    return;
+  }
+  if (k.length === 1) {
     e.preventDefault();
     void remoteInput({ kind: 'text', text: k });
   }

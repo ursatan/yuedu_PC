@@ -245,6 +245,26 @@ export async function switchTab(id: string, tabId: string): Promise<RemoteSessio
   return await sessionInfo(s);
 }
 
+/** 常用键 → Windows 虚拟键码（没有映射时退回 0，等价于「未知键」，浏览器自行推断） */
+function virtualKeyOf(key: string, code?: string): number {
+  const named: Record<string, number> = {
+    Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+    Home: 36, End: 35, PageUp: 33, PageDown: 34, Insert: 45, F5: 116,
+  };
+  if (named[key] != null) return named[key]!;
+  if (/^F\d{1,2}$/.test(key)) return 111 + Number(key.slice(1));
+  if (key.length === 1) {
+    const upper = key.toUpperCase();
+    const code2 = upper.charCodeAt(0);
+    if (/[A-Z]/.test(upper)) return code2; // A-Z → 65-90
+    if (/[0-9]/.test(upper)) return code2; // 0-9 → 48-57
+    return code2; // 符号：与 US 布局一致
+  }
+  if (code && /^Key[A-Z]$/.test(code)) return code.charCodeAt(3);
+  return 0;
+}
+
 function activeTab(id: string): { s: Session; tab: TabState } {
   const s = requireSession(id);
   const tab = s.tabs[s.active];
@@ -268,7 +288,7 @@ export type RemoteInput =
   | { kind: 'click'; x: number; y: number; button?: 'left' | 'right' }
   | { kind: 'wheel'; x: number; y: number; dy: number }
   | { kind: 'text'; text: string }
-  | { kind: 'key'; key: string; code?: string }
+  | { kind: 'key'; key: string; code?: string; modifiers?: number; text?: string }
   | { kind: 'nav'; action: 'back' | 'forward' | 'reload' }
   | { kind: 'goto'; url: string };
 
@@ -279,8 +299,13 @@ export async function sendInput(id: string, ev: RemoteInput): Promise<void> {
   const sid = tab.sessionId;
   if (ev.kind === 'click') {
     const base = { x: ev.x, y: ev.y, button: ev.button ?? 'left', clickCount: 1 };
-    await s.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base }, sid);
-    await s.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base }, sid);
+    /**
+     * 用户 2026-12-07（Web 端实测「点击无效」）：只发 press/release 时，部分站点（依赖 pointer/mouseover
+     * 前置状态）不认。补 mouseMoved 与 `buttons` 位，等价于真实指针移动后按下。
+     */
+    await s.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: ev.x, y: ev.y, button: 'none', buttons: 0 }, sid);
+    await s.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base, buttons: 1 }, sid);
+    await s.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 }, sid);
     return;
   }
   if (ev.kind === 'wheel') {
@@ -292,9 +317,22 @@ export async function sendInput(id: string, ev: RemoteInput): Promise<void> {
     return;
   }
   if (ev.kind === 'key') {
-    const key = ev.key;
-    await s.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: ev.code ?? key }, sid);
-    await s.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: ev.code ?? key }, sid);
+    /**
+     * 用户 2026-12-07（Web 端实测：Backspace / Ctrl+A 无效）。
+     * 原因：CDP 的 `dispatchKeyEvent` 只给 `key`+`code` 时，Chromium 对**非字符键**与快捷键
+     * 需要 `windowsVirtualKeyCode` 才能形成真实按键（并需要 `modifiers` 表 Ctrl=2/Shift=8/Alt=1/Meta=4）。
+     */
+    const vk = virtualKeyOf(ev.key, ev.code);
+    const params = {
+      key: ev.key,
+      code: ev.code ?? ev.key,
+      windowsVirtualKeyCode: vk,
+      nativeVirtualKeyCode: vk,
+      ...(ev.modifiers ? { modifiers: ev.modifiers } : {}),
+      ...(ev.text ? { text: ev.text, unmodifiedText: ev.text } : {}),
+    };
+    await s.cdp.send('Input.dispatchKeyEvent', { type: ev.text ? 'keyDown' : 'rawKeyDown', ...params }, sid);
+    await s.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params, ...(ev.text ? {} : {}) }, sid);
     return;
   }
   if (ev.kind === 'nav') {

@@ -945,3 +945,36 @@ close → 剩 1 个标签（合法）
 ### 33.5 门禁
 
 server/web typecheck 0 · 用例 **801/801** · 前端构建 66s · `web-dist` 已同步、bundle 已重建。
+
+---
+
+## 34. 远程浏览器：点击无效 / Backspace / Ctrl+A（12-07 14:33）
+
+### 34.1 点击无效
+
+只发 `mousePressed`/`mouseReleased` 不够：部分站点依赖 **pointer 前置状态**（`mouseover`/`mousemove`）。
+现在每次点击先 `mouseMoved`（`button:none, buttons:0`），再 `mousePressed`（`buttons:1`），最后 `mouseReleased`（`buttons:0`）。
+
+**实测**：打开一个「全屏 div，onclick 跳转 example.org」的 data 页 → 点击 (640,400) → URL 变为 `https://example.org/` ✅
+
+### 34.2 Backspace / Ctrl+A 无效
+
+CDP `dispatchKeyEvent` 只给 `key` + `code` 时，**非字符键与组合键**不会形成真实按键 —— 需要：
+
+- `windowsVirtualKeyCode` / `nativeVirtualKeyCode`（后端 `virtualKeyOf()`：Backspace 8、Enter 13、Tab 9、Esc 27、
+  方向键 37-40、Delete 46、Home/End/PageUp/PageDown、F1-F12；字母/数字/符号按 US 布局给码）；
+- `modifiers` 位（Alt=1 / Ctrl=2 / Meta=4 / Shift=8），由前端按事件算好一起发。
+
+`type` 也分清：带 `text` 的走 `keyDown`（字符会插入），不带 `text` 的走 `rawKeyDown`（控制键）。
+
+**实测**（data 页 `<input oninput="document.title=value">`，用标签标题读回）：
+
+```
+输入 abc        → 标题 abc
+Backspace       → 标题 ab
+Ctrl+A 再输入 Z → 标题 Z
+```
+
+### 34.3 门禁
+
+server/web typecheck 0 · 构建 59s · `web-dist` 已同步、bundle 已重建。
