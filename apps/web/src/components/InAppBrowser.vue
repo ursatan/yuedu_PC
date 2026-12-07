@@ -525,9 +525,14 @@ async function sniffHere(): Promise<void> {
     let engineHtml = '';
     if (sid) {
       try {
-        const r = (await runAction(sid, 'content', {
-          id: JSON.stringify({ link: u, title: shownTitle.value || u }),
-        })) as { media?: { url?: string; alternatives?: string[]; format?: string }; html?: string };
+        /**
+         * 用户 2026-12-07：「嗅探很慢」。引擎 `content` 走整页解析（该页 111KB）常要数秒 ⇒
+         * **6 秒上限**：超时就不再等它，直接落到「网络层捕获 / 原文扫描」。
+         */
+        const r = (await Promise.race([
+          runAction(sid, 'content', { id: JSON.stringify({ link: u, title: shownTitle.value || u }) }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('引擎解析超时（6s）')), 6000)),
+        ])) as { media?: { url?: string; alternatives?: string[]; format?: string }; html?: string };
         engineHtml = typeof r?.html === 'string' ? r.html : '';
         const m = r?.media;
         if (m?.url) {
