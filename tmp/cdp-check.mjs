@@ -1,0 +1,18 @@
+import { spawn } from 'node:child_process';
+const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+const port = 9341;
+const p = spawn(edge, ['--headless=new', `--remote-debugging-port=${port}`, '--user-data-dir=F:/yuedu_PC/tmp/edge-probe-973', '--no-first-run', 'about:blank'], { stdio: 'ignore' });
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+await sleep(3000);
+const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+const ws = new WebSocket(tabs[0].webSocketDebuggerUrl);
+await new Promise(r => ws.onopen = r);
+let id = 0; const pend = new Map();
+ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } };
+const send = (method, params = {}) => new Promise(res => { const i = ++id; pend.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
+await send('Page.enable');
+await send('Page.navigate', { url: 'file:///F:/yuedu_PC/tmp/sb-sameorigin.html' });
+await sleep(5000);
+const r = await send('Runtime.evaluate', { expression: 'window.__r', returnByValue: true });
+console.log('sandbox 内结果:', r.result?.result?.value);
+ws.close(); p.kill();
