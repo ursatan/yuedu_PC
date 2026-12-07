@@ -417,11 +417,46 @@ function onKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') emit('close');
 }
 
+/**
+ * 兜底：挂起后若「既没播放器、也没站点定制对话框」持续 600ms ⇒ 自动恢复。
+ *
+ * 用户 2026-12-07 实测：关掉播放器后浏览器没回来（播放器可能有多种关闭路径，单靠 session 变化
+ * 不足以覆盖）。这里用「状态归零」作判据，宁可多恢复一次（resume 幂等）。
+ */
+let autoResumeTimer: ReturnType<typeof setTimeout> | undefined;
+watch(
+  () => [suspended.value, !!player.session, siteDlgOpen.value] as const,
+  ([susp, playing, dlg]) => {
+    if (autoResumeTimer) clearTimeout(autoResumeTimer);
+    if (!susp || playing || dlg) return;
+    autoResumeTimer = setTimeout(() => {
+      if (!suspended.value) return;
+      // 导入对话框由 SchemeImportHost 自己恢复；这里只兜「没有别的浮层」的情况
+      suspended.value = false;
+      if (useView.value) syncBounds();
+    }, 600);
+  },
+);
+
 /** 起播放器前挂起真视图（否则原生层会盖住播放器）；播放器关闭后自动恢复 */
 function suspendForPlayer(): void {
   suspended.value = true;
   if (useView.value) void embeddedDetach({ sourceId: props.sourceId });
 }
+/**
+ * 站点定制对话框打开时同样要挂起（用户 2026-12-07：截图里页面盖在定制面板上）。
+ * 真视图是原生层 ⇒ 不 detach 就一定挡；iframe 通路也要盖住内容，观感才一致。
+ */
+watch(siteDlgOpen, (open) => {
+  if (open) {
+    suspended.value = true;
+    if (useView.value) void embeddedDetach({ sourceId: props.sourceId });
+  } else if (suspended.value) {
+    suspended.value = false;
+    if (useView.value) syncBounds();
+  }
+});
+
 watch(
   () => player.session,
   (s2, prev) => {
@@ -814,7 +849,7 @@ watch(cur, (u) => {
 </script>
 
 <template>
-  <div class="iab-mask">
+  <div class="iab-mask" :class="{ suspended }">
     <div class="iab" :class="{ 'iab-compact': props.compact }">
       <div class="iab-bar">
         <span v-if="shownTitle" class="iab-title" :title="shownTitle">{{ shownTitle }}</span>
@@ -902,7 +937,11 @@ watch(cur, (u) => {
         title="源内联页面"
       ></iframe>
       <div v-else class="iab-empty">（没有可显示的地址）</div>
-      <div v-if="suspended" class="iab-empty">（导入中…关闭对话框后回到这里）</div>
+      <!-- 挂起遮罩：浮层（导入/播放器/站点定制）打开期间把内容整块盖住，
+           避免"页面还露在对话框旁边/下面"（用户 2026-12-07 截图） -->
+      <div v-if="suspended" class="iab-suspend">
+        <div class="iab-suspend-tip">已暂停当前网页，关闭对话框后回到这里</div>
+      </div>
       <div v-if="shellDocLoading" class="iab-loading">壳模式取页中…（慢页最多等 25 秒；失败只影响这一页）</div>
       <!-- 用户 2026-12-06：嗅探入口抽成共享组件（与阅读页同一枚「嗅」徽标）
            ⚠️ 桌面端真视图是**原生层**，会盖住 HTML 浮层 ⇒ 此时把入口放到工具条（useView 分支）。 -->
@@ -927,6 +966,14 @@ watch(cur, (u) => {
 
 <style scoped>
 .iab-btn.on { color: var(--brand); border-color: var(--brand); }
+/* 挂起时内容整体隐藏（真视图已被 detach；iframe/canvas 用 visibility 收掉，不破坏布局） */
+.iab-mask.suspended .iab-frame { visibility: hidden; }
+.iab-suspend {
+  position: absolute; left: 0; right: 0; top: 52px; bottom: 0; z-index: 5;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--bg);
+}
+.iab-suspend-tip { font-size: 12.5px; color: var(--muted); }
 .iab-remote { display: flex; align-items: flex-start; justify-content: center; overflow: auto; background: #1b1b1b; }
 .iab-remote-canvas { max-width: 100%; height: auto; cursor: pointer; }
 .iab-loading {

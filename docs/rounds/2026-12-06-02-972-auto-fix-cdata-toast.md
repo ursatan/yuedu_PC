@@ -796,3 +796,23 @@ web typecheck 0 · 用例 **801/801** · 构建 36.4s · `web-dist` 已同步。
 
 server / web typecheck 0 · web 用例 **801/801**（一处锁改成链中 `v-else-if`）· 构建 40.8s · `web-dist` 已同步。
 ⚠️ `main.js` 有改动 ⇒ 桌面端需重启应用；后端 `remote-browser` 需要重启服务（或重打 bundle）。
+
+---
+
+## 29. 浮层遮挡收口：挂起时整块盖住 + 站点定制也挂起（12-07 11:04）
+
+用户三张截图说明：**网页仍然露在对话框旁边/下面**，观感就是「被遮挡」。
+真因不是层级（对话框 1400 > 浏览器 70），而是**挂起时只 detach 了原生视图，没盖住 iframe 通路**，
+以及**站点定制对话框从来没触发挂起**。
+
+修法（`InAppBrowser`）：
+
+1. `.iab-mask` 加 `suspended` 类：`.iab-mask.suspended .iab-frame { visibility: hidden }`；
+2. 挂起时显示**整块遮罩**（`.iab-suspend`，覆盖工具栏以下全部区域），文案「已暂停当前网页，关闭对话框后回到这里」；
+3. `watch(siteDlgOpen)` ⇒ 打开站点定制也挂起（`webviewDetach`），关闭恢复；
+4. **自动恢复兜底**：挂起后若「无播放器、无站点定制」持续 600ms ⇒ 自动 resume（`resume` 幂等）。
+   覆盖用户实测「关掉播放器后浏览器没回来」——播放器关闭路径不止一种，单靠 `player.session` 变化不够。
+
+### 门禁
+
+web typecheck 0 · 用例 **801/801** · 构建 33.6s · `web-dist` 已同步。
