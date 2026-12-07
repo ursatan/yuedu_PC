@@ -496,10 +496,10 @@ const remoteOn = ref(false);
 const remoteId = ref('');
 const remoteCanvas = ref<HTMLCanvasElement | null>(null);
 const remoteBusy = ref(false);
-/** 远程标签栏（用户 2026-12-07：POC 转正第一项） */
-const remoteTabs = ref<Array<{ id: string; url: string; title: string; active: boolean }>>([]);
+
 /** 页面内当前悬停的链接（远程模式由服务端注入脚本上报） */
 const remoteHover = ref('');
+let lastFrameSeq = -1;
 /** 中文输入法：隐藏输入框承接 IME 组合结果，再整段 `insertText` 到远端 */
 const remoteIme = ref<HTMLInputElement | null>(null);
 let remoteTimer: ReturnType<typeof setInterval> | undefined;
@@ -520,42 +520,20 @@ async function startRemote(): Promise<void> {
     };
     if (!j.ok || !j.id) throw new Error(j.error || '远程浏览器启动失败');
     remoteId.value = j.id;
-    remoteTabs.value = j.tabs ?? [];
     remoteOn.value = true;
     err.value = '';
     stopRemoteLoop();
-    remoteTimer = setInterval(() => void pullFrame(), 260);
+    /**
+     * 用户 2026-12-07：「远程画面卡顿」。
+     * 260ms（≈4fps）太钝；90ms（≈11fps）仍不够顺。现在 50ms（≈20fps），
+     * 且靠 `seq` 去重：画面没变化时**不请求新帧也不重绘**（静止页零开销）。
+     */
+    remoteTimer = setInterval(() => void pullFrame(), 50);
     await pullFrame();
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e);
   } finally {
     remoteBusy.value = false;
-  }
-}
-
-/** 远程标签操作（新建/关闭/切换）：每个都返回最新 tabs，直接覆盖 */
-async function remoteTabOp(path: 'new' | 'close' | 'switch', tabId?: string): Promise<void> {
-  if (!remoteId.value) return;
-  const body: Record<string, string> = { id: remoteId.value };
-  if (tabId) body['tabId'] = tabId;
-  try {
-    const r = await fetch(`/api/remote-browser/tab/${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const j = (await r.json()) as {
-      ok?: boolean; error?: string;
-      tabs?: Array<{ id: string; url: string; title: string; active: boolean }>;
-    };
-    if (!j.ok) {
-      if (j.error) err.value = j.error;
-      return;
-    }
-    if (j.tabs) remoteTabs.value = j.tabs;
-    await pullFrame();
-  } catch (e) {
-    err.value = e instanceof Error ? e.message : String(e);
   }
 }
 
@@ -603,7 +581,9 @@ async function pullFrame(): Promise<void> {
   if (!remoteOn.value || !remoteId.value) return;
   try {
     const r = await fetch(`/api/remote-browser/frame?id=${encodeURIComponent(remoteId.value)}`);
-    const j = (await r.json()) as { ok?: boolean; jpeg?: string; url?: string; hover?: string; open?: string; error?: string };
+    const j = (await r.json()) as {
+      ok?: boolean; jpeg?: string; seq?: number; url?: string; hover?: string; open?: string; error?: string;
+    };
     if (!j.ok || !j.jpeg) {
       if (j.error && /不存在|结束/.test(j.error)) await stopRemote();
       return;
@@ -620,6 +600,9 @@ async function pullFrame(): Promise<void> {
     }
     const c = remoteCanvas.value;
     if (!c) return;
+    /** 帧序号没变 ⇒ 画面没动，跳过重绘（视频/滚动时才真正画） */
+    if (j.seq !== undefined && j.seq === lastFrameSeq) return;
+    lastFrameSeq = j.seq ?? -1;
     const img = new Image();
     img.onload = () => {
       if (c.width !== img.width || c.height !== img.height) {
@@ -992,21 +975,6 @@ watch(cur, (u) => {
       <!-- `#453` 真浏览器 view：占位元素只提供位置与尺寸，真浏览器由主进程挂在这块区域上 -->
       <!-- 远程浏览器（POC）：服务端 Chromium 截图 + 输入转发（放在链首，优先于其它通路） -->
       <div v-if="remoteOn" class="iab-frame iab-remote">
-        <!-- 用户 2026-12-07：多标签（POC 转正）——标签条 + 切换/关闭/新建 -->
-        <div class="iab-tabs">
-          <button
-            v-for="t in remoteTabs" :key="t.id" type="button"
-            class="iab-tab" :class="{ on: t.active }" :title="t.url"
-            @click="remoteTabOp('switch', t.id)"
-          >
-            <span class="t">{{ (t.title || t.url || '新标签').slice(0, 18) }}</span>
-            <span
-              v-if="remoteTabs.length > 1" class="x" title="关闭标签"
-              @click.stop="remoteTabOp('close', t.id)"
-            >×</span>
-          </button>
-          <button type="button" class="iab-tab plus" title="新建标签（打开当前地址栏）" @click="remoteTabOp('new')">＋</button>
-        </div>
         <div class="iab-remote-body">
           <canvas
             ref="remoteCanvas" class="iab-remote-canvas" tabindex="0"
@@ -1089,17 +1057,6 @@ watch(cur, (u) => {
   pointer-events: none; z-index: 4;
 }
 /* 多标签条 */
-.iab-tabs { display: flex; gap: 4px; align-items: center; padding: 4px 6px; overflow-x: auto; background: var(--bg-1); border-bottom: 1px solid var(--border); }
-.iab-tab {
-  display: inline-flex; align-items: center; gap: 6px; max-width: 180px;
-  padding: 3px 8px; border-radius: 6px; border: 1px solid transparent;
-  background: var(--bg-2); color: var(--text-1); font-size: 12px; cursor: pointer; white-space: nowrap;
-}
-.iab-tab.on { border-color: var(--brand); color: var(--text-0); }
-.iab-tab .t { overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
-.iab-tab .x { opacity: 0.6; padding: 0 2px; }
-.iab-tab .x:hover { opacity: 1; color: var(--bad, #e5534b); }
-.iab-tab.plus { background: transparent; color: var(--muted); }
 /* IME 承接框：视觉上不可见，但必须可聚焦（否则输入法不弹） */
 .iab-ime { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; }
 .iab-loading {

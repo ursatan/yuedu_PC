@@ -1016,3 +1016,27 @@ click     → 站外/`_blank` ⇒ preventDefault + yueduOpen(href)
 ### 35.5 门禁
 
 server/web typecheck 0 · 用例 **801/801** · 构建 34s · `web-dist` 已同步、bundle 已重建。
+
+---
+
+## 36. 移除多标签 + 远程画质/流畅度（12-07 17:24）
+
+### 36.1 移除多标签
+
+用户判定不需要 ⇒ 删除：前端标签条 DOM/样式、`remoteTabs`、`remoteTabOp` 全部函数；
+后端也删掉 `/api/remote-browser/tabs|tab/*` 四个路由（`remote-browser.ts` 内部仍保留 tabs 结构，
+但一个会话只建一个标签，属实现细节不再暴露）。
+
+### 36.2 画质与流畅度
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| screencast 画质 | q58 | **q80**（同页帧大小 61KB → 86KB，细节明显更好） |
+| 前端取帧间隔 | 260ms（≈4fps） | **50ms（≈20fps）** |
+| 重绘 | 每帧都画 | **按 `seq` 去重**：序号没变直接 return（静止页零开销、视频才真画） |
+
+`/frame` 响应新增 `seq`（每次 `screencastFrame` 自增），后端在 `grabFrame` 里回传。
+
+### 36.3 门禁
+
+server/web typecheck 0 · 用例 **801/801** · 构建 33s · `web-dist` 已同步、bundle 已重建。

@@ -44,6 +44,8 @@ interface TabState extends RemoteTab {
   hover?: string;
   /** screencast 推来的最新一帧（base64 jpeg）；没有时回落到一次性截图 */
   frame?: string;
+  /** 帧序号（前端据此跳过重复绘制，省 CPU） */
+  seq?: number;
 }
 
 export interface RemoteSessionInfo {
@@ -139,12 +141,15 @@ async function installHooks(cdp: CdpClient, sid: string, tab: TabState, s: Sessi
    * `/frame` 直接返回缓存（顺带 ack），CPU 从「定时合成」变成「变化才合成」。
    */
   await cdp
-    .send('Page.startScreencast', { format: 'jpeg', quality: 58, maxWidth: VIEW_W, maxHeight: VIEW_H, everyNthFrame: 1 }, sid)
+    .send('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: VIEW_W, maxHeight: VIEW_H, everyNthFrame: 1 }, sid)
     .catch(() => undefined);
   cdp.subscribe('Page.screencastFrame', (params, sessionId) => {
     if (sessionId !== sid) return;
     const p = params as { data?: string; sessionId?: number };
-    if (typeof p.data === 'string' && p.data) tab.frame = p.data;
+    if (typeof p.data === 'string' && p.data) {
+      tab.frame = p.data;
+      tab.seq = (tab.seq ?? 0) + 1;
+    }
     if (typeof p.sessionId === 'number') {
       void cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId }, sid).catch(() => undefined);
     }
@@ -340,6 +345,7 @@ function activeTab(id: string): { s: Session; tab: TabState } {
 /** 取一帧（JPEG base64）；顺带刷新活跃时间，并把页面里的悬停/点击上报一起带回前端 */
 export async function grabFrame(id: string): Promise<{
   jpeg: string;
+  seq: number;
   hover: string;
   open: string;
 }> {
@@ -357,7 +363,7 @@ export async function grabFrame(id: string): Promise<{
   }
   const open = s.pendingOpen ?? '';
   s.pendingOpen = undefined;
-  return { jpeg, hover: tab.hover ?? '', open };
+  return { jpeg, seq: tab.seq ?? 0, hover: tab.hover ?? '', open };
 }
 
 export type RemoteInput =

@@ -38,8 +38,7 @@ import {
   resolveTvboxSubscription,
 } from './tvbox-subscriptions';
 import {
-  closeAllSessions, closeSession, currentUrl, grabFrame, listTabs, newTab, closeTab, switchTab,
-  openSession, remoteSessionCount, sendInput,
+  closeAllSessions, closeSession, currentUrl, grabFrame, openSession, remoteSessionCount, sendInput,
 } from './remote-browser';
 // `#919` 当前启用仓库台账：切换仓库时只清理上一仓导入且未被用户改过的源
 import { createTvboxActiveStore, sourceSignature, staleSourceIds, type ActiveTvboxRepo } from './tvbox-active';
@@ -4352,7 +4351,7 @@ app.get<{ Querystring: { id?: string } }>('/api/remote-browser/frame', async (re
   try {
     const f = await grabFrame(id);
     if (!f.jpeg) return reply.code(500).send({ error: '截图失败（页面可能还没渲染）' });
-    return { ok: true, jpeg: f.jpeg, hover: f.hover, open: f.open, url: await currentUrl(id) };
+    return { ok: true, jpeg: f.jpeg, seq: f.seq, hover: f.hover, open: f.open, url: await currentUrl(id) };
   } catch (e) {
     return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
   }
@@ -4370,38 +4369,6 @@ app.post<{ Body: { id?: string; ev?: unknown } }>('/api/remote-browser/input', a
 app.post<{ Body: { id?: string } }>('/api/remote-browser/close', async (req) => {
   await closeSession(String(req.body?.id ?? ''));
   return { ok: true };
-});
-
-app.get<{ Querystring: { id?: string } }>('/api/remote-browser/tabs', async (req, reply) => {
-  try {
-    return { ok: true, ...(await listTabs(String(req.query?.id ?? ''))) };
-  } catch (e) {
-    return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
-  }
-});
-
-app.post<{ Body: { id?: string; url?: string } }>('/api/remote-browser/tab/new', async (req, reply) => {
-  try {
-    return { ok: true, ...(await newTab(String(req.body?.id ?? ''), String(req.body?.url ?? ''))) };
-  } catch (e) {
-    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
-  }
-});
-
-app.post<{ Body: { id?: string; tabId?: string } }>('/api/remote-browser/tab/close', async (req, reply) => {
-  try {
-    return { ok: true, ...(await closeTab(String(req.body?.id ?? ''), String(req.body?.tabId ?? ''))) };
-  } catch (e) {
-    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
-  }
-});
-
-app.post<{ Body: { id?: string; tabId?: string } }>('/api/remote-browser/tab/switch', async (req, reply) => {
-  try {
-    return { ok: true, ...(await switchTab(String(req.body?.id ?? ''), String(req.body?.tabId ?? ''))) };
-  } catch (e) {
-    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
-  }
 });
 
 app.get('/api/remote-browser/status', async () => ({ ok: true, sessions: remoteSessionCount() }));
