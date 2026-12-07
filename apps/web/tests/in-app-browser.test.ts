@@ -95,7 +95,8 @@ test('#453 内嵌真浏览器：能力探测单一出口 + 组件占位/事件/d
 
   // ② 组件：占位 + 事件 + 卸载 detach（**不销毁**：TTL 内重开还是同一个页面与登录态）
   assert.match(IAB, /embeddedAvailable\(\)/, '走不走真 view 必须由能力探测决定（浏览器里恒 false）');
-  assert.match(IAB, /v-if="useView"[\s\S]*?ref="host"/, '真 view 必须有占位元素（bounds 从它量出来）');
+  // `#990+`：占位元素现在是链中的 `v-else-if`（前面多了「远程浏览器」的 canvas 分支），语义不变
+  assert.match(IAB, /v-(?:else-)?if="useView"[\s\S]*?ref="host"/, '真 view 必须有占位元素（bounds 从它量出来）');
   assert.match(IAB, /getBoundingClientRect\(\)/, 'bounds 必须从占位元素实测（不许写死）');
   assert.match(IAB, /onEmbeddedEvent\(onViewEvent\)/, '必须订阅主进程上报的页内事件');
   assert.match(IAB, /dispatchSchemeImport\(u\)/, '真浏览器里的 legado: 深链也必须接住（否则「导入书源」在 view 里点不动）');

@@ -37,6 +37,7 @@ import {
   resolveTvboxChildAddress,
   resolveTvboxSubscription,
 } from './tvbox-subscriptions';
+import { closeAllSessions, closeSession, currentUrl, grabFrame, openSession, remoteSessionCount, sendInput } from './remote-browser';
 // `#919` 当前启用仓库台账：切换仓库时只清理上一仓导入且未被用户改过的源
 import { createTvboxActiveStore, sourceSignature, staleSourceIds, type ActiveTvboxRepo } from './tvbox-active';
 import { createTvboxAssetsStore } from './tvbox-assets';
@@ -4327,6 +4328,49 @@ async function walkTvboxLines(
  * `#937` 启用前预览：展开仓库内所有线路，逐站给出「新增 / 重复 / 更新」。
  * 只读，不写库；用户确认后再走 `activate`。
  */
+/**
+ * **远程浏览器（方案 A 的 POC）** —— 用户 2026-12-07。
+ * 页面在服务端 Chromium 里跑，前端只看画面、只发输入；解决 Web 端「点击不可见 / SPA 不全」。
+ * POC 边界见 `remote-browser.ts` 头注（单会话、轮询取帧、5 分钟空闲回收）。
+ */
+app.post<{ Body: { sourceId?: string; url?: string } }>('/api/remote-browser/open', async (req, reply) => {
+  const sourceId = String(req.body?.sourceId ?? '').trim();
+  const url = String(req.body?.url ?? '').trim();
+  if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: '只支持 http(s) 地址' });
+  try {
+    return { ok: true, ...(await openSession(sourceId, url)) };
+  } catch (e) {
+    return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.get<{ Querystring: { id?: string } }>('/api/remote-browser/frame', async (req, reply) => {
+  const id = String(req.query?.id ?? '');
+  try {
+    const jpeg = await grabFrame(id);
+    if (!jpeg) return reply.code(500).send({ error: '截图失败（页面可能还没渲染）' });
+    return { ok: true, jpeg, url: await currentUrl(id) };
+  } catch (e) {
+    return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post<{ Body: { id?: string; ev?: unknown } }>('/api/remote-browser/input', async (req, reply) => {
+  try {
+    await sendInput(String(req.body?.id ?? ''), req.body?.ev as never);
+    return { ok: true };
+  } catch (e) {
+    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post<{ Body: { id?: string } }>('/api/remote-browser/close', async (req) => {
+  await closeSession(String(req.body?.id ?? ''));
+  return { ok: true };
+});
+
+app.get('/api/remote-browser/status', async () => ({ ok: true, sessions: remoteSessionCount() }));
+
 app.post<{ Params: { id: string } }>(
   '/api/tvbox/subscriptions/:id/activate-preview',
   async (req, reply) => {
@@ -11446,6 +11490,8 @@ for (const sig of ['SIGINT', 'SIGTERM', 'exit'] as const) {
     // `#507`：源覆盖层是**异步落盘**（`#478` 为治 3.3s 阻塞改的）⇒ 退出前必须同步补一次，
     // 否则「保存后立刻重启」会丢掉导入/编辑（用户实测：v3.9.61 导入后重启即消失）。
     try { sourceLayer.flushSync(); } catch (e) { console.error('[yuedu] 源库 flushSync 失败：', e); }
+    // 远程浏览器（POC）：退出时收掉自己起的 Chromium，别留孤儿进程
+    try { closeAllSessions(); } catch (e) { console.error('[yuedu] 远程浏览器清理失败：', e); }
     if (userStoreRef) void userStoreRef.close();
     blobStore.close();
     // `#242`：顺手清掉自己的 PID 文件（重启端点 spawn 出来的那个进程退出时，

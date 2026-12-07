@@ -759,3 +759,40 @@ web typecheck 0 · 用例 **801/801** · 构建 56.7s · `web-dist` 已同步（
 ### 门禁
 
 web typecheck 0 · 用例 **801/801** · 构建 36.4s · `web-dist` 已同步。
+
+---
+
+## 28. 方案 A 的 POC + 桌面端刷新入口（12-07 10:20~11:40）
+
+### 28.1 远程浏览器 POC（后端 `apps/server/src/remote-browser.ts`）
+
+思路：**页面在服务端真 Chromium 里跑，前端只画帧、只发输入**。这是 Web 端唯一能同时满足
+「点击可见 + SPA 正常 + 无 XSS 风险」的路径（`iframe` 三条路已论证过，见 §23）。
+
+- 执行文件：**必须完整 Chromium/Chrome/Edge**，不能用 `chrome-headless-shell`
+  （`spawnBrowser` 会追加 `--headless=new`，shell 版不认 ⇒ 进程立刻退出）；
+- 代理：Chromium **不读 `HTTP(S)_PROXY`** ⇒ 显式传 `--proxy-server`（否则 Node fetch 能通、浏览器里 `chrome-error`）；
+- 通道：CDP（`CdpClient`）→ `Target.createTarget` + `attachToTarget(flatten)`；
+- 画面：`Page.captureScreenshot(jpeg, q62)` 轮询；输入：`Input.dispatchMouseEvent` / `insertText`；
+- 生命周期：同源同址复用；最多 3 会话；5 分钟空闲回收；进程退出时 `closeAllSessions()`。
+
+路由：`POST /api/remote-browser/open|input|close`、`GET /api/remote-browser/frame|status`。
+
+**实测（3411 临时实例）**：
+
+| 站点 | 结果 |
+|---|---|
+| `https://example.com/` | ✅ 帧 64KB，URL 正确 |
+| `https://bangumi.nl/watch/…`（月見乃依 SPA） | ✅ 帧 45KB，URL 正确 |
+| `https://www.yckceo.com/yuedu/shuyuan/index.html` | ❌ `chrome-error`（该主站在无头/代理下打不开，服务端 `/api/proxy` 能取到 ⇒ 站点侧差异，留待后续） |
+
+前端：`InAppBrowser` 工具条新增「远程」（**仅非桌面真视图**）：canvas 画帧、点击/滚轮转发、前进/后退/刷新走远端。
+
+### 28.2 桌面端刷新入口（用户找不到 ⇒ 之前确实没有）
+
+`main.js` 增加 `before-input-event`：**F5** 与 **Ctrl/Cmd+R** ⇒ `webContents.reload()`（只重载界面，不动服务）。
+
+### 28.3 门禁
+
+server / web typecheck 0 · web 用例 **801/801**（一处锁改成链中 `v-else-if`）· 构建 40.8s · `web-dist` 已同步。
+⚠️ `main.js` 有改动 ⇒ 桌面端需重启应用；后端 `remote-browser` 需要重启服务（或重打 bundle）。

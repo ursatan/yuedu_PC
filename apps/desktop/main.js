@@ -2157,6 +2157,21 @@ function createWindow() {
     try { mainWindow.setTitle(windowTitle()); } catch { /* 同上 */ }
   });
   mainWindow.once('ready-to-show', () => { mainWindow.show(); closeSplash(); });
+  /**
+   * 用户 2026-12-07：「桌面端如何刷新？找不到入口」。
+   * 桌面窗口没有地址栏/刷新按钮 ⇒ 补最通用的两个键：**F5** 与 **Ctrl+R** 重载界面
+   * （只重载渲染进程，不动服务；服务重启另有离线页轮询兜底）。
+   */
+  mainWindow.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown') return;
+    const key = String(input.key || '');
+    const isF5 = key === 'F5';
+    const isCtrlR = (input.control || input.meta) && key.toLowerCase() === 'r';
+    if (!isF5 && !isCtrlR) return;
+    e.preventDefault();
+    try { mainWindow.webContents.reload(); } catch { /* 窗口已销毁 */ }
+  });
+
   // 加载失败（服务中途挂掉）→ 离线页轮询，服务恢复自动回到应用
   mainWindow.webContents.on('did-fail-load', (_e, code, desc, url, isMain) => {
     // ★ `#155`：file:// 离线页自身的加载失败不得再触发重载（防循环）

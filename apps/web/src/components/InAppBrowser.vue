@@ -597,6 +597,139 @@ function openExtracted(href: string): void {
   goTo(href);
 }
 
+/* ------------------------------------------------------------------ *
+ * **远程浏览器（方案 A 的 POC）** —— 用户 2026-12-07
+ * 页面在服务端 Chromium 里跑，这里只画帧、只发输入：Web 端也能拿到「点击可见 + SPA 正常」。
+ * 仅在**非桌面真视图**时提供（桌面端已有原生 view，不需要它）。
+ * ------------------------------------------------------------------ */
+const remoteOn = ref(false);
+const remoteId = ref('');
+const remoteCanvas = ref<HTMLCanvasElement | null>(null);
+const remoteBusy = ref(false);
+let remoteTimer: ReturnType<typeof setInterval> | undefined;
+
+async function startRemote(): Promise<void> {
+  const u = cur.value;
+  if (!u || !/^https?:\/\//i.test(u) || remoteBusy.value) return;
+  remoteBusy.value = true;
+  try {
+    const r = await fetch('/api/remote-browser/open', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sourceId: String(props.sourceId ?? ''), url: u }),
+    });
+    const j = (await r.json()) as { ok?: boolean; id?: string; error?: string };
+    if (!j.ok || !j.id) throw new Error(j.error || '远程浏览器启动失败');
+    remoteId.value = j.id;
+    remoteOn.value = true;
+    err.value = '';
+    stopRemoteLoop();
+    remoteTimer = setInterval(() => void pullFrame(), 260);
+    await pullFrame();
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    remoteBusy.value = false;
+  }
+}
+
+function stopRemoteLoop(): void {
+  if (remoteTimer) clearInterval(remoteTimer);
+  remoteTimer = undefined;
+}
+
+async function stopRemote(): Promise<void> {
+  stopRemoteLoop();
+  const id = remoteId.value;
+  remoteId.value = '';
+  remoteOn.value = false;
+  if (id) {
+    try {
+      await fetch('/api/remote-browser/close', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+    } catch {
+      /* 关不掉也不影响界面 */
+    }
+  }
+}
+
+async function pullFrame(): Promise<void> {
+  if (!remoteOn.value || !remoteId.value) return;
+  try {
+    const r = await fetch(`/api/remote-browser/frame?id=${encodeURIComponent(remoteId.value)}`);
+    const j = (await r.json()) as { ok?: boolean; jpeg?: string; url?: string; error?: string };
+    if (!j.ok || !j.jpeg) {
+      if (j.error && /不存在|结束/.test(j.error)) await stopRemote();
+      return;
+    }
+    if (j.url && j.url !== viewUrl.value) {
+      viewUrl.value = j.url;
+      input.value = j.url;
+    }
+    const c = remoteCanvas.value;
+    if (!c) return;
+    const img = new Image();
+    img.onload = () => {
+      if (c.width !== img.width || c.height !== img.height) {
+        c.width = img.width;
+        c.height = img.height;
+      }
+      const ctx = c.getContext('2d');
+      ctx?.drawImage(img, 0, 0);
+    };
+    img.src = `data:image/jpeg;base64,${j.jpeg}`;
+  } catch {
+    /* 单帧失败继续下一帧 */
+  }
+}
+
+async function remoteInput(ev: unknown): Promise<void> {
+  if (!remoteId.value) return;
+  try {
+    await fetch('/api/remote-browser/input', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: remoteId.value, ev }),
+    });
+  } catch {
+    /* 输入失败不阻塞后续 */
+  }
+}
+
+/** canvas 坐标 → 远程视口坐标（帧是 1280×800 的设备像素） */
+function canvasPoint(e: MouseEvent): { x: number; y: number } {
+  const c = remoteCanvas.value!;
+  const rect = c.getBoundingClientRect();
+  return {
+    x: Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * c.width),
+    y: Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * c.height),
+  };
+}
+
+function remoteClick(e: MouseEvent): void {
+  const p = canvasPoint(e);
+  void remoteInput({ kind: 'click', x: p.x, y: p.y });
+}
+
+function remoteWheel(e: WheelEvent): void {
+  e.preventDefault();
+  const p = canvasPoint(e);
+  void remoteInput({ kind: 'wheel', x: p.x, y: p.y, dy: Math.round(e.deltaY) });
+}
+
+function remoteNav(action: 'back' | 'forward' | 'reload'): void {
+  if (remoteOn.value) {
+    void remoteInput({ kind: 'nav', action });
+    return;
+  }
+  if (action === 'reload') reload();
+  else if (action === 'back') back();
+  else forward();
+}
+
 function syncInAppScope(u: string): void {
   let host = '';
   try { host = new URL(u).host; } catch { host = ''; }
@@ -649,6 +782,8 @@ onMounted(async () => {
   goTo(u);
 });
 onBeforeUnmount(() => {
+  stopRemoteLoop();
+  void stopRemote();
   registerInAppBrowserHost(null);
   offInAppOpen();
   setInAppScope([]);
@@ -683,9 +818,9 @@ watch(cur, (u) => {
     <div class="iab" :class="{ 'iab-compact': props.compact }">
       <div class="iab-bar">
         <span v-if="shownTitle" class="iab-title" :title="shownTitle">{{ shownTitle }}</span>
-        <button class="iab-btn" :disabled="useView ? !vstate.canGoBack : idx <= 0" title="后退" @click="back">←</button>
-        <button class="iab-btn" :disabled="useView ? !vstate.canGoForward : idx >= stack.length - 1" title="前进" @click="forward">→</button>
-        <button class="iab-btn" :disabled="!cur" title="重新加载本页" @click="reload">⟳</button>
+        <button class="iab-btn" :disabled="useView ? !vstate.canGoBack : idx <= 0" title="后退" @click="remoteNav('back')">←</button>
+        <button class="iab-btn" :disabled="useView ? !vstate.canGoForward : idx >= stack.length - 1" title="前进" @click="remoteNav('forward')">→</button>
+        <button class="iab-btn" :disabled="!cur" title="重新加载本页" @click="remoteNav('reload')">⟳</button>
         <input
           v-model="input"
           class="iab-url"
@@ -727,7 +862,11 @@ watch(cur, (u) => {
         @saved="siteCfg = $event"
       />
       <!-- `#453` 真浏览器 view：占位元素只提供位置与尺寸，真浏览器由主进程挂在这块区域上 -->
-      <div v-if="useView" ref="host" class="iab-frame iab-host"></div>
+      <!-- 远程浏览器（POC）：服务端 Chromium 截图 + 输入转发（放在链首，优先于其它通路） -->
+      <div v-if="remoteOn" class="iab-frame iab-remote">
+        <canvas ref="remoteCanvas" class="iab-remote-canvas" @click="remoteClick" @wheel="remoteWheel"></canvas>
+      </div>
+      <div v-else-if="useView" ref="host" class="iab-frame iab-host"></div>
       <!-- ⚠️ 两种 sandbox 是有意不同的（回落通路，行为与 #453 之前一致）：
            · srcdoc（**源作者可控的 HTML**）⇒ 不能给 allow-same-origin，否则它能读到本应用的
              DOM/localStorage（正文壳层同理，见 ReaderOverlay 的 `.rd-html-frame`）；
@@ -788,6 +927,8 @@ watch(cur, (u) => {
 
 <style scoped>
 .iab-btn.on { color: var(--brand); border-color: var(--brand); }
+.iab-remote { display: flex; align-items: flex-start; justify-content: center; overflow: auto; background: #1b1b1b; }
+.iab-remote-canvas { max-width: 100%; height: auto; cursor: pointer; }
 .iab-loading {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   padding: 10px 14px; border-radius: var(--r); background: var(--bg-1);
