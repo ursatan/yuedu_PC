@@ -877,6 +877,8 @@ function rebuildTrayMenu() {
     shortcutOk: shortcutState.ok,
     shortcut: prefs.shortcut,
     autoLaunch: autoLaunchState().openAtLogin,
+    // 用户 2026-12-07：托盘菜单显示版本号（与「设置 · 关于」同源 = app.getVersion()）
+    version: (() => { try { return app.getVersion(); } catch { return ''; } })(),
   });
   const template = spec.map((it) => {
     if (it.type === 'separator') return { type: 'separator' };

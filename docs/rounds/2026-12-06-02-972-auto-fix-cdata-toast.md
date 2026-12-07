@@ -816,3 +816,19 @@ server / web typecheck 0 · web 用例 **801/801**（一处锁改成链中 `v-el
 ### 门禁
 
 web typecheck 0 · 用例 **801/801** · 构建 33.6s · `web-dist` 已同步。
+
+---
+
+## 30. 托盘右键菜单显示版本号（12-07 11:11）
+
+用户要求：PC 启动后托盘右键菜单里能看到版本号。
+
+改法：
+
+- `desktop-lib.js` 新增 `versionItem(s)`：`{ type:'separator' }` + `{ id:'version', label:'YueDu v<版本>', enabled:false }`；
+  两种形态（客户端 / `--server-only` 服务壳）都在**菜单最后**追加；没传版本则整条不出现（不留空行）；
+- `main.js` 的 `rebuildTrayMenu()` 传入 `app.getVersion()` —— 与「设置 · 关于」**同源**（构建期注入的那个值），
+  不会出现托盘与关于页两套版本。
+
+用例：`desktop-lib.test.mjs` 56/56（含新增「末行版本号 + disabled + 缺省不出现」；原「退出在最后」改为
+「最后一个**可点**项是退出」——版本号本身不可点，排在它之后不影响语义）。

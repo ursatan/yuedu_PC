@@ -953,6 +953,17 @@ function isServerOnlyArgv(argv) {
  * `toggle` 的文案跟着窗口当前可见状态走 —— 菜单是用户唯一的「窗口去哪了」答案，
  * 写成固定的「显示主窗口」在窗口已经显示时就是错的。
  */
+/**
+ * 用户 2026-12-07：托盘右键菜单要**显示版本号**（`YueDu v1.0.26120701`）。
+ * 放在菜单**最后一行**、`enabled: false`（纯展示，不可点）；
+ * 版本由调用方传入（`app.getVersion()`，与「设置 · 关于」同一个值）。
+ */
+function versionItem(s) {
+  const v = String((s && s.version) || '').trim();
+  if (!v) return [];
+  return [{ type: 'separator' }, { id: 'version', label: `YueDu v${v}`, enabled: false }];
+}
+
 function trayMenuSpec(state) {
   const s = state || {};
   // `--server-only` / 独立服务端 exe：没有主窗口，菜单只留「服务壳」该有的东西
@@ -965,6 +976,7 @@ function trayMenuSpec(state) {
       { id: 'auto-launch', label: '开机自启', type: 'checkbox', checked: !!s.autoLaunch },
       { type: 'separator' },
       { id: 'quit', label: '退出服务' },
+      ...versionItem(s),
     ];
   }
   const visible = !!s.windowVisible;
@@ -985,7 +997,7 @@ function trayMenuSpec(state) {
     { type: 'separator' },
     { id: 'quit', label: '退出阅读' },
   );
-  return items;
+  return [...items, ...versionItem(s)];
 }
 
 /* ------------------------------------------------------------------ *

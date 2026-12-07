@@ -233,14 +233,32 @@ test('parseRegQueryValue：中/英两种报错文案下都不误判，成功时�
 
 /* ---------------- 托盘菜单 ---------------- */
 
-test('trayMenuSpec：文案跟着窗口可见状态变，退出永远在最后', () => {
+test('trayMenuSpec：文案跟着窗口可见状态变，退出永远是最后一个**可点**项', () => {
   const shown = trayMenuSpec({ windowVisible: true });
   const hidden = trayMenuSpec({ windowVisible: false });
   assert.equal(shown[0].label, '隐藏主窗口');
   assert.equal(hidden[0].label, '显示主窗口');
-  assert.equal(shown[shown.length - 1].id, 'quit');
-  assert.equal(hidden[hidden.length - 1].id, 'quit');
+  const lastEnabled = (arr) => [...arr].reverse().find((i) => i.type !== 'separator' && i.enabled !== false);
+  assert.equal(lastEnabled(shown).id, 'quit');
+  assert.equal(lastEnabled(hidden).id, 'quit');
   assert.equal(shown.filter((i) => i.type === 'separator').length, 2);
+});
+
+/**
+ * 用户 2026-12-07：托盘右键菜单要显示版本号（`YueDu v1.0.…`），纯展示、不可点，且**在最后**。
+ */
+test('trayMenuSpec：末行显示版本号（disabled），无版本时不出现', () => {
+  const m = trayMenuSpec({ windowVisible: true, version: '1.0.26120701' });
+  const last = m[m.length - 1];
+  assert.equal(last.id, 'version');
+  assert.equal(last.label, 'YueDu v1.0.26120701');
+  assert.equal(last.enabled, false, '版本号只是展示，不能点');
+  // 服务壳形态同样要有
+  const shell = trayMenuSpec({ serverOnly: true, version: '1.0.26120701' });
+  assert.equal(shell[shell.length - 1].label, 'YueDu v1.0.26120701');
+  // 没传版本 ⇒ 不出现（不让菜单留一条空的）
+  const none = trayMenuSpec({ windowVisible: true });
+  assert.ok(!none.some((i) => i.id === 'version'));
 });
 
 test('trayMenuSpec：快捷键没抢到时，托盘上直接挂一条（不能只写日志）', () => {
