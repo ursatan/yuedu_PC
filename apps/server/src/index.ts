@@ -37,6 +37,7 @@ import {
   resolveTvboxChildAddress,
   resolveTvboxSubscription,
 } from './tvbox-subscriptions';
+import { FIXTURE_HTML, FIXTURE_RULE, reviewDetailOf, reviewSummaryOf, runFixture } from './review';
 import {
   closeAllSessions, closeSession, currentUrl, downloadPathOf, grabFrame, getSelection, listDownloads,
   openSession, remoteSessionCount, sendInput, setQuality, setRemoteDataDir, uploadFile,
@@ -4429,6 +4430,60 @@ app.get<{ Querystring: { id?: string; name?: string } }>('/api/remote-browser/do
     return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
   }
 });
+
+/**
+ * **段评（fixture 先行）** —— 用户 2026-12-08：源库 944 条里 `reviewRule` 为 0，
+ * 先用内置 fixture 把「统计 → 气泡 → 详情」链路跑通；真实源到位后走 `/api/sources/:id/review/*`。
+ */
+app.get('/api/review/fixture/chapter', async (_req, reply) => {
+  return reply.header('content-type', 'text/html; charset=utf-8').send(FIXTURE_HTML);
+});
+
+app.post('/api/review/fixture/run', async () => ({ ok: true, ...(await runFixture()) }));
+
+app.get('/api/review/fixture/rule', async () => ({ ok: true, rule: FIXTURE_RULE }));
+
+app.post<{ Params: { id: string }; Body: { url?: string; chapterUrl?: string } }>(
+  '/api/sources/:id/review/summary',
+  async (req, reply) => {
+    const sid = String(req.params.id ?? '');
+    const url = String(req.body?.chapterUrl ?? req.body?.url ?? '');
+    if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: 'BAD_URL' });
+    const src = hub.sources.get(sid) as { raw?: unknown } | undefined;
+    const rules = (src?.raw as { ruleReview?: unknown } | undefined)?.ruleReview;
+    if (!rules) return reply.code(400).send({ error: '该源没有段评规则（ruleReview）' });
+    try {
+      const port = process.env.PORT || '3100';
+      const r = await fetch(`http://127.0.0.1:${port}/api/proxy?u=${encodeURIComponent(url)}&sid=${encodeURIComponent(sid)}`);
+      if (!r.ok) throw new Error(`取页失败 HTTP ${r.status}`);
+      const html = await r.text();
+      return { ok: true, ...(await reviewSummaryOf(html, rules as never, url)) };
+    } catch (e) {
+      return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  },
+);
+
+app.post<{ Params: { id: string }; Body: { url?: string; chapterUrl?: string } }>(
+  '/api/sources/:id/review/detail',
+  async (req, reply) => {
+    const sid = String(req.params.id ?? '');
+    const url = String(req.body?.chapterUrl ?? req.body?.url ?? '');
+    if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: 'BAD_URL' });
+    const src = hub.sources.get(sid) as { raw?: unknown } | undefined;
+    const rules = (src?.raw as { ruleReview?: unknown } | undefined)?.ruleReview;
+    if (!rules) return reply.code(400).send({ error: '该源没有段评规则（ruleReview）' });
+    try {
+      const port = process.env.PORT || '3100';
+      const r = await fetch(`http://127.0.0.1:${port}/api/proxy?u=${encodeURIComponent(url)}&sid=${encodeURIComponent(sid)}`);
+      if (!r.ok) throw new Error(`取页失败 HTTP ${r.status}`);
+      const html = await r.text();
+      return { ok: true, ...(await reviewDetailOf(html, rules as never, url)) };
+    } catch (e) {
+      return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  },
+);
 
 app.get('/api/remote-browser/status', async () => ({ ok: true, sessions: remoteSessionCount() }));
 

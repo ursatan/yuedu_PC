@@ -41,6 +41,11 @@ const routes: RouteRecordRaw[] = [
       { path: 'workshop', name: 'workshop', component: WorkshopView, meta: { title: '规则工坊' } },
       { path: 'source-mgr', name: 'source-mgr', component: SourceManagerView, meta: { title: '源管理' } },
       { path: 'dict', name: 'dict', component: DictView, meta: { title: '字典' } },
+      /**
+       * 用户 2026-12-08：段评 fixture 演示（源库无 reviewRule，先把「统计 → 气泡 → 详情」链路跑通）。
+       * 侧栏不放入口，直接用 `/review-demo` 打开；真实源到位后换数据源即可。
+       */
+      { path: 'review-demo', name: 'review-demo', component: () => import('../views/ReviewDemoView.vue'), meta: { title: '段评演示' } },
       { path: 'stats', name: 'stats', component: StatsView, meta: { title: '阅读统计' } },
       { path: 'downloads', name: 'downloads', component: DownloadsView, meta: { title: '下载管理' } },
       { path: 'settings', name: 'settings', component: SettingsView, meta: { title: '设置' } },
