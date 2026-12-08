@@ -508,8 +508,13 @@ watch(hoverTip, (v) => {
   hoverTipTimer = setTimeout(() => { hoverTip.value = ''; }, 2200);
 });
 let lastFrameSeq = -1;
+let lastDlCheck = 0;
 /** 页面请求上传文件（服务端拦截了 file chooser） */
 const remoteFilePick = ref(false);
+/** 画质档（用户 2026-12-08「弱网降档」）：hd 1280×800/80，sd 960×600/62 */
+const remoteQuality = ref<'hd' | 'sd'>('hd');
+/** 远程页面下载的文件（服务端目录里的，点一下取回本机） */
+const remoteDownloads = ref<Array<{ name: string; size: number }>>([]);
 const remoteFileInput = ref<HTMLInputElement | null>(null);
 /** 中文输入法：隐藏输入框承接 IME 组合结果，再整段 `insertText` 到远端 */
 const remoteIme = ref<HTMLInputElement | null>(null);
@@ -622,6 +627,10 @@ async function pullFrame(): Promise<void> {
      * 改 `createImageBitmap` + `requestAnimationFrame`：解码在 worker 侧，绘制合到下一帧。
      */
     void drawRemoteFrame(j.jpeg);
+    if (Date.now() - lastDlCheck > 2000) {
+      lastDlCheck = Date.now();
+      void refreshDownloads();
+    }
   } catch {
     /* 单帧失败继续下一帧 */
   }
@@ -666,6 +675,42 @@ async function remoteInput(ev: unknown): Promise<void> {
   } catch {
     /* 输入失败不阻塞后续 */
   }
+}
+
+async function toggleRemoteQuality(): Promise<void> {
+  if (!remoteId.value) return;
+  const next: 'hd' | 'sd' = remoteQuality.value === 'hd' ? 'sd' : 'hd';
+  try {
+    const r = await fetch('/api/remote-browser/quality', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: remoteId.value, level: next }),
+    });
+    const j = (await r.json()) as { ok?: boolean; error?: string };
+    if (!j.ok) throw new Error(j.error || '切换失败');
+    remoteQuality.value = next;
+    lastFrameSeq = -1;
+    hoverTip.value = next === 'sd' ? '已切到「流畅」（960×600，省流量）' : '已切到「高清」（1280×800）';
+  } catch (e) {
+    err.value = `切换画质失败：${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+/** 拉一次下载列表（远程页面下载的文件落在服务端） */
+async function refreshDownloads(): Promise<void> {
+  if (!remoteId.value) return;
+  try {
+    const r = await fetch(`/api/remote-browser/downloads?id=${encodeURIComponent(remoteId.value)}`);
+    const j = (await r.json()) as { ok?: boolean; files?: Array<{ name: string; size: number }> };
+    if (j.ok && j.files) remoteDownloads.value = j.files;
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 下载文件的取回地址 */
+function downloadHref(name: string): string {
+  return `/api/remote-browser/download?id=${encodeURIComponent(remoteId.value)}&name=${encodeURIComponent(name)}`;
 }
 
 /** 复制：读远端选区文字 ⇒ 写入**本机**剪贴板 */
@@ -776,6 +821,12 @@ function remoteKey(e: KeyboardEvent): void {
     e.preventDefault();
     void remoteInput({ kind: 'text', text: k });
   }
+}
+
+/** 右键（用户 2026-12-08「右键菜单」）：把 right button 事件原样转发给远端，页面自己的菜单才会弹 */
+function remoteRightClick(e: MouseEvent): void {
+  const p = canvasPoint(e);
+  void remoteInput({ kind: 'click', x: p.x, y: p.y, button: 'right' });
 }
 
 function remoteWheel(e: WheelEvent): void {
@@ -1048,6 +1099,11 @@ watch(cur, (u) => {
           @click="toggleShellMode"
         >{{ shellMode ? '壳·开' : '壳·关' }}</button>
         <button
+          v-if="cur && remoteOn" class="iab-btn"
+          :title="remoteQuality === 'hd' ? '当前高清（1280×800）· 点击切「流畅」省带宽' : '当前流畅（960×600）· 点击切「高清」'"
+          @click="toggleRemoteQuality"
+        >{{ remoteQuality === 'hd' ? '画质·高清' : '画质·流畅' }}</button>
+        <button
           v-if="cur && remoteOn" class="iab-btn" title="复制远程页面里选中的文字到本机剪贴板"
           @click="remoteCopy"
         >复制</button>
@@ -1090,7 +1146,14 @@ watch(cur, (u) => {
           <canvas
             ref="remoteCanvas" class="iab-remote-canvas" tabindex="0"
             @click="remoteClick" @wheel="remoteWheel" @keydown="remoteKey"
+            @contextmenu.prevent="remoteRightClick"
           ></canvas>
+          <div v-if="remoteDownloads.length" class="iab-dl">
+            <span v-for="f in remoteDownloads.slice(-3)" :key="f.name" class="iab-dl-item">
+              <a :href="downloadHref(f.name)" :download="f.name" target="_blank" rel="noopener noreferrer">⬇ {{ f.name }}</a>
+              <span class="sz">{{ Math.max(1, Math.round(f.size / 1024)) }}KB</span>
+            </span>
+          </div>
           <div v-if="hoverTip || remoteFilePick || remoteHover" class="iab-hover">
             <template v-if="hoverTip">{{ hoverTip }}</template>
             <template v-else-if="remoteFilePick">
@@ -1170,6 +1233,14 @@ watch(cur, (u) => {
 .iab-remote-body { flex: 1 1 auto; display: flex; align-items: flex-start; justify-content: center; overflow: hidden; position: relative; }
 .iab-remote-canvas { max-width: 100%; max-height: 100%; height: auto; cursor: pointer; }
 /* 悬停链接状态条（远程模式）：服务端注入脚本上报，等价浏览器左下角提示 */
+.iab-dl {
+  position: absolute; left: 0; right: 0; bottom: 20px; padding: 3px 8px; z-index: 4;
+  display: flex; gap: 10px; flex-wrap: wrap;
+  background: rgba(0, 0, 0, 0.55); color: #d6d9de; font-size: 11.5px;
+}
+.iab-dl-item a { color: #9ecbff; text-decoration: none; }
+.iab-dl-item a:hover { text-decoration: underline; }
+.iab-dl-item .sz { color: #8b94a3; margin-left: 4px; }
 .iab-hover-btn {
   background: rgba(255, 255, 255, 0.16); color: #e8eaed; border: 0; border-radius: 5px;
   padding: 1px 6px; font-size: 11.5px; cursor: pointer; margin-left: 4px; pointer-events: auto;

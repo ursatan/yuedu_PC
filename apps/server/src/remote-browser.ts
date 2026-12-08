@@ -18,7 +18,7 @@
  *  · 不做：文件上传下载、剪贴板、右键菜单、IAB 站点定制注入。
  */
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 
@@ -66,10 +66,20 @@ interface Session {
   tabs: TabState[];
   active: number;
   at: number;
+  /** 画质档：hd = 1280×800 / q80；sd = 960×600 / q62（弱网/弱机用） */
+  quality?: 'hd' | 'sd';
+  /** 下载目录（`Browser.setDownloadBehavior` 指到这里） */
+  downloadDir?: string;
   /** 页面弹出的文件选择框（CDP 拦截后暂存，等前端上传文件再回填） */
   fileChooser?: { backendNodeId: number; mode?: string };
   /** 页面里点击到的**站外/新窗口**链接：前端下一次取帧时据此同页打开（`Page.addScriptToEvaluateOnNewDocument` 上报） */
   pendingOpen?: string;
+}
+
+/** 数据目录（由 `setRemoteDataDir` 注入；缺省落到仓库根 `data`） */
+let DATA_DIR_FOR_DOWNLOADS = process.env.YUEDU_DATA_DIR || join(process.cwd(), 'data');
+export function setRemoteDataDir(dir: string): void {
+  if (dir) DATA_DIR_FOR_DOWNLOADS = dir;
 }
 
 const sessions = new Map<string, Session>();
@@ -144,7 +154,7 @@ async function installHooks(cdp: CdpClient, sid: string, tab: TabState, s: Sessi
    * `/frame` 直接返回缓存（顺带 ack），CPU 从「定时合成」变成「变化才合成」。
    */
   await cdp
-    .send('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: VIEW_W, maxHeight: VIEW_H, everyNthFrame: 1 }, sid)
+    .send('Page.startScreencast', { format: 'jpeg', quality: qualityOf(s.quality).q, maxWidth: qualityOf(s.quality).w, maxHeight: qualityOf(s.quality).h, everyNthFrame: 1 }, sid)
     .catch(() => undefined);
   cdp.subscribe('Page.screencastFrame', (params, sessionId) => {
     if (sessionId !== sid) return;
@@ -180,6 +190,37 @@ async function installHooks(cdp: CdpClient, sid: string, tab: TabState, s: Sessi
   });
 }
 
+/** 当前档位的渲染参数（视口 + jpeg 质量） */
+function qualityOf(level?: 'hd' | 'sd'): { w: number; h: number; q: number } {
+  return level === 'sd' ? { w: 960, h: 600, q: 62 } : { w: VIEW_W, h: VIEW_H, q: 80 };
+}
+
+/**
+ * 切画质档（用户 2026-12-08「弱网降档」）：改视口 + 重启 screencast。
+ * 视口变小时页面按 CSS 重排（不是缩放），文字仍然清晰，带宽降到 ~55%。
+ */
+export async function setQuality(id: string, level: 'hd' | 'sd'): Promise<void> {
+  const s = requireSession(id);
+  s.quality = level;
+  const { w, h, q } = qualityOf(level);
+  for (const t of s.tabs) {
+    try {
+      await s.cdp.send('Page.stopScreencast', {}, t.sessionId);
+      await s.cdp.send(
+        'Emulation.setDeviceMetricsOverride',
+        { width: w, height: h, deviceScaleFactor: 1, mobile: false },
+        t.sessionId,
+      );
+      await s.cdp.send('Page.startScreencast', { format: 'jpeg', quality: q, maxWidth: w, maxHeight: h, everyNthFrame: 1 }, t.sessionId);
+      t.frame = undefined;
+      t.seq = (t.seq ?? 0) + 1;
+    } catch {
+      /* 单标签失败不影响其它 */
+    }
+  }
+  s.at = Date.now();
+}
+
 /** 开一个标签并接好域/视口 */
 async function attachTab(cdp: CdpClient, url: string, s?: Session): Promise<TabState> {
   const created = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
@@ -190,9 +231,10 @@ async function attachTab(cdp: CdpClient, url: string, s?: Session): Promise<TabS
   const sessionId = attached.sessionId;
   await cdp.send('Page.enable', {}, sessionId);
   await cdp.send('Runtime.enable', {}, sessionId);
+  const q0 = qualityOf(s?.quality);
   await cdp.send(
     'Emulation.setDeviceMetricsOverride',
-    { width: VIEW_W, height: VIEW_H, deviceScaleFactor: 1, mobile: false },
+    { width: q0.w, height: q0.h, deviceScaleFactor: 1, mobile: false },
     sessionId,
   );
   const tab: TabState = { id: `t${++tabSeq}`, targetId: created.targetId, sessionId, url, title: '' };
@@ -265,7 +307,17 @@ export async function openSession(sourceId: string, url: string): Promise<Remote
   });
   const cdp = await CdpClient.connect(`ws://127.0.0.1:${port}${wsPath}`, 10_000, 3);
   const id = `rb-${++seq}`;
-  const s: Session = { id, sourceId, child, cdp, tabs: [], active: 0, at: Date.now() };
+  /**
+   * 用户 2026-12-08：「文件下载回传」。
+   * 远程页面里点下载，文件落在**服务端**目录；前端通过 `/api/remote-browser/download` 取回。
+   * `Browser.setDownloadBehavior` 是**浏览器级**命令（不带 sessionId）。
+   */
+  const downloadDir = join(DATA_DIR_FOR_DOWNLOADS, 'remote-download', id);
+  await mkdir(downloadDir, { recursive: true }).catch(() => undefined);
+  await cdp
+    .send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloadDir, eventsEnabled: true })
+    .catch(() => undefined);
+  const s: Session = { id, sourceId, child, cdp, tabs: [], active: 0, at: Date.now(), downloadDir };
   const tab = await attachTab(cdp, url, s);
   s.tabs.push(tab);
   await new Promise((r) => setTimeout(r, 1500));
@@ -489,6 +541,37 @@ export function profileExists(sourceId: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** 该会话已下载的文件（名字 + 大小），最近的在前 */
+export async function listDownloads(id: string): Promise<Array<{ name: string; size: number }>> {
+  const s = requireSession(id);
+  const dir = s.downloadDir;
+  if (!dir) return [];
+  try {
+    const names = await readdir(dir);
+    const out: Array<{ name: string; size: number }> = [];
+    for (const n of names) {
+      if (n.endsWith('.crdownload')) continue; // 还在下
+      const st = await stat(join(dir, n)).catch(() => null);
+      if (st && st.isFile()) out.push({ name: n, size: st.size });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name)).slice(-20);
+  } catch {
+    return [];
+  }
+}
+
+/** 下载文件的绝对路径（带越界校验：只允许该会话下载目录里的普通文件名） */
+export function downloadPathOf(id: string, name: string): string {
+  const s = requireSession(id);
+  const dir = s.downloadDir;
+  if (!dir) throw new Error('该会话没有下载目录');
+  const safe = String(name || '').replace(/[\\/]/g, '');
+  if (!safe) throw new Error('文件名无效');
+  const full = join(dir, safe);
+  if (!existsSync(full)) throw new Error('文件不存在（可能还在下载）');
+  return full;
 }
 
 /** 读取页面当前选区文字（前端「复制」按钮用；空串表示没选） */

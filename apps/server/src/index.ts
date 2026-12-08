@@ -38,9 +38,10 @@ import {
   resolveTvboxSubscription,
 } from './tvbox-subscriptions';
 import {
-  closeAllSessions, closeSession, currentUrl, grabFrame, getSelection, openSession, remoteSessionCount,
-  sendInput, uploadFile,
+  closeAllSessions, closeSession, currentUrl, downloadPathOf, grabFrame, getSelection, listDownloads,
+  openSession, remoteSessionCount, sendInput, setQuality, setRemoteDataDir, uploadFile,
 } from './remote-browser';
+
 // `#919` 当前启用仓库台账：切换仓库时只清理上一仓导入且未被用户改过的源
 import { createTvboxActiveStore, sourceSignature, staleSourceIds, type ActiveTvboxRepo } from './tvbox-active';
 import { createTvboxAssetsStore } from './tvbox-assets';
@@ -456,6 +457,8 @@ function legacySourceDirs(): string[] {
 }
 /** 运行期数据目录（cookies / 用户源覆盖层 / kv）：可用 YUEDU_DATA_DIR 覆盖 */
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
+// 远程浏览器下载回传目录（与 yuedu.db 同级）
+setRemoteDataDir(DATA_DIR);
 /** `B21` 源订阅地址簿（独立 JSON；内容不缓存） */
 const sourceSubsStore = createSourceSubsStore(DATA_DIR);
 /** `#918` TVBox 订阅链接地址簿（独立 JSON；允许 clan:// / file:// 本地包地址） */
@@ -4394,6 +4397,36 @@ app.post<{ Body: { id?: string; name?: string; data?: string } }>('/api/remote-b
     return { ok: true };
   } catch (e) {
     return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post<{ Body: { id?: string; level?: 'hd' | 'sd' } }>('/api/remote-browser/quality', async (req, reply) => {
+  try {
+    await setQuality(String(req.body?.id ?? ''), req.body?.level === 'sd' ? 'sd' : 'hd');
+    return { ok: true };
+  } catch (e) {
+    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.get<{ Querystring: { id?: string } }>('/api/remote-browser/downloads', async (req, reply) => {
+  try {
+    return { ok: true, files: await listDownloads(String(req.query?.id ?? '')) };
+  } catch (e) {
+    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.get<{ Querystring: { id?: string; name?: string } }>('/api/remote-browser/download', async (req, reply) => {
+  try {
+    const file = downloadPathOf(String(req.query?.id ?? ''), String(req.query?.name ?? ''));
+    const name = file.split(/[\\/]/).pop() || 'download.bin';
+    return reply
+      .header('content-type', 'application/octet-stream')
+      .header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`)
+      .send(fs.createReadStream(file));
+  } catch (e) {
+    return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
   }
 });
 

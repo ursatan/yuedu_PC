@@ -123,7 +123,22 @@ async function loadRenderedSource(): Promise<void> {
     if (!j?.ok || !j.html) throw new Error(j?.error || '渲染层没有返回内容（这台机器没有可用 Chromium？）');
     htmlView.value = j.html;
   } catch (e) {
-    htmlErr.value = e instanceof Error ? e.message : String(e);
+    /**
+     * 用户 2026-12-07：偶发「动态取页」失败（渲染层被挑战页拦/无可用 Chromium）。
+     * 兜底：退一步用**静态取页**（`/api/proxy`，带 sid 才有登录态与防盗链头），
+     * 至少让用户看到原始 HTML 能写选择器 —— 并明确标注这是静态页，不是渲染后 DOM。
+     */
+    try {
+      const r2 = await fetch(`/api/proxy?u=${encodeURIComponent(u)}${props.sourceId ? `&sid=${encodeURIComponent(props.sourceId)}` : ''}`);
+      if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
+      const raw = await r2.text();
+      if (!raw.trim()) throw new Error('空响应');
+      htmlView.value = raw;
+      htmlErr.value = `动态取页失败（${e instanceof Error ? e.message : String(e)}）⇒ 已退为**静态取页**：`
+        + '看到的是原始响应，懒加载/SPA 的节点可能不在里面。';
+    } catch (e2) {
+      htmlErr.value = `动态取页失败：${e instanceof Error ? e.message : String(e)}；静态兜底也失败：${e2 instanceof Error ? e2.message : String(e2)}`;
+    }
   } finally {
     htmlRendering.value = false;
   }
