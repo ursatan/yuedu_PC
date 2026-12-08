@@ -1,0 +1,189 @@
+/**
+ * **单文件 JS 书源（`mainJs`）** —— 对齐 Legado `model/jsSource/*`（用户 2026-12-08 `#979`）。
+ *
+ * ## 上游事实（`F:\legado` 实证，详见 `docs/live/notes-js-source.md`）
+ *  · 一个 `.js` 文本就是整个书源：`config`（品牌字段）+ **必需** `search(key,page)` /
+ *    `getChapters(book)` / `getContent(chapter,book,nextChapterUrl)`；可选 `getBookInfo` / `explore` /
+ *    `login*` / `getContentBatch`；段评 `getReviewSummary` + `getReviewDetail`（+ 可选 `getReviewReplies`）；
+ *  · `JsSourceConfig` 会把 `ruleSearch/ruleToc/ruleContent/ruleReview…` **清空** ⇒ 解析全走脚本；
+ *  · 函数返回值由 `JsSourceEngine.normalizeJsResult` 规范化：对象/数组 → JSON 字符串。
+ *
+ * ## 本模块的边界（POC 第一层）
+ * 只做**纯函数 + 显式求值器**：`evalJs(code, bindings)` 由调用方注入（引擎里是 `AnalyzeEnv.jsEval`），
+ * 因此可以脱离网络单测；引擎接线（`search`/`detail`/`content` 三分支）在下一步做。
+ */
+
+/** 一份 mainJs 源（只声明本模块用到的字段） */
+export interface JsSourceLike {
+  mainJs?: string;
+  bookSourceUrl?: string;
+  bookSourceName?: string;
+  bookSourceType?: number;
+  exploreUrl?: string;
+}
+
+/** 脚本求值器（与 `AnalyzeEnv.jsEval` 同签名） */
+export type EvalJs = (code: string, bindings: Record<string, unknown>) => unknown | Promise<unknown>;
+
+/** 必需函数（对齐上游 `JsSourceConfig.requiredFunctions`） */
+export const REQUIRED_FUNCS = ['search', 'getChapters', 'getContent'] as const;
+/** 文件型源的必需函数（上游 `fileSourceRequiredFunctions`） */
+export const FILE_REQUIRED_FUNCS = ['search', 'getBookInfo'] as const;
+
+/** 该源是不是单文件 JS 源 */
+export function isJsSource(source: JsSourceLike | null | undefined): boolean {
+  return !!source && typeof source.mainJs === 'string' && source.mainJs.trim() !== '';
+}
+
+/** 去掉注释（`//` 与 `/* *\/`），避免把注释里的假声明当成能力 */
+export function stripJsComments(code: string): string {
+  return String(code ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|[^:])\/\/[^\n]*/g, '$1 ');
+}
+
+/**
+ * 探测脚本声明了哪些**顶层**函数（`function name()` 与 `var name = function`）。
+ * 上游用 Rhino AST 遍历；本仓先用去注释后的正则近似 —— 对「函数写在 XML/JSON 里」这类变形无能为力，
+ * 但足以覆盖上游模板与其测试脚本。
+ */
+export function detectTopLevelFunctions(code: string): Set<string> {
+  const src = stripJsComments(code);
+  const out = new Set<string>();
+  // 分隔符允许「行首 / 分号」：上游测试脚本就写成 `function a(){}; function b(){}` 一行
+  for (const m of src.matchAll(/(?:^|[;\n])\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g)) {
+    out.add(m[1]!);
+  }
+  for (const m of src.matchAll(/(?:^|[;\n])\s*(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function|\([^)]*\)\s*=>)/g)) {
+    out.add(m[1]!);
+  }
+  return out;
+}
+
+/** 能力判定：必需三件套都在（文件型源按上游改用 `search` + `getBookInfo`） */
+export function jsSourceCapabilities(source: JsSourceLike): {
+  ok: boolean;
+  missing: string[];
+  hasReview: boolean;
+  hasReviewReplies: boolean;
+  hasExplore: boolean;
+  hasBookInfo: boolean;
+} {
+  const code = String(source.mainJs ?? '');
+  const fns = detectTopLevelFunctions(code);
+  const isFile = Number(source.bookSourceType) === 3;
+  const required = isFile ? FILE_REQUIRED_FUNCS : REQUIRED_FUNCS;
+  const missing = required.filter((f) => !fns.has(f));
+  return {
+    ok: missing.length === 0,
+    missing: [...missing],
+    hasReview: fns.has('getReviewSummary') && fns.has('getReviewDetail'),
+    hasReviewReplies: fns.has('getReviewReplies'),
+    hasExplore: fns.has('explore'),
+    hasBookInfo: fns.has('getBookInfo'),
+  };
+}
+
+/**
+ * 调用脚本里的某个函数。
+ *
+ * 做法：把 mainJs 与调用表达式拼成**一段代码**一起求值（脚本里 `config`、工具函数都是顶层声明，
+ * 必须同一次执行才在同个作用域里）。参数通过 `bindings.__args` 传入 —— 避免把值拼进源码字符串
+ * （引号/换行/大数组都会炸）。
+ */
+export async function callJsFunction(
+  evalJs: EvalJs,
+  source: JsSourceLike,
+  fn: string,
+  args: unknown[],
+  extraBindings: Record<string, unknown> = {},
+): Promise<{ exists: boolean; value: unknown }> {
+  /**
+   * ⚠️ 必须在末尾 **`return`**：宿主求值器把 code 当**函数体**执行（`new Function(body)` 同语义），
+   * 只写一个 IIFE 表达式的话结果会被丢掉（实测返回 undefined）。
+   */
+  const code = `${String(source.mainJs ?? '')}
+;return (function(){
+  var __fn = (typeof ${fn} === 'function') ? ${fn} : null;
+  if (!__fn) return JSON.stringify({ __yueduMissing: true });
+  var __r = __fn.apply(null, __args || []);
+  return JSON.stringify(__r === undefined ? null : __r);
+})()`;
+  const raw = await evalJs(code, {
+    __args: args,
+    baseUrl: String(source.bookSourceUrl ?? ''),
+    ...extraBindings,
+  });
+  const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? null);
+  if (!text) return { exists: true, value: null };
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (parsed && typeof parsed === 'object' && (parsed as { __yueduMissing?: boolean }).__yueduMissing) {
+      return { exists: false, value: null };
+    }
+    return { exists: true, value: parsed };
+  } catch {
+    return { exists: true, value: text };
+  }
+}
+
+/** 搜索结果 → 统一列表项（上游字段：`name` / `bookUrl` 必填，其余可选） */
+export interface JsBookItem {
+  name: string;
+  bookUrl: string;
+  author?: string;
+  coverUrl?: string;
+  intro?: string;
+  kind?: string;
+  latestChapterTitle?: string;
+}
+
+export function normalizeJsSearch(value: unknown): JsBookItem[] {
+  const arr = Array.isArray(value) ? value : [];
+  const out: JsBookItem[] = [];
+  for (const one of arr) {
+    if (!one || typeof one !== 'object') continue;
+    const o = one as Record<string, unknown>;
+    const name = String(o['name'] ?? o['title'] ?? '').trim();
+    const bookUrl = String(o['bookUrl'] ?? o['url'] ?? '').trim();
+    if (!name || !bookUrl) continue;
+    out.push({
+      name,
+      bookUrl,
+      ...(o['author'] ? { author: String(o['author']) } : {}),
+      ...(o['coverUrl'] ? { coverUrl: String(o['coverUrl']) } : {}),
+      ...(o['intro'] ? { intro: String(o['intro']) } : {}),
+      ...(o['kind'] ? { kind: String(o['kind']) } : {}),
+      ...(o['latestChapterTitle'] ? { latestChapterTitle: String(o['latestChapterTitle']) } : {}),
+    });
+  }
+  return out;
+}
+
+/** 目录：`[{title,url}]`，顺序即目录顺序；缺 title/url 的条目丢弃（上游同款） */
+export function normalizeJsChapters(value: unknown): Array<{ title: string; url: string }> {
+  const arr = Array.isArray(value) ? value : [];
+  const out: Array<{ title: string; url: string }> = [];
+  for (const one of arr) {
+    if (!one || typeof one !== 'object') continue;
+    const o = one as Record<string, unknown>;
+    const title = String(o['title'] ?? '').trim();
+    const url = String(o['url'] ?? '').trim();
+    if (!title || !url) continue;
+    out.push({ title, url });
+  }
+  return out;
+}
+
+/** 正文：字符串原样返回；空串视为失败（上游：`空字符串视为失败`） */
+export function normalizeJsContent(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (value && typeof value === 'object') {
+    const o = value as Record<string, unknown>;
+    if (typeof o['content'] === 'string') return o['content'].trim();
+    if (Array.isArray(o['paragraphs'])) {
+      return o['paragraphs'].map((p) => String(p)).join('\n').trim();
+    }
+  }
+  return '';
+}
