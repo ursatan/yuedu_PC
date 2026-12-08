@@ -3511,10 +3511,7 @@ watch(section, (s) => {
           </li>
         </ul>
         <div class="about-note" data-about-changelog-more>
-          更早的记录：
-          <a :href="CHANGELOG_MORE_URL" target="_blank" rel="noopener noreferrer">在 GitHub 查看完整更新日志</a>
-          <span class="muted">（浏览器新标签打开 <code class="mono">CHANGELOG.public.md</code>）</span>。
-          逐轮开发细节见源码仓库 <code class="mono">docs/rounds/</code>（不随发布包分发）。
+          更早的记录：<a :href="CHANGELOG_MORE_URL" target="_blank" rel="noopener noreferrer">在 GitHub 查看完整更新日志</a>
         </div>
 
         <!-- 开源许可 -->
