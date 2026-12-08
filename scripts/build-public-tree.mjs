@@ -26,11 +26,15 @@ const EXCLUDE = [
   'tmp',
   'tools', // 抓源工具
   'scripts', // 只补回下面 KEEP 里列出的几个
+  // 用户 2026-12-08：`.public.md` 是**本地源文件**，对外只用 KEEP 里的重命名版本
+  'CHANGELOG.public.md',
 ];
 
 /** 本地路径 → 公开树路径（docs 对外版 + 构建/出包/文档校验脚本） */
 const KEEP = [
   ['docs/README.public.md', 'docs/README.md'],
+  // 用户 2026-12-08：与 docs/README.public.md 同一套路 —— 对外一律叫 CHANGELOG.md
+  ['CHANGELOG.public.md', 'CHANGELOG.md'],
   ['scripts/docs-size.mjs', 'scripts/docs-size.mjs'],
   ['scripts/check-release-clean.mjs', 'scripts/check-release-clean.mjs'],
 ];

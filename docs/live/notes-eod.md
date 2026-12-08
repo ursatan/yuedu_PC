@@ -63,7 +63,23 @@ git push --force origin public:main
 - 本机 `git push` 偶发 `CONNECT tunnel failed 502`（代理）：可用 GitHub Contents API 改单文件，
   或等网络恢复后重推；**本地 `public` 落后不影响远端**。
 
-## 6. 出包 + 挂 Release：**CI 全自动**（`#970` 定稿；不再本地 electron-builder）
+## 5.5 本地打包出 zip（**12-08 修正：必须有**）
+
+用户 2026-12-08：「最近两次发版只在 GitHub 生成了 zip，本地没有」⇒ 流程补回**本地打包**，
+产物同时留档（不依赖 CI 是否成功，也方便离线分发）：
+
+```bash
+ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ \
+ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ \
+pnpm --filter @yuedu/desktop exec electron-builder --win --config.directories.output=release-<版本>
+```
+
+- 镜像前缀是**必须**的（直连会在辅助资源上 `HTTP 502`）；
+- 产物：`apps/desktop/release-<版本>/YueDu-<版本>-win.zip`（≈112MB）+ win-unpacked；
+- 打包后立刻 `pnpm check:release` 复核一次产物目录（CI 里跑的是同一脚本，但本地这一步是「我手里这份」）；
+- 收尾：`release-*` **只留最近三个**（删之前确认没有正在运行的旧版占用 `app.asar`，否则 EBUSY）。
+
+## 6. 出包 + 挂 Release：**CI 全自动**（`#970` 定稿）
 
 ```bash
 git tag v<版本> && git push origin v<版本>
@@ -74,6 +90,9 @@ git tag v<版本> && git push origin v<版本>
   `electron-builder` → artifact（7 天）→ **GitHub Release**（tag / 标题 / 自动 notes）；
 - **先推快照、再打 tag**（tag 必须落在快照提交上）；
 - 验证用 **dry-run**：Actions → `release` → Run workflow（`dry_run` 默认 true）⇒ 只出 artifact、不发 Release。
+
+> ⚠️ 与 §5.5 的关系：**本地打包 ≠ 替代 CI**。本地留档 + CI 出 Release 两件事都要做；
+> 只有 CI 不可用时，才把本地 zip 手动挂到 Release（见 §8）。
 
 > 回答用户常问：**"release 还是我们自己生成推 GitHub 吗？"**
 > 不是。从 `#970` 起，**本地只升版本 + 推快照 + 打 tag**，出包与挂 Release 全在 GitHub Actions。

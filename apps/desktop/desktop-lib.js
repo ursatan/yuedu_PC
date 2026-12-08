@@ -961,7 +961,8 @@ function isServerOnlyArgv(argv) {
 function versionItem(s) {
   const v = String((s && s.version) || '').trim();
   if (!v) return [];
-  return [{ type: 'separator' }, { id: 'version', label: `YueDu v${v}`, enabled: false }];
+  // 用户 2026-12-08：版本号放**菜单顶部**（原来是末尾）
+  return [{ id: 'version', label: `YueDu v${v}`, enabled: false }, { type: 'separator' }];
 }
 
 function trayMenuSpec(state) {
@@ -969,6 +970,7 @@ function trayMenuSpec(state) {
   // `--server-only` / 独立服务端 exe：没有主窗口，菜单只留「服务壳」该有的东西
   if (s.serverOnly) {
     return [
+      ...versionItem(s),
       { id: 'open-ui', label: '打开界面' },
       { id: 'restart-server', label: '重启服务' },
       { id: 'settings', label: '服务设置…' },
@@ -976,7 +978,6 @@ function trayMenuSpec(state) {
       { id: 'auto-launch', label: '开机自启', type: 'checkbox', checked: !!s.autoLaunch },
       { type: 'separator' },
       { id: 'quit', label: '退出服务' },
-      ...versionItem(s),
     ];
   }
   const visible = !!s.windowVisible;
@@ -997,7 +998,7 @@ function trayMenuSpec(state) {
     { type: 'separator' },
     { id: 'quit', label: '退出阅读' },
   );
-  return [...items, ...versionItem(s)];
+  return [...versionItem(s), ...items];
 }
 
 /* ------------------------------------------------------------------ *

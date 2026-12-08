@@ -602,7 +602,7 @@ const CHANGELOG: Array<{ date: string; text: string }> = [
  * 为什么放仓库而不是塞进应用：日志会越来越长，全塞进 bundle 既占体积又改一次要发一次版。
  */
 const CHANGELOG_VISIBLE = 9;
-const CHANGELOG_MORE_URL = 'https://github.com/ursatan/yuedu_PC/blob/main/CHANGELOG.public.md';
+const CHANGELOG_MORE_URL = 'https://github.com/ursatan/yuedu_PC/blob/main/CHANGELOG.md';
 
 /** 运行时主要第三方依赖（许可证取自各自 package.json，非推测） */
 const LICENSES: Array<{ name: string; license: string }> = [

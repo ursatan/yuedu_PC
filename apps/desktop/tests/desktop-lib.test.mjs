@@ -247,15 +247,16 @@ test('trayMenuSpec：文案跟着窗口可见状态变，退出永远是最后�
 /**
  * 用户 2026-12-07：托盘右键菜单要显示版本号（`YueDu v1.0.…`），纯展示、不可点，且**在最后**。
  */
-test('trayMenuSpec：末行显示版本号（disabled），无版本时不出现', () => {
+test('trayMenuSpec：版本号在**顶部**（disabled），无版本时不出现', () => {
   const m = trayMenuSpec({ windowVisible: true, version: '1.0.26120701' });
-  const last = m[m.length - 1];
-  assert.equal(last.id, 'version');
-  assert.equal(last.label, 'YueDu v1.0.26120701');
-  assert.equal(last.enabled, false, '版本号只是展示，不能点');
+  const first = m[0];
+  assert.equal(first.id, 'version', '用户 2026-12-08：版本号移到菜单顶部');
+  assert.equal(first.label, 'YueDu v1.0.26120701');
+  assert.equal(first.enabled, false, '版本号只是展示，不能点');
+  assert.equal(m[1].type, 'separator', '版本号后面跟一条分隔线');
   // 服务壳形态同样要有
   const shell = trayMenuSpec({ serverOnly: true, version: '1.0.26120701' });
-  assert.equal(shell[shell.length - 1].label, 'YueDu v1.0.26120701');
+  assert.equal(shell[0].label, 'YueDu v1.0.26120701');
   // 没传版本 ⇒ 不出现（不让菜单留一条空的）
   const none = trayMenuSpec({ windowVisible: true });
   assert.ok(!none.some((i) => i.id === 'version'));

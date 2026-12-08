@@ -2072,21 +2072,27 @@ function showOffline() {
  *   也不会因为打包漏文件而白屏（`#462` 的教训正来自打包清单）。
  */
 let splashWin = null;
-const SPLASH_HTML =
+/** 用户 2026-12-08：启动界面显示版本号（与「关于」同源 `app.getVersion()`） */
+function splashHtml(version) {
+  const ver = String(version || '').trim();
+  return (
   'data:text/html;charset=utf-8,' +
   encodeURIComponent(
     `<!doctype html><html><head><meta charset="utf-8"><title>悦读 · EngineHub</title>
 <style>html,body{height:100%}body{font-family:system-ui,"Microsoft YaHei";background:#0f172a;color:#e2e8f0;
 display:flex;align-items:center;justify-content:center;margin:0;-webkit-user-select:none;user-select:none}
 .box{text-align:center;padding:0 18px}.t{font-size:15px;font-weight:600;letter-spacing:.5px}
+.v{font-size:11.5px;color:#94a3b8;margin-top:3px;letter-spacing:.3px}
 .bar{width:232px;height:4px;background:#334155;border-radius:2px;margin:14px auto 10px;overflow:hidden}
 .bar i{display:block;width:38%;height:100%;background:#6366f1;border-radius:2px;animation:s 1.2s infinite linear}
 @keyframes s{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
 small{color:#94a3b8;font-size:12px}</style></head>
-<body><div class="box"><div class="t">悦读 · EngineHub</div><div class="bar"><i></i></div>
+<body><div class="box"><div class="t">悦读 · EngineHub</div>${ver ? `<div class="v">v${ver}</div>` : ''}<div class="bar"><i></i></div>
 <small id="step">正在启动…</small></div>
 <script>window.__step=function(t){document.getElementById('step').textContent=t;};</script></body></html>`,
+  )
   );
+}
 
 /** 开 splash（自检/显式关闭时不开） */
 function createSplash() {
@@ -2102,7 +2108,8 @@ function createSplash() {
       show: true,
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
-    splashWin.loadURL(SPLASH_HTML).catch(() => { /* 白屏也别把启动链带断 */ });
+    const ver = (() => { try { return app.getVersion(); } catch { return ''; } })();
+    splashWin.loadURL(splashHtml(ver)).catch(() => { /* 白屏也别把启动链带断 */ });
     splashWin.once('closed', () => { splashWin = null; });
   } catch (e) {
     splashWin = null;
