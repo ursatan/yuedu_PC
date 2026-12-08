@@ -87,7 +87,14 @@ import {
   saveLiveMergeChannels,
   saveLiveTimeoutSec,
 } from '../utils/live-prefs';
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+
+/**
+ * 字典视图**按需加载**（用户 2026-12-08 把入口移进设置）。
+ * 同步 import 会在设置页初始化时把 dict store 一并拉起（它会发请求/建状态），
+ * 影响其它用例与首屏；只有真正切到「字典」分区才加载。
+ */
+const DictView = defineAsyncComponent(() => import('./DictView.vue'));
 // `#209` 桌面端（Electron 外壳）：托盘 / 全局快捷键 / 文件关联 / 开机自启 / 打开本地书
 import {
   isDesktop, getDesktopStatus, setDesktopPrefs, setFileAssoc, setProtocolAssoc, setAutoLaunch,
@@ -528,6 +535,8 @@ async function clearDefaultCover(): Promise<void> {
 const SECTIONS = [
   { id: 'appearance', name: '外观' },
   { id: 'reading', name: '阅读' },
+  // 用户 2026-12-08：字典入口从侧栏移到设置（阅读 与 净化 之间）
+  { id: 'dict', name: '字典' },
   // `#144`：用户全局净化规则（端点与契约早就封好，本轮才接上界面与引擎应用点）
   { id: 'purify', name: '净化' },
   { id: 'playback', name: '播放' },
@@ -2359,6 +2368,11 @@ watch(section, (s) => {
       </template>
 
       <!-- `#144`：净化（替换）规则 -->
+      <template v-else-if="section === 'dict'">
+        <!-- 用户 2026-12-08：字典管理整块搬进来（组件自包含，规则/导入/试查都在里面） -->
+        <div class="settings-dict"><DictView /></div>
+      </template>
+
       <template v-else-if="section === 'purify'">
         <h3>净化</h3>
         <div class="sh-sub">
@@ -3876,5 +3890,8 @@ watch(section, (s) => {
 .pan-state { flex: none; white-space: nowrap; }
 .pan-ops { display: flex; gap: 8px; flex-wrap: nowrap; margin-left: auto; }
 .pan-ops .btn { white-space: nowrap; flex: none; }
+
+/* 字典视图搬进设置后：去掉它自带的页面级留白（设置页自己已有 padding） */
+.settings-dict :deep(.page) { padding: 0; }
 </style>
 

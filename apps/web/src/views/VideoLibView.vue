@@ -41,6 +41,13 @@ const currentList = computed<Row[]>(() => {
   return resumable.value;
 });
 
+/** 用户 2026-12-08：清空观影历史前必须确认（误触一次全没了） */
+function onClearHistory(): void {
+  const n = history.value.length;
+  if (!window.confirm(`清空观看历史？\n\n将删除 ${n} 条记录（收藏与继续观看进度不受影响）。`)) return;
+  reader.clearHistory();
+}
+
 const emptyHint = computed(() => {
   switch (tab.value) {
     case 'fav': return { icon: '★', title: '还没有收藏的影片', sub: '在影院或详情页点击「★ 收藏」，即可加入这里。' };
@@ -162,7 +169,7 @@ function removeRow(c: Card): void {
           <span>▶ 继续观看</span><em>{{ resumable.length }}</em>
         </div>
         <span style="flex: 1"></span>
-        <button v-if="tab === 'history' && history.length" class="btn sm" @click="reader.clearHistory()">清空历史</button>
+        <button v-if="tab === 'history' && history.length" class="btn sm" @click="onClearHistory">清空历史</button>
         <button class="btn sm primary" @click="router.push('/discovery/video')">去影院发现 →</button>
       </div>
     </div>

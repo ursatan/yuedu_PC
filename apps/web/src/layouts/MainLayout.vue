@@ -88,7 +88,6 @@ const groups: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { path: '/workshop', label: '规则工坊', shortLabel: '规则', icon: 'wrench' },
       { path: '/source-mgr', label: '源管理', shortLabel: '源管', icon: 'server' },
-      { path: '/dict', label: '字典', shortLabel: '字典', icon: 'dict' },
       { path: '/stats', label: '阅读统计', shortLabel: '统计', icon: 'chart' },
       { path: '/settings', label: '设置', shortLabel: '设置', icon: 'gear' },
     ],
