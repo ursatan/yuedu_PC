@@ -28,6 +28,31 @@
 
 配套（发版当轮必做）：关于页 `CHANGELOG` 补一条；README / NOTICE 有变化才改；日终文档收口。
 
+## Release 正文口径（用户 2026-12-08 定稿）
+
+**唯一来源 = `CHANGELOG.public.md` 里对应版本的小节**；CI 用 `scripts/release-notes.mjs` 抽出来当正文
+（`body_path: release-body.md`），并保留 `generate_release_notes` 以自动附 **Full Changelog** 链接。
+
+模板（脚本产出，勿手写）：
+
+```
+## 本版要点（YYYY-MM-DD）
+
+- 要点 1
+- 要点 2
+…
+
+## 说明
+
+- 版本号规则：`1.0.<YYMMDD><两位序号>`；本包 `<版本>`
+- **不含任何源**：源须自行导入，首次启动自动创建空库
+- Windows x64 绿色包（免安装）：解压运行 `YueDu.exe`；`YueDu.exe --server-only` 为纯服务端形态
+- 产物由 CI 构建：`pnpm install` → `build-server.mjs` → `prepare-dist.mjs` → `electron-builder`
+```
+
+⇒ **发版前置条件**：`CHANGELOG.public.md` 必须已有 `## <版本>（<日期>）` 且有 `- ` 要点；
+否则 `release-notes.mjs` 直接报错退出（CI 会在 `Verify version` 之后那一步失败，不会发出一个没有要点的 Release）。
+
 ## CI 做了什么
 
 ```

@@ -170,3 +170,6 @@ apps/desktop/sidecar-py-assets/
 apps/server/tmp/
 # 冒烟输出重定向留下的临时文件（仓库根）
 /tmp-*.out
+
+# 发版时由 scripts/release-notes.mjs 生成（Release 正文）
+release-body.md

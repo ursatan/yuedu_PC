@@ -27,8 +27,9 @@
 | 1 | **关于页 `CHANGELOG`**（`apps/web/src/views/SettingsView.vue`） | 补当天一条；**没有例外**（没内容也要确认看过） |
 | 2 | `README.md` | 公开能力 / 发布方式 / 版本规则有变化才改，无变化跳过 |
 | 3 | `NOTICE.md` | 许可、合规、产物与校验口径有变化才改，无变化跳过 |
-| 4 | `docs/rounds/<date>-<seq>-<#issue>-eod.md` | **日终文档**：当日各轮要点 + 门禁数字 + 遗留项 |
-| 5 | `docs/live/*`（按需） | `backlog.md` 勾掉已完成、`project-status.md` 更新进度指标 |
+| 4 | `CHANGELOG.public.md` | 顶部补 `## <版本>（<日期>）` + `- ` 要点（**Release 正文的唯一来源**，缺了 CI 会失败） |
+| 5 | `docs/rounds/<date>-<seq>-<#issue>-eod.md` | **日终文档**：当日各轮要点 + 门禁数字 + 遗留项 |
+| 6 | `docs/live/*`（按需） | `backlog.md` 勾掉已完成、`project-status.md` 更新进度指标 |
 
 > 版本号构建期注入（`vite.config.ts` 读 `package.json`），**改了版本必须重建前端**——`prepare-dist` 每次都会重建，正是防旧 dist 被原样拷走。
 

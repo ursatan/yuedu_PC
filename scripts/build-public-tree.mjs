@@ -28,6 +28,7 @@ const EXCLUDE = [
   'scripts', // 只补回下面 KEEP 里列出的几个
   // 用户 2026-12-08：`.public.md` 是**本地源文件**，对外只用 KEEP 里的重命名版本
   'CHANGELOG.public.md',
+  'release-body.md', // 发版时生成，不入库、不出仓
 ];
 
 /** 本地路径 → 公开树路径（docs 对外版 + 构建/出包/文档校验脚本） */
@@ -37,6 +38,8 @@ const KEEP = [
   ['CHANGELOG.public.md', 'CHANGELOG.md'],
   ['scripts/docs-size.mjs', 'scripts/docs-size.mjs'],
   ['scripts/check-release-clean.mjs', 'scripts/check-release-clean.mjs'],
+  // 用户 2026-12-08：Release 正文生成器（CI 要跑它，必须在公开树里）
+  ['scripts/release-notes.mjs', 'scripts/release-notes.mjs'],
 ];
 
 const ref = process.argv[2] || 'HEAD';
