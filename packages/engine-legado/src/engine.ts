@@ -147,6 +147,14 @@ import {
   probeLeave,
   probePoint,
 } from '@yuedu/core';
+import {
+  callJsFunction,
+  isJsSource,
+  jsSourceCapabilities,
+  normalizeJsChapters,
+  normalizeJsContent,
+  normalizeJsSearch,
+} from './js-source';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as iconv from 'iconv-lite';
@@ -2572,7 +2580,52 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
 
   // ---- 列表类（搜索 / 发现） ----
   async search(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    // `#979` 单文件 JS 源：解析全走脚本（规则字段在上游导入时就被清空）
+    if (isJsSource(rule)) return this.runJsSearch(rule, req, ctx);
     return this.runList(rule, 'search', req, ctx);
+  }
+
+  /**
+   * **JS 源 search**（`#979`）：`search(key, page)` → `[{name, bookUrl, author, coverUrl, intro}]`。
+   * 对齐上游 `JsSourceConfig` 清空规则字段的前提：这里**只看 mainJs**，不读 `ruleSearch`。
+   */
+  private async runJsSearch(
+    rule: CompiledBookSource,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+  ): Promise<UnifiedListResult> {
+    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+    const key = String(req.keyword ?? '');
+    const page = Number(req.page ?? 1) || 1;
+    const call = await callJsFunction(env.jsEval, rule, 'search', [key, page]);
+    if (!call.exists) {
+      throw new EngineError('SOURCE_INVALID', 'parse', {
+        engine: this.kind,
+        sourceId: ctx.sourceId,
+        rule: 'mainJs.search',
+        input: 'search',
+        trace: ctx.trace.tail(20),
+        retryable: false,
+      });
+    }
+    const items = normalizeJsSearch(call.value).map((b, i) => ({
+      id: b.bookUrl,
+      kind: (bookTypeOf(rule) === BOOK_TYPE.image
+        ? 'image'
+        : bookTypeOf(rule) === BOOK_TYPE.audio
+          ? 'audio'
+          : 'book') as UnifiedItem['kind'],
+      title: b.name,
+      ...(b.coverUrl ? { cover: b.coverUrl } : {}),
+      ...(b.author ? { subtitle: b.author } : {}),
+      ...(b.intro ? { summary: b.intro } : {}),
+      layout: 'grid-card' as const,
+      payload: { bookUrl: b.bookUrl, ...(b.author ? { author: b.author } : {}), order: i },
+    }));
+    return {
+      items,
+      page: { page, pageCount: 0, total: items.length, hasMore: items.length > 0 },
+    };
   }
 
   async home(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
@@ -3867,6 +3920,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
   }
 
   async detail(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedDetail> {
+    if (isJsSource(rule)) return this.runJsDetail(rule, req, ctx);
     const timer = ctx.trace.begin('parse', 'detail', req.id);
     try {
       await primeSourceState(ctx);
@@ -4832,6 +4886,56 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
    * 表单优先：有 text/password 行且**没提交过值**时先返回 `action:'form'`（Legado 先渲染
    * 登录对话框、点「确定」才跑脚本）。`req.loginAction` 非空表示点击了某个按钮。
    */
+  /** **JS 源 detail**：可选 `getBookInfo(book)` + 必需 `getChapters(book)` */
+  private async runJsDetail(
+    rule: CompiledBookSource,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+  ): Promise<UnifiedDetail> {
+    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+    const raw = typeof req.id === 'string' ? req.id : JSON.stringify(req.id ?? '');
+    let book: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') book = { ...parsed };
+    } catch {
+      book = { bookUrl: raw };
+    }
+    if (!book['bookUrl']) book['bookUrl'] = raw;
+
+    const cap = jsSourceCapabilities(rule);
+    let title = String(book['name'] ?? book['title'] ?? '');
+    let cover = String(book['coverUrl'] ?? '');
+    let summary = String(book['intro'] ?? '');
+    if (cap.hasBookInfo) {
+      const info = await callJsFunction(env.jsEval, rule, 'getBookInfo', [book]);
+      const o = (info.value ?? {}) as Record<string, unknown>;
+      if (o['name']) title = String(o['name']);
+      if (o['coverUrl']) cover = String(o['coverUrl']);
+      if (o['intro']) summary = String(o['intro']);
+      if (o['tocUrl']) book['tocUrl'] = o['tocUrl'];
+    }
+
+    const chs = await callJsFunction(env.jsEval, rule, 'getChapters', [book]);
+    const chapters = normalizeJsChapters(chs.value).map((c, i) => ({
+      title: c.title,
+      payload: { chapterUrl: c.url, index: i },
+      order: i,
+    }));
+    return {
+      id: String(book['bookUrl'] ?? raw),
+      kind: (bookTypeOf(rule) === BOOK_TYPE.image
+        ? 'image'
+        : bookTypeOf(rule) === BOOK_TYPE.audio
+          ? 'audio'
+          : 'book') as UnifiedDetail['kind'],
+      title: title || String(book['bookUrl'] ?? ''),
+      ...(cover ? { cover } : {}),
+      ...(summary ? { summary } : {}),
+      chapters,
+    };
+  }
+
   async login(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedLoginResult> {
     const r = rule as unknown as Record<string, unknown>;
     const plan = classifyLoginUrl(r['loginUrl'], r['loginUi']);
@@ -5445,6 +5549,45 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         name: String(payload.name ?? payload.title ?? ''),
         type: bookTypeOf(rule),
       };
+
+      /**
+       * `#979` **JS 源正文**：`getContent(chapter, book, nextChapterUrl)` 的返回值即正文文本
+       * （空串视为失败）。上游同样不经过任何选择器规则。
+       */
+      if (isJsSource(rule)) {
+        const call = await callJsFunction(env.jsEval, rule, 'getContent', [
+          env.chapterData ?? {},
+          env.bookData ?? {},
+          '',
+        ]);
+        if (!call.exists) {
+          throw new EngineError('SOURCE_INVALID', 'parse', {
+            engine: this.kind,
+            sourceId: ctx.sourceId,
+            rule: 'mainJs.getContent',
+            input: chapterUrl,
+            trace: ctx.trace.tail(20),
+            retryable: false,
+          });
+        }
+        const text = normalizeJsContent(call.value);
+        if (!text) {
+          throw new EngineError('RULE_PARSE', 'parse', {
+            engine: this.kind,
+            sourceId: ctx.sourceId,
+            rule: 'mainJs.getContent(空返回)',
+            input: chapterUrl,
+            trace: ctx.trace.tail(20),
+            retryable: false,
+          });
+        }
+        const out: UnifiedContent = {
+          paragraphs: text.split(/\n+/).map((x) => x.trim()).filter(Boolean),
+          ...(payload.title ? { title: String(payload.title) } : {}),
+        };
+        timer.end(out);
+        return out;
+      }
 
       // 源类型分流（原本在抓取之后才算，提前到这里：「正文规则为空」分支要用）
       const srcType = Number(rule.bookSourceType ?? 0);

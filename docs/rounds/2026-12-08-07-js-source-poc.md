@@ -28,3 +28,22 @@
    `docs/live/notes-js-source.md`，可直接复用 `core/content/review.ts` 的输入结构）；
 3. **fixture**：以上游 `js_source_template.js` 为骨架造一个指向本机 fixture 页的 JS 源，跑通
    `search → toc → content → 段评`，等真实 JS 源到位再回归。
+
+---
+
+## 附：第二层（引擎接线）已完成
+
+| 动作 | 分支 |
+|---|---|
+| `search` | `isJsSource(rule)` ⇒ `runJsSearch()`：`search(key, page)` → `UnifiedItem`（`id=bookUrl`、`subtitle=author`、`payload={bookUrl,author,order}`） |
+| `detail` | `runJsDetail()`：可选 `getBookInfo(book)` 覆盖简介/封面 + 必需 `getChapters(book)` → `chapters[].payload.chapterUrl` |
+| `content` | `env.chapterData/bookData` 就位后 ⇒ `getContent(chapter, book, '')`；空串按上游判 `RULE_PARSE`，文本按空行切段 |
+
+用例 `packages/engine-legado/src/js-source-engine.test.ts` **5/5**：
+search 映射、detail（getBookInfo 覆盖 + 目录）、content 切段、缺函数报 `SOURCE_INVALID`、空正文报 `RULE_PARSE`。
+（`ctx.http` 故意 `throw`：JS 源**不该**发主请求，一走 HTTP 就说明分支没生效。）
+
+### 已知既有失败（与本轮无关，已用 `git stash` 复核）
+
+`src/__tests__/media-fallback.test.ts` 第 9 条「⑤ 优先级顺序：②（变量）胜过 ④（裸媒体 URL）」
+**在干净工作区同样失败**（期望 `tag.mp4`、实际 `from-var.m3u8`）⇒ 既有缺陷，另行挂账。

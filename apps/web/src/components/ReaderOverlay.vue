@@ -3847,6 +3847,101 @@ const uiMarksAt = computed(() => {
   if (r.chapter?.readerModeText) return new Map<number, ContentUiMark[]>();
   return groupUiMarks(r.chapter?.uiMarks);
 });
+/* ------------------------------------------------------------------ *
+ * **段评（`#976`）**：段落末尾角标 + 详情弹层。
+ *
+ * 为什么不复用 `ContentUiMark`：那套要源给**图片**（`img`）与**点击脚本**（`click`），
+ * 而段评是「本地规则解析出的条数」+「本地弹层」。这里用**绝对定位的 span + CSS `attr()`**：
+ * 数字走伪元素 ⇒ DOM 里没有文本节点 ⇒ 划词/高亮的字符偏移一字不差（与 uiMarks 同一纪律）。
+ * ------------------------------------------------------------------ */
+const reviewCounts = ref<Record<number, number>>({});
+const reviewKeys = ref<Record<number, string>>({});
+const reviewOpenPara = ref<number | null>(null);
+const reviewItems = ref<Array<{ id: string; avatar: string; name: string; badges: string[]; content: string;
+  replies: Array<{ id: string; name: string; content: string }> }>>([]);
+const reviewLoading = ref(false);
+const reviewErr = ref('');
+
+function reviewCountAt(para: number): number {
+  return reviewCounts.value[para] ?? 0;
+}
+
+/** 只在「有段评能力」时请求；源没配规则（400）静默忽略 —— 段评缺失不该干扰正文 */
+async function loadReviewSummary(): Promise<void> {
+  const chUrl = chapterUrlOf();
+  const sid = String(r.sourceId ?? '');
+  if (!chUrl) return;
+  reviewCounts.value = {};
+  reviewKeys.value = {};
+  try {
+    /** 开发演示：`?review=fixture` 时用内置 fixture（源库暂无 reviewRule 源） */
+    const demo = new URLSearchParams(location.search).get('review') === 'fixture';
+    const res = demo
+      ? await fetch('/api/review/fixture/run', { method: 'POST' })
+      : await fetch(`/api/sources/${encodeURIComponent(sid)}/review/summary`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ chapterUrl: chUrl }),
+        });
+    if (!res.ok) return;
+    const j = (await res.json()) as { ok?: boolean; summary?: { counts?: Record<string, number>; keys?: Record<string, string> } };
+    const counts = j.summary?.counts;
+    if (!j.ok || !counts) return;
+    // 后端 key 是「段落序号（1 起）」；模板里 cv.para 是 0 起下标
+    const shifted: Record<number, number> = {};
+    const shiftedKeys: Record<number, string> = {};
+    for (const [k, v] of Object.entries(counts)) {
+      const p = Number(k);
+      if (p > 0 && v > 0) {
+        shifted[p - 1] = v;
+        shiftedKeys[p - 1] = reviewKeys.value[p - 1] ?? String(j.summary?.keys?.[k] ?? '');
+      }
+    }
+    reviewCounts.value = shifted;
+    reviewKeys.value = shiftedKeys;
+  } catch {
+    /* 段评失败不影响阅读 */
+  }
+}
+
+/** 当前章节 URL（payload 里是 `chapterUrl`，个别源写 `url`） */
+function chapterUrlOf(): string {
+  // `r.chapter` 是**显示层**类型（不含 payload）；章节地址在原始 `UnifiedChapter.payload` 上
+  const p = (r.chapter as unknown as { payload?: { chapterUrl?: string; url?: string } } | null)?.payload;
+  return String(p?.chapterUrl || p?.url || '');
+}
+
+async function openReview(para: number): Promise<void> {
+  reviewOpenPara.value = para;
+  reviewItems.value = [];
+  reviewErr.value = '';
+  reviewLoading.value = true;
+  try {
+    const demo = new URLSearchParams(location.search).get('review') === 'fixture';
+    const res = demo
+      ? await fetch('/api/review/fixture/run', { method: 'POST' })
+      : await fetch(`/api/sources/${encodeURIComponent(String(r.sourceId ?? ''))}/review/detail`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ chapterUrl: chapterUrlOf() }),
+        });
+    const j = (await res.json()) as { ok?: boolean; error?: string; detail?: { items?: typeof reviewItems.value } };
+    if (!res.ok || !j.ok) throw new Error(j.error || `HTTP ${res.status}`);
+    reviewItems.value = j.detail?.items ?? [];
+  } catch (e) {
+    reviewErr.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    reviewLoading.value = false;
+  }
+}
+
+/** 章节/源变化 → 重新取段评统计（失败静默） */
+watch(
+  () => `${r.sourceId}|${chapterUrlOf()}`,
+  () => { void loadReviewSummary(); },
+  { immediate: true },
+);
+
 function textMarksAt(para: number): ContentUiMark[] {
   return textMarksOf(uiMarksAt.value, para);
 }
@@ -7622,7 +7717,13 @@ watch(
                       ><template v-if="cv.plain !== null">{{ cv.plain }}</template><template v-else><template v-for="(s, j) in (cv.items ?? [])" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" :class="[...highlightClass(s.st), { 'rd-hl-flash': s.flash }]" :style="highlightStyleVars(s.st)" @click.stop="onHighlightClick(s.h, $event)">{{ s.text }}</span></template></template><img
                         v-for="(m, mi) in (cv.paraEnd ? textMarksAt(cv.para) : [])" :key="'ui-t' + cv.para + '-' + mi"
                         :src="m.img" class="rd-ui-bubble" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
-                      /></p>
+                      /><span
+                        v-if="reviewCountAt(cv.para)"
+                        class="rd-review-badge" :data-n="reviewCountAt(cv.para)"
+                        :title="`本段 ${reviewCountAt(cv.para)} 条段评`"
+                        :data-review-badge="cv.para"
+                        @click.stop="openReview(cv.para)"
+                      ></span></p>
                       <!-- 段末整宽条（神评）只跟在这一段的**最后一片**后面，不会在跨页处重复 -->
                       <img
                         v-for="(m, mi) in (cv.paraEnd ? fullMarksAt(cv.para) : [])" :key="'ui-f' + cv.para + '-' + mi"
@@ -8577,6 +8678,38 @@ watch(
       @open-external="openSourceUiExternal"
     />
 </div>
+
+    <!-- 段评详情（`#976`）：与 Legado ReviewDetailDialog 同结构（列表 + 一层回复） -->
+    <div v-if="reviewOpenPara !== null" class="rd-rv-mask" @click.self="reviewOpenPara = null">
+      <div class="rd-rv" data-review-detail>
+        <div class="rd-rv-head">
+          <b>第 {{ reviewOpenPara + 1 }} 段 · 段评 {{ reviewItems.length }} 条</b>
+          <span style="flex: 1"></span>
+          <button class="btn sm" @click="reviewOpenPara = null">关闭</button>
+        </div>
+        <div class="rd-rv-list">
+          <p v-if="reviewLoading" class="rd-rv-tip">加载中…</p>
+          <p v-else-if="reviewErr" class="rd-rv-tip err">{{ reviewErr }}</p>
+          <template v-else>
+            <div v-for="c in reviewItems" :key="c.id" class="rd-rv-item">
+              <img v-if="c.avatar" class="rd-rv-av" :src="c.avatar" alt="" />
+              <div class="rd-rv-body">
+                <div class="rd-rv-line">
+                  <span class="rd-rv-nm">{{ c.name || '匿名' }}</span>
+                  <span v-for="b in c.badges" :key="b" class="rd-rv-badge">{{ b }}</span>
+                </div>
+                <div class="rd-rv-ct">{{ c.content }}</div>
+                <div v-for="rp in c.replies" :key="rp.id" class="rd-rv-reply">
+                  <span class="rd-rv-nm">{{ rp.name || '匿名' }}</span>
+                  <span class="rd-rv-ct">{{ rp.content }}</span>
+                </div>
+              </div>
+            </div>
+            <p v-if="!reviewItems.length" class="rd-rv-tip">这一段还没有段评</p>
+          </template>
+        </div>
+      </div>
+    </div>
 </template>
 
 <style scoped>
@@ -10245,4 +10378,35 @@ watch(
 }
 
 /* Web 小窗阅读浮窗由 `ReaderMiniBar.vue` 自己定位（fixed + 分档几何落盘），这里不再需要容器样式 */
+
+/* ---- 段评（`#976`）：角标走伪元素，DOM 无文本节点 ⇒ 划词偏移不受影响 ---- */
+.rd-review-badge {
+  display: inline-block; width: 15px; height: 15px; margin-left: 4px; vertical-align: text-top;
+  border: 1px solid var(--brand); border-radius: 8px; cursor: pointer; color: var(--brand);
+  position: relative; opacity: .9;
+}
+.rd-review-badge::after {
+  content: attr(data-n); position: absolute; inset: 0; display: flex; align-items: center;
+  justify-content: center; font-size: 10px; line-height: 1;
+}
+.rd-review-badge:hover { background: var(--brand); color: #fff; }
+.rd-rv-mask {
+  position: fixed; inset: 0; z-index: 1600; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .5); backdrop-filter: blur(10px); padding: 4vh 16px;
+}
+.rd-rv {
+  width: min(620px, 94vw); max-height: 82vh; display: flex; flex-direction: column;
+  background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: 12px; overflow: hidden;
+}
+.rd-rv-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.rd-rv-list { overflow: auto; padding: 8px 12px; }
+.rd-rv-item { display: flex; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.rd-rv-av { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; flex: 0 0 auto; }
+.rd-rv-line { display: flex; align-items: center; gap: 6px; }
+.rd-rv-nm { font-size: 12.5px; font-weight: 600; color: var(--text-1); }
+.rd-rv-badge { font-size: 10.5px; color: var(--brand); border: 1px solid var(--brand); border-radius: 4px; padding: 0 4px; }
+.rd-rv-ct { font-size: 13px; margin-top: 2px; }
+.rd-rv-reply { margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--border); font-size: 12.5px; }
+.rd-rv-tip { font-size: 12.5px; color: var(--muted); }
+.rd-rv-tip.err { color: var(--bad, #e5534b); }
 </style>
