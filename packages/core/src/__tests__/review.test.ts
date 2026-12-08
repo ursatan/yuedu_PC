@@ -23,7 +23,7 @@ import {
  * 用 jsdom 做**最小的 CSS 求值器**（真实选择器语法，但不依赖引擎 env）：
  * 支持 `选择器` = 取文本、`选择器@属性` = 取属性。
  */
-function evalOnHtml(html: string) {
+function evalOnHtml(_html?: string) {
   return (rule: string, value: unknown): string => {
     const content = typeof value === 'string' ? value : String(value ?? '');
     const r = String(rule ?? '').trim();
