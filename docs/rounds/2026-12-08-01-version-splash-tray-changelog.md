@@ -51,3 +51,44 @@ pnpm --filter @yuedu/desktop exec electron-builder --win --config.directories.ou
 ## 6. 门禁
 
 web typecheck 0 · web 用例 **801/801** · desktop-lib **56/56** · 构建 46s · `web-dist` 已同步。
+
+---
+
+## 7. Release 正文口径统一（#1005）
+
+用户指出：12-07 那版 Release **只有「说明」，没有「本版要点（日期）」**，而 12-05 那版有。
+
+### 7.1 单一来源
+
+新增 `scripts/release-notes.mjs`：从 **`CHANGELOG.public.md` 对应版本小节**抽 `- ` 要点，
+拼成固定模板（`## 本版要点（YYYY-MM-DD）` + 要点 + `## 说明` 四条），写到 `release-body.md`。
+要点缺失时报错退出 ⇒ 不会发出"没有要点"的 Release。
+
+### 7.2 CI 接线
+
+`release.yml`：
+
+- 新增步骤 `Generate release body（本版要点 + 说明）` → `node scripts/release-notes.mjs "$VERSION"`；
+- 发布步骤改 `body_path: release-body.md`，保留 `generate_release_notes: true`（末尾自动附 Full Changelog 链接）。
+
+### 7.3 发布面与忽略
+
+- `scripts/release-notes.mjs` 进公开树 `KEEP`（CI 在公开仓跑）；
+- `release-body.md` 进 `EXCLUDE` 与 `.gitignore`（生成物不入库、不出仓）。
+
+### 7.4 流程文档
+
+- `notes-release.md` 新增「Release 正文口径（用户 2026-12-08 定稿）」：模板 + 「CHANGELOG.public.md 必须先有小节」这一前置条件；
+- `notes-eod.md` 文档收口表新增第 4 条（`CHANGELOG.public.md`），原 4/5 顺延。
+
+### 7.5 校验
+
+```
+node scripts/release-notes.mjs → 1.0.26120701 · 9 条要点 → release-body.md
+线上：scripts/release-notes.mjs HTTP 200 · workflow 含 body_path: true
+```
+
+### 7.6 遗留
+
+12-07 那个已发布的 Release 正文**仍是旧的**（缺「本版要点」）：本机没有 `GITHUB_TOKEN` / `gh` 登录，
+无法用 API 改历史 Release；下次发版会自动带上新口径，或你在 GitHub 页面手动粘 `release-body.md`。
