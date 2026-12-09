@@ -123,3 +123,46 @@ test('正文脚本返回空串 ⇒ RULE_PARSE（对齐上游「空字符串视�
     (e: unknown) => /RULE_PARSE/.test(String(e)),
   );
 });
+
+/* ---------------- 发现页（explore）---------------- */
+
+test('JS 源 home：把 config.exploreUrl 解析成「分类」筛选组', async () => {
+  const engine = new LegadoEngine();
+  const js = [
+    'var config = { bookSourceUrl: "https://js.example", exploreUrl: [{"title":"玄幻","url":"https://js.example/e/xh"}] };',
+    'function search(k, p) { return []; }',
+    'function getChapters(b) { return []; }',
+    'function getContent(c, b, n) { return "x"; }',
+  ].join('\n');
+  const out = await engine.home({ ...source, mainJs: js }, { action: 'home' }, ctx());
+  assert.equal(out.items.length, 0, 'home 不请求站点，只给分类');
+  const g = out.filters?.find((f) => f.key === 'explore');
+  assert.ok(g, '应有 explore 筛选组');
+  assert.deepEqual(g!.options.map((o) => o.name), ['玄幻']);
+  assert.deepEqual(g!.options.map((o) => o.value), ['https://js.example/e/xh']);
+});
+
+test('JS 源 category：调 explore(url,page)，条目映射同 search', async () => {
+  const engine = new LegadoEngine();
+  const js = [
+    'var config = { bookSourceUrl: "https://js.example", exploreUrl: "玄幻::https://js.example/e/xh" };',
+    'function search(k, p) { return []; }',
+    'function explore(url, page) { return [{ name: "分类书 " + page, bookUrl: url + "/p" + page }]; }',
+    'function getChapters(b) { return []; }',
+    'function getContent(c, b, n) { return "x"; }',
+  ].join('\n');
+  const out = await engine.category(
+    { ...source, mainJs: js },
+    { action: 'category', page: 2, filters: { explore: 'https://js.example/e/xh' } },
+    ctx(),
+  );
+  assert.equal(out.items.length, 1);
+  assert.equal(out.items[0]!.title, '分类书 2');
+  assert.equal(out.items[0]!.id, 'https://js.example/e/xh/p2');
+});
+
+test('没有 explore 函数 ⇒ 空列表（不是报错）', async () => {
+  const engine = new LegadoEngine();
+  const out = await engine.category({ ...source, mainJs: EMPTY_CONTENT_SCRIPT }, { action: 'category' }, ctx());
+  assert.equal(out.items.length, 0);
+});

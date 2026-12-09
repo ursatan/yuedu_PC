@@ -187,3 +187,76 @@ export function normalizeJsContent(value: unknown): string {
   }
   return '';
 }
+
+/** 发现页分类选项（上游 `config.exploreUrl`：JSON 数组、或「名称::url」用换行/`&&` 分隔） */
+export interface JsExploreOption {
+  name: string;
+  value: string;
+}
+
+/**
+ * 解析 `exploreUrl`。支持三种上游形态：
+ *  · JSON 数组：`[{title,name,url}]` 或 `["名称::url"]` 或 `["https://…"]`；
+ *  · 文本：`名称::url`，换行或 `&&` 分隔；
+ *  · 单个 URL（名字取 URL 尾段）。
+ * `url` 为空/是 `text` 类型的条目按上游语义**跳过**（本仓暂不做按钮/toggle 交互）。
+ */
+export function parseJsExploreUrl(raw: unknown): JsExploreOption[] {
+  const out: JsExploreOption[] = [];
+  const push = (name: string, url: string): void => {
+    const u = String(url ?? '').trim();
+    if (!u || /^https?:\/\//i.test(u) === false) return;
+    out.push({ name: String(name || u).trim(), value: u });
+  };
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return out;
+  if (text.startsWith('[')) {
+    try {
+      const arr = JSON.parse(text) as unknown;
+      if (Array.isArray(arr)) {
+        for (const one of arr) {
+          if (typeof one === 'string') {
+            const [n, u] = one.includes('::') ? one.split('::') : ['', one];
+            push(n ?? '', u ?? '');
+          } else if (one && typeof one === 'object') {
+            const o = one as Record<string, unknown>;
+            push(String(o['title'] ?? o['name'] ?? ''), String(o['url'] ?? ''));
+          }
+        }
+        return out;
+      }
+    } catch {
+      /* 落到文本分支 */
+    }
+  }
+  for (const seg of text.split(/\n|&&/)) {
+    const s2 = seg.trim();
+    if (!s2) continue;
+    const [n, u] = s2.includes('::') ? s2.split('::') : ['', s2];
+    push(n ?? '', u ?? '');
+  }
+  return out;
+}
+
+/**
+ * 读脚本顶层的 `config` 对象。
+ *
+ * 为什么需要：上游 `JsSourceConfig` 会把 `config` **提取到 `BookSource` 字段**上再入库；
+ * 本仓目前没有那层提取（导入是通用 JSON 路径），所以运行时 `rule.exploreUrl` 可能是空的，
+ * 真值只在 mainJs 里。这里按需读一次，作为字段缺省时的兜底。
+ */
+export async function readJsConfig(
+  evalJs: EvalJs,
+  source: JsSourceLike,
+): Promise<Record<string, unknown>> {
+  const code = `${String(source.mainJs ?? '')}
+;return JSON.stringify(typeof config === 'object' && config ? config : {})`;
+  try {
+    const raw = await evalJs(code, { baseUrl: String(source.bookSourceUrl ?? '') });
+    const text = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '{}');
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}

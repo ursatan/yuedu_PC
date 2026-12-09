@@ -119,13 +119,30 @@ test('⑤ 兜底：什么都没有时退回「第一个绝对 URL」（保持历
   assert.equal(url, 'https://cdn.test/page.html');
 });
 
-test('⑤ 优先级顺序：②（变量）胜过 ④（裸媒体 URL）', async () => {
-  const { url } = await mediaOf(
-    `<html><body><video src="https://cdn.test/tag.mp4"></video>
+/**
+ * ⚠️ **这条用例曾经是「标签 > 变量 > 裸 URL」，2026-12-09 按现行契约改正**（`#980`）。
+ *
+ * 现状（`05c3c55` 起）：`collectMediaCandidates` 末尾会按 `mediaRank` 做一次**稳定排序** ——
+ * HLS（`.m3u8`/`/hls/`/`format=m3u8`）排最前、预览片段排最后，其余保持原顺序。
+ * 这条排序是为了修「嗅探到 8 秒预览」「多集只拿到第 1 集」两类真实缺陷，**优先级高于**「来源形态」：
+ * 一个 `<video src="tag.mp4">` 与脚本里的 `file="from-var.m3u8"` 同时存在时，HLS 才是主候选。
+ *
+ * 所以这里锁的是**现行行为**（HLS 优先），并额外断言标签地址仍在候选集里（没被丢掉）。
+ */
+test('⑤ 排序：HLS 正片优先于 mp4（即使 mp4 写在 <video> 标签里）', async () => {
+  const html = `<html><body><video src="https://cdn.test/tag.mp4"></video>
        <script>var file="https://cdn.test/from-var.m3u8";</script>
-       <span>https://cdn.test/bare.m3u8</span></body></html>`,
-  );
-  assert.equal(url, 'https://cdn.test/tag.mp4', '标签 > 变量 > 裸 URL');
+       <span>https://cdn.test/bare.m3u8</span></body></html>`;
+  const { url, } = await mediaOf(html);
+  assert.equal(url, 'https://cdn.test/from-var.m3u8', 'HLS 优先（05c3c55 的排序契约）');
+  // 标签地址必须仍在候选里（不能被排序丢掉）
+  const c = (await new LegadoEngine().content(
+    makeRule(html),
+    { action: 'content', id: JSON.stringify({ chapterUrl: `${BASE}/play/1`, title: '第1集' }) },
+    makeCtx(),
+  )) as unknown as { media?: { url?: string; alternatives?: string[] } };
+  const all = [c.media?.url, ...(c.media?.alternatives ?? [])];
+  assert.ok(all.includes('https://cdn.test/tag.mp4'), `候选集应含标签地址，实际 ${JSON.stringify(all)}`);
 });
 
 test('★ 文本源（type=0）里只有一段裸 m3u8 → 必须升级为 media（麻豆传媒AI 形态）', async () => {

@@ -154,6 +154,8 @@ import {
   normalizeJsChapters,
   normalizeJsContent,
   normalizeJsSearch,
+  parseJsExploreUrl,
+  readJsConfig,
 } from './js-source';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -2629,12 +2631,74 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
   }
 
   async home(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    if (isJsSource(rule)) return this.runJsHome(rule, req, ctx);
     return this.runList(rule, 'home', req, ctx);
   }
 
   /** 分类：req.filters['explore'] = home 返回的选中分类 URL（exploreKinds 语义） */
   async category(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedListResult> {
+    if (isJsSource(rule)) return this.runJsExplore(rule, req, ctx);
     return this.runList(rule, 'home', req, ctx, req.filters?.['explore']);
+  }
+
+  /**
+   * **JS 源发现页**（`#979`）：`exploreUrl` 由 `config` 里声明（上游允许 JSON 数组或「名称::url」文本）。
+   * `home` 只负责把分类交给前端（不请求站点）；真正的列表由 `category` 调 `explore(url, page)` 取。
+   */
+  private async runJsHome(
+    rule: CompiledBookSource,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+  ): Promise<UnifiedListResult> {
+    // 字段优先（上游导入时会把 config 提取到 BookSource）；缺省时回读脚本里的 config
+    let explore = rule.exploreUrl;
+    if (!explore) {
+      const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+      const cfg = await readJsConfig(env.jsEval, rule);
+      explore = typeof cfg['exploreUrl'] === 'string' ? cfg['exploreUrl'] : JSON.stringify(cfg['exploreUrl'] ?? '');
+    }
+    const opts = parseJsExploreUrl(explore);
+    return {
+      items: [],
+      page: { page: Number(req.page ?? 1) || 1, pageCount: 0, total: 0, hasMore: false },
+      ...(opts.length ? { filters: [{ name: '分类', key: 'explore', options: opts }] } : {}),
+    };
+  }
+
+  /** JS 源分类：`explore(url, page)` ⇒ 与 search 同一套条目映射 */
+  private async runJsExplore(
+    rule: CompiledBookSource,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+  ): Promise<UnifiedListResult> {
+    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+    let exploreUrl = rule.exploreUrl;
+    if (!exploreUrl) {
+      const cfg = await readJsConfig(env.jsEval, rule);
+      exploreUrl = typeof cfg['exploreUrl'] === 'string' ? cfg['exploreUrl'] : JSON.stringify(cfg['exploreUrl'] ?? '');
+    }
+    const url = String(req.filters?.['explore'] ?? parseJsExploreUrl(exploreUrl)[0]?.value ?? '');
+    const page = Number(req.page ?? 1) || 1;
+    const call = await callJsFunction(env.jsEval, rule, 'explore', [url, page]);
+    if (!call.exists) {
+      // 没有 explore 函数 = 该 JS 源不支持发现页（不是错误，返回空列表 + 明确空态）
+      return { items: [], page: { page, pageCount: 0, total: 0, hasMore: false } };
+    }
+    const items = normalizeJsSearch(call.value).map((b, i) => ({
+      id: b.bookUrl,
+      kind: (bookTypeOf(rule) === BOOK_TYPE.image
+        ? 'image'
+        : bookTypeOf(rule) === BOOK_TYPE.audio
+          ? 'audio'
+          : 'book') as UnifiedItem['kind'],
+      title: b.name,
+      ...(b.coverUrl ? { cover: b.coverUrl } : {}),
+      ...(b.author ? { subtitle: b.author } : {}),
+      ...(b.intro ? { summary: b.intro } : {}),
+      layout: 'grid-card' as const,
+      payload: { bookUrl: b.bookUrl, ...(b.author ? { author: b.author } : {}), order: i },
+    }));
+    return { items, page: { page, pageCount: 0, total: items.length, hasMore: items.length > 0 } };
   }
 
   private async runList(
