@@ -1406,6 +1406,18 @@ export interface UiThemeConfig {
   backgroundImgPath: string | null;
   /** 背景图模糊半径（px 语义）。上游 `PreferKey.bgImageBlurring`，默认 0 = 不模糊 */
   backgroundImgBlur: number;
+
+  /* ---------------- 本仓扩展（用户 2026-12-08 授权「有必要可增加自有字段」） ----------------
+   * 上游没有「文字颜色」配置项：它按底色明暗**二选一**（`TEXT_SET`，阈值 0.5）。
+   * 用户诉求「想单独调文字色」在这套模型里无处表达 ⇒ 加三个可选字段：
+   *   · `textColor`  主文字（`--text-0`）
+   *   · `textColor2` 次要文字（`--text-1`；缺省 = 主文字向底色混合 18%）
+   *   · `textColor3` 弱文字（`--muted`/`--faint`；缺省 = 主文字向底色混合 45%/55%）
+   * **null / 缺省 = 自动**（保持原有派生 ⇒ 老数据与四套内置预设的行为不变）。
+   */
+  textColor?: string | null;
+  textColor2?: string | null;
+  textColor3?: string | null;
 }
 
 /**
@@ -1998,6 +2010,16 @@ export interface GlobalReaderPrefs {
    *  （`ThemeConfig.getNightTheme()`，`ThemeConfig.kt:354-386`）+ `dNThemeName`。
    *  **用哪个槽**由 `themeMode` 经 `isNightTheme` 决定（见 {@link UiThemeConfig} 注释第 2 条）。 */
   uiNightTheme: UiThemeConfig;
+  /**
+   * **阅读器配色是否跟随界面主题**（本仓扩展，2026-12-09 主题阶段 C）。
+   *
+   * 背景：界面主题（`uiDayTheme`/`uiNightTheme`）与阅读器配色（`ReadStyle.bgStr` 等）一直是**两套**，
+   * 用户改了界面底色，正文还是原来的；这条开关把阅读器底色/文字色接到界面主题上
+   * （`--rd-bg` ← `--bg-0`、正文色 ← `--text-0`、强调 ← 主色）。
+   * 默认 `false` = 保持原有独立配色，不改老用户观感。
+   */
+  readerFollowUiTheme?: boolean;
+
   /** **保存的命名主题列表**。对应上游 `themeConfig.json` / `ThemeConfig.configList`
    *  （`ThemeConfig.kt:53-56`，默认 {@link UI_THEME_PRESETS}）。
    *  ⚠️ **不含**当前生效的那两个槽 —— 上游也是分开存的（列表是 `themeConfig.json`，
@@ -2118,6 +2140,7 @@ export function emptyGlobalReaderPrefs(): GlobalReaderPrefs {
     uiDayTheme: { ...UI_THEME_PRESETS[0]! },
     uiNightTheme: { ...UI_THEME_PRESETS[0]! },
     uiThemes: UI_THEME_PRESETS.map((t) => ({ ...t })),
+    readerFollowUiTheme: false,
     cover: emptyUiCoverConfig(),
   };
 }

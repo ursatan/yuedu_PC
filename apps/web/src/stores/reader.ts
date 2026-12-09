@@ -667,7 +667,17 @@ export const useReaderStore = defineStore('reader', () => {
     return Math.min(100, Math.max(0, n));
   }
 
-  const readerColors = computed(() => readStyleColors(readStyle.value, readerColorSetName.value));
+  /**
+   * 阅读器配色。**阶段 C（2026-12-09）**：`readerFollowUiTheme` 打开时接到界面主题上
+   * （底色 = `--bg-0`、正文 = `--text-0`、强调 = `--brand`），否则保持原有独立配色。
+   * ⚠️ `uiThemeVars` 声明在下面：`computed` 惰性求值，安全（同文件第 534 行的同类说明）。
+   */
+  const readerColors = computed(() => {
+    const base = readStyleColors(readStyle.value, readerColorSetName.value);
+    if (!prefs.value.readerFollowUiTheme) return base;
+    const v = uiThemeVarsOf(uiTheme.value);
+    return { bg: v['--bg-0'] ?? base.bg, text: v['--text-0'] ?? base.text, accent: v['--brand'] ?? base.accent };
+  });
 
   /** 正文区的 CSS 自定义属性 + 前景色（供 `ReaderOverlay` 直接绑 `:style`）
    *

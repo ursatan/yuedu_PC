@@ -102,6 +102,27 @@ export function toRrGgBb(input: string | null | undefined): string {
   return `#${to2(c.r)}${to2(c.g)}${to2(c.b)}`;
 }
 
+/** 两个颜色按 `ratio`（0~1，1 = 全是 `to`）线性混合 —— 用于「文字往底色里退一档」 */
+export function blendColor(from: string, to: string, ratio: number): string {
+  const a = parseHex(from);
+  const b = parseHex(to);
+  const k = Math.min(1, Math.max(0, ratio));
+  const mix = (x: number, y: number): number => Math.round(x + (y - x) * k);
+  return `#${to2(mix(a.r, b.r))}${to2(mix(a.g, b.g))}${to2(mix(a.b, b.b))}`;
+}
+
+/**
+ * WCAG 对比度（1~21）。文字 / 对比度提示用。
+ * 公式：`(L1 + 0.05) / (L2 + 0.05)`，L 为相对亮度（见 {@link relLuminance}）。
+ */
+export function contrastRatio(fg: string, bg: string): number {
+  const l1 = relLuminance(parseHex(fg));
+  const l2 = relLuminance(parseHex(bg));
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
 /**
  * 在给定底色上可读的前景色（WCAG 对比度最大者）。
  * ⚠️ 只返回黑白两档 —— 上游也是这个思路（E-Ink 分支直接给 `Color.WHITE`/`Color.BLACK`），
@@ -180,9 +201,33 @@ export function uiThemeVars(t: UiThemeConfig): Record<string, string> {
   const bg = parseHex(t.backgroundColor, { r: 0x0b, g: 0x0d, b: 0x12, a: 1 });
   const light = relLuminance(bg) > 0.5;
   const dir = light ? -1 : 1; // 亮底往上变深、暗底往上变亮 —— 卡片永远比页面「浮」一层
-  const text = light ? TEXT_SET.light : TEXT_SET.dark;
+  const autoText = light ? TEXT_SET.light : TEXT_SET.dark;
+  /**
+   * 用户 2026-12-09（主题阶段 A）：文字色可单独配置。
+   * `textColor` 为空 ⇒ 保持原有「按底色亮度二选一」；给了就整套以它为准，
+   * 次要/弱文字缺省按 **向底色混合** 派生（18% / 45% / 55%）—— 这样任意底色下都不会糊成一片。
+   */
+  const given = String(t.textColor ?? '').trim();
+  const text = given
+    ? {
+        t0: toRrGgBb(given),
+        t1: String(t.textColor2 ?? '').trim()
+          ? toRrGgBb(String(t.textColor2))
+          : blendColor(given, t.backgroundColor, 0.18),
+        muted: String(t.textColor3 ?? '').trim()
+          ? toRrGgBb(String(t.textColor3))
+          : blendColor(given, t.backgroundColor, 0.45),
+        faint: String(t.textColor3 ?? '').trim()
+          ? blendColor(toRrGgBb(String(t.textColor3)), t.backgroundColor, 0.2)
+          : blendColor(given, t.backgroundColor, 0.55),
+      }
+    : autoText;
   const primary = t.primaryColor || '#4F8CFF';
   const accent = t.accentColor || '#A070FF';
+
+  const lum = relLuminance(bg);
+  /** 边框透明度基准（阶段 B）：亮底 0.10 / 中灰 0.12 / 暗底 0.07 */
+  const borderAlpha = lum > 0.6 ? 0.1 : lum > 0.25 ? 0.12 : 0.07;
 
   const vars: Record<string, string> = {
     // ── 背景：--bg-0 页面 / --bg-1 侧栏+顶栏（= bottomBackground，语义最接近的那项）/
@@ -198,9 +243,13 @@ export function uiThemeVars(t: UiThemeConfig): Record<string, string> {
     '--muted': text.muted,
     '--faint': text.faint,
 
-    // ── 边框：原来写死 rgba(255,255,255,α)（暗色假设）—— 亮底下会整个消失，改由文字色派生
-    '--border': withAlpha(text.t0, 0.07),
-    '--border-strong': withAlpha(text.t0, 0.14),
+    /**
+     * ── 边框：由文字色派生（原来写死 rgba(255,255,255,α)，亮底会整个消失）。
+     * 阶段 B（2026-12-09）：透明度**跟底色亮度走** —— 亮底需要更实的线才看得见，
+     * 中灰底（0.25~0.6）两侧都弱，再补一档。
+     */
+    '--border': withAlpha(text.t0, borderAlpha),
+    '--border-strong': withAlpha(text.t0, Math.min(0.3, borderAlpha * 2)),
 
     // ── 主色 / 强调色
     '--brand': primary,

@@ -5,7 +5,7 @@ import { useDiscoverStore } from '../stores/discover';
 // `#145`：主题 4 档（取值与文案照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
 // `#163`：界面主题（内置壁纸预设 + 给 <input type=color> 的 6 位归一）
-import { WALLPAPER_PRESETS, toRrGgBb } from '../styles/ui-theme';
+import { WALLPAPER_PRESETS, contrastRatio, toRrGgBb } from '../styles/ui-theme';
 // `#206`：主题包的导入/导出（格式与校验见 utils/theme-transfer.ts 的上游依据）
 import { themeBundleFileName, parseThemeInput } from '../utils/theme-transfer';
 import { UI_THEME_PRESETS } from '@yuedu/core/contract';
@@ -531,6 +531,19 @@ async function clearDefaultCover(): Promise<void> {
     coverBusy.value = false;
   }
 }
+
+/**
+ * 用户 2026-12-09（主题阶段 A）：文字色可调之后必须给**对比度提示**。
+ * 只在用户**显式**给了文字色时提示（自动档按底色亮度派生，本来就合规）；
+ * 阈值 4.5:1 = WCAG AA 正文；不阻塞保存 —— 用户有权利选自己喜欢的组合。
+ */
+const textContrast = computed(() => {
+  const t = theme.value;
+  const given = String(t.textColor ?? '').trim();
+  if (!given) return null;
+  const ratio = contrastRatio(toRrGgBb(given), t.backgroundColor);
+  return { ratio: Math.round(ratio * 10) / 10, ok: ratio >= 4.5 };
+});
 
 const SECTIONS = [
   { id: 'appearance', name: '外观' },
@@ -2057,6 +2070,42 @@ watch(section, (s) => {
             <label class="color-item"><input type="color" :value="toRrGgBb(theme.accentColor)" @change="reader.patchUiTheme({ accentColor: ($event.target as HTMLInputElement).value })" /><span>强调</span></label>
             <label class="color-item"><input type="color" :value="toRrGgBb(theme.backgroundColor)" @change="reader.patchUiTheme({ backgroundColor: ($event.target as HTMLInputElement).value })" /><span>界面底</span></label>
             <label class="color-item"><input type="color" :value="toRrGgBb(theme.bottomBackground)" @change="reader.patchUiTheme({ bottomBackground: ($event.target as HTMLInputElement).value })" /><span>侧栏底</span></label>
+          </div>
+          <!-- 用户 2026-12-09：文字颜色（原来没有入口，只能跟着底色自动选黑/白） -->
+          <div class="color-row" style="margin-top: 8px">
+            <label class="color-item">
+              <input type="color" :value="toRrGgBb(theme.textColor ?? '')" @change="reader.patchUiTheme({ textColor: ($event.target as HTMLInputElement).value })" />
+              <span>文字</span>
+            </label>
+            <label class="color-item">
+              <input type="color" :value="toRrGgBb(theme.textColor2 ?? '')" @change="reader.patchUiTheme({ textColor2: ($event.target as HTMLInputElement).value })" />
+              <span>次要文字</span>
+            </label>
+            <label class="color-item">
+              <input type="color" :value="toRrGgBb(theme.textColor3 ?? '')" @change="reader.patchUiTheme({ textColor3: ($event.target as HTMLInputElement).value })" />
+              <span>弱文字</span>
+            </label>
+            <button class="btn sm" title="恢复自动（按底色亮度选黑/白）"
+              @click="reader.patchUiTheme({ textColor: null, textColor2: null, textColor3: null })">自动</button>
+          </div>
+          <div v-if="textContrast" class="hint" :class="{ warn: !textContrast.ok }" data-text-contrast>
+            文字与界面底对比度 <b>{{ textContrast.ratio }}:1</b>
+            {{ textContrast.ok ? '（达到 WCAG AA 4.5:1）' : '（低于 4.5:1，正文可能不好读；可调亮/调暗文字或改底色）' }}
+          </div>
+        </div>
+
+        <!-- 阶段 C（2026-12-09）：阅读器是否跟随界面主题 -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <b>阅读器配色跟随界面主题</b>
+            <span>打开后正文底色/文字色/强调色用上面这套界面主题（关 = 各读各的，保持原独立配色）</span>
+          </div>
+          <div class="setting-input">
+            <label class="switch-line">
+              <input type="checkbox" :checked="!!reader.prefs.readerFollowUiTheme"
+                @change="reader.patchPrefs({ readerFollowUiTheme: ($event.target as HTMLInputElement).checked })" />
+              <span>跟随</span>
+            </label>
           </div>
         </div>
 
@@ -3775,6 +3824,9 @@ watch(section, (s) => {
  * 与既有 `.setting-row` 的区别：那两个分区是**表单网格**（标签 + 控件）而不是
  * 「一行一件事」，所以不复用 `.setting-row`（复用它会让标签被挤成 200px 宽的一列）。 */
 .hint { font-size: 11.5px; color: var(--muted); line-height: 1.7; }
+.switch-line { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-1); cursor: pointer; }
+/* 对比度不达标：只提示不阻塞（用户 2026-12-09 主题阶段 A） */
+.hint.warn { color: var(--warning, #f1b14a); }
 /* `#209` 桌面端分区：把「未生效/不可用」的原因染成告警色（这些原因必须看得见，不能只落日志） */
 .desk-bad { color: var(--orange); }
 .hint code, .sh-sub code {

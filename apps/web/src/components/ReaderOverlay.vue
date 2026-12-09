@@ -1312,6 +1312,16 @@ watch(
 async function nextChapterPastEnd(fromDrag = false): Promise<void> {
   const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
   if (!(r.chapter && r.chapterIdx < lastIdx)) {
+    /**
+     * 用户 2026-12-09：「尾章后翻**无提示**」。
+     * 上游语义与「第 1 章往前」对称：第 1 章首页再往前 `moveToPrevChapter` 返回 false ⇒ 弹提示；
+     * 末章末页再往后同理必须**明确提示**（静默返回会让用户以为翻页失灵）。
+     */
+    if (r.chapter && r.chapterIdx >= lastIdx) {
+      edgeFlash.value = 1;
+      window.setTimeout(() => { edgeFlash.value = 0; }, 260);
+      toast('已是最后一页', 'info');
+    }
     if (fromDrag && curlHop) cancelCurlHop();
     return;
   }

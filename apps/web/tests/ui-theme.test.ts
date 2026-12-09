@@ -13,10 +13,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { emptyGlobalReaderPrefs, emptyUiCoverConfig, type UiThemeConfig } from '@yuedu/core/contract';
+import { UI_THEME_PRESETS, emptyGlobalReaderPrefs, emptyUiCoverConfig, type UiThemeConfig } from '@yuedu/core/contract';
 
 import {
+  blendColor,
   contrastOn,
+  contrastRatio,
   coverParamsFor,
   coverTextColors,
   coverTitleDivisor,
@@ -243,4 +245,44 @@ test('coverTitleDivisor：长书名降一档 —— 阈值按本仓 3:4 竖版�
     (n) => (n - 2) * largeTextHeight > W * (4 / 3) * 0.7 || (n - 3) * largeTextHeight > W * (4 / 3) * 0.6,
   );
   assert.equal(small43[0], 9, '上游 4:3 比例下是 9 —— 与文档注释里的说明一致');
+});
+
+/* ------------------------------------------------------------------ *
+ * 主题阶段 A（2026-12-09）：文字色可配 + 对比度提示
+ * ------------------------------------------------------------------ */
+
+test('contrastRatio：黑白 21:1、同色 1:1（WCAG 公式）', () => {
+  assert.equal(Math.round(contrastRatio('#000000', '#FFFFFF')), 21);
+  assert.equal(Math.round(contrastRatio('#4F8CFF', '#4F8CFF')), 1);
+});
+
+test('blendColor：ratio=0 原色、1 全目标色、0.5 取中', () => {
+  assert.equal(blendColor('#000000', '#FFFFFF', 0), '#000000');
+  assert.equal(blendColor('#000000', '#FFFFFF', 1), '#ffffff');
+  assert.equal(blendColor('#000000', '#FFFFFF', 0.5), '#808080');
+});
+
+test('给了 textColor ⇒ --text-0 用它，--text-1/--muted 自动向底色混合（不再二选一硬切）', () => {
+  const t: UiThemeConfig = {
+    ...UI_THEME_PRESETS[0]!,
+    backgroundColor: '#F5F5F5',
+    bottomBackground: '#EEEEEE',
+    textColor: '#5A3E2B',
+  };
+  const v = uiThemeVars(t);
+  assert.equal(v['--text-0'], '#5a3e2b');
+  assert.notEqual(v['--text-1'], '#5a3e2b', '次要文字应比主文字更淡');
+  assert.ok(contrastRatio(v['--text-0']!, '#F5F5F5') >= 4.5, '示例组合应达到 AA');
+});
+
+test('textColor=null ⇒ 回落到「按底色亮度自动」（老数据行为不变）', () => {
+  const dark = uiThemeVars({ ...UI_THEME_PRESETS[0]!, textColor: null });
+  assert.equal(dark['--text-0'], '#E8ECF1');
+  const lightTheme = uiThemeVars({
+    ...UI_THEME_PRESETS[0]!,
+    backgroundColor: '#F5F5F5',
+    bottomBackground: '#EEEEEE',
+    textColor: null,
+  });
+  assert.equal(lightTheme['--text-0'], '#1B1E24');
 });
