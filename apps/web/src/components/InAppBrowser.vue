@@ -519,6 +519,8 @@ const remoteFileInput = ref<HTMLInputElement | null>(null);
 /** 中文输入法：隐藏输入框承接 IME 组合结果，再整段 `insertText` 到远端 */
 const remoteIme = ref<HTMLInputElement | null>(null);
 let remoteTimer: ReturnType<typeof setInterval> | undefined;
+/** 帧推送通道（`#975`）：SSE 失败会自动退回轮询 */
+let remoteStream: EventSource | null = null;
 
 async function startRemote(): Promise<void> {
   const u = cur.value;
@@ -540,12 +542,14 @@ async function startRemote(): Promise<void> {
     err.value = '';
     stopRemoteLoop();
     /**
-     * 用户 2026-12-07：「远程画面卡顿」。
-     * 260ms（≈4fps）太钝；90ms（≈11fps）仍不够顺。现在 50ms（≈20fps），
-     * 且靠 `seq` 去重：画面没变化时**不请求新帧也不重绘**（静止页零开销）。
+     * 用户 2026-12-07：「远程画面卡顿」→ 12-09 `#975`：**改成服务端推帧**。
+     *
+     * 轮询的瓶颈不在 50ms 间隔，而在「发请求 → 服务端取帧 → 回包」这一整个 RTT：
+     * 间隔再小也得等一轮往返。SSE 由服务端在**帧变化时立刻写**，首字节延迟 ≈ 本地 RTT，
+     * 静止页只发 1s 心跳 ⇒ 比轮询更快也更省。
+     * 推送不可用（代理缓冲旧实现 / EventSource 报错）时自动退回 50ms 轮询，行为不变。
      */
-    remoteTimer = setInterval(() => void pullFrame(), 50);
-    await pullFrame();
+    startRemoteStream();
   } catch (e) {
     err.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -573,6 +577,7 @@ function focusRemoteIme(): void {
 function stopRemoteLoop(): void {
   if (remoteTimer) clearInterval(remoteTimer);
   remoteTimer = undefined;
+  closeRemoteStream();
 }
 
 async function stopRemote(): Promise<void> {
@@ -593,6 +598,49 @@ async function stopRemote(): Promise<void> {
   }
 }
 
+/**
+ * 帧推送（SSE）。首帧到达前出错 ⇒ 退回轮询；正常断开（关窗/切源）由 `stopRemoteLoop` 收尾。
+ */
+function startRemoteStream(): void {
+  stopRemoteLoop();
+  const id = remoteId.value;
+  if (!id) return;
+  try {
+    remoteStream = new EventSource(`/api/remote-browser/stream?id=${encodeURIComponent(id)}`);
+    let got = false;
+    remoteStream.onmessage = (ev: MessageEvent<string>) => {
+      got = true;
+      try {
+        applyFrame(JSON.parse(ev.data) as FramePayload);
+      } catch {
+        /* 坏帧忽略 */
+      }
+    };
+    remoteStream.onerror = () => {
+      // 已收到过帧 ⇒ 只在彻底关闭时回退；否则说明服务端流断（重启/超时）
+      closeRemoteStream();
+      if (remoteOn.value) startRemotePolling();
+      void got;
+    };
+  } catch {
+    startRemotePolling();
+  }
+}
+
+function closeRemoteStream(): void {
+  if (remoteStream) {
+    remoteStream.close();
+    remoteStream = null;
+  }
+}
+
+/** 回落：原来的 50ms 轮询 */
+function startRemotePolling(): void {
+  if (remoteTimer) return;
+  remoteTimer = setInterval(() => void pullFrame(), 50);
+  void pullFrame();
+}
+
 async function pullFrame(): Promise<void> {
   if (!remoteOn.value || !remoteId.value) return;
   try {
@@ -605,7 +653,7 @@ async function pullFrame(): Promise<void> {
       if (j.error && /不存在|结束/.test(j.error)) await stopRemote();
       return;
     }
-    if (j.hover !== undefined) remoteHover.value = j.hover ?? '';
+    applyFrame(j);
     if (j.filePick !== undefined) remoteFilePick.value = !!j.filePick;
     /**
      * 页面里点了「站外 / 新窗口」链接：服务端代理已 `preventDefault` 并上报 ⇒
@@ -633,6 +681,31 @@ async function pullFrame(): Promise<void> {
     }
   } catch {
     /* 单帧失败继续下一帧 */
+  }
+}
+
+/** 一帧的数据形状（轮询与 SSE 共用） */
+interface FramePayload {
+  ok?: boolean; jpeg?: string; seq?: number; url?: string; hover?: string; open?: string;
+  filePick?: boolean; error?: string;
+}
+
+/** 帧后处理：状态条 / 文件选择 / 站外跳转 / 地址栏 / 重绘（轮询与推流走同一份） */
+function applyFrame(j: FramePayload): void {
+  if (!j.jpeg) return;
+  if (j.hover !== undefined) remoteHover.value = j.hover ?? '';
+  if (j.filePick !== undefined) remoteFilePick.value = !!j.filePick;
+  if (j.open) void remoteInput({ kind: 'goto', url: j.open });
+  if (j.url && j.url !== viewUrl.value) {
+    viewUrl.value = j.url;
+    input.value = j.url;
+  }
+  if (j.seq !== undefined && j.seq === lastFrameSeq) return;
+  lastFrameSeq = j.seq ?? -1;
+  void drawRemoteFrame(j.jpeg);
+  if (Date.now() - lastDlCheck > 2000) {
+    lastDlCheck = Date.now();
+    void refreshDownloads();
   }
 }
 

@@ -4410,6 +4410,54 @@ app.post<{ Body: { id?: string; level?: 'hd' | 'sd' } }>('/api/remote-browser/qu
   }
 });
 
+/**
+ * **帧推送（SSE）** —— `#975`：把「每 50ms 轮询一帧」换成服务端主动推。
+ *
+ * 为什么是 SSE 而不是 WebSocket：客户端只需**单向**收帧（输入走独立 POST），
+ * SSE 复用 HTTP、无新依赖、断线由 EventSource 自己重连；WebSocket 还得引 `ws` 并自己管心跳。
+ *
+ * 帧内容与 `/api/remote-browser/frame` 完全一致（同一 `grabFrame`）⇒ 前端两条路可无缝切换：
+ * 推送不可用（代理缓冲/旧浏览器）时自动退回轮询。
+ */
+app.get<{ Querystring: { id?: string } }>('/api/remote-browser/stream', async (req, reply) => {
+  const id = String(req.query?.id ?? '');
+  reply.hijack();
+  const raw = reply.raw;
+  raw.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  });
+  let closed = false;
+  req.raw.on('close', () => { closed = true; });
+  let lastSeq = -1;
+  let lastSent = 0;
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  try {
+    while (!closed) {
+      const f = await grabFrame(id);
+      const now = Date.now();
+      // 画面没变就少发（1s 一次心跳），变了立刻发 —— 这是「比轮询快」的关键
+      if (f.seq !== lastSeq || now - lastSent > 1000) {
+        lastSeq = f.seq;
+        lastSent = now;
+        raw.write(`data: ${JSON.stringify(f)}\n\n`);
+      } else {
+        await sleep(16);
+      }
+    }
+  } catch (e) {
+    try {
+      raw.write(`event: error\ndata: ${JSON.stringify({ error: e instanceof Error ? e.message : String(e) })}\n\n`);
+    } catch {
+      /* 已断开 */
+    }
+  } finally {
+    try { raw.end(); } catch { /* ignore */ }
+  }
+});
+
 app.get<{ Querystring: { id?: string } }>('/api/remote-browser/downloads', async (req, reply) => {
   try {
     return { ok: true, files: await listDownloads(String(req.query?.id ?? '')) };
