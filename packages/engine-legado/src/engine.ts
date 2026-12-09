@@ -64,6 +64,8 @@ import {
   type UnifiedListResult,
   type UnifiedDetail,
   type UnifiedContent,
+  type UnifiedReviewDetail,
+  type UnifiedReviewSummary,
   type UnifiedChapter,
   type UnifiedItem,
   type ValidationIssue,
@@ -153,6 +155,8 @@ import {
   jsSourceCapabilities,
   normalizeJsChapters,
   normalizeJsContent,
+  normalizeJsReviewDetail,
+  normalizeJsReviewSummary,
   normalizeJsSearch,
   parseJsExploreUrl,
   readJsConfig,
@@ -1872,6 +1876,27 @@ const BOOK_TYPE = { video: 4, text: 8, audio: 32, image: 64, webFile: 128 } as c
  * else { java.startBrowser(path, book.name); path }` ⇒ 恒走 else ⇒ 只返回一个（还是
  * `indexOf("source")` 为 -1 时切出来的）垃圾 URL ⇒ 用户看到「本话图片加载为空」。
  */
+/**
+ * 段评两个动作的实参：`chapter` / `book` 都以**普通字段对象**传给脚本
+ * （上游 `JsSourceEngine.buildScope` 传的是 Kotlin 实体；本仓给等价的纯数据，
+ * 脚本里 `chapter.title` / `book.bookUrl` 照样能读）。
+ */
+function jsReviewEntities(
+  rule: CompiledBookSource,
+  req: UnifiedRequest,
+): { chapter: Record<string, unknown>; book: Record<string, unknown> } {
+  const payload = readPayload(req.id);
+  const chapterUrl = String(payload.chapterUrl ?? '');
+  return {
+    chapter: { ...payload, title: String(payload.title ?? ''), url: chapterUrl },
+    book: {
+      bookUrl: String(payload.bookUrl ?? rule.bookSourceUrl ?? ''),
+      name: String(payload.name ?? payload.bookName ?? payload.title ?? ''),
+      author: String(payload.author ?? ''),
+    },
+  };
+}
+
 function bookTypeOf(rule: { bookSourceType?: unknown }): number {
   switch (Number(rule.bookSourceType ?? 0)) {
     case 1:
@@ -2563,7 +2588,11 @@ function mergeInputFromRequest(filters: Record<string, string> | undefined, info
 export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
   readonly kind = 'legado';
   readonly version = '0.1.0';
-  readonly capabilities: EngineAction[] = ['home', 'category', 'search', 'detail', 'content', 'play', 'login'];
+  readonly capabilities: EngineAction[] = [
+    'home', 'category', 'search', 'detail', 'content', 'play', 'login',
+    // `#979` 段评（只有单文件 JS 源实现；规则源的段评在服务端 `review.ts` 里走另一条路）
+    'reviewSummary', 'reviewDetail',
+  ];
   /** preUpdateJs 去重（同一个请求上下文只执行一次；对齐 Legado 每次更新目录执行一次） */
   private readonly preUpdateRan = new WeakSet<object>();
 
@@ -4998,6 +5027,49 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       ...(summary ? { summary } : {}),
       chapters,
     };
+  }
+
+  /**
+   * **段评统计**（`#979`）：JS 源调 `getReviewSummary(chapter, book)`。
+   * 规则源不走这里（服务端 `apps/server/src/review.ts` 用 `ruleReview` + 选择器）。
+   */
+  async reviewSummary(
+    rule: CompiledBookSource,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+  ): Promise<UnifiedReviewSummary> {
+    if (!isJsSource(rule)) {
+      throw new EngineError('UNSUPPORTED_ACTION', 'validate', {
+        engine: this.kind, sourceId: ctx.sourceId, rule: 'reviewSummary', trace: [],
+      });
+    }
+    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+    const { chapter, book } = jsReviewEntities(rule, req);
+    const call = await callJsFunction(env.jsEval, rule, 'getReviewSummary', [chapter, book]);
+    if (!call.exists) return { counts: {}, keys: {} };
+    return normalizeJsReviewSummary(call.value);
+  }
+
+  /** **段评详情**（`#979`）：JS 源调 `getReviewDetail(chapter, book, paraIndex, paraData, page)` */
+  async reviewDetail(
+    rule: CompiledBookSource,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+  ): Promise<UnifiedReviewDetail> {
+    if (!isJsSource(rule)) {
+      throw new EngineError('UNSUPPORTED_ACTION', 'validate', {
+        engine: this.kind, sourceId: ctx.sourceId, rule: 'reviewDetail', trace: [],
+      });
+    }
+    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+    const payload = readPayload(req.id);
+    const { chapter, book } = jsReviewEntities(rule, req);
+    const paraIndex = Number(payload.paraIndex ?? 1) || 1;
+    const paraData = String(payload.paraData ?? paraIndex);
+    const page = Number(payload.page ?? req.page ?? 1) || 1;
+    const call = await callJsFunction(env.jsEval, rule, 'getReviewDetail', [chapter, book, paraIndex, paraData, page]);
+    if (!call.exists) return { items: [] };
+    return normalizeJsReviewDetail(call.value) as UnifiedReviewDetail;
   }
 
   async login(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedLoginResult> {

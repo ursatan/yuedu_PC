@@ -260,3 +260,89 @@ export async function readJsConfig(
     return {};
   }
 }
+
+/* ---------------- 段评（上游 JsSourceReview 的数据形状） ---------------- */
+
+/**
+ * `getReviewSummary` 的返回：`[{ paraIndex, count, paraData }]`。
+ * `paraIndex = -1` 表示「章节标题」；`count > 0` 才收录（上游同款）；
+ * `paraData` 是不透明键，缺省用序号字符串。
+ */
+export function normalizeJsReviewSummary(value: unknown): {
+  counts: Record<string, number>;
+  keys: Record<string, string>;
+} {
+  const counts: Record<string, number> = {};
+  const keys: Record<string, string> = {};
+  const arr = Array.isArray(value) ? value : [];
+  for (const one of arr) {
+    if (!one || typeof one !== 'object') continue;
+    const o = one as Record<string, unknown>;
+    const idx = Number.parseInt(String(o['paraIndex'] ?? ''), 10);
+    if (!Number.isFinite(idx) || (idx !== -1 && idx <= 0)) continue;
+    const count = Math.max(0, Number.parseInt(String(o['count'] ?? '0'), 10) || 0);
+    if (count <= 0) continue;
+    counts[String(idx)] = count;
+    keys[String(idx)] = String(o['paraData'] ?? idx);
+  }
+  return { counts, keys };
+}
+
+/** 段评内容：字符串，或 `{ text, replyToName, img, audio, time, likeCount, replyCount }` */
+function reviewContentOf(v: unknown): { content: string; time?: string; replyCount?: number } {
+  if (typeof v === 'string') return { content: v };
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    return {
+      content: String(o['text'] ?? ''),
+      ...(o['time'] ? { time: String(o['time']) } : {}),
+      ...(o['replyCount'] != null ? { replyCount: Number(o['replyCount']) || 0 } : {}),
+    };
+  }
+  return { content: '' };
+}
+
+/**
+ * `getReviewDetail` 的返回：`{ items: [...], nextPageUrl }`。
+ * 主评论**不内嵌 replies**（上游约定：回复走 `getReviewReplies`），这里只读 `items`。
+ */
+export function normalizeJsReviewDetail(value: unknown): {
+  items: Array<{
+    id: string;
+    avatar?: string;
+    name?: string;
+    badges?: string[];
+    content: string;
+    time?: string;
+    replyCount?: number;
+  }>;
+  next?: string;
+} {
+  const o = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  const arr = Array.isArray(o['items']) ? (o['items'] as unknown[]) : [];
+  const items: ReturnType<typeof normalizeJsReviewDetail>['items'] = [];
+  for (const one of arr) {
+    if (!one || typeof one !== 'object') continue;
+    const it = one as Record<string, unknown>;
+    const id = String(it['id'] ?? '');
+    if (!id) continue; // 上游：主评论必须带非空 id
+    const c = reviewContentOf(it['content']);
+    const badges = Array.isArray(it['badges'])
+      ? (it['badges'] as unknown[]).map((b) => String(b)).filter(Boolean)
+      : String(it['badge'] ?? '')
+          .split(/[;,\n]/)
+          .map((x) => x.trim())
+          .filter(Boolean);
+    items.push({
+      id,
+      ...(it['avatar'] ? { avatar: String(it['avatar']) } : {}),
+      ...(it['name'] ? { name: String(it['name']) } : {}),
+      ...(badges.length ? { badges } : {}),
+      content: c.content,
+      ...(c.time ? { time: c.time } : {}),
+      ...(c.replyCount != null ? { replyCount: c.replyCount } : {}),
+    });
+  }
+  const next = String(o['nextPageUrl'] ?? '').trim();
+  return { items, ...(next ? { next } : {}) };
+}

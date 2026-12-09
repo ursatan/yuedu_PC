@@ -166,3 +166,53 @@ test('没有 explore 函数 ⇒ 空列表（不是报错）', async () => {
   const out = await engine.category({ ...source, mainJs: EMPTY_CONTENT_SCRIPT }, { action: 'category' }, ctx());
   assert.equal(out.items.length, 0);
 });
+
+/* ---------------- 段评（getReviewSummary / getReviewDetail）---------------- */
+
+test('JS 源段评统计：paraIndex=-1 表示章节标题，count<=0 不收', async () => {
+  const engine = new LegadoEngine();
+  const js = [
+    'function getReviewSummary(chapter, book) {',
+    '  return [{ paraIndex: 1, count: 3, paraData: "p1" }, { paraIndex: 2, count: 0 }, { paraIndex: -1, count: 2, paraData: "title" }];',
+    '}',
+  ].join('\n');
+  const out = await engine.reviewSummary(
+    { ...source, mainJs: SCRIPT + js },
+    { action: 'reviewSummary', id: JSON.stringify({ chapterUrl: 'https://js.example/c/1', bookUrl: 'https://js.example/b/1' }) },
+    ctx(),
+  );
+  assert.deepEqual(out.counts, { '1': 3, '-1': 2 }, '0 条的段不收录；-1 保留');
+  assert.equal(out.keys['1'], 'p1');
+});
+
+test('JS 源段评详情：content 支持对象形态（time/replyCount），缺 id 的条目丢弃', async () => {
+  const engine = new LegadoEngine();
+  const js = [
+    'function getReviewDetail(chapter, book, paraIndex, paraData, page) {',
+    '  return { items: [',
+    '    { id: "c1", name: "甲", content: { text: "好看", replyCount: 2, time: "12:01" } },',
+    '    { id: "", content: "无 id 应丢弃" }',
+    '  ], nextPageUrl: null };',
+    '}',
+  ].join('\n');
+  const out = await engine.reviewDetail(
+    { ...source, mainJs: SCRIPT + js },
+    { action: 'reviewDetail', id: JSON.stringify({ chapterUrl: 'https://js.example/c/1', paraIndex: 1 }) },
+    ctx(),
+  );
+  assert.equal(out.items.length, 1);
+  assert.equal(out.items[0]!.id, 'c1');
+  assert.equal(out.items[0]!.content, '好看');
+  assert.equal(out.items[0]!.replyCount, 2);
+  assert.equal(out.items[0]!.time, '12:01');
+});
+
+test('规则源调段评动作 ⇒ UNSUPPORTED_ACTION（不静默返回空）', async () => {
+  const engine = new LegadoEngine();
+  // 这个源**没有** mainJs（规则源）⇒ 段评动作不支持，必须明确报错
+  const ruleSource = { bookSourceName: '规则源', bookSourceUrl: 'https://rule.example' } as unknown as CompiledBookSource;
+  await assert.rejects(
+    () => engine.reviewSummary(ruleSource, { action: 'reviewSummary', id: '{}' }, ctx()),
+    /UNSUPPORTED_ACTION/,
+  );
+});

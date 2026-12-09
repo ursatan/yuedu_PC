@@ -4450,8 +4450,26 @@ app.post<{ Params: { id: string }; Body: { url?: string; chapterUrl?: string } }
     const url = String(req.body?.chapterUrl ?? req.body?.url ?? '');
     if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: 'BAD_URL' });
     const src = hub.sources.get(sid) as { raw?: unknown } | undefined;
-    const rules = (src?.raw as { ruleReview?: unknown } | undefined)?.ruleReview;
-    if (!rules) return reply.code(400).send({ error: '该源没有段评规则（ruleReview）' });
+    const raw = (src?.raw ?? {}) as { ruleReview?: unknown; mainJs?: string };
+    /**
+     * **JS 源优先**（`#979`）：单文件 JS 源用 `getReviewSummary(chapter, book)`，
+     * 结果形状由引擎统一成 `{counts,keys}`；没有该函数的 JS 源再退回规则路（`ruleReview`）。
+     */
+    const isJs = typeof raw.mainJs === 'string' && /function\s+getReviewSummary\s*\(/.test(raw.mainJs);
+    if (isJs) {
+      try {
+        const out = await hub.run(
+          'reviewSummary',
+          sid,
+          { action: 'reviewSummary', id: JSON.stringify({ chapterUrl: url, bookUrl: req.body?.url ?? url }) },
+        );
+        return { ok: true, summary: out };
+      } catch (e) {
+        return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    const rules = raw.ruleReview;
+    if (!rules) return reply.code(400).send({ error: '该源没有段评规则（ruleReview / getReviewSummary）' });
     try {
       const port = process.env.PORT || '3100';
       const r = await fetch(`http://127.0.0.1:${port}/api/proxy?u=${encodeURIComponent(url)}&sid=${encodeURIComponent(sid)}`);
@@ -4464,15 +4482,40 @@ app.post<{ Params: { id: string }; Body: { url?: string; chapterUrl?: string } }
   },
 );
 
-app.post<{ Params: { id: string }; Body: { url?: string; chapterUrl?: string } }>(
+app.post<{
+  Params: { id: string };
+  Body: { url?: string; chapterUrl?: string; paraIndex?: number; paraData?: string; page?: number };
+}>(
   '/api/sources/:id/review/detail',
   async (req, reply) => {
     const sid = String(req.params.id ?? '');
     const url = String(req.body?.chapterUrl ?? req.body?.url ?? '');
     if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: 'BAD_URL' });
     const src = hub.sources.get(sid) as { raw?: unknown } | undefined;
-    const rules = (src?.raw as { ruleReview?: unknown } | undefined)?.ruleReview;
-    if (!rules) return reply.code(400).send({ error: '该源没有段评规则（ruleReview）' });
+    const raw = (src?.raw ?? {}) as { ruleReview?: unknown; mainJs?: string };
+    const isJs = typeof raw.mainJs === 'string' && /function\s+getReviewDetail\s*\(/.test(raw.mainJs);
+    if (isJs) {
+      try {
+        const out = await hub.run(
+          'reviewDetail',
+          sid,
+          {
+            action: 'reviewDetail',
+            id: JSON.stringify({
+              chapterUrl: url,
+              paraIndex: Number(req.body?.paraIndex ?? 1) || 1,
+              paraData: req.body?.paraData ?? '',
+              page: Number(req.body?.page ?? 1) || 1,
+            }),
+          },
+        );
+        return { ok: true, detail: out };
+      } catch (e) {
+        return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    const rules = raw.ruleReview;
+    if (!rules) return reply.code(400).send({ error: '该源没有段评规则（ruleReview / getReviewDetail）' });
     try {
       const port = process.env.PORT || '3100';
       const r = await fetch(`http://127.0.0.1:${port}/api/proxy?u=${encodeURIComponent(url)}&sid=${encodeURIComponent(sid)}`);

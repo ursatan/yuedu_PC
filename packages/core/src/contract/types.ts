@@ -18,6 +18,13 @@ export type EngineAction =
   | 'detail' // 详情（书籍信息 / 目录 / 影视详情）
   | 'content' // 正文
   | 'play' // 播放地址解析
+  /**
+   * 段评（2026-12-09 `#979`）：单文件 JS 源的 `getReviewSummary` / `getReviewDetail`。
+   * 为什么做成**动作**而不是塞进 content：段评是「按需拉一层附加数据」，拉失败不该影响正文，
+   * 上游也是独立入口（`ReviewRuleParser` / `JsSourceReview`）。
+   */
+  | 'reviewSummary'
+  | 'reviewDetail'
   | 'start' // `#404` RSS 启动页（startHtml，webView 型源）
   | 'login'; // 源登录（loginUrl / loginUi）
 
@@ -640,6 +647,32 @@ export interface ContentUiMark {
   style?: 'text' | 'full';
   /** 可读标签（`title` / 无障碍；源没给类型时为空） */
   label?: string;
+}
+
+/** 段评条目（对齐上游 `JsSourceReview.parseDetailObject` 的可用字段） */
+export interface UnifiedReviewItem {
+  id: string;
+  avatar?: string;
+  name?: string;
+  badges?: string[];
+  content: string;
+  time?: string;
+  /** 回复数（主评论不内嵌回复，见上游约定） */
+  replyCount?: number;
+  replies?: UnifiedReviewItem[];
+}
+
+/** 段评统计：段落序号（字符串化，`-1` = 章节标题）→ 条数 / 不透明键 */
+export interface UnifiedReviewSummary {
+  counts: Record<string, number>;
+  keys: Record<string, string>;
+}
+
+/** 段评详情：某一页的评论 + 下一页信号 */
+export interface UnifiedReviewDetail {
+  items: UnifiedReviewItem[];
+  /** 非空 = 还有下一页（上游语义：只是信号，翻页靠 `page + 1`） */
+  next?: string;
 }
 
 export interface UnifiedPlay {
