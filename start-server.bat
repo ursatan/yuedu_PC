@@ -235,7 +235,7 @@ pause
 
 goto :eof
 
-rem 找不到 node：给出可执行建议，而不是让 cmd 报「不是内部或外部命令」
+rem no node found: print actionable guidance instead of a cmd syntax error
 :nonode
 echo [YueDu] node.exe not found.
 echo [YueDu] This .bat is a DEVELOPER helper. Normal users should run YueDu.exe
