@@ -55,6 +55,9 @@ const htmlView = ref('');
 const htmlBusy = ref(false);
 const htmlRendering = ref(false);
 const htmlErr = ref('');
+/** 渲染层信息与提示（`/api/doctor/fetch-page` 返回的 `layers` / `hints`，诊断用） */
+const htmlLayers = ref<unknown>(null);
+const htmlHints = ref<string[]>([]);
 const htmlSize = computed(() => (htmlView.value ? `${htmlView.value.length} 字符` : ''));
 
 /**
@@ -119,7 +122,11 @@ async function loadRenderedSource(): Promise<void> {
       body: JSON.stringify({ url: u, ...(props.sourceId ? { sourceId: props.sourceId } : {}) }),
     });
     if (!r.ok) throw new Error(`动态取页失败 HTTP ${r.status}`);
-    const j = (await r.json()) as { ok?: boolean; html?: string; error?: string };
+    const j = (await r.json()) as {
+      ok?: boolean; html?: string; error?: string; layers?: unknown; hints?: string[];
+    };
+    htmlLayers.value = j?.layers ?? null;
+    htmlHints.value = Array.isArray(j?.hints) ? j.hints : [];
     if (!j?.ok || !j.html) throw new Error(j?.error || '渲染层没有返回内容（这台机器没有可用 Chromium？）');
     htmlView.value = j.html;
   } catch (e) {
@@ -141,6 +148,27 @@ async function loadRenderedSource(): Promise<void> {
     }
   } finally {
     htmlRendering.value = false;
+  }
+}
+
+/**
+ * 复制诊断信息（`#974` 用户报「偶发动态取页失败」）：把**当时**的 URL / 错误 / 层信息 / UA 一起复制，
+ * 便于贴回来定位——纯靠一句「失败了」没法复现。
+ */
+async function copyDiag(): Promise<void> {
+  const diag = {
+    at: new Date().toISOString(),
+    url: String(props.url ?? ''),
+    sourceId: props.sourceId ?? '',
+    error: htmlErr.value,
+    layers: htmlLayers.value,
+    hints: htmlHints.value,
+    ua: navigator.userAgent,
+  };
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(diag, null, 2));
+  } catch {
+    /* 剪贴板不可用就算了，不打断用户 */
   }
 }
 
@@ -243,9 +271,17 @@ async function onReset(): Promise<void> {
                 @click="loadRenderedSource()"
               >{{ htmlRendering ? '渲染中…' : '🖥 动态取页' }}</button>
             </div>
-            <div v-if="htmlErr" class="sc-err" data-sc-src-err>{{ htmlErr }}</div>
-            <pre v-else-if="htmlView" class="sc-src" data-sc-src>{{ htmlView }}</pre>
-            <div v-else class="sc-empty">{{ htmlBusy ? '正在取当前页面源码…' : '没有可显示的源码（本地书 / 纯文本正文没有网页源码）' }}</div>
+            <!--
+              2026-12-09：错误提示与源码**并存**。
+              旧写法 `v-if="htmlErr"` / `v-else-if="htmlView"` 互斥 —— 而「动态取页失败 ⇒ 退静态取页」
+              会**同时**写 error 和 html ⇒ 用户只看到报错、看不到兜底拿到的 HTML（等于兜底白做）。
+            -->
+            <div v-if="htmlErr" class="sc-err" data-sc-src-err>
+              <span>{{ htmlErr }}</span>
+              <button class="btn mini" style="margin-left: 8px" data-sc-src-diag @click="copyDiag">复制诊断</button>
+            </div>
+            <pre v-if="htmlView" class="sc-src" data-sc-src>{{ htmlView }}</pre>
+            <div v-else-if="!htmlErr" class="sc-empty">{{ htmlBusy ? '正在取当前页面源码…' : '没有可显示的源码（本地书 / 纯文本正文没有网页源码）' }}</div>
           </section>
 
           <!-- ② 中：CSS -->
