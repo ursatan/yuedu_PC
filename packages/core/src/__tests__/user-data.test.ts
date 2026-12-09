@@ -100,7 +100,11 @@ const READ_PREFS_GLOBAL_KEYS = [
  * 它们**不属于 Legado 的某个实体**（上游是 `ThemeConfig` + `SharedPreferences` + `themeConfig.json`
  * 三个来源），所以单独列一组：**总数 = 全局项 + 9 排版项 + 本名单长度**。
  */
-const READ_PREFS_UI_KEYS = ['uiDayTheme', 'uiNightTheme', 'uiThemes', 'cover'] as const;
+const READ_PREFS_UI_KEYS = [
+  'uiDayTheme', 'uiNightTheme', 'uiThemes', 'cover',
+  // 2026-12-09 本仓扩展：阅读器配色跟随界面主题（阶段 C）
+  'readerFollowUiTheme',
+] as const;
 
 /**
  * `GlobalReaderPrefs` 里 `#164` 新增的**阅读样式全面化**项（25 项 + `pageAnim`）
