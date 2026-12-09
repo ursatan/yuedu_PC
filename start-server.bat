@@ -42,18 +42,24 @@ rem SAME directory (server side), so overriding this one keeps them in sync.
 if not defined PORT set "PORT=3000"
 if not defined YUEDU_DATA_DIR set "YUEDU_DATA_DIR=F:\yuedu_PC\data"
 
-rem ---- pick a node interpreter (no hardcoded version) ----------------
-rem  1) WorkBuddy managed pointer file: versions\current (holds version dir name)
-rem  2) first usable version dir under versions\ , name descending
-rem  3) plain "node" from PATH
-set "NV="
-set /p NV=<"C:\Users\SATAN\.workbuddy\binaries\node\versions\current" 2>nul
+rem ---- pick a node interpreter (no hardcoded machine path) ----------
+rem  Order (2026-12-09): explicit override -> node on PATH -> WorkBuddy's
+rem  managed copy under THIS user's profile -> clear error.
+rem  WHY: the old version hardcoded C://Users//SATAN//... which exists only on
+rem  the dev machine; on any other PC it silently fell back to "node" and died
+rem  with an obscure error when node was missing. Zip users never need this
+rem  file: YueDu.exe carries its own Node 22 (ELECTRON_RUN_AS_NODE).
 set "NODE="
-if defined NV if exist "C:\Users\SATAN\.workbuddy\binaries\node\versions\%NV%\node.exe" set "NODE=C:\Users\SATAN\.workbuddy\binaries\node\versions\%NV%\node.exe"
-for /f "delims=" %%D in ('dir /b /o-n "C:\Users\SATAN\.workbuddy\binaries\node\versions" 2^>nul') do (
-  if not defined NODE if exist "C:\Users\SATAN\.workbuddy\binaries\node\versions\%%D\node.exe" set "NODE=C:\Users\SATAN\.workbuddy\binaries\node\versions\%%D\node.exe"
+if defined YUEDU_NODE_EXE if exist "%YUEDU_NODE_EXE%" set "NODE=%YUEDU_NODE_EXE%"
+if not defined NODE for /f "delims=" %%N in ('where node 2^>nul') do if not defined NODE set "NODE=%%N"
+set "NV="
+set "WB=%USERPROFILE%\.workbuddy\binaries\node\versions"
+if not defined NODE if exist "%WB%\current" set /p NV=<"%WB%\current"
+if not defined NODE if defined NV if exist "%WB%\%NV%\node.exe" set "NODE=%WB%\%NV%\node.exe"
+if not defined NODE for /f "delims=" %%D in ('dir /b /o-n "%WB%" 2^>nul') do (
+  if not defined NODE if exist "%WB%\%%D\node.exe" set "NODE=%WB%\%%D\node.exe"
 )
-if not defined NODE set "NODE=node"
+if not defined NODE goto :nonode
 
 rem ---- refuse to start twice (port already taken) --------------------
 rem #242: the old "just tell them to close the window" advice was WRONG for
@@ -226,3 +232,18 @@ if "%RC%"=="42" (
 echo.
 echo [YueDu] server exited with code %RC%.
 pause
+
+goto :eof
+
+rem 找不到 node：给出可执行建议，而不是让 cmd 报「不是内部或外部命令」
+:nonode
+echo [YueDu] node.exe not found.
+echo [YueDu] This .bat is a DEVELOPER helper. Normal users should run YueDu.exe
+echo [YueDu] -- or "YueDu.exe --server-only" -- which carries its own Node 22
+echo [YueDu] and needs nothing installed.
+echo [YueDu] To keep using this .bat: install Node 22 LTS, or set YUEDU_NODE_EXE
+echo [YueDu] to a node.exe path.
+echo.
+pause
+exit /b 1
+
