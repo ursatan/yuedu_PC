@@ -346,3 +346,12 @@ export function normalizeJsReviewDetail(value: unknown): {
   const next = String(o['nextPageUrl'] ?? '').trim();
   return { items, ...(next ? { next } : {}) };
 }
+
+/** `getReviewReplies` 的返回：`{ items: [...] }`（结构与 detail 条目相同） */
+export function normalizeJsReviewReplies(value: unknown): {
+  items: ReturnType<typeof normalizeJsReviewDetail>['items'];
+} {
+  const o = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
+  const arr = Array.isArray(o['items']) ? (o['items'] as unknown[]) : [];
+  return { items: normalizeJsReviewDetail({ items: arr }).items };
+}

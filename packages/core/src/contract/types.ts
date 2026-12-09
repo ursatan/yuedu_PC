@@ -25,6 +25,8 @@ export type EngineAction =
    */
   | 'reviewSummary'
   | 'reviewDetail'
+  /** 段评回复分页（上游可选函数 `getReviewReplies`）：按评论 id 拉更多回复 */
+  | 'reviewReplies'
   | 'start' // `#404` RSS 启动页（startHtml，webView 型源）
   | 'login'; // 源登录（loginUrl / loginUi）
 
@@ -666,6 +668,11 @@ export interface UnifiedReviewItem {
 export interface UnifiedReviewSummary {
   counts: Record<string, number>;
   keys: Record<string, string>;
+}
+
+/** 段评回复分页：某条评论的回复列表（按 id 分页） */
+export interface UnifiedReviewReplies {
+  items: UnifiedReviewItem[];
 }
 
 /** 段评详情：某一页的评论 + 下一页信号 */

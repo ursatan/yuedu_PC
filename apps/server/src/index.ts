@@ -4484,6 +4484,33 @@ app.post<{ Params: { id: string }; Body: { url?: string; chapterUrl?: string } }
 
 app.post<{
   Params: { id: string };
+  Body: { chapterUrl?: string; paraIndex?: number; paraData?: string; reviewId?: string; page?: number };
+}>('/api/sources/:id/review/replies', async (req, reply) => {
+  const sid = String(req.params.id ?? '');
+  const src = hub.sources.get(sid) as { raw?: unknown } | undefined;
+  const raw = (src?.raw ?? {}) as { mainJs?: string };
+  if (typeof raw.mainJs !== 'string' || !/function\s+getReviewReplies\s*\(/.test(raw.mainJs)) {
+    return { ok: true, replies: { items: [] } }; // 可选能力：没有就空，不报错
+  }
+  try {
+    const out = await hub.run('reviewReplies', sid, {
+      action: 'reviewReplies',
+      id: JSON.stringify({
+        chapterUrl: String(req.body?.chapterUrl ?? ''),
+        paraIndex: Number(req.body?.paraIndex ?? 1) || 1,
+        paraData: String(req.body?.paraData ?? ''),
+        reviewId: String(req.body?.reviewId ?? ''),
+        page: Number(req.body?.page ?? 1) || 1,
+      }),
+    });
+    return { ok: true, replies: out };
+  } catch (e) {
+    return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post<{
+  Params: { id: string };
   Body: { url?: string; chapterUrl?: string; paraIndex?: number; paraData?: string; page?: number };
 }>(
   '/api/sources/:id/review/detail',

@@ -216,3 +216,30 @@ test('规则源调段评动作 ⇒ UNSUPPORTED_ACTION（不静默返回空）', 
     /UNSUPPORTED_ACTION/,
   );
 });
+
+test('JS 源段评回复分页：getReviewReplies 缺省 ⇒ 空数组（可选能力，不是错误）', async () => {
+  const engine = new LegadoEngine();
+  const out = await engine.reviewReplies(
+    { ...source, mainJs: SCRIPT },
+    { action: 'reviewReplies', id: JSON.stringify({ chapterUrl: 'https://js.example/c/1', reviewId: 'c1' }) },
+    ctx(),
+  );
+  assert.deepEqual(out.items, []);
+});
+
+test('JS 源段评回复分页：有函数时按 id/page 返回', async () => {
+  const engine = new LegadoEngine();
+  const js = [
+    'function getReviewReplies(chapter, book, paraIndex, paraData, reviewId, page) {',
+    '  return { items: [{ id: reviewId + "-r" + page, name: "乙", content: "回复" + page }] };',
+    '}',
+  ].join('\n');
+  const out = await engine.reviewReplies(
+    { ...source, mainJs: SCRIPT + js },
+    { action: 'reviewReplies', id: JSON.stringify({ chapterUrl: 'https://js.example/c/1', reviewId: 'c1', page: 2 }) },
+    ctx(),
+  );
+  assert.equal(out.items.length, 1);
+  assert.equal(out.items[0]!.id, 'c1-r2');
+  assert.equal(out.items[0]!.content, '回复2');
+});

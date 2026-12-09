@@ -3867,8 +3867,11 @@ const uiMarksAt = computed(() => {
 const reviewCounts = ref<Record<number, number>>({});
 const reviewKeys = ref<Record<number, string>>({});
 const reviewOpenPara = ref<number | null>(null);
-const reviewItems = ref<Array<{ id: string; avatar: string; name: string; badges: string[]; content: string;
-  replies: Array<{ id: string; name: string; content: string }> }>>([]);
+const reviewItems = ref<Array<{
+  id: string; avatar?: string; name?: string; badges?: string[]; content: string;
+  replyCount?: number;
+  replies?: Array<{ id: string; name?: string; content: string }>;
+}>>([]);
 const reviewLoading = ref(false);
 const reviewErr = ref('');
 
@@ -3938,6 +3941,30 @@ async function openReview(para: number): Promise<void> {
     const j = (await res.json()) as { ok?: boolean; error?: string; detail?: { items?: typeof reviewItems.value } };
     if (!res.ok || !j.ok) throw new Error(j.error || `HTTP ${res.status}`);
     reviewItems.value = j.detail?.items ?? [];
+    /**
+     * JS 源（`#979`）：主评论**不内嵌 replies**（上游约定），回复要单独按 id 拉。
+     * 只对「有 replyCount 但 replies 为空」的条目补拉一次，避免无意义的请求风暴。
+     */
+    const need = reviewItems.value.filter((c) => (c.replyCount ?? 0) > 0 && !(c.replies?.length ?? 0));
+    if (need.length && !demo) {
+      await Promise.all(
+        need.map(async (c) => {
+          try {
+            const rr = await fetch(`/api/sources/${encodeURIComponent(String(r.sourceId ?? ''))}/review/replies`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                chapterUrl: chapterUrlOf(), paraIndex: para + 1, reviewId: c.id, page: 1,
+              }),
+            });
+            const rj = (await rr.json()) as { ok?: boolean; replies?: { items?: typeof c.replies } };
+            if (rj.ok && rj.replies?.items?.length) c.replies = rj.replies.items;
+          } catch {
+            /* 回复拉取失败不影响主评论 */
+          }
+        }),
+      );
+    }
   } catch (e) {
     reviewErr.value = e instanceof Error ? e.message : String(e);
   } finally {

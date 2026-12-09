@@ -65,6 +65,7 @@ import {
   type UnifiedDetail,
   type UnifiedContent,
   type UnifiedReviewDetail,
+  type UnifiedReviewReplies,
   type UnifiedReviewSummary,
   type UnifiedChapter,
   type UnifiedItem,
@@ -156,6 +157,7 @@ import {
   normalizeJsChapters,
   normalizeJsContent,
   normalizeJsReviewDetail,
+  normalizeJsReviewReplies,
   normalizeJsReviewSummary,
   normalizeJsSearch,
   parseJsExploreUrl,
@@ -2591,7 +2593,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
   readonly capabilities: EngineAction[] = [
     'home', 'category', 'search', 'detail', 'content', 'play', 'login',
     // `#979` 段评（只有单文件 JS 源实现；规则源的段评在服务端 `review.ts` 里走另一条路）
-    'reviewSummary', 'reviewDetail',
+    'reviewSummary', 'reviewDetail', 'reviewReplies',
   ];
   /** preUpdateJs 去重（同一个请求上下文只执行一次；对齐 Legado 每次更新目录执行一次） */
   private readonly preUpdateRan = new WeakSet<object>();
@@ -5070,6 +5072,35 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     const call = await callJsFunction(env.jsEval, rule, 'getReviewDetail', [chapter, book, paraIndex, paraData, page]);
     if (!call.exists) return { items: [] };
     return normalizeJsReviewDetail(call.value) as UnifiedReviewDetail;
+  }
+
+  /**
+   * **段评回复分页**（`#979`）：JS 源调 `getReviewReplies(chapter, book, paraIndex, paraData, reviewId, page)`。
+   * 没有该函数的源返回空数组（上游：可选能力，不存在 ≠ 出错）。
+   */
+  async reviewReplies(
+    rule: CompiledBookSource,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+  ): Promise<UnifiedReviewReplies> {
+    if (!isJsSource(rule)) {
+      throw new EngineError('UNSUPPORTED_ACTION', 'validate', {
+        engine: this.kind, sourceId: ctx.sourceId, rule: 'reviewReplies', trace: [],
+      });
+    }
+    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+    const payload = readPayload(req.id);
+    const { chapter, book } = jsReviewEntities(rule, req);
+    const call = await callJsFunction(env.jsEval, rule, 'getReviewReplies', [
+      chapter,
+      book,
+      Number(payload.paraIndex ?? 1) || 1,
+      String(payload.paraData ?? ''),
+      String(payload.reviewId ?? ''),
+      Number(payload.page ?? req.page ?? 1) || 1,
+    ]);
+    if (!call.exists) return { items: [] };
+    return normalizeJsReviewReplies(call.value);
   }
 
   async login(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedLoginResult> {
