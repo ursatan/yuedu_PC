@@ -15,6 +15,7 @@ import {
 } from '@yuedu/core';
 
 import { LegadoEngine } from './engine';
+import { jsSourceCapabilities } from './js-source';
 import type { CompiledBookSource } from './model/book-source';
 
 const SCRIPT = `
@@ -242,4 +243,76 @@ test('JS 源段评回复分页：有函数时按 id/page 返回', async () => {
   assert.equal(out.items.length, 1);
   assert.equal(out.items[0]!.id, 'c1-r2');
   assert.equal(out.items[0]!.content, '回复2');
+});
+
+/* ---------------- 批量正文（getContentBatch）---------------- */
+
+test('JS 源批量正文：脚本用 java.cacheContent 逐章回存，引擎按 url 收集', async () => {
+  const engine = new LegadoEngine();
+  const js = [
+    'function getContentBatch(chapters, book) {',
+    '  for (var i = 0; i < chapters.length; i++) {',
+    '    java.cacheContent(chapters[i].url, "第" + (i + 1) + "段甲\\n第" + (i + 1) + "段乙");',
+    '  }',
+    '  return true;',
+    '}',
+  ].join('\n');
+  const out = await engine.contentBatch(
+    { ...source, mainJs: SCRIPT + js },
+    {
+      action: 'contentBatch',
+      id: JSON.stringify({
+        bookUrl: 'https://js.example/b/1',
+        chapters: [
+          { url: 'https://js.example/c/1', title: '第 1 章', index: 0 },
+          { url: 'https://js.example/c/2', title: '第 2 章', index: 1 },
+          { url: 'https://js.example/c/3', title: '第 3 章', index: 2 },
+        ],
+      }),
+    },
+    ctx(),
+  );
+  assert.equal(out.chapters.length, 3);
+  assert.deepEqual(out.chapters[0]!.paragraphs, ['第1段甲', '第1段乙']);
+  assert.equal(out.chapters[2]!.title, '第 3 章');
+});
+
+test('没声明 getContentBatch ⇒ UNSUPPORTED_ACTION（调用方据此退回单章）', async () => {
+  const engine = new LegadoEngine();
+  await assert.rejects(
+    () => engine.contentBatch(source, { action: 'contentBatch', id: '{}' }, ctx()),
+    /UNSUPPORTED_ACTION/,
+  );
+});
+
+test('能力探测：hasContentBatch 只在声明时 true', () => {
+  const no = jsSourceCapabilities({ mainJs: SCRIPT });
+  assert.equal(no.hasContentBatch, false);
+  const yes = jsSourceCapabilities({ mainJs: SCRIPT + '\nfunction getContentBatch() {}' });
+  assert.equal(yes.hasContentBatch, true);
+});
+
+/* ---------------- 登录 ---------------- */
+
+test('JS 源 login()：脚本登录跑通 ⇒ action=server', async () => {
+  const engine = new LegadoEngine();
+  const js = 'function login() { return true; }';
+  const out = await engine.login({ ...source, mainJs: SCRIPT + js }, { action: 'login' }, ctx());
+  assert.equal(out.ok, true);
+  assert.equal(out.action, 'server');
+});
+
+test('声明 loginUi 但没有 login() ⇒ action=form + 明确说明（不假装成功）', async () => {
+  const engine = new LegadoEngine();
+  const js = 'var config = { loginUi: [{ name: "账号", type: "text" }] };';
+  const out = await engine.login({ ...source, mainJs: SCRIPT + js }, { action: 'login' }, ctx());
+  assert.equal(out.ok, false);
+  assert.equal(out.action, 'form');
+  assert.match(String(out.message ?? ''), /动态登录界面/);
+});
+
+test('既没有 login 也没有 loginUi ⇒ action=none', async () => {
+  const engine = new LegadoEngine();
+  const out = await engine.login({ ...source, mainJs: SCRIPT }, { action: 'login' }, ctx());
+  assert.equal(out.action, 'none');
 });

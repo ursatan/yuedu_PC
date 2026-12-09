@@ -68,6 +68,12 @@ export function jsSourceCapabilities(source: JsSourceLike): {
   hasReviewReplies: boolean;
   hasExplore: boolean;
   hasBookInfo: boolean;
+  /** 批量正文（`getContentBatch`，配合 `config.maxBatchSize`） */
+  hasContentBatch: boolean;
+  /** 脚本登录（`login()`；上游 `config.loginUi` 为空时用的形态） */
+  hasLogin: boolean;
+  /** 动态登录界面（`loginUi`）——本仓暂不支持，仅用于给出明确提示 */
+  hasLoginUi: boolean;
 } {
   const code = String(source.mainJs ?? '');
   const fns = detectTopLevelFunctions(code);
@@ -81,6 +87,9 @@ export function jsSourceCapabilities(source: JsSourceLike): {
     hasReviewReplies: fns.has('getReviewReplies'),
     hasExplore: fns.has('explore'),
     hasBookInfo: fns.has('getBookInfo'),
+    hasContentBatch: fns.has('getContentBatch'),
+    hasLogin: fns.has('login'),
+    hasLoginUi: /loginUi\s*[:=]/.test(String(source.mainJs ?? '')),
   };
 }
 

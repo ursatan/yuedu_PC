@@ -27,6 +27,11 @@ export type EngineAction =
   | 'reviewDetail'
   /** 段评回复分页（上游可选函数 `getReviewReplies`）：按评论 id 拉更多回复 */
   | 'reviewReplies'
+  /**
+   * 批量正文（2026-12-09 `#979` 收尾）：单文件 JS 源的 `getContentBatch(chapters, book)`。
+   * 脚本按章调用 `java.cacheContent(chapter, text)` 回存，引擎收集后一次性下发。
+   */
+  | 'contentBatch'
   | 'start' // `#404` RSS 启动页（startHtml，webView 型源）
   | 'login'; // 源登录（loginUrl / loginUi）
 
@@ -649,6 +654,17 @@ export interface ContentUiMark {
   style?: 'text' | 'full';
   /** 可读标签（`title` / 无障碍；源没给类型时为空） */
   label?: string;
+}
+
+/** 批量正文结果（一次请求拿多章，省往返） */
+export interface UnifiedContentBatch {
+  chapters: Array<{
+    /** 章节地址（与请求里的一致） */
+    url: string;
+    title?: string;
+    /** 段落数组（引擎按空行切） */
+    paragraphs: string[];
+  }>;
 }
 
 /** 段评条目（对齐上游 `JsSourceReview.parseDetailObject` 的可用字段） */

@@ -4482,6 +4482,35 @@ app.post<{ Params: { id: string }; Body: { url?: string; chapterUrl?: string } }
   },
 );
 
+/**
+ * **批量正文**（`#979` 收尾）：仅单文件 JS 源（`getContentBatch`）支持；
+ * 其它引擎返回 501，调用方据此退回「逐章 content」。
+ */
+app.post<{
+  Params: { id: string };
+  Body: { bookUrl?: string; name?: string; chapters?: Array<{ url: string; title?: string; index?: number }> };
+}>('/api/sources/:id/content-batch', async (req, reply) => {
+  const sid = String(req.params.id ?? '');
+  const src = hub.sources.get(sid) as { raw?: unknown } | undefined;
+  const raw = (src?.raw ?? {}) as { mainJs?: string };
+  if (typeof raw.mainJs !== 'string' || !/function\s+getContentBatch\s*\(/.test(raw.mainJs)) {
+    return reply.code(501).send({ error: '该源不支持批量正文（getContentBatch）' });
+  }
+  try {
+    const out = await hub.run('contentBatch', sid, {
+      action: 'contentBatch',
+      id: JSON.stringify({
+        bookUrl: String(req.body?.bookUrl ?? ''),
+        name: String(req.body?.name ?? ''),
+        chapters: Array.isArray(req.body?.chapters) ? req.body!.chapters : [],
+      }),
+    });
+    return { ok: true, ...(out as unknown as Record<string, unknown>) };
+  } catch (e) {
+    return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
 app.post<{
   Params: { id: string };
   Body: { chapterUrl?: string; paraIndex?: number; paraData?: string; reviewId?: string; page?: number };

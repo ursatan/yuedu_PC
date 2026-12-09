@@ -64,6 +64,7 @@ import {
   type UnifiedListResult,
   type UnifiedDetail,
   type UnifiedContent,
+  type UnifiedContentBatch,
   type UnifiedReviewDetail,
   type UnifiedReviewReplies,
   type UnifiedReviewSummary,
@@ -2593,7 +2594,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
   readonly capabilities: EngineAction[] = [
     'home', 'category', 'search', 'detail', 'content', 'play', 'login',
     // `#979` 段评（只有单文件 JS 源实现；规则源的段评在服务端 `review.ts` 里走另一条路）
-    'reviewSummary', 'reviewDetail', 'reviewReplies',
+    'reviewSummary', 'reviewDetail', 'reviewReplies', 'contentBatch',
   ];
   /** preUpdateJs 去重（同一个请求上下文只执行一次；对齐 Legado 每次更新目录执行一次） */
   private readonly preUpdateRan = new WeakSet<object>();
@@ -5103,7 +5104,113 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     return normalizeJsReviewReplies(call.value);
   }
 
+  /**
+   * **批量正文**（`#979` 收尾）：`getContentBatch(chapters, book)`。
+   *
+   * 协议对齐上游 `BatchContentContext`：脚本逐章调 `java.cacheContent(chapterOrUrl, text)` 回存，
+   * 引擎按 **章节对象 / url 字符串**匹配（同 url 多章时要求传对象 —— 上游刻意不接受数字下标，
+   * 因为「下标」与「chapter.index」无法区分，认错会静默写错章）。
+   * 没声明 `getContentBatch` ⇒ 抛 `UNSUPPORTED_ACTION`，调用方据此退回单章流程。
+   */
+  async contentBatch(
+    rule: CompiledBookSource,
+    req: UnifiedRequest,
+    ctx: EngineContext,
+  ): Promise<UnifiedContentBatch> {
+    if (!isJsSource(rule)) {
+      throw new EngineError('UNSUPPORTED_ACTION', 'validate', {
+        engine: this.kind, sourceId: ctx.sourceId, rule: 'contentBatch', trace: [],
+      });
+    }
+    const cap = jsSourceCapabilities(rule);
+    if (!cap.hasContentBatch) {
+      throw new EngineError('UNSUPPORTED_ACTION', 'validate', {
+        engine: this.kind, sourceId: ctx.sourceId, rule: 'getContentBatch', trace: [],
+      });
+    }
+    const payload = readPayload(req.id);
+    const rawChapters = Array.isArray(payload.chapters) ? (payload.chapters as Array<Record<string, unknown>>) : [];
+    const chapters = rawChapters.map((c, i) => ({
+      url: String(c['url'] ?? ''),
+      title: String(c['title'] ?? ''),
+      index: Number(c['index'] ?? i) || i,
+    }));
+    const book = {
+      bookUrl: String(payload.bookUrl ?? rule.bookSourceUrl ?? ''),
+      name: String(payload.name ?? ''),
+    };
+
+    /** 回存收集：key = 章节 url（也接受章节对象里的 url） */
+    const saved = new Map<string, string>();
+    const urlOf = (ident: unknown): string => {
+      if (typeof ident === 'string') return ident;
+      if (ident && typeof ident === 'object') return String((ident as Record<string, unknown>)['url'] ?? '');
+      return '';
+    };
+
+    const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule);
+    const extra = (env as unknown as { javaExtra?: Record<string, unknown> }).javaExtra;
+    if (extra) {
+      extra['cacheContent'] = (ident: unknown, content: unknown): boolean => {
+        const u = urlOf(ident);
+        if (!u) return false;
+        const text = normalizeJsContent(content);
+        if (!text) return false;
+        saved.set(u, text);
+        return true;
+      };
+    }
+
+    await callJsFunction(env.jsEval, rule, 'getContentBatch', [chapters, book]);
+
+    return {
+      chapters: chapters
+        .filter((c) => saved.has(c.url))
+        .map((c) => ({
+          url: c.url,
+          ...(c.title ? { title: c.title } : {}),
+          paragraphs: String(saved.get(c.url) ?? '')
+            .split(/\n+/)
+            .map((x) => x.trim())
+            .filter(Boolean),
+        })),
+    };
+  }
+
   async login(rule: CompiledBookSource, req: UnifiedRequest, ctx: EngineContext): Promise<UnifiedLoginResult> {
+    /**
+     * **JS 源登录**（`#979` 收尾）：脚本里声明了 `login()` 就服务端直接跑。
+     *
+     * 上游还有「动态登录界面」一套（`loginUi(state)` + `loginAction(action,state,form)`，`LoginUiV2`），
+     * 那需要一条**有状态**会话通道（state 往返、多步表单、按钮动作），本轮不做 ——
+     * 这里先覆盖「脚本自己 ajax 登录、把 Cookie 写进源 CookieStore」这类（上游最常见）。
+     * 脚本若声明了 `loginUi` 但没 `login()`，返回 `form` 让前端提示「该源需要动态登录（暂不支持）」。
+     */
+    if (isJsSource(rule)) {
+      const cap = jsSourceCapabilities(rule);
+      if (!cap.hasLogin) {
+        return {
+          ok: false,
+          action: cap.hasLoginUi ? 'form' : 'none',
+          ...(cap.hasLoginUi ? { message: '该 JS 源使用动态登录界面（loginUi），暂不支持' } : {}),
+        };
+      }
+      await primeSourceState(ctx);
+      await primeJsLibCached(ctx, rule.jsLib);
+      const toasts: string[] = [];
+      const env = makeEnv(ctx, rule.bookSourceUrl, rule.jsLib, rule, toasts);
+      try {
+        await callJsFunction(env.jsEval, rule, 'login', []);
+        return { ok: true, action: 'server', ...(toasts.length ? { toasts } : {}) };
+      } catch (e) {
+        return {
+          ok: false,
+          action: 'server',
+          ...(toasts.length ? { toasts } : {}),
+          message: e instanceof Error ? e.message : String(e),
+        };
+      }
+    }
     const r = rule as unknown as Record<string, unknown>;
     const plan = classifyLoginUrl(r['loginUrl'], r['loginUi']);
     const loginAction = String(req.loginAction ?? '').trim();
