@@ -5186,13 +5186,16 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
      * 这里先覆盖「脚本自己 ajax 登录、把 Cookie 写进源 CookieStore」这类（上游最常见）。
      * 脚本若声明了 `loginUi` 但没 `login()`，返回 `form` 让前端提示「该源需要动态登录（暂不支持）」。
      */
-    if (isJsSource(rule)) {
-      const cap = jsSourceCapabilities(rule);
+    const jsCap = isJsSource(rule) ? jsSourceCapabilities(rule) : null;
+    /** JS 源的动态登录界面：`loginUi` + `loginAction` 成对声明 ⇒ 复用下面的 LoginUiV2 路径 */
+    const jsLoginV2 = !!jsCap?.hasLoginUi && jsCap.hasLoginAction;
+    if (isJsSource(rule) && !jsLoginV2) {
+      const cap = jsCap!;
       if (!cap.hasLogin) {
         return {
           ok: false,
           action: cap.hasLoginUi ? 'form' : 'none',
-          ...(cap.hasLoginUi ? { message: '该 JS 源使用动态登录界面（loginUi），暂不支持' } : {}),
+          ...(cap.hasLoginUi ? { message: '该 JS 源使用动态登录界面（loginUi），但缺少 loginAction' } : {}),
         };
       }
       await primeSourceState(ctx);
@@ -5212,7 +5215,25 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       }
     }
     const r = rule as unknown as Record<string, unknown>;
-    const plan = classifyLoginUrl(r['loginUrl'], r['loginUi']);
+    /**
+     * `#979` 收尾：**JS 源的动态登录界面**。
+     *
+     * 上游把 `config.loginUi` 提取到 `BookSource.loginUi`（`{"version":2}` 标记），
+     * 真正的行与动作由脚本顶层 `loginUi(state)` / `loginAction(action,state,form)` 产出。
+     * 本仓没有那层提取 ⇒ 这里直接按「函数成对声明」判 v2，并把 `mainJs` 当作 `loginJs` 传给
+     * 已有的 v2 实现（渲染 / 四命令 `state|error|login|close` 全部复用，不另写一份）。
+     */
+    let plan = classifyLoginUrl(r['loginUrl'], r['loginUi']);
+    if (jsLoginV2) {
+      plan = {
+        ...plan,
+        kind: 'js',
+        uiV2: true,
+        uiIsScript: true,
+        uiRaw: '{"version":2}',
+        js: String(rule.mainJs ?? ''),
+      };
+    }
     const loginAction = String(req.loginAction ?? '').trim();
 
     // `#315`：形态早退（none / url / config-url）走 core 共享件（与 rss 引擎同一条）
@@ -5263,6 +5284,13 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           message: '登录UI v2 缺少 loginUi/loginAction 脚本（loginUrl 里需定义 loginUi(state) 与 loginAction(action,state,form)）',
         };
       }
+      /**
+       * v2 脚本的返回值可能是**对象**（JS 源：`return { rows: [...] }`）或**字符串**
+       * （规则源的 loginJs 惯例是 `return JSON.stringify(...)`）。`String(obj)` 会得到
+       * `"[object Object]"` ⇒ 解析必然失败（实测：JS 源首屏报「rows 缺失」）。
+       * 这里统一归一成 JSON 文本。
+       */
+      const asJsonText = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v ?? null));
       const stateIn = String(req.loginState ?? '').trim() || '{}';
       const formIn = String(req.loginForm ?? '').trim() || '{}';
       const v2 = new AnalyzeRule(env);
@@ -5271,7 +5299,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
           __loginState: st,
           result: existing,
         });
-        return parseLoginUiV2Render(raw == null ? '' : String(raw));
+        return parseLoginUiV2Render(asJsonText(raw));
       };
 
       if (loginAction) {
@@ -5293,7 +5321,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
             message: `登录UI v2 动作「${loginAction}」执行失败：${msg}`,
           };
         }
-        const cmd = parseLoginUiV2Action(raw == null ? '' : String(raw));
+        const cmd = parseLoginUiV2Action(asJsonText(raw));
         if (cmd.malformed) {
           return {
             ok: false,

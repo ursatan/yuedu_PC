@@ -1450,8 +1450,29 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
     // 登录形态：none / url、config-url（开登录页）· js（执行脚本）· ui（loginUi 表单/按钮）
     // ⚠️ 必须带 loginUi 一起判：`ui` 形态由 loginUi 决定（loginUrl 只是它内部的 login() 脚本）。
     // 只传 loginUrl 时禁漫天堂这类源会被误报成 'js'，前端源列表的登录标记与实际对话框不一致。
-    loginKind: classifyLoginUrl(str('loginUrl'), str('loginUi')).kind,
-    loginNeedBrowser: classifyLoginUrl(str('loginUrl'), str('loginUi')).needBrowser,
+    /**
+     * `#979` 收尾：**JS 源（`mainJs`）的登录形态**。
+     * 这类源没有 `loginUrl` 字段 —— 登录能力写在脚本里：
+     *  · `loginUi` + `loginAction` 成对声明 ⇒ `ui`（动态登录界面，LoginUiV2）；
+     *  · 只有 `login()` ⇒ `js`（服务端直接跑）；
+     *  照抄 `isJsSource` / 能力判据会让「源列表的登录标记」与实际对话框不一致，所以这里同源判定。
+     */
+    ...(() => {
+      const mainJs = str('mainJs');
+      if (!mainJs) {
+        return {
+          loginKind: classifyLoginUrl(str('loginUrl'), str('loginUi')).kind,
+          loginNeedBrowser: classifyLoginUrl(str('loginUrl'), str('loginUi')).needBrowser,
+        };
+      }
+      const fns = new Set(
+        [...mainJs.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/[^\n]*/g, '$1 ').matchAll(
+          /(?:^|[;\n])\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g,
+        )].map((m) => m[1]!),
+      );
+      const hasUi = fns.has('loginUi') && fns.has('loginAction');
+      return { loginKind: hasUi ? 'ui' : fns.has('login') ? 'js' : 'none', loginNeedBrowser: false };
+    })(),
     hasLoginInfo: Object.keys(hub.getSourceLoginInfo(s.id)).length > 0,
     // 是否具备发现能力：对齐 Legado BookSourcePart.hasExploreUrl
     // （`exploreUrl is not null and trim(exploreUrl) <> ''`）+ DAO「发现」查询的

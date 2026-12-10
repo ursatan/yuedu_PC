@@ -72,8 +72,10 @@ export function jsSourceCapabilities(source: JsSourceLike): {
   hasContentBatch: boolean;
   /** 脚本登录（`login()`；上游 `config.loginUi` 为空时用的形态） */
   hasLogin: boolean;
-  /** 动态登录界面（`loginUi`）——本仓暂不支持，仅用于给出明确提示 */
+  /** 动态登录界面（`loginUi(state)`）：与 `loginAction` 成对声明才可用（LoginUiV2） */
   hasLoginUi: boolean;
+  /** 动态登录动作（`loginAction(action,state,form)`） */
+  hasLoginAction: boolean;
 } {
   const code = String(source.mainJs ?? '');
   const fns = detectTopLevelFunctions(code);
@@ -89,7 +91,9 @@ export function jsSourceCapabilities(source: JsSourceLike): {
     hasBookInfo: fns.has('getBookInfo'),
     hasContentBatch: fns.has('getContentBatch'),
     hasLogin: fns.has('login'),
-    hasLoginUi: /loginUi\s*[:=]/.test(String(source.mainJs ?? '')),
+    // 注意：`config.loginUi` 是 **v1 表单声明**（数组）；v2 要求脚本里声明 `loginUi` **函数**
+    hasLoginUi: fns.has('loginUi'),
+    hasLoginAction: fns.has('loginAction'),
   };
 }
 

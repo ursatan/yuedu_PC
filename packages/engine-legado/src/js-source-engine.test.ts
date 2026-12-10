@@ -302,17 +302,81 @@ test('JS 源 login()：脚本登录跑通 ⇒ action=server', async () => {
   assert.equal(out.action, 'server');
 });
 
-test('声明 loginUi 但没有 login() ⇒ action=form + 明确说明（不假装成功）', async () => {
+test('config.loginUi（v1 表单）但没 login() ⇒ action=none（上游要求成对声明）', async () => {
   const engine = new LegadoEngine();
+  // 上游模板：「config.loginUi 非空时必须提供 login()」——这里故意只给表单，验证不会假装有登录
   const js = 'var config = { loginUi: [{ name: "账号", type: "text" }] };';
   const out = await engine.login({ ...source, mainJs: SCRIPT + js }, { action: 'login' }, ctx());
   assert.equal(out.ok, false);
-  assert.equal(out.action, 'form');
-  assert.match(String(out.message ?? ''), /动态登录界面/);
+  assert.equal(out.action, 'none');
 });
 
 test('既没有 login 也没有 loginUi ⇒ action=none', async () => {
   const engine = new LegadoEngine();
   const out = await engine.login({ ...source, mainJs: SCRIPT }, { action: 'login' }, ctx());
   assert.equal(out.action, 'none');
+});
+
+/* ---------------- 动态登录界面（LoginUiV2）---------------- */
+
+const V2_JS = [
+  'var config = { bookSourceUrl: "https://js.example" };',
+  'function search(k, p) { return []; }',
+  'function getChapters(b) { return []; }',
+  'function getContent(c, b, n) { return "x"; }',
+  'function loginUi(state) {',
+  '  return { rows: [',
+  '    { name: "账号", type: "text", key: "u" },',
+  '    { name: "密码", type: "password", key: "p" },',
+  '    { name: "登录", type: "button", action: "go" }',
+  '  ] };',
+  '}',
+  'function loginAction(action, state, form) {',
+  '  if (action === "go" && form.u === "a" && form.p === "b") return { state: { step: 2 }, login: { "u": "a" } };',
+  '  return { error: { u: "账号不对" } };',
+  '}',
+].join('\n');
+
+test('JS 源 loginUi v2：首屏渲染出字段表（form + uiV2 + loginState）', async () => {
+  const engine = new LegadoEngine();
+  const out = await engine.login({ ...source, mainJs: V2_JS }, { action: 'login' }, ctx());
+  assert.equal(out.action, 'form');
+  assert.equal(out.uiV2, true);
+  assert.equal(out.fields?.length, 3);
+  assert.deepEqual(out.fields?.map((f) => f.name), ['账号', '密码', '登录']);
+  assert.equal(out.fields?.[0]!.key, 'u');
+  assert.ok(out.loginState, '必须回传会话状态给前端');
+});
+
+test('JS 源 loginUi v2：动作返回 login 命令 ⇒ 成功', async () => {
+  const engine = new LegadoEngine();
+  const out = await engine.login(
+    { ...source, mainJs: V2_JS },
+    {
+      action: 'login',
+      loginAction: 'go',
+      loginState: '{}',
+      loginForm: JSON.stringify({ u: 'a', p: 'b' }),
+    },
+    ctx(),
+  );
+  assert.equal(out.ok, true);
+  assert.equal(out.uiV2, true);
+  /**
+   * `login` 命令会被写进登录信息并要求**重渲染**（`state` 生效 ⇒ loginState 换成 `{"step":2}`）。
+   * ⚠️ 本用例的 storage 桩返回 null ⇒ `hasLoginInfo` 恒 false（真实宿主会落盘），
+   * 所以这里断言**状态推进**而不是落盘结果。
+   */
+  assert.match(String(out.loginState ?? ''), /"step":2/, `state 应推进，实际 ${JSON.stringify(out)}`);
+});
+
+test('JS 源 loginUi v2：动作返回 error ⇒ 失败且带字段级错误', async () => {
+  const engine = new LegadoEngine();
+  const out = await engine.login(
+    { ...source, mainJs: V2_JS },
+    { action: 'login', loginAction: 'go', loginState: '{}', loginForm: JSON.stringify({ u: 'x', p: 'y' }) },
+    ctx(),
+  );
+  assert.equal(out.ok, false);
+  assert.equal(out.fieldErrors?.['u'], '账号不对');
 });
