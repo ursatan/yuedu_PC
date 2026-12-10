@@ -63,6 +63,31 @@ test('#346 播放器 JSON 键 + 反向转义（https:\\/\\/）', () => {
   assert.ok(cands.includes('https://cdn.test/v/a.m3u8'), `反向转义后应命中，实得 ${JSON.stringify(cands)}`);
 });
 
+/**
+ * `#1010` 国产黑料（优）实测形态：MacCMS 播放页把当前线路写在 `var player_aaaa={…}`，
+ * url 是 JSON 转义斜杠（`https:\/\/…`）。旧规则把希望寄托在 WebView 的 `preloadJs`
+ * 嗅探上（`hijacked_video_url`），服务端引擎不跑 preloadJs ⇒ 永远「后台解析超时」。
+ * 修好后 `ruleContent` 直接解析这段 JSON，引擎必须能从产物里抽出 m3u8。
+ */
+test('#1010 MacCMS player_aaaa：JSON 转义斜杠的 m3u8 可提取', () => {
+  const raw =
+    '<script>var player_aaaa={"flag":"play","encrypt":0,"trysee":0,"link":"\\/vodplay\\/271753-1-1\\/",' +
+    '"url":"https:\\/\\/aoskkzzay.com\\/20260412\\/c58k8PLH\\/index.m3u8","from":"aosika","id":"271753"}</script>';
+  const m = mediaFromRaw(raw, 'https://vj3v0.test/vodplay/271753-1-1/');
+  assert.equal(m?.url, 'https://aoskkzzay.com/20260412/c58k8PLH/index.m3u8');
+  assert.equal(m?.format, 'm3u8');
+});
+
+test('#1010 规则自绘 hls 播放页：<video> + 脚本里的直链可提取，且壳层需注入 hls.js', () => {
+  const html =
+    '<video id="v" controls></video><script>var src="https://cdn.test/v/index.m3u8";' +
+    'if(window.Hls&&Hls.isSupported()){var h=new Hls();h.loadSource(src);h.attachMedia(v);}</script>';
+  const m = mediaFromRaw(html, 'https://x.test/vodplay/1-1-1/');
+  assert.equal(m?.url, 'https://cdn.test/v/index.m3u8');
+  assert.equal(bodyUsesHls(html), true);
+  assert.equal(bodyHasHlsLib(html), false);
+});
+
 test('#346 toMedia 备选去重且不含主候选', () => {
   const m = toMedia('https://a.test/x.m3u8', 'https://a.test/', ['https://a.test/x.m3u8', 'https://b.test/y.mp4']);
   assert.equal(m?.url, 'https://a.test/x.m3u8');

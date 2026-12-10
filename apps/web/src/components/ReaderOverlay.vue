@@ -2200,6 +2200,39 @@ function openSniffPlayer(): void {
   openPlayerAt(r.chapterIdx);
 }
 
+/**
+ * `#1010` 手动嗅探当前页：后台取回 `htmlBaseUrl` 原页，`mediaFromRaw` 提取直链后交给播放器。
+ *
+ * 与 `openSniffPlayer` 的分工：后者消费**引擎已下发**的 `chapter.media`；本函数用于
+ * 「引擎没拿到 media（webView/preloadJs 型源）但原页 HTML 里其实有直链」的场景。
+ * 失败必须可见（铁律 3）—— 提示「没有嗅探到」而不是静默。
+ */
+async function manualSniff(): Promise<void> {
+  const url = pageUrl.value;
+  if (!url || manualSniffing.value) return;
+  manualSniffing.value = true;
+  try {
+    const page = await fetchWebPage(url, String(r.sourceId ?? ''));
+    const m = mediaFromRaw(page.raw, url);
+    if (!m?.url) {
+      toast('本页没有嗅探到可播放的媒体地址（可能需要先点击/滑动让播放器加载）', 'info', 6000);
+      return;
+    }
+    player.openDirect({
+      title: r.displayTitle,
+      sourceId: r.sourceId, // `#422`：带源 id ⇒ /api/proxy 注入 Referer/UA/Cookie
+      url: m.url,
+      ...(m.format ? { format: m.format } : {}),
+      ...(m.alternatives?.length ? { alternatives: m.alternatives } : {}),
+      ...(m.headers?.['Referer'] ? { referer: m.headers['Referer'] } : {}),
+    });
+  } catch (e) {
+    toast(`嗅探失败：${e instanceof Error ? e.message : String(e)}`, 'error', 6000);
+  } finally {
+    manualSniffing.value = false;
+  }
+}
+
 /* ---- 音频源（bookSourceType=1）：目录即播放列表，播放交给全局浮窗播放器 ----
  *
  * 为什么不在这个浮层里放 `<audio>`：用户要求「浮窗常驻 + 切路由不停播」，
@@ -4272,6 +4305,26 @@ const sniffUrl = computed(() =>
     ? ''
     // `#376` 三级优先：LIVE（页内**实时**挂载，切集即变）> NAV 静态快照提取 > 章级 media
     : (liveSniff.value?.cur || navSniffMedia.value?.url || String(r.chapter?.media?.url ?? '')));
+
+/**
+ * `#1010` **手动嗅探兜底**（用户报「国产黑料（优）页面没有嗅探按钮」）。
+ *
+ * 常规嗅探条（上面的 `sniffUrl`）只在**引擎已经拿到 `chapter.media`** 时出现。
+ * 但 webView/preloadJs 型 RSS 源（国产黑料、18AV 等）的直链常由页面脚本在 WebView
+ * 网络层里嗅探，服务端引擎不跑 `preloadJs` ⇒ `media` 为空 ⇒ 用户连入口都看不到。
+ *
+ * 兜底口径：RSS HTML 正文 + 有真实来源页地址 + 当前没有直链时，给一枚「嗅」徽标；
+ * 点击后**后台重取原页 HTML**（`/api/proxy` 带源 header），用 core 的 `mediaFromRaw`
+ * 提取 m3u8/mp4，再交给全局播放浮窗（`player.openDirect`，带 sourceId 走代理）。
+ * 不改变源规则展示结果，只是补一条「用户可主动发起」的嗅探通路。
+ */
+const manualSniffing = ref(false);
+const canManualSniff = computed(() =>
+  !sniffUrl.value && isHtmlChapter.value && !!pageUrl.value && !!r.rssArticle
+    // 只在「看起来像播放页」时给入口，避免每篇普通 RSS 文章右下角都挂一个「嗅」
+    && /\/(?:vodplay|play|player)\//i.test(pageUrl.value)
+    && /<video|m3u8|mp4|正在抓取视频流|后台解析超时/i.test(rawChapterHtml.value),
+);
 /**
  * `#462`（`D14` = **A**）**「播放器页」线路的写明** —— 用户 2026-10-15 拍板：保持现状 + dock 写明。
  *
@@ -8242,6 +8295,17 @@ watch(
         </template>
         <button v-else class="rd-sniff-badge" title="检测到视频直链，点此唤起播放器" data-sniff-badge @click="expandSniff()">嗅</button>
       </div>
+      <!-- `#1010` **手动嗅探兜底**：引擎没下发 `media`（webView/preloadJs 型 RSS 源）时，
+           给一枚「嗅」徽标 —— 点击后台重取原页 HTML 并提取 m3u8/mp4，交给播放浮窗。
+           与上面的常规嗅探条互斥（`canManualSniff` 要求 `!sniffUrl`）。 -->
+      <div v-if="canManualSniff" class="rd-sniff-dock collapsed" data-manual-sniff>
+        <button
+          class="rd-sniff-badge"
+          :disabled="manualSniffing"
+          title="嗅探本页媒体（后台抓取原页并提取 m3u8/mp4）"
+          @click="manualSniff"
+        >{{ manualSniffing ? '…' : '嗅' }}</button>
+      </div>
     </div>
 
     <!-- 阅读样式浮层（用户 2026-09-30 Add）：与目录/书签侧滑**分离**，独立弹出 -->
@@ -9158,6 +9222,7 @@ watch(
   cursor: pointer;
 }
 .rd-sniff-badge:hover { background: rgba(255, 255, 255, 0.2); }
+.rd-sniff-badge:disabled { opacity: 0.6; cursor: progress; }
 .rd-html { padding: 0; }
 /**
  * `#432` **HTML 正文：iframe 定高自滚**（不再按内容高度撑开，`htmlFrameH` 已删）。
