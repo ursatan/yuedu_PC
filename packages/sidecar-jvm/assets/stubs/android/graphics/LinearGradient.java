@@ -1,0 +1,8 @@
+package android.graphics;
+
+/** `#941` LinearGradient 桩。 */
+public class LinearGradient extends Shader {
+    public LinearGradient(float x0, float y0, float x1, float y1, int[] colors, float[] positions, TileMode tile) {}
+
+    public LinearGradient(float x0, float y0, float x1, float y1, int color0, int color1, TileMode tile) {}
+}
