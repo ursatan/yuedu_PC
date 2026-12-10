@@ -39,7 +39,8 @@ import {
 } from './tvbox-subscriptions';
 import { FIXTURE_HTML, FIXTURE_RULE, reviewDetailOf, reviewSummaryOf, runFixture } from './review';
 import {
-  closeAllSessions, closeSession, currentUrl, downloadPathOf, grabFrame, getSelection, listDownloads,
+  closeAllSessions, closeSession, collectMedia as collectRemoteMedia, currentUrl, downloadPathOf, grabFrame,
+  getSelection, listDownloads,
   openSession, remoteSessionCount, sendInput, setQuality, setRemoteDataDir, uploadFile,
 } from './remote-browser';
 
@@ -4519,6 +4520,21 @@ app.get<{ Querystring: { id?: string } }>('/api/remote-browser/stream', async (r
     }
   } finally {
     try { raw.end(); } catch { /* ignore */ }
+  }
+});
+
+/**
+ * **远程页面媒体直链**（`#973` 方案 B）：远程画面静音，声音由本机播放器出。
+ * 返回 `{ok,pageUrl,items:[…]}`；`items` 为空表示「本页拿不到可播直链」（前端如实提示）。
+ */
+app.get<{ Querystring: { id?: string } }>('/api/remote-browser/media', async (req, reply) => {
+  const id = String(req.query?.id ?? '');
+  if (!id) return reply.code(400).send({ error: 'BAD_ID' });
+  try {
+    const r = await collectRemoteMedia(id);
+    return { ok: true, ...r };
+  } catch (e) {
+    return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
   }
 });
 

@@ -433,6 +433,44 @@ export async function grabFrame(id: string): Promise<{
   return { jpeg, seq: tab.seq ?? 0, hover: tab.hover ?? '', open, filePick: !!s.fileChooser };
 }
 
+/**
+ * **远程页面里的媒体直链**（`#973` 方案 B：远程画面静音 + 本机出声）。
+ *
+ * 为什么要它：Chromium 没有「音频流」接口（`startScreencast` 只有画面，DevTools 无音频域），
+ * 真采音要虚拟声卡/ffmpeg + 音视频对齐 ⇒ 采用「画面走远程、声音走本机」：
+ * 这里把当前页 `<video>/<audio>/<source>` 的地址与 `currentSrc` 抓出来，前端用本机播放器播。
+ *
+ * 语义边界：只覆盖**可嗅探的直链**（HLS/mp4/mp3）；WebAudio / 加密流拿不到 ⇒ 返回空数组，
+ * 前端据此提示「本页音频不可提取」，而不是假装成功。
+ */
+export async function collectMedia(id: string): Promise<{ items: string[]; pageUrl: string }> {
+  const { s, tab } = activeTab(id);
+  const expr = [
+    '(function(){',
+    'var out=[];',
+    'function push(u){u=String(u||"");if(!u)return;if(!/^https?:|^blob:/i.test(u))return;if(out.indexOf(u)<0)out.push(u);}',
+    'var vs=document.querySelectorAll("video,audio");',
+    'for(var i=0;i<vs.length;i++){var v=vs[i];push(v.currentSrc||v.src);}',
+    'var ss=document.querySelectorAll("video source,audio source");',
+    'for(var j=0;j<ss.length;j++){push(ss[j].src);}',
+    'try{if(window.__yueduMedia&&window.__yueduMedia.length){for(var k=0;k<window.__yueduMedia.length;k++)push(window.__yueduMedia[k]);}}catch(e){}',
+    'return JSON.stringify({u:location.href,items:out});',
+    '})()',
+  ].join('');
+  const r = await s.cdp.send<{ result?: { value?: string } }>(
+    'Runtime.evaluate',
+    { expression: expr, returnByValue: true, awaitPromise: false },
+    tab.sessionId,
+  );
+  try {
+    const parsed = JSON.parse(String(r.result?.value ?? '{}')) as { u?: string; items?: string[] };
+    const items = (parsed.items ?? []).filter((u) => /^https?:/i.test(u));
+    return { items, pageUrl: String(parsed.u ?? tab.url ?? '') };
+  } catch {
+    return { items: [], pageUrl: tab.url ?? '' };
+  }
+}
+
 export type RemoteInput =
   | { kind: 'click'; x: number; y: number; button?: 'left' | 'right' }
   | { kind: 'wheel'; x: number; y: number; dy: number }

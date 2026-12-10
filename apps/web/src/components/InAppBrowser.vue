@@ -519,6 +519,14 @@ const remoteFileInput = ref<HTMLInputElement | null>(null);
 /** 中文输入法：隐藏输入框承接 IME 组合结果，再整段 `insertText` 到远端 */
 const remoteIme = ref<HTMLInputElement | null>(null);
 let remoteTimer: ReturnType<typeof setInterval> | undefined;
+/**
+ * `#973` 方案 B：远程画面静音 + **声音在本机播**。
+ * `remotePlay` 非空 = 正在本机播放的媒体地址（已经过 `/api/proxy` 包装）。
+ */
+const remoteMedia = ref<{ url: string; label: string }[]>([]);
+const remotePlay = ref('');
+const remoteMediaHint = ref('');
+const remoteMediaBusy = ref(false);
 /** 帧推送通道（`#975`）：SSE 失败会自动退回轮询 */
 let remoteStream: EventSource | null = null;
 
@@ -639,6 +647,43 @@ function startRemotePolling(): void {
   if (remoteTimer) return;
   remoteTimer = setInterval(() => void pullFrame(), 50);
   void pullFrame();
+}
+
+/**
+ * **本机出声**（`#973` 方案 B）：远程浏览器只有画面（Chromium 没有音频流接口），
+ * 这里把远程页里的 media 直链取回来交给**本机** `<video>` —— 延迟 0、不存在音画不同步，
+ * 也不要求宿主装 ffmpeg/虚拟声卡。
+ * 拿不到直链（WebAudio / 加密流）就**如实提示**，不假装成功。
+ */
+async function openRemoteSound(): Promise<void> {
+  if (!remoteId.value) return;
+  remoteMediaBusy.value = true;
+  remoteMediaHint.value = '';
+  try {
+    const r = await fetch(`/api/remote-browser/media?id=${encodeURIComponent(remoteId.value)}`);
+    const j = (await r.json()) as { ok?: boolean; items?: string[]; pageUrl?: string; error?: string };
+    if (!j.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    const items = (j.items ?? []).filter(Boolean);
+    if (!items.length) {
+      remoteMediaHint.value = '本页没有可提取的媒体直链（WebAudio/加密流无法在本机播放）';
+      remoteMedia.value = [];
+      return;
+    }
+    const sid = String(props.sourceId ?? '');
+    const ref0 = j.pageUrl ?? '';
+    remoteMedia.value = items.map((u, i) => ({
+      // 经代理：站点多半校验 Referer/UA，直连会被 403（与正文图片同一条通路）
+      url: `/api/proxy?u=${encodeURIComponent(u)}&sid=${encodeURIComponent(sid)}${
+        ref0 ? `&r=${encodeURIComponent(ref0)}` : ''
+      }`,
+      label: i === 0 ? '主音轨' : `备选 ${i}`,
+    }));
+    remotePlay.value = remoteMedia.value[0]!.url;
+  } catch (e) {
+    remoteMediaHint.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    remoteMediaBusy.value = false;
+  }
 }
 
 async function pullFrame(): Promise<void> {
@@ -1177,6 +1222,11 @@ watch(cur, (u) => {
           @click="toggleRemoteQuality"
         >{{ remoteQuality === 'hd' ? '画质·高清' : '画质·流畅' }}</button>
         <button
+          v-if="cur && remoteOn" class="iab-btn" :disabled="remoteMediaBusy"
+          title="远程画面没有声音：这里把页内媒体直链交给本机播放器出声"
+          @click="openRemoteSound"
+        >{{ remoteMediaBusy ? '…' : '🔉 本机播' }}</button>
+        <button
           v-if="cur && remoteOn" class="iab-btn" title="复制远程页面里选中的文字到本机剪贴板"
           @click="remoteCopy"
         >复制</button>
@@ -1221,6 +1271,20 @@ watch(cur, (u) => {
             @click="remoteClick" @wheel="remoteWheel" @keydown="remoteKey"
             @contextmenu.prevent="remoteRightClick"
           ></canvas>
+          <div v-if="remotePlay || remoteMediaHint" class="iab-lp" data-iab-localplay>
+            <div class="iab-lp-head">
+              <b>本机播放（远程画面无声音）</b>
+              <span style="flex: 1"></span>
+              <button class="iab-btn" title="关闭" @click="remotePlay = ''; remoteMediaHint = ''">✕</button>
+            </div>
+            <video v-if="remotePlay" class="iab-lp-v" :src="remotePlay" controls autoplay playsinline />
+            <div v-if="remoteMediaHint" class="iab-lp-hint">{{ remoteMediaHint }}</div>
+            <div v-if="remoteMedia.length > 1" class="iab-lp-alt">
+              <button v-for="m in remoteMedia" :key="m.url" class="iab-btn" :class="{ on: remotePlay === m.url }"
+                @click="remotePlay = m.url">{{ m.label }}</button>
+            </div>
+          </div>
+
           <div v-if="remoteDownloads.length" class="iab-dl">
             <span v-for="f in remoteDownloads.slice(-3)" :key="f.name" class="iab-dl-item">
               <a :href="downloadHref(f.name)" :download="f.name" target="_blank" rel="noopener noreferrer">⬇ {{ f.name }}</a>
@@ -1367,4 +1431,15 @@ watch(cur, (u) => {
 /* 真 view 的占位：透明即可 —— 真浏览器由主进程画在这块区域上 */
 .iab-host { min-height: 0; background: transparent; }
 .iab-empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 13px; }
+
+/* `#973` 本机播放面板：钉在右下，不遮挡远程画面主体 */
+.iab-lp {
+  position: absolute; right: 12px; bottom: 12px; z-index: 5; width: min(360px, 46vw);
+  background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); overflow: hidden;
+}
+.iab-lp-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; font-size: 12px; color: var(--text-1); }
+.iab-lp-v { display: block; width: 100%; max-height: 200px; background: #000; }
+.iab-lp-hint { padding: 8px 10px; font-size: 12px; color: var(--muted); }
+.iab-lp-alt { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
 </style>
