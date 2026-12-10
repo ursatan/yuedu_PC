@@ -1073,6 +1073,49 @@ function persistSourceCookies(): void {
     /* 持久化失败不影响内存态 */
   }
 }
+
+/**
+ * 把响应的 `Set-Cookie` 合并进源 Cookie 串（2026-12-10）。
+ *
+ * 为什么必须有：/api/proxy（GET/POST 两条半边）此前**只发 Cookie、不回收 Set-Cookie** ⇒
+ * 「先 bootstrap 拿会话、再 playback」这类站内 API 流程必失效：
+ * 实测 🍊柚子短剧，代理 POST `/api/account/bootstrap` 拿到 `Set-Cookie` 但没落进源 CookieStore，
+ * 紧接着 POST `/api/playback/...` 仍 401「请刷新页面以恢复账户」⇒ 播放页一直转圈。
+ *
+ * 语义按 Cookie 名覆盖（同名替换、其余保留）；`Max-Age=0`/过期直接删。
+ */
+function mergeSetCookieIntoSource(sid: string | undefined, setCookie: unknown): void {
+  if (!sid) return;
+  const list = Array.isArray(setCookie) ? setCookie : typeof setCookie === 'string' ? [setCookie] : [];
+  if (!list.length) return;
+  const jar = new Map<string, string>();
+  for (const pair of String(hub.getSourceCookies(sid) ?? '').split(';')) {
+    const k = pair.split('=')[0]?.trim();
+    if (!k) continue;
+    jar.set(k, pair.trim());
+  }
+  let changed = false;
+  for (const raw of list) {
+    const first = String(raw ?? '').split(';')[0] ?? '';
+    const eq = first.indexOf('=');
+    if (eq <= 0) continue;
+    const name = first.slice(0, eq).trim();
+    const value = first.slice(eq + 1).trim();
+    const expired = /max-age\s*=\s*0\b/i.test(String(raw)) || value === '';
+    if (expired) {
+      if (jar.delete(name)) changed = true;
+      continue;
+    }
+    const next = `${name}=${value}`;
+    if (jar.get(name) !== next) {
+      jar.set(name, next);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  hub.setSourceCookies(sid, [...jar.values()].join('; '));
+  persistSourceCookies();
+}
 function readSourceCookies(): Record<string, string> {
   try {
     const text = fs.readFileSync(COOKIES_FILE, 'utf-8');
@@ -10019,7 +10062,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
 // 启动页垫片用 `text/plain`（默认解析器即有），正文 NET 桥的 fetch 会带**原始** content-type
 // ⇒ 这里补一个，两条路都拿到 `req.body` 字符串。
 app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => done(null, body));
-app.post<{ Querystring: { u?: string; sid?: string; r?: string; dnsIp?: string } }>('/api/proxy', async (req, reply) => {
+app.post<{ Querystring: { u?: string; sid?: string; r?: string; dnsIp?: string; ct?: string } }>('/api/proxy', async (req, reply) => {
   if (req.headers.origin === 'null') {
     reply.header('access-control-allow-origin', 'null');
     reply.header('vary', 'origin');
@@ -10046,10 +10089,50 @@ app.post<{ Querystring: { u?: string; sid?: string; r?: string; dnsIp?: string }
   const ref = refererChain({ explicit: req.query.r ?? '', headerRef, srcSite, assetOrigin: originOf(raw) })[0] ?? '';
   if (ref && /^https?:\/\//i.test(ref)) headers['Referer'] = ref;
   const body = typeof req.body === 'string' ? req.body : '';
+  /**
+   * **原始 Content-Type 由前端桥透传**（`ct=` 查询参数，2026-12-10）。
+   *
+   * 为什么需要：沙箱页里的 `fetch(..., {method:'POST', headers:{'Content-Type':'application/json'}})`
+   * 是不透明源下的**非简单请求** ⇒ 会先发 OPTIONS 预检，而代理没有预检响应 ⇒ 请求直接失败
+   * （🍊柚子短剧播放页「加载失败」的真实原因）。前端桥于是把它降级成 `text/plain`（简单请求）
+   * 并把原 Content-Type 放进 `ct` —— 这里还原，上游才收到它期望的 JSON。
+   *
+   * 只放行**已知类型**（白名单），其余一律回落到表单编码：这个参数来自页面脚本，
+   * 不能让任意字符串变成上游请求头（头注入面）。
+   */
+  const CT_ALLOW = new Set([
+    'application/json',
+    'text/plain',
+    'application/x-www-form-urlencoded',
+    'application/xml',
+    'text/xml',
+    'application/graphql',
+  ]);
+  /**
+   * **`Origin` 必须补成「目标站自己的源」**（2026-12-10）。
+   *
+   * 实测（🍊柚子短剧）：`POST /api/account/bootstrap` 不带 `Origin` ⇒
+   * `403 {"error":"请求来源无效，请刷新页面后重试"}`；带上 `Origin: https://youzidj.com`
+   * 才进入正常流程（再要 Cookie）。浏览器从沙箱页发起的 POST 会带 `Origin`，但那条请求
+   * 经过我们的代理后**是同进程请求**，原始 Origin 已丢（opaque origin 只会是 `null`）。
+   * 代理语义上我们本来就在冒充「该站的页面」⇒ 补成目标源，与 Referer 阶梯一致。
+   */
+  if (!headers['Origin'] && !Object.keys(headers).some((k) => k.toLowerCase() === 'origin')) {
+    // ⚠️ `originOf()` 带尾斜杠（它是给 Referer 用的）；`Origin` 规范要求**不带**尾巴，
+    // 带尾巴会被站点判成非法来源（实测仍是 403）。
+    const o = originOf(raw).replace(/\/+$/, '');
+    if (o) headers['Origin'] = o;
+  }
+  if (process.env.YUEDU_DEBUG_PROXY === '1') {
+    // eslint-disable-next-line no-console
+    console.log(`[proxyPOST] ${raw.slice(0, 90)} ct=${req.query.ct} hdrs=${JSON.stringify(headers).slice(0, 260)}`);
+  }
+  const ctRaw = String(req.query.ct ?? '').split(';')[0]!.trim().toLowerCase();
+  const upstreamCt = CT_ALLOW.has(ctRaw) ? ctRaw : 'application/x-www-form-urlencoded';
   try {
     const res = await proxyHttp.request(raw, {
       method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8' },
+      headers: { ...headers, 'Content-Type': `${upstreamCt};charset=utf-8` },
       body,
       // `#428`：与 GET 半边同一判据
       ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
@@ -10061,6 +10144,8 @@ app.post<{ Querystring: { u?: string; sid?: string; r?: string; dnsIp?: string }
     });
     // 5xx 只留给真正的中介故障（与 GET 半边同一判据：上游明确的拒绝原样透传状态码）
     if (res.status >= 500) return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
+    // 会话可能就种在这条响应里（bootstrap 之类）⇒ 必须回收，否则后续 API 必 401
+    mergeSetCookieIntoSource(sid, res.headers['set-cookie']);
     return reply
       .code(res.status)
       .header('content-type', res.headers['content-type'] ?? 'text/plain; charset=utf-8')

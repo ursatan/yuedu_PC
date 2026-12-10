@@ -44,7 +44,7 @@ export function buildNetBridge(origin: string, sid: string): string {
     '(function(){',
     'var ORG=' + JSON.stringify(origin) + ';',
     'var SID=' + JSON.stringify(sid) + ';',
-    'function prox(u,ref){',
+    'function prox(u,ref,ct){',
     'try{',
     'u=String(u);',
     "if(!u) return u;",
@@ -62,22 +62,54 @@ export function buildNetBridge(origin: string, sid: string): string {
     "if(u.indexOf(ORG+'/api/proxy')===0) return u;",
     "var p=ORG+'/api/proxy?u='+encodeURIComponent(u);",
     "if(SID) p+='&sid='+encodeURIComponent(SID);",
+    "if(ct) p+='&ct='+encodeURIComponent(ct);",
     "if(ref) p+='&r='+encodeURIComponent(ref);",
     'return p;',
     '}catch(e){return u;}',
     '}',
     'var _f=window.fetch;',
     'if(_f){',
+    /**
+     * `#975`-adjacent（2026-12-10）：**带 body 的 fetch 必须避免 CORS 预检**。
+     *
+     * 实测（🍊柚子短剧播放页）：站内播放器 `fetch('/api/playback/<id>?mode=mse',
+     * {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})`。
+     * 沙箱 srcdoc 是**不透明源**，这条请求经 NET 桥改写成 `/api/proxy?...` 后仍是
+     * `Content-Type: application/json` ⇒ **非简单请求 ⇒ 触发 OPTIONS 预检**，而代理没有
+     * OPTIONS 处理 ⇒ 预检失败 ⇒ fetch 直接 reject ⇒ 播放器停在「加载失败」。
+     *
+     * 做法：把客户端请求降级成**简单请求**（`text/plain`，无自定义头、无预检），
+     * 原始 Content-Type 通过查询参数 `ct=` 带给代理，由服务端还原后转发给上游。
+     */
     'window.fetch=function(input,init){',
     'try{',
     "var u=(typeof input==='string')?input:((input&&input.url)||'');",
     'if(u){',
     'var ref="";',
+    'var ct="";',
+    'var i2=init;',
     'if(init&&init.headers){',
     'var h=init.headers;',
     'try{ref=(typeof h.get==="function")?(h.get("referer")||""):(h["Referer"]||h["referer"]||"");}catch(e){}',
+    /**
+     * 取出原始 Content-Type 并从 headers 里**删掉**（保留其它头，如 Authorization 会
+     * 触发预检 —— 但那种源本来就走 ajaxAwait，这里只是为了不破坏既有行为）。
+     */
+    'var mm=String((init&&init.method)||"GET").toUpperCase();',
+    'if(mm!=="GET"&&mm!=="HEAD"&&init&&init.body!=null){',
+    'try{ct=(typeof h.get==="function")?(h.get("content-type")||""):(h["Content-Type"]||h["content-type"]||"");}catch(e){ct="";}',
+    'var hh={};',
+    'try{',
+    'if(typeof h.forEach==="function"){h.forEach(function(v,k){hh[k]=v;});}',
+    'else{for(var k in h){if(Object.prototype.hasOwnProperty.call(h,k))hh[k]=h[k];}}',
+    '}catch(e3){hh={};}',
+    'for(var k2 in hh){if(String(k2).toLowerCase()==="content-type")delete hh[k2];}',
+    'hh["Content-Type"]="text/plain;charset=UTF-8";',
+    'i2={method:init.method,mode:init.mode,credentials:init.credentials,cache:init.cache,body:' +
+      "(typeof init.body==='string'?init.body:'')" + ',headers:hh};',
     '}',
-    'return _f.call(window,prox(u,ref),init);',
+    '}',
+    'return _f.call(window,prox(u,ref,ct),i2);',
     '}',
     '}catch(e){}',
     'return _f.apply(window,arguments);',
