@@ -35,3 +35,29 @@ export function setRssOpenMode(sourceId: string, mode: RssOpenMode): void {
     /* 隐私模式：本次会话内仍按内存值生效（调用方自己持有） */
   }
 }
+
+/**
+ * `#1008` RSS 卡片是否该「加载原网页」，而不是执行正文规则。
+ *
+ * 上游 `resolveRssReadLoadTarget`（`ReadRssViewModel.kt:46-59`）的判据是**逐篇**的：
+ *   ① 文章带内嵌 `description` ⇒ 直接当正文（CachedContent）；
+ *   ② `ruleContent` 非空 ⇒ 执行正文规则（RuleContent）；
+ *   ③ 否则（含 `singleUrl`）⇒ `loadUrl` 加载原网页。
+ *
+ * 12-06 的「RSS 卡片一律 openWeb」把 ② 整段跳过 ⇒ 有 `ruleContent` 的源（国产黑料 / 柚子短剧 /
+ * 凹凸系列）退化到原网页、规则根本不执行。这里按上游三层判据恢复：
+ *   · 文章内嵌 description ⇒ 引擎（命中 ①）；
+ *   · 源无正文规则（`hasContentRule === false`）/ `singleUrl` ⇒ 原网页（命中 ③）；
+ *   · 其余 ⇒ 引擎执行 `ruleContent`（命中 ②）。
+ * 源级能力缺失（老 bundle / 未加载到源）按「有正文规则」处理，宁可走引擎也不误开原网页。
+ */
+export function rssNeedsRawPage(
+  item: { payload?: unknown },
+  src?: { webViewOnly?: boolean; hasContentRule?: boolean },
+): boolean {
+  const p = (item.payload ?? {}) as { description?: unknown; content?: unknown };
+  const inline = String(p.description ?? '').trim() || String(p.content ?? '').trim();
+  if (inline) return false;
+  if (!src) return true;
+  return src.webViewOnly === true || src.hasContentRule === false;
+}

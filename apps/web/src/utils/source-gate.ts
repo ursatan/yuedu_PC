@@ -43,6 +43,11 @@ export interface GateSource {
    * 判据唯一实现 = 服务端 `source-caps.ts` 的 `computeWebViewOnly`（与引擎 `singleUrlOnly` 同条）。
    */
   webViewOnly?: boolean;
+  /**
+   * `#1008` 服务端算好的能力事实：**订阅源有没有正文规则**（`ruleContent` / `ruleDescription`）。
+   * 缺省按 `true`（老 bundle）处理 ⇒ 走引擎，不会把有规则的源误判成原网页。
+   */
+  hasContentRule?: boolean;
 }
 
 /**

@@ -58,6 +58,11 @@ export interface SourceInfo {
   /** `#335` **网页型订阅源**（`singleUrl === true`）：点开即网页，发现页应直接开阅读页 */
   webViewOnly?: boolean;
   /**
+   * `#1008` **订阅源有没有正文规则**（服务端 `ruleContent` / `ruleDescription` 非空）。
+   * 缺省/`true` 时点文章走引擎（执行正文规则）；`false` 才按「加载原网页」处理。
+   */
+  hasContentRule?: boolean;
+  /**
    * `#404` **订阅源有「启动页」**（`startHtml` 非空，静态近似）：发现页据此决定是否去调
    * `action=start` 取启动页 HTML。真值以 `start` 返回的 `html` 是否非空为准。
    */

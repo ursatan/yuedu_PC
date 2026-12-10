@@ -203,7 +203,7 @@ import { installOffloadedLogSink } from './log-sink';
 import { SourceDbLayer } from './source-db';
 import { migrateLegacySources } from './source-migrate';
 // `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
-import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage, sourceTypeOf } from './source-caps';
+import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasContentRule, computeHasStartPage, sourceTypeOf } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { resolveWebDist, staticCacheControl } from './web-dist';
 import {
@@ -1545,6 +1545,11 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]) {
      * 发现页应对它「点源 ⇒ 直接打开阅读页」（判据唯一实现见 `source-caps.ts`）。
      */
     webViewOnly: computeWebViewOnly(s.kind, raw),
+    /**
+     * `#1008` **订阅源有没有正文规则**（`ruleContent` / `ruleDescription` 非空）。
+     * 发现页据此决定点文章时「跑规则」还是「加载原网页」（判据见 `source-caps.ts`）。
+     */
+    hasContentRule: computeHasContentRule(s.kind, raw),
     /**
      * `#404` **订阅源有「启动页」**（`startHtml` 非空）—— 发现页据此决定是否去调
      * `action=start` 取启动页 HTML。判据唯一实现见 `source-caps.ts`（静态近似，

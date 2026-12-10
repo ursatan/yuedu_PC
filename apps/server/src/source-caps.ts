@@ -88,6 +88,26 @@ export function computeWebViewOnly(kind: string, raw: Record<string, unknown>): 
 }
 
 /**
+ * `#1008` **订阅源有没有正文规则**（上游 `ruleContent` 或 `ruleDescription` 非空）。
+ *
+ * ## 为什么单独一个能力位、不并进 `webViewOnly`
+ * `webViewOnly` 还承担「发现页点源行只放一张单卡片、不拉分类」的 `singleUrl` 语义；
+ * 把「无正文规则」并进去会让纯 RSS 源（爱范儿 / 中国新闻网等，有 `ruleArticles` 但无正文规则）
+ * **丢掉分类列表**。这里只回答「点开文章时该跑规则还是加载原网页」。
+ *
+ * ## 判据对齐上游
+ * `resolveRssReadLoadTarget`（`ReadRssViewModel.kt:46-59`）：
+ *   文章 `description` 非空 ⇒ 直接当正文；`ruleContent` 非空 ⇒ 执行正文规则；
+ *   否则才 `loadUrl` 加载原网页（`singleUrl` 是同一出口）。
+ * 文章级 `description` 由前端按 payload 判；这里只给源级的「有没有正文规则」。
+ * 非 rss 恒 `true`（书籍/CMS/TVBox 的正文不靠这两个字段）。
+ */
+export function computeHasContentRule(kind: string, raw: Record<string, unknown>): boolean {
+  if (kind !== 'rss') return true;
+  return Boolean((str(raw, 'ruleContent') ?? '').trim() || (str(raw, 'ruleDescription') ?? '').trim());
+}
+
+/**
  * `#404` **订阅源有没有「启动页」**（`startHtml`）。
  *
  * ## 判据：静态「`raw.startHtml` 非空」—— 对上游「求值后非空」的**近似**

@@ -16,7 +16,7 @@ import SourceLoginDialog from '../components/SourceLoginDialog.vue';
 /* `#437` 启动页外链 → **应用内浏览器**（源作者的原话：「所有外链一律走内置浏览器」） */
 import InAppBrowser from '../components/InAppBrowser.vue';
 import { embeddedAvailable } from '../utils/embedded-webview';
-import { getRssOpenMode, setRssOpenMode, type RssOpenMode } from '../utils/rss-open-mode';
+import { getRssOpenMode, setRssOpenMode, rssNeedsRawPage, type RssOpenMode } from '../utils/rss-open-mode';
 // `#310` 门控判据唯一实现（与源管理页/聚合搜索/换源搜索同一份，见 utils/source-gate.ts）
 import { searchUsable, isWebViewOnly } from '../utils/source-gate';
 /* `#448` 站地址 / 同站判定 / 「像不像页面」—— 与阅读页正文内跳转共用**同一份**判据 */
@@ -891,6 +891,10 @@ function syncTime(): string {
  *
  * 网页型订阅源（`singleUrl`）更彻底：卡片本身就是那张网页 ⇒ 直接按 URL 取页渲染。
  */
+/**
+ * `#1008` RSS 卡片的开页判据已抽到 `utils/rss-open-mode.ts` 的 `rssNeedsRawPage`
+ * （与上游 `resolveRssReadLoadTarget` 同序，纯函数可单测）。
+ */
 function openDetail(it: Record<string, unknown>) {
   /**
    * ★★ `#356` **订阅源分支必须排在最前**（2026-10-08，用户第三次提同一个现象）。
@@ -902,18 +906,14 @@ function openDetail(it: Record<string, unknown>) {
    */
   if (isRss.value) {
     /**
-     * 用户 2026-12-06：RSS 卡片有 `link` 时**一律开网页型阅读页**（`openWeb`），不再走
-     * `readFirstDirect`（它内部先 `openDetail` 再跳章 —— 既慢，又把「网页」当「文章」抽取）。
-     *
-     * 为什么必须这样：上游 `ReadRssActivity` 就是把订阅卡片当**网页**打开，
-     * 而 `readFirstDirect` 走的是引擎正文抽取 —— **脚本被丢掉**。
-     * 实测「˃̶͈ ꇴ ˂̶͈」的「书源密钥」页（`miyao.html`）：密钥与「复制密钥」按钮都是
-     * 页面脚本 `autoGenerateKey()` 现算现写的 ⇒ 抽取式正文里只剩标题和两个按钮，密钥整块消失。
-     * 走 `openWeb`（补壳 + iframe 允许脚本）才与上游一致。
+     * `#1008` **按上游 `resolveRssReadLoadTarget` 分流**（12-06 的「一律 openWeb」是回归，
+     * 见 `rssNeedsRawPage` 头注）：
+     *   · 有正文规则（ruleContent / ruleDescription）⇒ `readFirstDirect`，引擎执行规则；
+     *   · 无正文规则 / `singleUrl` / 文章带内嵌 description ⇒ 前者原网页、后者引擎直出。
      */
     const link = String((it.payload as { link?: string } | undefined)?.link ?? '');
     const src = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
-    if (/^https?:\/\//i.test(link)) {
+    if (/^https?:\/\//i.test(link) && rssNeedsRawPage(it, src)) {
       /**
        * 用户 2026-12-06（「嘟嘟噜 动漫」实测）：SPA 页面在阅读页壳（`srcdoc`）里会**自己导航**，
        * 相对地址解析成 `about:srcdoc/…` ⇒ 导航失败 ⇒ Chrome 铺「This page couldn't load」。
@@ -939,7 +939,7 @@ function openDetail(it: Record<string, unknown>) {
       void reader.openWeb(b.value.sourceId, link, String(it.title ?? src?.name ?? link));
       return;
     }
-    // 没有 link（极少数合成卡片）⇒ 退回直达
+    // 有正文规则（或内嵌正文）⇒ 引擎正文通路（`ruleDescription` / `ruleContent` 在这里执行）
     void reader.readFirstDirect(b.value.sourceId, it);
     return;
   }
@@ -965,14 +965,12 @@ function readFirst(it: Record<string, unknown>) {
   // `#356`：与 `openDetail` 同一条纪律 —— 订阅源一律直达，不经过详情页
   if (isRss.value) {
     /**
-     * 用户 2026-12-06：`单 URL 订阅源`（源仓库(官方纯净)/月見乃依）点「打开」后正文标题变成「(无标题)」。
-     * 真因：卡片点击走 `openWeb`（带标题），而这里的「打开」**没有 webViewOnly 判断**，
-     * 落到 `readFirstDirect` ⇒ 合成单章的标题取不到 ⇒ 无标题。
-     * 修法：与 `openDetail` 完全同判据 —— webViewOnly + http(s) 链接就走 `openWeb`。
+     * `#1008` 与 `openDetail` 同一判据（`rssNeedsRawPage`）：
+     * 有正文规则 ⇒ 引擎执行 `ruleContent`；无正文规则 / `singleUrl` ⇒ 原网页。
      */
     const link = String((it.payload as { link?: string } | undefined)?.link ?? '');
     const src = disc.sourcesOf(kinds.value).find((x) => x.id === b.value.sourceId);
-    if (/^https?:\/\//i.test(link)) {
+    if (/^https?:\/\//i.test(link) && rssNeedsRawPage(it, src)) {
       if (src && isWebViewOnly(src)) {
         /**
          * 用户 2026-12-06（Web 端实测）：InAppBrowser 的「壳模式」在浏览器里仍点不动

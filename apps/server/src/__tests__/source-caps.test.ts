@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasStartPage } from '../source-caps';
+import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasContentRule, computeHasStartPage } from '../source-caps';
 
 /* ------------------------------------------------------------------ hasSearch */
 
@@ -81,8 +81,25 @@ test('webViewOnly【对偶】：非 rss 一律 false，且**不掺** legado 的�
   assert.equal(computeWebViewOnly('rss', { sourceUrl: 'https://legado.erchuang.online/', singleUrl: true }), true);
 });
 
-/* --------------------------------------------------------------- hasStartPage（`#404` */
+/* ------------------------------------------------------------ hasContentRule（`#1008` */
 
+test('hasContentRule · rss：`ruleContent` 或 `ruleDescription` 非空为真（与上游 resolveRssReadLoadTarget 同序）', () => {
+  // 国产黑料（优）/ 柚子短剧 / 凹凸系列：只有 ruleContent，正文必须跑规则而不是加载原网页
+  assert.equal(computeHasContentRule('rss', { ruleContent: '<div>{{@@h1@all}}</div>' }), true);
+  assert.equal(computeHasContentRule('rss', { ruleDescription: '.content@html' }), true);
+  assert.equal(computeHasContentRule('rss', { ruleContent: '  ', ruleDescription: '\n' }), false);
+  assert.equal(computeHasContentRule('rss', {}), false);
+  // 纯 RSS / 单 URL 源：没有正文规则 ⇒ 走原网页（singleUrl 由 webViewOnly 另判）
+  assert.equal(computeHasContentRule('rss', { ruleArticles: '.item', singleUrl: true }), false);
+});
+
+test('hasContentRule【对偶】：非 rss 恒 true（书籍/CMS/TVBox 的正文字段不是这两个）', () => {
+  assert.equal(computeHasContentRule('legado', {}), true);
+  assert.equal(computeHasContentRule('maccms', {}), true);
+  assert.equal(computeHasContentRule('tvbox', { ruleContent: '' }), true);
+});
+
+/* --------------------------------------------------------------- hasStartPage（`#404` */
 test('hasStartPage · rss：`startHtml` 非空为真（对偶：空/空白/非 rss 为假）', () => {
   assert.equal(computeHasStartPage('rss', { startHtml: '<html/>' }), true);
   assert.equal(computeHasStartPage('rss', { startHtml: "@js:'<div/>'" }), true);
