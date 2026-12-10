@@ -67,12 +67,12 @@ test('type=4 的 HTTP 接口同样直连；地址带 xml/videolist 时按 XML', 
   assert.equal(xml.cmsFormat, 'xml');
 });
 
-test('`#941` csp_*Guard → blocked：ARM 加固、PC 不支持（不再说成缺 jar）', () => {
+test('`#956` csp_*Guard → planned：按 jar 实体判定，不再按类名判死', () => {
   const t = triageSite({ type: 3, api: 'csp_DemoGuard' });
   assert.equal(t.runtime, 'jar');
   assert.equal(t.needsJar, true);
-  assert.equal(t.status, 'blocked');
-  assert.match(t.reason, /ARM 加固实现.*PC 不支持/);
+  assert.equal(t.status, 'planned');
+  assert.match(t.reason, /wexguard 加固包.*jar 实体/);
   assert.doesNotMatch(t.reason, /需要 jar 但未提供|没有数据|该分类没有内容/);
 });
 
