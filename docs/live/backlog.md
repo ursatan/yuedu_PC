@@ -83,6 +83,7 @@
 | `#979` | 单文件 JS 书源（`mainJs`） | 🟢 12-10 **全部能力接通**：search / detail / content / explore / 段评三函数 / `getContentBatch` / `login()` / **`loginUi` v2 动态登录界面**（js-source 用例 22 条）。仅剩「真实 `mainJs` 源网络级回归」（需用户提供源） |
 | `#980` | `media-fallback` 第 ⑤ 条（变量优先于裸 URL）既有失败 | ⬜ 12-08 发现：干净工作区同样失败（期望 `tag.mp4`、实际 `from-var.m3u8`），待排查 |
 | `#976` | 段评能力 | 🟡 12-08：解析器（core）+ fixture 端到端（API + `/review-demo`）+ **阅读器气泡/详情弹层已接**；剩「真实源 / JS 源回归」 |
+| `#1009` | 慢封面代理拖垮服务端 / 前端误判离线 | ✅ 12-10：封面独立通道（全局 8 / 单主机 3 / 排队 250ms）+ 4s 头/3s 体预算 + 3 次熔断短路；心跳改 `/api/health` 三态（慢≠离线）。实测 stall 120→0、封面 p95 20s→0.61s。见 `rounds/2026-12-10-06-proxy-cover-lane.md` |
 | `#1010` | 国产黑料（优）播放页直链解析 + 手动嗅探兜底 | ✅ 12-10：`ruleContent` 改为解析 `player_aaaa`（不再依赖 preloadJs 嗅探）；阅读页补「嗅」手动嗅探兜底。实测 m3u8 经 `/api/proxy` 200、`#EXTM3U`。见 `rounds/2026-12-10-07-rss-heiliao-player-sniff.md` |
 
 > ✅ 已完成并移出本表：`#891`/`#879`/`#537`/`#821`/`#872`/`#873`/`#916`/`#929` 等 —— 原文见 [`../archive/backlog-fold-20261125.md`](../archive/backlog-fold-20261125.md) §2。

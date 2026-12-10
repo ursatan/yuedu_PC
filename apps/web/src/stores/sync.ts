@@ -24,26 +24,24 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import {
+  isServerDegraded,
   isServerOffline,
   onSyncStateChange,
   pendingTargets,
-  reportServerReachable,
-  reportServerReachableNow,
+  reportHealthProbe,
   resyncAll,
 } from '../utils/server-sync';
 
 /** 心跳间隔（沿用侧栏底部原有的 15s，不额外加一路请求） */
 const PING_MS = 15_000;
 /**
- * ping 自己的超时。
+ * `#1009` 心跳超时。探针改成**轻量 `/api/health`**（不读源库、不序列化 1000+ 源）。
  *
- * `#178`（用户 2026-10-01 实测「多次出现：服务离线 · 627 源 ⚠ 离线（本地可用）」）：
- * 服务端是**单进程 Node**，忙着跑大搜索 / 封面解密时 `/api/engines` 会排在后面；
- * 旧的 4s 超时会让「服务端只是忙」被判成「已离线」⇒ 界面闪现离线。
- * 本机 3000 正常响应是毫秒级 ⇒ **15s 远大于最忙的情况**，只在真的听不到时才失败。
- * ⚠️ 不能设成无限：真离线时要能及时反映。
+ * 语义也随之改变：超时**不再等于离线**。慢封面占满浏览器同源连接时，心跳会排队超时，
+ * 但服务端进程毫秒级可答 —— 这时只标「部分资源加载慢/失败」，保持在线。
+ * 真离线（进程没了）浏览器是快速失败（TypeError），走 `down` 分支的 3 次 + 30s 去抖。
  */
-const PING_TIMEOUT_MS = 15_000;
+const PING_TIMEOUT_MS = 3_000;
 
 /* ============================================================================
  * `#178` 离线判定去抖 —— **计数逻辑在 `server-sync.ts`**（`reportServerReachable`，
@@ -61,23 +59,26 @@ const PING_TIMEOUT_MS = 15_000;
 
 export const useSyncStore = defineStore('sync', () => {
   const online = ref(!isServerOffline());
+  const degraded = ref(isServerDegraded());
   const pendingLabels = ref<string[]>(pendingTargets().map((t) => t.label));
   const busy = ref(false);
   const msg = ref('');
 
   const pendingCount = computed(() => pendingLabels.value.length);
-  /** 要不要在界面上显示指示器（在线且无待同步时**不显示**，别占地方） */
-  const visible = computed(() => !online.value || pendingCount.value > 0);
-  /** 一句话文案（离线 / 待同步 两种情况分开说，避免用户以为是同一件事） */
+  /** 要不要在界面上显示指示器（在线且无待同步、也不慢时**不显示**，别占地方） */
+  const visible = computed(() => !online.value || degraded.value || pendingCount.value > 0);
+  /** 一句话文案（离线 / 慢 / 待同步 三种情况分开说，避免用户以为是同一件事） */
   const text = computed(() => {
     const who = pendingCount.value ? `待同步 ${pendingCount.value} 项（${pendingLabels.value.join('、')}）` : '';
     if (!online.value) return who ? `离线 · ${who}` : '离线（本地可用）';
+    if (degraded.value) return who ? `部分资源加载慢/失败 · ${who}` : '部分资源加载慢/失败';
     return who;
   });
 
   /** 从 `server-sync.ts` 刷新镜像（它是唯一真相源） */
   function refresh(): void {
     online.value = !isServerOffline();
+    degraded.value = isServerDegraded();
     pendingLabels.value = pendingTargets().map((t) => t.label);
   }
 
@@ -86,37 +87,39 @@ export const useSyncStore = defineStore('sync', () => {
    *
    * ⚠️ 判据是「我们自己发请求」，不是 `navigator.onLine`
    *   （那是本机网络状态，服务端窗口一关它也还是 true）。
-   * 超时见 {@link PING_TIMEOUT_MS}的说明（`#178`：4s 会在服务端忙时误报）。
+   * 返回三态：`ok` 快 / `degraded` 听到了但超时或非 2xx / `down` 真连不上。
    */
-  async function ping(): Promise<boolean> {
+  async function ping(): Promise<'ok' | 'degraded' | 'down'> {
     try {
-      const r = await fetch('/api/engines', { signal: AbortSignal.timeout(PING_TIMEOUT_MS) });
-      return r.ok;
-    } catch {
-      return false;
+      // `#1009`：`/api/health` 不读源库、不序列化 registry；超时只代表「慢」，不代表离线
+      const r = await fetch('/api/health', { signal: AbortSignal.timeout(PING_TIMEOUT_MS) });
+      return r.ok ? 'ok' : 'degraded';
+    } catch (e) {
+      const name = (e as { name?: unknown } | undefined)?.name;
+      // AbortSignal.timeout ⇒ TimeoutError（部分环境 AbortError）：服务端可能只是被连接池挤住
+      if (name === 'TimeoutError' || name === 'AbortError') return 'degraded';
+      return 'down';
     }
   }
 
   /**
-   * 心跳判定：调 {@link reportServerReachable}（它内部已带去抖：连续失败 N 次才置离线）。
+   * 心跳判定：调 {@link reportHealthProbe}（去抖与「慢≠离线」都在那一层实现）。
    * ⚠️ 这里**不要自己再做一层计数** —— 计数必须唯一，否则会出现两套阈值互相干扰。
-   * @see {@link reportServerReachable} 里的去抖说明
    */
   async function probe(): Promise<boolean> {
-    const ok = await ping();
-    reportServerReachable(ok);   // 去抖与「恢复要立刻」都在那一层实现
-    return ok;
+    const state = await ping();
+    reportHealthProbe(state);
+    return state === 'ok';
   }
 
   /**
    * 手动探活（用户主动点的「⟳ 重试」）：**立刻如实反映**，跳过去抖。
-   * ⚠️ 用 `reportServerReachableNow` —— 它还会清空 failStreak，
-   *   否则手动的失败会喂给心跳计数（手动 1 次 + 心跳 2 次 = 误判离线）。
+   * `degraded` 仍算「可达」（服务端答了，只是慢），允许继续尝试同步。
    */
   async function probeNow(): Promise<boolean> {
-    const ok = await ping();
-    reportServerReachableNow(ok);
-    return ok;
+    const state = await ping();
+    reportHealthProbe(state);
+    return state !== 'down';
   }
 
   /**
@@ -184,5 +187,5 @@ export const useSyncStore = defineStore('sync', () => {
     started = false;
   }
 
-  return { online, pendingLabels, pendingCount, busy, msg, visible, text, refresh, ping, retry, start, stop };
+  return { online, degraded, pendingLabels, pendingCount, busy, msg, visible, text, refresh, ping, retry, start, stop };
 });

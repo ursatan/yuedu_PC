@@ -154,6 +154,13 @@ export interface HttpRequestOptions {
    */
   dnsIp?: string;
   /**
+   * `#1009` **资源通道**：`cover` = 封面/图片等可降级资源。
+   *
+   * 走独立并发闸门（不占业务请求的域名/任务/全局槽位），并且**不参与** v2 域名熔断计数。
+   * 由 `/api/proxy` 对 `cover=1` 显式传入；正文图/其余请求保持缺省，行为不变。
+   */
+  lane?: 'cover';
+  /**
    * `#708` **本次请求是否计入域名熔断**（缺省 true）。
    *
    * 为什么要能关：`Reload()`（源作者写在外链 jsLib 里）每次取脚本前都先 `java.head(url)` 拿

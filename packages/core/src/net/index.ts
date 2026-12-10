@@ -290,6 +290,48 @@ function hostSem(host: string): Semaphore {
 }
 
 /**
+ * `#1009` **封面/图片通道**（`HttpRequestOptions.lane = 'cover'`）。
+ *
+ * 缺陷现场：慢图床（`image.jinyingimage.com` 等）的封面请求会占满业务闸门槽位，
+ * 单条挂到响应头预算上限（10s）才失败；而叠加上浏览器同源连接耗尽后，前端 15s 心跳
+ * 连失 3 次 ⇒ 侧栏「服务离线」，服务端其实一直活着。
+ *
+ * 这里给可降级资源一组**独立**槽位：业务请求（搜索/详情/目录/正文）永远不排在封面后面。
+ * 服务端 `cover-lane.ts` 还有更严格的全局 8 / 单主机 3 + 排队超时；核心这层是兜底上限。
+ */
+const coverGlobalSem = new Semaphore(() => envInt('YUEDU_COVER_CONCURRENCY', 16));
+const coverHostSems = new Map<string, Semaphore>();
+let coverPeak = 0;
+function coverHostSem(host: string): Semaphore {
+  let s = coverHostSems.get(host);
+  if (!s) {
+    s = new Semaphore(() => envInt('YUEDU_COVER_PER_HOST', 4));
+    coverHostSems.set(host, s);
+  }
+  return s;
+}
+
+/** `/api/diag` 用：封面通道当前占用（与业务闸门完全分开） */
+export function coverLaneSnapshot(): {
+  inFlight: number;
+  peak: number;
+  limit: number;
+  hosts: Array<{ host: string; inFlight: number; limit: number }>;
+} {
+  coverPeak = Math.max(coverPeak, coverGlobalSem.inUse);
+  const hosts = [...coverHostSems.entries()]
+    .map(([host, s]) => ({ host, inFlight: s.inUse, limit: s.limit }))
+    .filter((x) => x.inFlight > 0)
+    .sort((a, b) => b.inFlight - a.inFlight)
+    .slice(0, 10);
+  return { inFlight: coverGlobalSem.inUse, peak: coverPeak, limit: coverGlobalSem.limit, hosts };
+}
+/** 清空封面通道峰值（`/api/diag?reset=1` / 测试） */
+export function resetCoverLanePeak(): void {
+  coverPeak = 0;
+}
+
+/**
  * 全局令牌桶：**唯一**的带宽闸门。
  *
  * 语义：取到令牌才允许把这段字节读进来。速率 = `maxBytesPerSec`，桶容量 = 速率的 1/4
@@ -1353,9 +1395,25 @@ export function createHttpClient(  _defaultHeaders: Record<string, string> = {},
       const pool: PoolKind = opts.pool ?? defaultPool;
 
       // ── 闸门：v2（域名/任务/全局三层，`#200`）或 v1（全局 + 单主机两层）────────────
+      /**
+       * `#1009` 封面通道：**完全绕开**业务闸门与 v2 熔断。
+       * 覆盖请求的失败由 `/api/proxy` 自己的 cover 熔断（快速 504）处理，
+       * 不能因为慢图床把搜索/详情/目录的槽位或域名熔断拖下水。
+       */
+      const coverLane = opts.lane === 'cover';
       let lease: TrafficLease | null = null;
       let hostGate: Semaphore | null = null;
-      if (guardV2Enabled()) {
+      let coverHostGate: Semaphore | null = null;
+      if (coverLane) {
+        await coverGlobalSem.acquire(prio);
+        try {
+          coverHostGate = coverHostSem(host);
+          await coverHostGate.acquire(prio);
+        } catch (e) {
+          coverGlobalSem.release();
+          throw e;
+        }
+      } else if (guardV2Enabled()) {
         lease = await acquireTraffic(scope, host, pool, {
           priority: prio,
           timeoutMs,
@@ -1394,7 +1452,8 @@ export function createHttpClient(  _defaultHeaders: Record<string, string> = {},
             if (attempt > 1) netStats.retryRecovered++;
             // `#200`：成功 ⇒ 清零该域名的连续失败计数（熔断器恢复）
             // `#708`：非必需探测（如 Reload 的 HEAD）不计入熔断，见 HttpRequestOptions.countBreaker
-            if (opts.countBreaker !== false) noteTrafficResult(host, { ok: true });
+            // `#1009`：封面通道走独立的 cover 熔断（server 侧），不参与业务域名熔断
+            if (opts.countBreaker !== false && !coverLane) noteTrafficResult(host, { ok: true });
             // ★ `#151`：gatekeeper 挑战自动解证（403+JSON `challenge_required` ⇒ PoW ⇒ 重试一次）；
             //   非 403 / 非该形态的响应原样透传（见 maybeSolveGatekeeper 头注释）
             const gk = await maybeSolveGatekeeper(url, out, opts, controller.signal);
@@ -1414,7 +1473,7 @@ export function createHttpClient(  _defaultHeaders: Record<string, string> = {},
             const code = netErrCode(e);
             // `#200`：超时计入熔断（连续 6 次 ⇒ 暂停该域名 40s）
             // `#708`：HEAD 这类「非必需探测」不计入（否则会把同域名下能成功的 GET 一起打死）
-            if (guardV2Enabled() && opts.countBreaker !== false) {
+            if (guardV2Enabled() && opts.countBreaker !== false && !coverLane) {
               noteTrafficResult(host, { ok: false, timedOut: aborted || code === 'ETIMEDOUT' });
             }
             const retryable = !aborted && RETRYABLE_NET_CODES.has(code);
@@ -1438,7 +1497,11 @@ export function createHttpClient(  _defaultHeaders: Record<string, string> = {},
         if (timer) clearTimeout(timer);
         // 摘掉外部 signal 监听（长跑的进程里这些监听会累积）
         opts.signal?.removeEventListener('abort', onExternalAbort);
-        if (lease) {
+        if (coverLane) {
+          coverHostGate?.release();
+          coverGlobalSem.release();
+          coverPeak = Math.max(coverPeak, coverGlobalSem.inUse);
+        } else if (lease) {
           releaseTraffic(lease);
           noteGlobalPeak(netStats.inFlight);
         } else {

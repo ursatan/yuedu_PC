@@ -98,6 +98,14 @@ export function clearPending(pendingKey: string): void {
  * `navigator.onLine` 永远是 true —— 判断依据只能是**我们自己的请求是否抛 status=0**。
  */
 let serverOffline = false;
+/**
+ * `#1009` **服务可达但资源慢/部分失败**（不是离线）。
+ *
+ * 慢封面/图床会把浏览器同源连接占满，轻量心跳也可能排到 3s 超时 —— 但服务端进程还活着
+ * （实测 `/api/health` 毫秒级、`/api/engines` 也正常）。把这种「听到了、只是慢」的状态
+ * 与「完全听不到」分开，界面显示「部分资源加载慢/失败」而不是「服务离线」。
+ */
+let serverDegraded = false;
 const stateListeners = new Set<() => void>();
 
 /**
@@ -150,6 +158,39 @@ export function isServerOffline(): boolean {
   return serverOffline;
 }
 
+/** `#1009` 服务在线但资源加载慢/部分失败（与离线互斥：离线优先） */
+export function isServerDegraded(): boolean {
+  return !serverOffline && serverDegraded;
+}
+
+/**
+ * `#1009` **心跳探针的唯一落地口**（`stores/sync.ts` 的 `ping` 调它）。
+ *
+ * - `ok`       ⇒ 在线 + 清掉降级；
+ * - `degraded` ⇒ **听到服务端了**（可能只是超时）⇒ 不记失败、保持在线，只标「慢」；
+ * - `down`     ⇒ 真连不上（ECONNREFUSED / DNS / 进程没了）⇒ 走去抖的离线判定。
+ *
+ * ⚠️ 关键区别：`AbortSignal.timeout` 触发的 `TimeoutError` 属于 `degraded` ——
+ * 本机 3000 真掉线时浏览器是**快速失败**（TypeError: Failed to fetch），不会等满超时。
+ */
+export function reportHealthProbe(state: 'ok' | 'degraded' | 'down'): void {
+  if (state === 'down') {
+    const wasDegraded = serverDegraded;
+    const wasOffline = serverOffline;
+    serverDegraded = false;
+    reportServerReachable(false); // 翻转离线时它自己会通知
+    if (wasDegraded && serverOffline === wasOffline) notifySyncChange();
+    return;
+  }
+  // 听到响应（哪怕是慢）⇒ 服务端还活着，立即清掉失败串
+  reportServerReachable(true);
+  const next = state === 'degraded';
+  if (serverDegraded !== next) {
+    serverDegraded = next;
+    notifySyncChange();
+  }
+}
+
 /**
  * 记为「服务端可达 / 不可达」，**带去抖**（`#178`）。
  *
@@ -186,7 +227,12 @@ export function reportServerReachable(reachable: boolean): void {
  */
 export function reportServerReachableNow(reachable: boolean): void {
   failStreak = 0;
-  if (serverOffline === !reachable) return;
+  const degradedChanged = serverDegraded;
+  serverDegraded = false;
+  if (serverOffline === !reachable) {
+    if (degradedChanged) notifySyncChange();
+    return;
+  }
   serverOffline = !reachable;
   notifySyncChange();
 }

@@ -11,9 +11,11 @@
  * `docs/rounds/2026-11-05-02-pica-cover-mirror-780.md`）。
  *
  * 本模块只做一件事：**按 host 限速采样**一行结构化失败日志，补上缺失的状态维度。
- * 明确**不做**：不改重试策略、不调超时、不改响应。熔断计数由 `/api/proxy` 侧豁免
- * （`#780` 融合方案，`countBreaker:false`），本模块只在行尾打 `breaker=exempt` 标记，
- * 让日志能明确说明「这些封面失败没有喂给域名熔断」。
+ * 明确**不做**：不改重试策略、不调超时、不改响应。
+ *
+ * `#1009` 起封面失败不再「零熔断」：它不进业务 v2 域名熔断（`lane:'cover'`），
+ * 而是喂给 `/api/proxy` 自己的 `FailureGate`（3 次 ⇒ 主机短路 2 分钟）。
+ * 行尾标记因此从 `breaker=exempt` 改为 `breaker=cover-gate`，表示「计入了封面专用熔断」。
  *
  * ## 采样口径
  *
@@ -96,7 +98,7 @@ export function formatCoverFailure(input: CoverFailureInput): string {
   const status = typeof input.status === 'number' ? String(input.status) : '-';
   return (
     `[proxy-fail] host=${input.host || '-'} status=${status} timeout=${input.timedOut ? 1 : 0}` +
-    ` cover=1 breaker=exempt ms=${Math.max(0, Math.round(input.ms))} u=${input.url.slice(0, 110)}`
+    ` cover=1 breaker=cover-gate ms=${Math.max(0, Math.round(input.ms))} u=${input.url.slice(0, 110)}`
   );
 }
 

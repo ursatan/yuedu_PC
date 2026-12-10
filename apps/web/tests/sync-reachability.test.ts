@@ -21,8 +21,10 @@ import assert from 'node:assert/strict';
 
 import {
   configureOfflineDebounce,
+  isServerDegraded,
   isServerOffline,
   onSyncStateChange,
+  reportHealthProbe,
   reportServerReachable,
   reportServerReachableNow,
   resetReachabilityStreak,
@@ -114,6 +116,29 @@ test('★ `#462` 短停摆不许翻面；持续够久照样翻（时间判据那
     reportServerReachable(false); // 已过 60ms ⇒ 判据满足
     assert.equal(isServerOffline(), true, '持续够久后必须翻面 —— 真掉线不能因为这条时间判据而被漏掉');
   } finally { un(); }
+}, serial);
+
+test('#1009 心跳超时 = 降级（部分资源慢），不是离线；只有 down 才走去抖', () => {
+  const { un } = fresh();
+  try {
+    // 慢封面占满连接 ⇒ 心跳超时：保持在线，只标「慢」
+    reportHealthProbe('degraded');
+    assert.equal(isServerOffline(), false, '★ 超时不得判离线（服务端还活着）');
+    assert.equal(isServerDegraded(), true, '应显示「部分资源加载慢/失败」');
+    reportHealthProbe('degraded');
+    assert.equal(isServerOffline(), false, '连续超时也不能累积成离线');
+    // 下一次变快 ⇒ 降级立即清除
+    reportHealthProbe('ok');
+    assert.equal(isServerDegraded(), false);
+    // 真连不上（进程没了 = 快速 TypeError）才走 3 次去抖
+    reportHealthProbe('down');
+    reportHealthProbe('down');
+    assert.equal(isServerOffline(), false, '两次 down 不翻面');
+    reportHealthProbe('down');
+    assert.equal(isServerOffline(), true, '三次 down 才显示离线');
+  } finally {
+    un();
+  }
 }, serial);
 
 test('★ 手动探活跳过去抖（用户主动点的要立刻如实反映）', () => {

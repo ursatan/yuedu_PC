@@ -13,7 +13,14 @@
  * 浏览器对 `<img>` 必定发 `Accept: image/*`，用它判定「图片类」零改动且不会误伤音频。
  */
 export const PROXY_HEADER_TIMEOUT_MS = {
-  /** 图片类（封面 / 正文图 / 重试）统一 10s */
+  /**
+   * `#1009` **封面** 4s：慢图床（`image.jinyingimage.com` 一类）实测会挂到 9~10s，
+   * 正好把浏览器同源连接占满 ⇒ 前端心跳误判离线。封面只是可降级资源，4s 足够正常图床，
+   * 超时走占位图 / 主机短路，不再制造 `[stall] slow`。
+   * 响应体预算另见 index.ts 的 `imageDeadline`（封面 3s）。
+   */
+  cover: 4_000,
+  /** 图片类（正文图 / 重试）10s（既有行为，不动） */
   image: 10_000,
   /** 普通非图片代理（既有行为，不动） */
   normal: 20_000,
@@ -37,6 +44,8 @@ export function proxyHeaderTimeoutMs(
   range: boolean,
 ): number {
   if (range) return PROXY_HEADER_TIMEOUT_MS.range;
-  if (q.cover === '1' || q.retry === '1' || q.image === true) return PROXY_HEADER_TIMEOUT_MS.image;
+  // `#1009`：封面优先于 retry/正文图 —— `cover=1&retry=1` 也走 4s 封面档
+  if (q.cover === '1') return PROXY_HEADER_TIMEOUT_MS.cover;
+  if (q.retry === '1' || q.image === true) return PROXY_HEADER_TIMEOUT_MS.image;
   return PROXY_HEADER_TIMEOUT_MS.normal;
 }

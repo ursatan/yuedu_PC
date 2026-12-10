@@ -307,16 +307,20 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 
       <!-- 底部：服务状态 + 待同步（YueDu 保留；`#143` 加了同步指示） -->
       <div v-if="navMode !== 'hidden'" class="nav-footer" :class="'footer-' + navMode">
-        <span class="dot" :class="sync.online ? 'ok' : 'bad'" :title="sync.online ? '服务在线' : '服务离线'"></span>
-        <span v-if="navMode === 'wide'">{{ sync.online ? '服务在线' : '服务离线' }} · {{ st.sources.length }} 源</span>
-        <span v-else-if="navMode === 'narrow'" class="footer-mini">{{ sync.online ? '在线' : '离线' }}</span>
+        <span
+          class="dot"
+          :class="!sync.online ? 'bad' : sync.degraded ? 'warn' : 'ok'"
+          :title="!sync.online ? '服务离线' : sync.degraded ? '部分资源加载慢/失败' : '服务在线'"
+        ></span>
+        <span v-if="navMode === 'wide'">{{ !sync.online ? '服务离线' : sync.degraded ? '部分资源加载慢/失败' : '服务在线' }} · {{ st.sources.length }} 源</span>
+        <span v-else-if="navMode === 'narrow'" class="footer-mini">{{ !sync.online ? '离线' : sync.degraded ? '慢' : '在线' }}</span>
         <!--
           同步指示：**在线且无待同步时不显示**（别占地方）。
           离线时它同时说明「本地照常可用」——否则用户会以为数据丢了。
         -->
         <template v-if="navMode === 'wide' && sync.visible">
           <span class="sync-tag" :class="sync.online ? 'warn' : 'bad'" :title="sync.msg || sync.text">
-            {{ sync.online ? '⟳' : '⚠' }} {{ sync.text }}
+            {{ sync.online && !sync.degraded ? '⟳' : '⚠' }} {{ sync.text }}
           </span>
           <button class="sync-retry" :disabled="sync.busy" @click="void sync.retry()">
             {{ sync.busy ? '同步中…' : '重试' }}
@@ -563,6 +567,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 .footer-mini { font-size: 10px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .dot.ok { background: var(--green); animation: pulse 2.4s infinite; }
+.dot.warn { background: var(--yellow, #ffb020); }
 .dot.bad { background: var(--red); }
 
 /* 同步指示（`#143`）：离线 / 有 N 项待同步。横幅窄，所以让它自己截断 + 换行放下重试按钮 */

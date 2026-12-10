@@ -116,6 +116,9 @@ import {
   isSourceHealthDeadActive,
   // `#943` 网盘 CDN 直链识别（缺 Cookie 会 412，必须服务端代取）
   panPlatformOfUrl,
+  // `#1009` 封面通道诊断（与业务闸门完全分开）
+  coverLaneSnapshot,
+  resetCoverLanePeak,
 } from '@yuedu/core';
 import type { LocalBookImport, ReadSession, SiteCustomize, UnifiedDetail, SourceHealth } from '@yuedu/core';
 import { AssetStore, DEFAULT_ASSET_TTL_DAYS, ttlDaysToMs, ASSET_TTL_DAYS } from '@yuedu/core';
@@ -227,6 +230,8 @@ import { coverFailureSampler, hostOf, isTimeoutLikeError, shouldNoteCoverFailure
 import { isImageProxyRequest, proxyHeaderTimeoutMs } from './proxy-timeout';
 // `#968` URL 守卫 + `#967` 失败负缓存/主机短断路
 import { createFailureGate, guardProxyUrl } from './proxy-guard';
+// `#1009` 封面专用调度：独立并发 + 有界排队；失败熔断由上面的 FailureGate 负责
+import { CoverLaneBusyError, coverLane, type CoverLaneLease } from './cover-lane';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
 import { recordCrash, recentCrashes, listCrashLogs } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
@@ -648,9 +653,15 @@ const looksLikeChallengePage = (h: string): boolean => isChallengePage(String(h 
  */
 /**
  * `#967` 代理失败负缓存：同 URL 15 分钟内不再重试、同 host 60 秒内失败 3 次则短路 5 分钟。
- * ★ 不改用户 2026-11-05 定下的 10s 图片超时预算，只避免「反复等满 10s」。
+ * `#1009` 封面收紧：连续失败 3 次 ⇒ 该图床短路 **2 分钟**（避免慢图床在整个刷图窗口反复排队）；
+ * URL 负缓存 5 分钟。只影响封面（非封面失败不进这个 gate）。
  */
-const proxyFailureGate = createFailureGate();
+const proxyFailureGate = createFailureGate({
+  urlTtlMs: 5 * 60_000,
+  hostWindowMs: 60_000,
+  hostFailThreshold: 3,
+  hostBlockMs: 2 * 60_000,
+});
 
 const VERIFY_POPUP_COOLDOWN_MS = 120_000;
 const verificationPopupAt = new Map<string, number>();
@@ -1608,6 +1619,24 @@ app.post<{ Body: { port?: number } }>('/api/internal/renderer', async (req, repl
 });
 
 app.get('/api/engines', async () => hub.registry.list());
+
+/**
+ * `#1009` **轻量健康探针**（前端心跳唯一入口）。
+ *
+ * 为什么不用 `/api/engines`：它会读整份源注册表（485~1000+ 条）并序列化，
+ * 属于**业务数据**；服务端被慢代理拖住时前端不应该靠它来判「服务是否活着」。
+ * 这里只回进程事实（不碰源库、不进 hub），毫秒级返回，且明确禁止缓存 ——
+ * 心跳必须看到**当下**的进程状态。
+ */
+app.get('/api/health', async (_req, reply) => {
+  reply.header('cache-control', 'no-store');
+  return {
+    ok: true,
+    pid: process.pid,
+    uptimeSec: Math.round(process.uptime()),
+    serverTime: Date.now(),
+  };
+});
 
 /**
  * 用户数据存储自检（Phase 1.2）。
@@ -3077,6 +3106,8 @@ app.get('/api/diag', async (req) => {
   if (reset === '1') {
     resetNetStats();
     resetL1Stats();
+    resetCoverLanePeak();
+    coverLane().resetStats();
     memPeakHeapMB = 0;
     foregroundGate.resetCounters();
   }
@@ -3136,6 +3167,12 @@ app.get('/api/diag', async (req) => {
      * `warnings`（**占用 ≥80% 的告警**，参考设置要求）。
      */
     traffic: trafficSnapshot(),
+    /**
+     * `#1009` **封面通道现场**：`inFlight/limit`（全局封面槽位）、`perHostLimit`、
+     * `queued/fastFails`（排队超时快速失败数）、`hosts`（各图床占用）。
+     * 判据：封面洪峰时这里应有数，而 `traffic.global.inFlight` 不应被封面推高。
+     */
+    coverLane: { ...coverLaneSnapshot(), scheduler: coverLane().stats() },
     /**
      * `#756` C **交互优先级现场**：前台请求在飞数（`busy/peak`）与图片解密让路情况
      * （`decode.queue/peakQueue`、`runs`、`deferred`、`deferredMs`）。
@@ -9288,8 +9325,16 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
   }
   const raw = req.query.u ?? '';
   /**
+   * `#1009` **先分类再排队**：封面/图片走独立通道，后面的闸门与熔断都按这个判据分岔。
+   * `cover=1` 优先（前端封面专属）；`Accept: image/*` 覆盖正文图与 `<img>`。
+   */
+  const coverRequest = req.query.cover === '1';
+  const acceptHeader = typeof req.headers.accept === 'string' ? req.headers.accept : '';
+  const imageRequest = isImageProxyRequest(req.query, acceptHeader);
+  /**
    * `#968` **先守卫再请求**：`www.sudugu.orghttp://…` 这类拼接坏链根本不该发请求。
    * `#967` **负缓存/主机短路**：已经确认取不到的 URL/host 立刻失败，不再等满图片预算。
+   * `#1009` 封面短路回 **504 + no-store**（前端 `<img>` 立即走默认封面，不再排队等满超时）。
    */
   {
     const guard = guardProxyUrl(raw);
@@ -9298,10 +9343,16 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
       return reply.code(400).send({ error: `URL 非法：${guard.reason}`, url: String(raw).slice(0, 200) });
     }
     if (proxyFailureGate.hostBlocked(guard.url)) {
-      return reply.code(504).send({ error: '该图床近期连续失败，已临时跳过（5 分钟后自动恢复）', url: guard.url });
+      reply.header('cache-control', 'no-store');
+      reply.header('retry-after', '120');
+      reply.header('x-yuedu-cover-blocked', '1');
+      return reply.code(504).send({ error: '该图床近期连续失败，已临时跳过（2 分钟后自动恢复）', url: guard.url });
     }
     if (proxyFailureGate.urlBlocked(guard.url)) {
-      return reply.code(504).send({ error: '该资源近期取不到，已临时跳过（15 分钟后自动重试）', url: guard.url });
+      reply.header('cache-control', 'no-store');
+      reply.header('retry-after', '300');
+      reply.header('x-yuedu-cover-blocked', '1');
+      return reply.code(504).send({ error: '该资源近期取不到，已临时跳过（5 分钟后自动重试）', url: guard.url });
     }
   }
   /**
@@ -9401,13 +9452,10 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
   const range = /^bytes=\d*-\d*$/.test(rangeRaw) && rangeRaw !== 'bytes=-' ? rangeRaw : '';
   /**
    * `#780` **响应头预算**（只到「收到响应头」，响应体预算仍是下面的 `imageDeadline`）：
-   * `range` 60s / **图片类（cover=1、正文图、retry=1）10s** / 普通非图片 20s，
+   * `range` 60s / **封面 4s**（`#1009`）/ 正文图/重试 10s / 普通非图片 20s，
    * 判据唯一实现见 `proxy-timeout.ts`（图片类靠 `Accept: image/*` 识别，见该文件头注）。
    * 主请求与下面的桌面 UA 补发**共用这一档**（补发不得把预算抬回 20s）。
    */
-  const acceptHeader = typeof req.headers.accept === 'string' ? req.headers.accept : '';
-  const coverRequest = req.query.cover === '1';
-  const imageRequest = isImageProxyRequest(req.query, acceptHeader);
   const headerTimeoutMs = proxyHeaderTimeoutMs({ ...req.query, image: imageRequest }, !!range);
   // 源自己的头（含源 header 规则里的 Referer / UA / 登录头 / Cookie）作为基底
   const srcHeaders = await sourceProxyHeaders(sid);
@@ -9484,6 +9532,42 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
       return reply.send(hit.buf);
     }
   }
+  /**
+   * `#1009` **封面通道排队 + 二次熔断判定**。
+   *
+   * 为什么必须在缓存命中之后：命中不占上游槽位，不该被封面洪峰误伤。
+   * 为什么拿到槽位后**再判一次**熔断：一批几十张封面会同时通过路由入口的检查；
+   * 第一波 3 张在 4s 后超时并触发主机短路时，剩余请求已经排在队列里 ——
+   * 这里二次判定让它们立刻 504，而不是再排队、再等满一个超时。
+   */
+  let coverLease: CoverLaneLease | null = null;
+  if (coverRequest && !range) {
+    try {
+      coverLease = await coverLane().acquire(hostOf(raw) || 'unknown', { signal: clientAbort.signal });
+    } catch (e) {
+      if (e instanceof CoverLaneBusyError) {
+        reply.header('cache-control', 'no-store');
+        reply.header('retry-after', '1');
+        reply.header('x-yuedu-cover-busy', '1');
+        return reply.code(503).send({ error: 'COVER_BUSY', reason: e.message, upstreamUrl: raw });
+      }
+      throw e;
+    }
+    if (reply.raw.destroyed) coverLease.release();
+    else reply.raw.once('close', () => coverLease?.release());
+    if (proxyFailureGate.hostBlocked(raw)) {
+      reply.header('cache-control', 'no-store');
+      reply.header('retry-after', '120');
+      reply.header('x-yuedu-cover-blocked', '1');
+      return reply.code(504).send({ error: '该图床近期连续失败，已临时跳过（2 分钟后自动恢复）', url: raw });
+    }
+    if (proxyFailureGate.urlBlocked(raw)) {
+      reply.header('cache-control', 'no-store');
+      reply.header('retry-after', '300');
+      reply.header('x-yuedu-cover-blocked', '1');
+      return reply.code(504).send({ error: '该资源近期取不到，已临时跳过（5 分钟后自动重试）', url: raw });
+    }
+  }
   let res!: Awaited<ReturnType<typeof proxyHttp.request>>;
   let lastRef = '';
   /**
@@ -9536,9 +9620,12 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
         ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
         // 媒体整包/区段都可能很慢（长音频首包、大图床），区段请求给更宽的超时
         timeout: headerTimeoutMs,
-        // `#780` 融合方案：封面失败只是缺图，**不计入域名熔断**（正文图/重试照常计数）；
-        // 熔断已开时封面仍**照常发出**（bypassBreaker，理由见 docs rounds 792）。
-        ...(coverRequest ? { countBreaker: false, bypassBreaker: true } : {}),
+        /**
+         * `#1009` **封面独占通道**：不占业务请求的域名/任务/全局槽位，也不参与 v2 域名熔断。
+         * 封面失败由本路由的 `proxyFailureGate`（3 次 ⇒ 主机短路 2 分钟）快速收口；
+         * 正文图/重试不传此开关 ⇒ 行为与从前一致。
+         */
+        ...(coverRequest ? { lane: 'cover' as const } : {}),
         // `#470`：一律流式拿响应（头到了 core 就返回、并发槽即释放），MIME 分岔在下方
         responseType: 'stream',
         /**
@@ -9649,8 +9736,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
         ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
         // `#780`：补发与主请求同一档响应头预算（图片类 10s）
         timeout: headerTimeoutMs,
-        // `#780`：封面补发同样不计熔断、熔断中照常发出（与主请求语义一致）
-        ...(coverRequest ? { countBreaker: false, bypassBreaker: true } : {}),
+        // `#1009`：桌面 UA 补发同样走封面独立通道（与主请求语义一致）
+        ...(coverRequest ? { lane: 'cover' as const } : {}),
         responseType: 'stream',
         priority: 'low',
       });
@@ -9685,7 +9772,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
         ...(sourceAllowsInsecureTls(sid) ? { allowInsecureTls: true } : {}),
         ...(typeof req.query.dnsIp === 'string' && req.query.dnsIp.trim() ? { dnsIp: req.query.dnsIp } : {}),
         timeout: headerTimeoutMs,
-        ...(coverRequest ? { countBreaker: false, bypassBreaker: true } : {}),
+        ...(coverRequest ? { lane: 'cover' as const } : {}),
         responseType: 'stream',
         priority: 'low',
       });
@@ -9802,7 +9889,17 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
        * ⇒ 目录解析被挤到 9~18s。到点取消流 + 抛 `BODY_DEADLINE` ⇒ 前端占位图，不再拖整批。
        */
       const respType = String((res.headers?.['content-type'] ?? res.headers?.['Content-Type'] ?? '') as string);
-      const imageDeadline = !range && (req.query.cover === '1' || /^image\/|octet-stream/i.test(respType)) ? 10_000 : 0;
+      /**
+       * `#1009` 封面**总预算**：响应头 4s + 响应体 3s ⇒ 最坏 ~7s，低于 stall 看门狗 8s 阈值，
+       * 不再出现 `[stall] slow … /api/proxy 已 9~10s`。正文图/重试仍是 10s（既有行为）。
+       */
+      const imageDeadline = !range
+        ? coverRequest
+          ? 3_000
+          : /^image\/|octet-stream/i.test(respType)
+            ? 10_000
+            : 0
+        : 0;
       const got = await readStreamLimited(res.stream, netGuardConfig().maxBodyBytes * 4, raw, imageDeadline);
       truncatedBody = got.truncated;
       buf = Buffer.from(got.buf);
