@@ -1,0 +1,23 @@
+{
+  "id": "src-2a97516c",
+  "action": "category",
+  "kind": "rss",
+  "recordedAt": "2026-12-11T00:00:00.000Z",
+  "expects": [
+    "items.length>=2",
+    "items[0].title",
+    "items[0].url~=https://src-2a97516c.test"
+  ],
+  "payload": {
+    "items": [
+      {
+        "title": "<str:4>",
+        "url": "https://src-2a97516c.test/<path>"
+      },
+      {
+        "title": "<str:2>",
+        "url": "https://src-2a97516c.test/<path>"
+      }
+    ]
+  }
+}
