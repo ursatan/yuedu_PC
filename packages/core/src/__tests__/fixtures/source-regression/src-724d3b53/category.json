@@ -1,0 +1,68 @@
+{
+  "id": "src-724d3b53",
+  "action": "category",
+  "kind": "rss",
+  "recordedAt": "2026-12-12T09:31:27.818Z",
+  "expects": [
+    "items.length>=3",
+    "items[0].title"
+  ],
+  "payload": {
+    "items": [
+      {
+        "id": "<str:1>",
+        "kind": "<str:7>",
+        "title": "<str:40>",
+        "cover": "http://src-724d3b53.test/<path.jpeg>",
+        "subtitle": "<str:4>",
+        "layout": "<str:9>",
+        "payload": {
+          "link": "https://src-724d3b53.test/<path>",
+          "title": "<str:40>",
+          "pubDate": "<str:4>",
+          "image": "http://src-724d3b53.test/<path.jpeg>",
+          "description": null,
+          "content": null
+        }
+      },
+      {
+        "id": "<str:1>",
+        "kind": "<str:7>",
+        "title": "<str:33>",
+        "cover": "http://src-724d3b53.test/<path.jpeg>",
+        "subtitle": "<str:4>",
+        "layout": "<str:9>",
+        "payload": {
+          "link": "https://src-724d3b53.test/<path>",
+          "title": "<str:33>",
+          "pubDate": "<str:4>",
+          "image": "http://src-724d3b53.test/<path.jpeg>",
+          "description": null,
+          "content": null
+        }
+      },
+      {
+        "id": "<str:1>",
+        "kind": "<str:7>",
+        "title": "<str:56>",
+        "cover": "http://src-724d3b53.test/<path.jpeg>",
+        "subtitle": "<str:2>",
+        "layout": "<str:9>",
+        "payload": {
+          "link": "https://src-724d3b53.test/<path>",
+          "title": "<str:56>",
+          "pubDate": "<str:2>",
+          "image": "http://src-724d3b53.test/<path.jpeg>",
+          "description": null,
+          "content": null
+        }
+      }
+    ],
+    "page": {
+      "page": 1,
+      "pageCount": 0,
+      "total": 0,
+      "hasMore": true
+    }
+  }
+}
