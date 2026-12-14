@@ -1,0 +1,39 @@
+{
+  "id": "src-775e232c",
+  "action": "detail",
+  "kind": "rss",
+  "recordedAt": "2026-12-12T09:32:26.543Z",
+  "expects": [
+    "chapters.length>=1",
+    "title",
+    "chapters[0].payload.link~=http"
+  ],
+  "payload": {
+    "id": "https://src-775e232c.test/<path>",
+    "kind": "<str:7>",
+    "title": "<str:30>",
+    "cover": "https://src-775e232c.test/<path.png>",
+    "meta": {
+      "来源": "<str:4>",
+      "分组": "<str:2>"
+    },
+    "chapters": [
+      {
+        "title": "<str:30>",
+        "payload": {
+          "origin": "https://src-775e232c.test/<path>",
+          "sort": "<str:2>",
+          "title": "<str:30>",
+          "order": 0,
+          "link": "https://src-775e232c.test/<path>",
+          "pubDate": null,
+          "description": null,
+          "content": null,
+          "image": null,
+          "type": 0
+        },
+        "order": 0
+      }
+    ]
+  }
+}

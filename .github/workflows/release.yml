@@ -1,0 +1,111 @@
+# `#970` 打正式包并发布到 GitHub Releases（win 绿色 zip）
+#
+# 触发方式：
+#   1) 打 tag：`git tag v<版本> && git push origin v<版本>`（公开仓）；
+#   2) 手动：Actions → release → Run workflow（填 tag，只出 artifact 不发布时可改 inputs）。
+#
+# 前置：公开树里必须能跑通 `build-server.mjs` / `prepare-dist.mjs`（脚本已在白名单内）；
+# 版本号以 `apps/desktop/package.json` 的 `version` 为准，tag 必须与之一致（下方有校验）。
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（如 v1.0.26120503；留空则用 package.json 版本）'
+        required: false
+        default: ''
+      dry_run:
+        description: '只构建、不发布（测试用）'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.24.0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install deps
+        run: pnpm install --frozen-lockfile
+
+      # 版本一致性：tag（或手动输入）必须等于 package.json 的 version，避免「包名/关于页/Release」三处不一致
+      - name: Verify version
+        shell: bash
+        run: |
+          PKG=$(node -p "require('./apps/desktop/package.json').version")
+          # push 事件用 ref_name（tag）；手动触发只用输入框里的 tag（留空=按 package.json 走，不校验）
+          if [ "${{ github.event_name }}" = "push" ]; then TAG="${{ github.ref_name }}"; else TAG="${{ github.event.inputs.tag }}"; fi
+          echo "pkg=$PKG tag=$TAG"
+          if [ -n "$TAG" ] && [ "$TAG" != "v$PKG" ] && [ "$TAG" != "$PKG" ]; then
+            echo "::error::tag($TAG) 与 package.json version($PKG) 不一致，请先改版本号再打 tag"
+            exit 1
+          fi
+          echo "VERSION=$PKG" >> "$GITHUB_ENV"
+
+      - name: Build server bundle
+        run: node apps/desktop/build-server.mjs
+
+      - name: Prepare release assets (web + dist, 不携带任何源)
+        env:
+          YUEDU_RELEASE: '1'
+        run: node apps/desktop/prepare-dist.mjs
+
+      - name: Guard — 产物不得包含源
+        run: node scripts/check-release-clean.mjs apps/desktop/web-dist apps/desktop
+
+      - name: Package (electron-builder → win zip)
+        working-directory: apps/desktop
+        run: npx --yes electron-builder --win --config.directories.output=release-ci
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yuedu-${{ env.VERSION }}-win
+          path: apps/desktop/release-ci/*.zip
+          retention-days: 7
+
+      # 用户 2026-12-08：Release 正文必须有「本版要点（日期）」，且**单一来源** = CHANGELOG.public.md
+      - name: Generate release body（本版要点 + 说明）
+        shell: bash
+        run: node scripts/release-notes.mjs "${{ env.VERSION }}"
+
+      - name: Publish GitHub Release
+        # 只有「推 tag」或「手动跑且 dry_run=false」才发布；测试跑只留 artifact
+        if: github.event_name == 'push' || inputs.dry_run == false
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: YueDu ${{ env.VERSION }}
+          files: apps/desktop/release-ci/*.zip
+          draft: false
+          prerelease: false
+          # 正文来自 `scripts/release-notes.mjs`（抽 CHANGELOG.public.md 的对应小节）；
+          # `generate_release_notes` 保留 ⇒ 末尾自动附 "Full Changelog" 链接
+          generate_release_notes: true
+          body_path: release-body.md
