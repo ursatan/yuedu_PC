@@ -852,6 +852,8 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
   /* ---------------- 语句缓存与事务 ---------------- */
 
   const stmtCache = new Map<string, SqlStatement>();
+  /** 已关库（`closeSync()` 幂等：退出路径上 `exit` 事件可能再调一次 `dispose()`） */
+  let closed = false;
   const stmt = (sql: string): SqlStatement => {
     let cached = stmtCache.get(sql);
     if (!cached) {
@@ -1813,6 +1815,13 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
     /* ---- 生命周期 ---- */
 
     async close(): Promise<void> {
+      store.closeSync();
+    },
+
+    /** 同步关库（幂等）：checkpoint → 清语句缓存 → `db.close()`。退出路径专用，见契约注释 */
+    closeSync(): void {
+      if (closed) return;
+      closed = true;
       try {
         // 把 WAL 合并回主库文件，避免留下 -wal/-shm 残留
         db.exec('PRAGMA wal_checkpoint(TRUNCATE)');

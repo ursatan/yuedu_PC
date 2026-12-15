@@ -201,6 +201,8 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
   }
 
   let timer: ReturnType<typeof setTimeout> | null = null;
+  /** 已关库（`closeSync()` 幂等：退出路径上 `exit` 事件可能再调一次 `dispose()`） */
+  let closed = false;
   const flushNow = (): void => {
     if (timer) {
       clearTimeout(timer);
@@ -787,6 +789,13 @@ export async function createJsonUserStore(opts: UserStoreOptions): Promise<UserD
     /* ---- 生命周期 ---- */
 
     async close(): Promise<void> {
+      store.closeSync();
+    },
+
+    /** 同步关库（幂等）：强制把防抖窗口里的写入落盘。退出路径专用，见契约注释 */
+    closeSync(): void {
+      if (closed) return;
+      closed = true;
       flushNow();
     },
   };

@@ -119,12 +119,19 @@ import { normalizeNavUrl } from './nav-url';
 import { createSiteCustomizeStore } from './site-customize-store';
 // `#914` 直播源存储 + m3u/txt 频道清单解析（TVBox 配置的 `lives` 段）
 import { createLiveStore } from './live-store';
-import { registerLiveRoutes } from './routes/live';
-import { registerTvboxAssetRoutes } from './routes/tvbox/assets';
-import { registerTvboxCookieRoutes, registerTvboxPanCleanupRoutes, registerTvboxPanLoginRoutes } from './routes/tvbox/cookies';
-import { registerTvboxJarProxyRoutes } from './routes/tvbox/jar-proxy';
-import { registerTvboxParseRoutes } from './routes/tvbox/parse';
-import { registerTvboxActivatePreviewRoutes, registerTvboxActivateRoutes, registerTvboxSubscriptionRoutes } from './routes/tvbox/subscriptions';
+// Task D：12 个路由簇的**注册装配**（import + 依赖字面量 + 注册映射）已集中到 `routes/index.ts`。
+// 本文件只在原来的行位置调用各「簇族」方法 —— 注册顺序 = `printRoutes` 契约，不许合并或挪位。
+import {
+  createAudioClusters,
+  createProxyClusters,
+  createSourceClusters,
+  createTvboxClusters,
+  registerBrowserCacheCluster,
+  registerDoctorCluster,
+  registerLiveCluster,
+  registerSystemClusters,
+  registerTtsCluster,
+} from './routes/index';
 import { createRemoteBrowserRoutes } from './routes/browser/remote-browser';
 import { createVerifyRoutes } from './routes/browser/verify';
 import { createShareRoutes } from './routes/storage/share';
@@ -133,21 +140,7 @@ import { createBackupRoutes } from './routes/storage/backup';
 import { createRunRoutes } from './routes/run';
 import { createLoginRoutes } from './routes/login';
 import { createAudioOffline } from './routes/audio/offline';
-import { registerAudioJobRoutes } from './routes/audio/jobs';
-import { registerAudioCacheAdminRoutes, registerAudioCacheRoutes } from './routes/audio/stats';
-import { registerProxyGetRoutes } from './routes/proxy/get';
-import { registerProxyPostRoutes } from './routes/proxy/post';
-import { registerDoctorRoutes } from './routes/doctor';
-import { registerAssetRoutes } from './routes/system/assets';
-import { registerBrowserCacheRoutes } from './routes/system/browser-cache';
-import { registerDiagRoutes } from './routes/system/diag';
-import { registerOpsRoutes } from './routes/system/ops';
-import { registerShelfRoutes } from './routes/system/shelf';
 import { createUserDataRoutes } from './routes/user-data';
-import { registerSourceEditRoutes, registerSourceListRoutes, registerSourceOrderRoutes, registerSourceRemoveRoutes, registerSourceRuleRoutes, registerSourceVariableRoutes } from './routes/sources/crud';
-import { registerSourceExportRoute, registerSourceShareRoutes } from './routes/sources/export';
-import { registerSourceHealthRoutes } from './routes/sources/health';
-import { registerSourceImportRoutes } from './routes/sources/import';
 import { parseLivePlaylist } from './live-playlist';
 // `#914`/`#921` EPG 节目单：XMLTV（含 .gz）抓取/解析/匹配；只认用户自定义源，无内置兜底
 import { createEpgService } from './live-epg';
@@ -155,8 +148,6 @@ import { createEpgService } from './live-epg';
 import { createEpgSourcesStore } from './epg-sources';
 // `#820` B2 第一批：HTTP TTS（引擎配置存储 / `@js:` 沙箱 / 合成服务 / 路由；UI 留给后续会话）
 import { createTtsStore } from './tts-store';
-import { createTtsService } from './tts-service';
-import { registerTtsRoutes } from './tts-routes';
 // `B6` 书源体检结果（五态 + 质量分 + `dead` 3 天跳过）持久化
 import { createSourceHealthStore } from './source-health';
 // `#1069` 体检抽样（轮转）——纯函数单独成文件，便于单测（本文件有启动副作用）
@@ -180,6 +171,8 @@ import { createFailureGate } from './proxy-guard';
 import { recordCrash } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
 import { corsOriginFor, corsPreflightFor } from './cors';
+import { runDispose } from './app-dispose';
+import { createUserStoreSlot } from './user-store-slot';
 import type { UserDataStore } from '@yuedu/core';
 import {
   createWorkerSandboxPool,
@@ -436,11 +429,15 @@ installGcProbe();
 // 打不开也不能让服务起不来 —— 书架/进度坏了是"功能降级"，服务整个挂掉是"不可用"。
 const blobStore = createBlobStore(DATA_DIR);
 const userStoreReady = openUserStore({ dir: DATA_DIR, maintenance: true });
-/** 已打开的 store 引用（退出时同步关库并 checkpoint 用；见文件末尾的 signal 处理） */
-let userStoreRef: UserDataStore | null = null;
+/**
+ * 已打开的 store 落位槽（退出时同步关库并 checkpoint 用；见文件末尾的 signal 处理）。
+ * 用槽而不是裸 ref：open 是异步的，**落位前就 dispose** 时裸 ref 还是 null ⇒ 什么都不关，
+ * 句柄泄漏到进程结束（Windows 上临时库目录 EBUSY）。竞态与单测见 `user-store-slot.ts`。
+ */
+const userStoreSlot = createUserStoreSlot();
 userStoreReady
   .then((r) => {
-    userStoreRef = r.store;
+    userStoreSlot.attach(r.store);
     console.log(
       `[yuedu] 用户数据存储：${r.store.kind}（${DATA_DIR}）` +
         (r.degraded ? ` ⚠️ 已降级：${r.reason ?? ''}` : ''),
@@ -1574,32 +1571,29 @@ userDataRoutes.registerUserData();
  */
 const foregroundGate = createForegroundGate({ yieldMaxMs: 5_000 });
 
-// 批4 C4-7 / Task5：运维 / 诊断 / 资源缓存 / 浏览器开关路由簇
-// （`routes/system/{assets,diag,shelf,ops}.ts` + `browser-cache.ts`；按原注册位置分两处调用，保 printRoutes 顺序）
-registerAssetRoutes(app, { dataDir: DATA_DIR, assetStore, assetConfigFile, readAssetTtlDays });
-registerDiagRoutes(app, {
+// 批4 C4-7 / Task5：运维 / 诊断 / 资源缓存 / 书架路由簇（`routes/system/*`）。
+// Task D：四段原本连续注册 ⇒ 交给 `routes/index.ts` 的 `registerSystemClusters` 一次装配（顺序不变）。
+registerSystemClusters(app, {
   dataDir: DATA_DIR,
+  assetStore,
+  assetConfigFile,
+  readAssetTtlDays,
   hub,
   kvStore,
   sourceDbFile: SOURCE_DB_FILE,
   sourceDbOpen,
   sourceLayer,
   foregroundGate,
-});
-registerShelfRoutes(app, { hub, shelfUpdater });
-registerOpsRoutes(app, {
-  dataDir: DATA_DIR,
+  shelfUpdater,
   port: PORT,
-  sourceDbFile: SOURCE_DB_FILE,
-  kvStore,
   batchRunner,
   crashLogDir: CRASH_LOG_DIR,
   clearPidFile,
 });
 
 // 批4 C4-5 / Task5：源库路由簇（`routes/sources/{crud,import,health,export}.ts`）。
-// 10 段注册在 `app.ts` 里本来就被其它簇隔开 ⇒ 逐个注册函数，调用点留在原位置，保 printRoutes 顺序。
-const sourceDeps = {
+// 10 段注册在 `app.ts` 里本来就被其它簇隔开 ⇒ 调用点仍在原位置，保 printRoutes 顺序。
+const sourceClusters = createSourceClusters(app, {
   hub,
   sourceLayer,
   batchRunner,
@@ -1624,8 +1618,8 @@ const sourceDeps = {
   getHealthJobs: () => healthJobs,
   publicHealthJob,
   getShareDlConfig: () => shareDlConfig,
-};
-registerSourceListRoutes(app, sourceDeps);
+});
+sourceClusters.list();
 /**
  * `#1018` **在线规则缓存回收**：`DATA_DIR/spiders/` 是内容寻址缓存，只增不删会一路涨。
  *
@@ -1649,7 +1643,7 @@ function pruneSpiders(reason: string): void {
   }
 }
 
-registerSourceRuleRoutes(app, sourceDeps);
+sourceClusters.rule();
 /** 服务端抓取导入 URL（限 http(s)、10MB、15s） */
 async function fetchImportOnce(
   url: string,
@@ -1876,7 +1870,7 @@ async function resolveImportInput(
   return got;
 }
 
-registerSourceImportRoutes(app, sourceDeps);
+sourceClusters.import();
 /**
  * `B21` 源订阅地址簿：GET 列表 / PUT 整体替换。
  *
@@ -1896,7 +1890,7 @@ app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, 
 
 // 批4 C4-8 / Task5：TVBox 路由簇（`routes/tvbox/{subscriptions,cookies,parse,jar-proxy,assets}.ts`）。
 // 9 段注册在 `app.ts` 里本来就被其它簇隔开 ⇒ 逐个注册函数，调用点留在原位置，保 printRoutes 顺序。
-const tvboxDeps = {
+const tvboxClusters = createTvboxClusters(app, {
   hub,
   dataDir: DATA_DIR,
   localRoot: TVBOX_LOCAL_ROOT,
@@ -1913,8 +1907,8 @@ const tvboxDeps = {
   markSourcesChanged,
   deleteSourceCascade,
   persistDeleteArtifacts,
-};
-registerTvboxSubscriptionRoutes(app, tvboxDeps);
+});
+tvboxClusters.subscriptions();
 
 
 
@@ -2151,9 +2145,9 @@ app.post<{
 
 remoteBrowserRoutes.registerRemoteBrowserStatus();
 
-registerTvboxActivatePreviewRoutes(app, tvboxDeps);
+tvboxClusters.activatePreview();
 
-registerTvboxActivateRoutes(app, tvboxDeps);
+tvboxClusters.activate();
 
 /** `#920` 预览里的直播清单摘要：facade 只负责识别，频道数/分组数由这里解析补充 */
 function livePreviewOf(text: string, base?: { format?: string; name?: string }) {
@@ -2167,7 +2161,7 @@ function livePreviewOf(text: string, base?: { format?: string; name?: string }) 
 }
 
 // 批4 C4-3：直播 / IPTV 路由簇已拆到 `routes/live.ts`（注册顺序与原位置一致）
-registerLiveRoutes(app, { liveStore, liveEpg, epgSourcesStore, liveSourceName });
+registerLiveCluster(app, { liveStore, liveEpg, epgSourcesStore, liveSourceName });
 
 
 /**
@@ -2182,11 +2176,11 @@ registerLiveRoutes(app, { liveStore, liveEpg, epgSourcesStore, liveSourceName })
  *
  * 只存用户自己填的模板；空串 = 关闭。**不内置、不预置任何解析服务**（见 NOTICE）。
  */
-registerTvboxCookieRoutes(app, tvboxDeps);
+tvboxClusters.cookie();
 
-registerTvboxPanLoginRoutes(app, tvboxDeps);
+tvboxClusters.panLogin();
 
-registerTvboxPanCleanupRoutes(app, tvboxDeps);
+tvboxClusters.panCleanup();
 
 /**
  * `#947` **转存前清理**（用户实测：夸克只有 10G，播放前必须腾地方）。
@@ -2235,7 +2229,7 @@ async function prePlayPanCleanup(sourceId: string): Promise<void> {
   }
 }
 
-registerTvboxParseRoutes(app, tvboxDeps);
+tvboxClusters.parse();
 
 
 /**
@@ -2271,9 +2265,9 @@ function quarantineArmOnlySource(sourceId: string): boolean {
   }
 }
 
-registerTvboxJarProxyRoutes(app, tvboxDeps);
+tvboxClusters.jarProxy();
 
-registerTvboxAssetRoutes(app, tvboxDeps);
+tvboxClusters.assets();
 
 /**
  * `#1050` **改域名 ⇒ 迁 id**（用户 2026-12-12 需求 ⑤-4：旧域名失效，规则其余都还好，
@@ -2455,7 +2449,7 @@ async function replaceSourceById(id: string, raw: unknown, reply: FastifyReply, 
   }
 }
 
-registerSourceEditRoutes(app, sourceDeps);
+sourceClusters.edit();
 /**
  * 源**置顶 / 置底**（`#166`）+ **多源置顶名单**（`#238`）。
  *
@@ -2570,7 +2564,7 @@ function cleanupPins(): void {
   if (pinState.ids.length !== before) savePins();
 }
 
-registerSourceOrderRoutes(app, sourceDeps);
+sourceClusters.order();
 
 // 删除源（M5 源管理）
 const loginRoutes = createLoginRoutes(app, {
@@ -2727,7 +2721,7 @@ function persistDeleteArtifacts(): void {
   }
 }
 
-registerSourceRemoveRoutes(app, sourceDeps);
+sourceClusters.remove();
 /**
  * `#550` **源医生 · 编辑器内联诊断**（无 LLM、纯离线）。
  *
@@ -2861,7 +2855,7 @@ app.post<{ Body: { hours?: number } }>('/api/doctor/patrol/config', async (req, 
   return { ok: true, hours, options: PATROL_HOUR_OPTIONS, everyMs: ms };
 });
 
-registerSourceVariableRoutes(app, sourceDeps);
+sourceClusters.variable();
 // `#692` Body 新增 `checkSearch` / `checkDiscovery`（二选一，一次只跑一条链）与 `explorePick`（指定发现分类）。
 type VerifyBody = {
   keyword?: string;
@@ -3384,8 +3378,8 @@ app.post<{
   return { jobId: job.id, total: ids.length, ids };
 });
 
-registerSourceHealthRoutes(app, sourceDeps);
-registerSourceExportRoute(app, sourceDeps);
+sourceClusters.health();
+sourceClusters.exportRoute();
 
 /* ---------------- `#208` 源分享（直链上传 + 分享口令） ---------------- */
 
@@ -3400,7 +3394,7 @@ const shareDlConfig = new DirectLinkUploadConfig(SHARE_DL_FILE);
 const shareRoutes = createShareRoutes(app, { shareDlConfig });
 shareRoutes.registerShare();
 
-registerSourceShareRoutes(app, sourceDeps);
+sourceClusters.share();
 
 /* ---------------- `#208` WebDAV 同步 ---------------- */
 
@@ -3559,7 +3553,7 @@ const PROXY_UA_DESKTOP =
 
 /* ------------------------------------------------------------------ */
 // 批4 C4-2：源医生「单字段试跑 / 选择器探针 / 物料」已拆到 `routes/doctor.ts`（注册顺序与原位置一致）
-registerDoctorRoutes(app, {
+registerDoctorCluster(app, {
   hub,
   webRenderer,
   antibotPassPage,
@@ -3646,7 +3640,7 @@ function queuedDecodeImage(
 
 // 批4 C4-1 / Task5：`/api/proxy`（GET + POST）拆到 `routes/proxy/{guard,get,post,doc-patch,range-hls,upstream}.ts`
 // （注册顺序与原位置一致：GET 先、POST 后，中间不插别的路由）
-const proxyDeps = {
+const proxyClusters = createProxyClusters(app, {
   hub,
   dataDir: DATA_DIR,
   cacheStore,
@@ -3660,9 +3654,9 @@ const proxyDeps = {
   queuedDecodeImage,
   PROXY_UA_MOBILE,
   PROXY_UA_DESKTOP,
-};
-registerProxyGetRoutes(app, proxyDeps);
-registerProxyPostRoutes(app, proxyDeps);
+});
+proxyClusters.get();
+proxyClusters.post();
 
 /**
  * `#394` **解析云二级解析**：把「解析页 URL」换成「可播直链」。
@@ -3763,7 +3757,7 @@ const runRoutes = createRunRoutes(app, {
 runRoutes.registerRun();
 
 // Task5：浏览器共享开关 + 六类缓存治理（原注册位置：音频簇之后、站点定制之前）
-registerBrowserCacheRoutes(app, { cacheStore, readBrowserCfg, writeBrowserCfg });
+registerBrowserCacheCluster(app, { cacheStore, readBrowserCfg, writeBrowserCfg });
 
 /**
  * 批4 C4-4 / Task5：音频缓存 / 离线任务路由簇（`routes/audio/{stats,jobs,offline}.ts`）。
@@ -3782,9 +3776,15 @@ const audioOffline = createAudioOffline({
   PROXY_UA_MOBILE,
   PROXY_UA_DESKTOP,
 });
-registerAudioCacheRoutes(app, { audioCache });
-registerAudioJobRoutes(app, { audioCache, audioJobHistory, offline: audioOffline });
-registerAudioCacheAdminRoutes(app, { audioCache, offline: audioOffline, userStoreOr503 });
+const audioClusters = createAudioClusters(app, {
+  audioCache,
+  audioJobHistory,
+  offline: audioOffline,
+  userStoreOr503,
+});
+audioClusters.cache();
+audioClusters.jobs();
+audioClusters.admin();
 
 /**
  * `#568` **P3 站点定制配置 API**（本地独立配置，按域名）。
@@ -3815,14 +3815,11 @@ app.delete<{ Querystring: { host?: string } }>('/api/site-customize', async (req
 
 // `#820` B2 第一批：HTTP TTS 路由（`/api/tts/*`）。UI（设置项/播放按钮）留给后续会话。
 // 复用 `proxyHttp`（同一个加固 HttpClient：超时/体积/重定向护栏都在这一层）。
-registerTtsRoutes(app, {
+registerTtsCluster(app, {
   store: ttsStore,
-  service: createTtsService({
-    store: ttsStore,
-    http: proxyHttp,
-    // `#873` 引擎级 Cookie 罐（`enabledCookieJar` 才读写；落在 DATA_DIR 下）
-    cookieFile: path.join(DATA_DIR, 'tts-cookies.json'),
-  }),
+  http: proxyHttp,
+  // `#873` 引擎级 Cookie 罐（`enabledCookieJar` 才读写；落在 DATA_DIR 下）
+  cookieFile: path.join(DATA_DIR, 'tts-cookies.json'),
 });
 
 runRoutes.registerRunStream();
@@ -3984,14 +3981,21 @@ async function run(){
     });
   }
 
-  /** 进程退出收尾（原 `index.ts` 末尾 signal handler 的函数体，逐行搬移） */
+  /** 进程退出收尾（原 `index.ts` 末尾 signal handler 的函数体，逐行搬移；顺序契约见 `app-dispose.ts`） */
   function dispose(): void {
-    try { kvStore.flushSync(); } catch (e) { console.error('[yuedu] KV flushSync 失败：', e); }
-    try { sourceLayer.flushSync(); } catch (e) { console.error('[yuedu] 源库 flushSync 失败：', e); }
-    try { closeAllSessions(); } catch (e) { console.error('[yuedu] 远程浏览器清理失败：', e); }
-    if (userStoreRef) void userStoreRef.close();
-    blobStore.close();
-    clearPidFile();
+    // 先标记「存储槽已释放」：open 若还没落位，迟到的 store 会当场自关（`user-store-slot.ts`）
+    const userStore = userStoreSlot.release();
+    runDispose({
+      flushKv: () => kvStore.flushSync(),
+      flushSources: () => sourceLayer.flushSync(),
+      closeSessions: () => closeAllSessions(),
+      // ★ 必须同步关：`exit` 事件里微任务跑不完，`void close()` 会在 Windows 上留下文件锁
+      closeUserStore: () => userStore?.closeSync(),
+      // ★ 源库是**另一个**句柄（同一个 `<data>/yuedu.db`）：只 flush 不 close ⇒ Windows 上 EBUSY
+      closeSourceStore: () => sourceLayer.close(),
+      closeBlobs: () => blobStore.close(),
+      clearPidFile: () => clearPidFile(),
+    });
   }
 
   return { app, port: PORT, crashLogDir: CRASH_LOG_DIR, onListened, dispose };

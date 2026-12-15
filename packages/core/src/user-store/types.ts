@@ -284,7 +284,17 @@ export interface UserDataStore {
   setReaderPrefs(patch: Partial<GlobalReaderPrefs>): Promise<GlobalReaderPrefs>;
 
   // ---------------- 生命周期 ----------------
-  /** 关库（幂等）。SQLite 实现会先 checkpoint */
+  /**
+   * **同步**关库（幂等）。SQLite 实现会先 checkpoint。
+   *
+   * 为什么必须有同步版本：进程退出收尾（`apps/server/src/app.ts` 的 `dispose()`）跑在
+   * `process.on('exit')` 里 —— 那里**只有同步代码跑得完**。原来的 `void close()` 只是把
+   * Promise 丢出去，`DatabaseSync#close()` 落在微任务里，进程先退出了 ⇒ Windows 上库文件句柄
+   * 一直不释放（退出后临时目录仍是 EBUSY，实测等 10s 也不掉）。
+   * ⇒ 退出路径必须走 `closeSync()`，`close()` 保留给 `await` 语境（等价实现）。
+   */
+  closeSync(): void;
+  /** 关库的 Promise 形态（与 {@link closeSync} 等价，保留给 `await` 语境） */
   close(): Promise<void>;
 }
 

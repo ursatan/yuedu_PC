@@ -455,6 +455,38 @@ test('JSON 回落实现：同一套断言同样通过（语义一致）', async 
   }
 });
 
+/**
+ * `closeSync()`：**退出路径专用**的同步关库（`process.on('exit')` 里只有同步代码跑得完，
+ * 原来的 `void close()` 把 `db.close()` 丢进微任务 ⇒ Windows 上库文件句柄不释放、临时目录删不掉）。
+ *
+ * 锁三条（两实现各跑一遍）：
+ * ① 与 `close()` 等价：关库前写入的数据必须已经落盘，重开可读；
+ * ② 幂等：连调两次不抛 —— `SIGINT`/`SIGTERM` 与 `exit` 三个信号都会调 `dispose()`；
+ * ③ 关库之后再 `close()` 也不抛（同一进程里两条退出路径先后触发）。
+ */
+test('closeSync：同步关库可用、幂等，且与 close() 等价（两实现）', async () => {
+  for (const kind of ['sqlite', 'json'] as const) {
+    const dir = tempDir();
+    try {
+      const open = kind === 'sqlite' ? createSqliteUserStore : createJsonUserStore;
+      const store = await open({ dir });
+      await store.upsertBook({ ...makeBook(), name: `closeSync-${kind}` });
+      store.closeSync();
+      store.closeSync(); // ② 幂等
+      await store.close(); // ③ 同步关过之后 Promise 版仍不抛
+      const again = await open({ dir });
+      assert.equal(
+        (await again.getBook('https://src.test/book/1'))?.name,
+        `closeSync-${kind}`,
+        `${kind}：closeSync 必须先落盘再关库（与 close() 同一保证）`,
+      );
+      again.closeSync();
+    } finally {
+      cleanup(dir);
+    }
+  }
+});
+
 /* ------------------------------------------------------------------ *
  * 入口与诊断
  * ------------------------------------------------------------------ */

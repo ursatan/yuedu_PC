@@ -44,7 +44,9 @@ vi.mock('../../src/utils/audio-cache', async (importOriginal) => {
 });
 
 const ReaderOverlay = (await import('../../src/components/ReaderOverlay.vue')).default;
+const HrEditDialog = (await import('../../src/components/HighlightRuleEditDialog.vue')).default;
 const { useReaderStore } = await import('../../src/stores/reader');
+const { useToasts } = await import('../../src/toast');
 
 type ReaderStore = ReturnType<typeof useReaderStore>;
 
@@ -114,6 +116,15 @@ async function selectIn(w: VueWrapper, el: Element, from: number, to: number): P
   document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
   // `onDocMouseUp` 把弹出排到 `setTimeout(…, 0)`
   await new Promise((res) => setTimeout(res, 0));
+  await w.vm.$nextTick();
+}
+
+/**
+ * 打开动作栏：点正文里的 `.rd-hl`（真实 click，`@click.stop` → `onHighlightClick`）。
+ * 第 5 组（备注 / 删除）与第 6 组（创建规则）共用。
+ */
+async function openActionBar(w: VueWrapper): Promise<void> {
+  await w.find('span.rd-hl').trigger('click', { clientX: 100, clientY: 100 });
   await w.vm.$nextTick();
 }
 
@@ -215,12 +226,6 @@ describe('第 5 组 书签 / 标注：划线 → 高亮 → 笔记（主链路�
 });
 
 describe('第 5 组 书签 / 标注：点高亮 → 动作栏 → 备注（写回契约）', () => {
-  /** 打开动作栏：点正文里的 `.rd-hl`（真实 click，`@click.stop` → `onHighlightClick`） */
-  async function openActionBar(w: VueWrapper) {
-    await w.find('span.rd-hl').trigger('click', { clientX: 100, clientY: 100 });
-    await w.vm.$nextTick();
-  }
-
   test('8) 点高亮 ⇒ 动作栏五个出口按固定顺序出现（样式/备注/创建规则/复制/删除）', async () => {
     const { wrapper: w } = mountOverlay((r) => { r.highlights = [seedHighlight()] as never; });
     await openActionBar(w);
@@ -255,5 +260,79 @@ describe('第 5 组 书签 / 标注：点高亮 → 动作栏 → 备注（写�
     await w.find('[data-hl-action="delete"]').trigger('click');
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy).toHaveBeenCalledWith(111);
+  });
+});
+
+/**
+ * 第 6 组「高亮规则」的**编辑器预填契约**（搬 `createRuleFromHighlight` 的前置基线）。
+ *
+ * 为什么单独钉：这条链路唯一的用户可见产物就是「编辑器里已经填好的那份草稿」——
+ *  · `pattern` 必须是这条高亮的文字，且 `isRegex:false`（字面量）；
+ *  · `scope` 必须是**书名**（手工划线的语义是「这本书的这句话」）；
+ *  · `style` 必须是这条高亮的**可见样式**（空样式的老数据按默认样式预填，不是空串）；
+ *  · 打开方式必须是「新建」态（`creating`）且动作栏收起（不能两层浮层叠着）。
+ * 搬走函数后这些断言一条都不许变松 —— 它们锁的是 props，不是 DOM 长相。
+ */
+describe('第 6 组 高亮规则：动作栏「创建规则」→ 编辑器预填（草稿契约）', () => {
+  test('11) 点「创建规则」⇒ 动作栏收起；编辑器以「新建」态打开并预填这条高亮', async () => {
+    const { wrapper: w } = mountOverlay((r) => { r.highlights = [seedHighlight()] as never; });
+    await openActionBar(w);
+    await w.find('[data-hl-action="rule"]').trigger('click');
+    await w.vm.$nextTick();
+
+    // 动作栏收起（否则编辑器与动作栏叠在一起）
+    expect(w.find('[data-hl-menu]').exists()).toBe(false);
+
+    const dlg = w.findComponent(HrEditDialog);
+    expect(dlg.exists()).toBe(true);
+    expect(w.find('[data-hr-edit-dlg]').exists()).toBe(true);
+    const props = dlg.props() as {
+      rule: { name: string; pattern: string; isRegex: boolean; scope: string | null; style: string };
+      creating?: boolean;
+    };
+    expect(props.creating).toBe(true); // 「新建高亮规则」而不是「编辑」
+    expect(props.rule.pattern).toBe('第一'); // pattern = 这条高亮的文字（字面量匹配）
+    expect(props.rule.isRegex).toBe(false);
+    expect(props.rule.name).toBe('第一'); // name = 文字前 20 字
+    expect(props.rule.scope).toBe('测试书'); // scope = 书名（只对本书生效）
+    // 空样式的老高亮 ⇒ 预填「可见默认样式」，不是空串（否则下拉落到第一项却画不出预览）
+    expect(JSON.parse(props.rule.style)).toMatchObject({
+      fill: 'rgba(255,193,7,.28)',
+      fillShape: 'rounded',
+    });
+  });
+
+  test('12) 这条高亮没有文字 ⇒ 不打开编辑器，提示「没法转规则」', async () => {
+    const { wrapper: w } = mountOverlay((r) => {
+      r.highlights = [{ ...seedHighlight(), bookText: '' }] as never;
+    });
+    const toasts = useToasts();
+    toasts.items.value = [];
+    await openActionBar(w);
+    await w.find('[data-hl-action="rule"]').trigger('click');
+    await w.vm.$nextTick();
+
+    expect(w.findComponent(HrEditDialog).exists()).toBe(false);
+    expect(toasts.items.value.map((t) => `${t.level}:${t.text}`)).toContain(
+      'warn:这条高亮没有文字，没法转规则',
+    );
+    // 动作栏仍然收起（提示完就结束，不留悬空浮层）
+    expect(w.find('[data-hl-menu]').exists()).toBe(false);
+  });
+
+  test('13) 编辑器「关闭」⇒ 草稿清空、编辑器消失（再点「创建规则」仍能打开）', async () => {
+    const { wrapper: w } = mountOverlay((r) => { r.highlights = [seedHighlight()] as never; });
+    await openActionBar(w);
+    await w.find('[data-hl-action="rule"]').trigger('click');
+    await w.vm.$nextTick();
+
+    await w.findComponent(HrEditDialog).vm.$emit('close');
+    await w.vm.$nextTick();
+    expect(w.findComponent(HrEditDialog).exists()).toBe(false);
+
+    await openActionBar(w);
+    await w.find('[data-hl-action="rule"]').trigger('click');
+    await w.vm.$nextTick();
+    expect(w.findComponent(HrEditDialog).exists()).toBe(true);
   });
 });

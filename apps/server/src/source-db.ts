@@ -166,6 +166,17 @@ export class SourceDbLayer {
     this.persist();
   }
 
+  /**
+   * 退出前**同步**关掉源库连接（`SourceDb.close()`，幂等）。
+   *
+   * 为什么必须关：源库与用户数据存储是**两个** `DatabaseSync` 句柄，都开在同一个
+   * `<data>/yuedu.db` 上。只 flush 不 close ⇒ 句柄跟着进程悬着，Windows 上库文件删不掉
+   * （`EBUSY`，实测等 10s 仍失败）；POSIX 允许删已打开文件，所以 Linux 上从来看不出来。
+   */
+  close(): void {
+    this.db.close();
+  }
+
   /** 只改开关（不重写 raw：用户拖一下开关不该动 2000 行库） */
   setState(id: string, state: Parameters<SourceDb['setState']>[1]): boolean {
     return this.db.setState(id, state);
