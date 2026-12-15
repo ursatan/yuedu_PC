@@ -478,13 +478,6 @@ export async function toggleFullscreen(): Promise<boolean> {
   }
 }
 
-/**
- * 歌词窗点了「关闭」⇒ 主进程把开关落盘为 false 并回报。
- * 设置页据此同步勾选框（否则页面开着时仍显示「开」，用户以为还能弹出来）。
- * 浏览器里没有桥 ⇒ 返回空退订函数，调用方不用判空。
- */
-export const onLyricsEnabledChange = (cb: (enabled: boolean) => void): (() => void) =>
-  bridge()?.onLyricsEnabled(cb) ?? (() => {});
 
 /* ------------------------------------------------------------------ *
  * 「双击打开」→ 导入 → 阅读

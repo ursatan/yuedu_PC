@@ -64,7 +64,7 @@ import type { VerifyLogLine, VerifyOutcome, VerifyStage } from '@yuedu/core/cont
 import {
   deriveId,
   parseImportText,
-  sameSourceRaw,
+  sameSourceContent,
   type ImportFormatHint,
   type ImportParseResult,
   type ImportPreview,
@@ -169,7 +169,6 @@ class Channel<T> {
 
 // 源 id 派生与导入解析均在 ./importer（Web 端与服务端共用同一套规则，避免预览/入库不一致）
 
-export type AggregateEvent = EngineEvent;
 
 /** 源校验结果（复刻 Legado CheckOutcome + 分组标签） */
 /**
@@ -548,6 +547,9 @@ export class EngineHub {
      *  · 新 id ⇒ 发新号（不管源包自带 0/389/负数 —— 那正是「顺序说不清」的来源）；
      *  · 已存在 ⇒ **沿用库里的号**（订阅更新/重复导入会把源包原值再送一遍，不能重排）；
      *  · 启动恢复（`SourceDbLayer.apply` 传 `preserveOrder`）⇒ 一个字节都不动。
+     *
+     * ⚠️ 这里写进 raw 的 `customOrder` 属「入库合成字段」：`importer.ts` 的
+     * `IMPORT_SYNTHETIC_FIELDS` 必须同步登记，否则导入预览的「重复」判定会把它当内容差异。
      */
     const isNew = !this.sources.has(id);
     const prevRaw = this.sources.get(id)?.raw as Record<string, unknown> | undefined;
@@ -584,7 +586,8 @@ export class EngineHub {
    * `importSource` 会抛 RULE_PARSE —— 如果只在 commit 时才报，用户会看到「预览 29 条、导入 0 条」。
    * 因此把编译失败也计入 `errors`（带原因），预览即最终结果。
    *
-   * `#351` 三分类：库里同 id 的条目按**内容是否等价**（`sameSourceRaw`，判据唯一实现）
+   * `#351` 三分类：库里同 id 的条目按**内容是否等价**（`sameSourceContent`，判据唯一实现；
+   * 忽略入库时注入的 `customOrder` ⇒ 用户原文与库里 raw 只差这一项时仍算「重复」）
    * 再拆成 `updatable`（内容变了 ⇒ 会覆盖更新）与 `duplicates`（内容一致 ⇒ 什么都不会变）。
    * UI 据此默认只勾选「新增 + 更新」。
    *
@@ -619,7 +622,9 @@ export class EngineHub {
       const exist = this.sources.get(id);
       if (exist) {
         // 同 id：内容等价 ⇒ 重复（什么都不会变）；内容不同 ⇒ 更新（会覆盖）
-        if (sameSourceRaw(row.raw, exist.raw)) duplicates.push({ ...item, existingName: exist.name });
+        // 比对忽略 `customOrder`：它是本层入库时合成的序号（见 `sameSourceContent`），
+        // 不剔除会让「同内容再导入」永远落到「更新」。
+        if (sameSourceContent(row.raw, exist.raw)) duplicates.push({ ...item, existingName: exist.name });
         else updatable.push(item);
         return;
       }

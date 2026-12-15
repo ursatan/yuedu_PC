@@ -183,10 +183,6 @@ export function putBook(book: Partial<ShelfBook>): Promise<unknown> {
   return req('PUT', '/books', book);
 }
 
-/** 批量（**一次性搬迁**用：localStorage → 服务端） */
-export function putBooksBatch(books: Partial<ShelfBook>[]): Promise<{ count?: number }> {
-  return req<{ count?: number }>('POST', '/books/batch', { books });
-}
 
 export function deleteBook(bookUrl: string): Promise<unknown> {
   return req('DELETE', `/books${qBookUrl(bookUrl)}`);
@@ -207,10 +203,6 @@ export async function listDeletedBooks(since?: number): Promise<BookTombstone[]>
   return r.deleted as BookTombstone[];
 }
 
-/** 只写阅读进度（高频小写，避免整条重写） */
-export function putProgress(bookUrl: string, patch: Record<string, unknown>): Promise<unknown> {
-  return req('PUT', '/books/progress', { bookUrl, ...patch });
-}
 
 // ---- 目录缓存（ShelfChapter）----
 
@@ -218,9 +210,6 @@ export function listChapters(bookUrl: string): Promise<ShelfChapter[]> {
   return reqList<ShelfChapter>(`/chapters${qBookUrl(bookUrl)}`, 'chapters');
 }
 
-export function putChapters(bookUrl: string, chapters: Partial<ShelfChapter>[]): Promise<unknown> {
-  return req('PUT', '/chapters', { bookUrl, chapters });
-}
 
 // ---- 书签 / 高亮 ----
 
@@ -506,14 +495,7 @@ export function patchPrefs(patch: Record<string, unknown>): Promise<unknown> {
   return req('PATCH', '/prefs', patch);
 }
 
-/** KV 缓存条目（**不是** `Record<string,string>`：路由返回的是 `CacheEntry[]`，见 `sqlite.ts:969`） */
-export function getCacheValue(prefix?: string): Promise<CacheEntry[]> {
-  return reqList<CacheEntry>(`/cache${q({ prefix })}`, 'entries');
-}
 
-export function putCacheValue(key: string, value: string | null, ttlMs?: number): Promise<unknown> {
-  return req('PUT', '/cache', { key, value, ttlMs });
-}
 
 /** 全量快照（导出/备份用；`includeChapters` 才带目录） */
 export function getSnapshot(includeChapters = false): Promise<Record<string, unknown>> {
@@ -534,17 +516,3 @@ export function importSnapshot(
   return req('POST', `/snapshot/import${q({ overwrite: overwrite ? 1 : undefined })}`, snapshot);
 }
 
-/**
- * 服务端用户数据是否可用（迁移期的**探针**，不做任何写入）。
- *
- * 为什么要它：迁移期前端需要决定「走服务端还是降级 localStorage」。
- * 直接 try 一次真实读代替专门的探测请求即可（`/prefs` 最轻）。
- */
-export async function userDataAvailable(): Promise<boolean> {
-  try {
-    await getPrefs();
-    return true;
-  } catch (e) {
-    return !(e instanceof UserDataError && e.offline);
-  }
-}

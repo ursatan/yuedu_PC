@@ -87,10 +87,3 @@ export function coverLayerOf(
 /** 「恢复默认」写回的偏好值（= 契约 `emptyUiCoverConfig()` 的默认值，内置默认封面） */
 export const BUILT_IN_DEFAULT_COVER_PATH = '/assets/default-cover.jpg';
 
-/**
- * 「清除」写回的偏好值。
- * 与「恢复默认」**观感完全一致**（两者都落到 `BUILT_IN_DEFAULT_COVER_PATH`），
- * 差别只在语义：清除 = 删掉自定义记录、偏好留空；恢复默认 = 显式写回契约默认值。
- * 留空仍然能画，是因为 {@link resolveDefaultCoverBg} 兜了内置图 —— 不改变现有观感。
- */
-export const CLEARED_DEFAULT_COVER_PATH = null;

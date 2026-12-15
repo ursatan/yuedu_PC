@@ -13,7 +13,8 @@
   },
   "devDependencies": {
     "electron": "^35.7.5",
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.15.3",
+    "esbuild": "^0.28.2"
   },
   "description": "悦读 EngineHub 桌面端",
   "author": "yuedu",

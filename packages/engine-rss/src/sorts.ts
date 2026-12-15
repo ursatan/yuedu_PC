@@ -82,10 +82,6 @@ export function parseRssSortUrls(
   return [['', raw || sourceUrl]];
 }
 
-/** 供 engine 使用：rule.sortUrl 为空时也走「无名单分类 = 源地址」的回落语义 */
-export function fallbackSorts(sourceUrl: string): Array<{ name: string; url: string }> {
-  return [{ name: '', url: sourceUrl }];
-}
 
 /** 源是否有「可解析的分类」（非空 sortUrl）—— 前端/引擎据它决定是否显示分类条 */
 export function hasConfiguredSortUrl(rule: Pick<RssSourceRule, 'sortUrl'>): boolean {

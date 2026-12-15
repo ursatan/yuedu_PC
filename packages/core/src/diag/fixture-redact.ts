@@ -16,16 +16,6 @@
 
 import { createHash } from 'node:crypto';
 
-export interface FixtureSnapshot {
-  id: string;
-  action: string;
-  kind?: string;
-  recordedAt: string;
-  /** 结构断言（`items.length>=20` / `media.url~=.m3u8` …） */
-  expects: string[];
-  /** 脱敏后的引擎输出 */
-  payload: unknown;
-}
 
 const MEDIA_EXT = /\.(m3u8|mp4|flv|mkv|mp3|m4a|aac|ts|webm|jpg|jpeg|png|webp|gif)(?=$|[?#>])/i;
 
@@ -110,10 +100,6 @@ export function deriveExpects(payload: unknown, action: string): string[] {
   return out;
 }
 
-/** 源 id → 安全目录名（id 里可能有 `/`、`:`） */
-export function fixtureDirName(id: string): string {
-  return id.replace(/[^\w.-]+/g, '_').slice(0, 80);
-}
 
 /**
  * `#1039`（P1）**入库假名**：源 id → `src-<sha256 前 8 位>`。

@@ -25,7 +25,7 @@ export { createSqliteUserStore, hasSqliteSupport, USER_STORE_SCHEMA_VERSION } fr
 
 import { createJsonUserStore } from './json';
 import { createSqliteUserStore, hasSqliteSupport } from './sqlite';
-import { UserStoreOpenError, type UserDataStore, type UserStoreOptions } from './types';
+import { type UserDataStore, type UserStoreOptions } from './types';
 
 /** 打开存储时的诊断信息（便于 `/api/user/_health` 之类端点上报） */
 export interface OpenUserStoreResult {
@@ -61,9 +61,3 @@ export async function openUserStore(opts: UserStoreOptions): Promise<OpenUserSto
   }
 }
 
-/** 只返回 store 的便捷写法（不需要诊断信息时用） */
-export async function openUserStoreOrThrow(opts: UserStoreOptions): Promise<UserDataStore> {
-  const r = await openUserStore(opts);
-  if (!r.store) throw new UserStoreOpenError('用户数据存储打开失败', 'none');
-  return r.store;
-}

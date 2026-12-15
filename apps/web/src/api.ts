@@ -671,14 +671,6 @@ export async function startVerification(sourceId: string, url?: string): Promise
   return { sessionId: String(j['id'] ?? ''), url: String(j['url'] ?? url ?? ''), phase: String(j['phase'] ?? 'starting') };
 }
 
-/** 该源当前有没有在跑的验证会话 */
-export async function verificationStatus(sourceId: string): Promise<NeedVerification | null> {
-  const j = await verifyCall(`/sources/${encodeURIComponent(sourceId)}/verify`, 'GET');
-  const s = j['session'] as Record<string, unknown> | null | undefined;
-  return s && typeof s['id'] === 'string'
-    ? { sessionId: String(s['id']), url: String(s['url'] ?? ''), phase: String(s['phase'] ?? '') }
-    : null;
-}
 
 /** 帧流（SSE）：与聚合搜索同一套 `fetch + reader` 解析（项目里不用 `EventSource`） */
 export async function verificationStream(
@@ -1107,11 +1099,6 @@ export async function cancelHealthJob(jobId: string): Promise<HealthJob> {
   return j;
 }
 
-export async function getSourceHealth(): Promise<Array<SourceHealth & { id: string }>> {
-  const r = await fetch(`${BASE}/sources/health`);
-  const j = await r.json();
-  return (j.results ?? []) as Array<SourceHealth & { id: string }>;
-}
 
 // ---- 导入源（格式识别 + 预览 + 提交）：解析在服务端做一份权威实现 ----
 /*
@@ -1126,8 +1113,6 @@ export type ImportLivePlaylist = SourceImportLivePlaylist;
 export type ImportPreviewItem = SourceImportPreviewItem;
 /** `/api/sources/import-preview` 的响应（解析结果 + 原文字节数） */
 export type ImportPreview = SourceImportPreviewResponse;
-export type ImportLiveItem = SourceImportLiveItem;
-export type ImportTriageCount = SourceImportTriage;
 
 /* `#1056` 本地包/蜘蛛资产的形状已收进契约层（见文件头的 re-export） */
 
@@ -1146,17 +1131,6 @@ export async function installTvboxPackage(
   return j as TvboxPackageInstallResult;
 }
 
-/** `#891` B3：改选包内另一份配置 */
-export async function getTvboxPackageConfig(id: string, configPath: string): Promise<TvboxPackageConfigResult> {
-  const r = await fetchOrExplain(`${BASE}/tvbox/package/config`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ id, path: configPath }),
-  });
-  const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
-  return j as TvboxPackageConfigResult;
-}
 
 /** `#891` B2：本地蜘蛛资产（.py/.js）导入结果 */
 
@@ -1217,8 +1191,6 @@ export async function importPreview(body: ImportInput): Promise<ImportPreview> {
 
 /** 导入提交结果（同步协议与 `D5` 异步 job 的 `result` 同一形状） */
 export type ImportResult = SourceImportResult;
-/** `D5` 导入进度：失败行带**原始行下标**（前端「重试失败行」按它二次提交） */
-export type ImportJobFailedRow = SourceImportJobFailedRow;
 /** `D5` `GET /api/sources/import/:jobId` 响应 */
 export type ImportJobProgress = SourceImportJobProgress;
 

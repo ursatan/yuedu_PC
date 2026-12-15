@@ -153,6 +153,12 @@ import {
   probeLeave,
   probePoint,
 } from '@yuedu/core';
+import { onBrowserOpen as openBrowser } from '@yuedu/core/engine-kit';
+import { onUpLoginData as writeUpLoginData } from '@yuedu/core/engine-kit';
+import { loginDataUpdate } from '@yuedu/core/engine-kit';
+import { toBytesOrNull } from '@yuedu/core/engine-kit';
+import { dlog } from '@yuedu/core/engine-kit';
+import { harvestCookies } from '@yuedu/core/engine-kit';
 import {
   callJsFunction,
   isJsSource,
@@ -741,25 +747,8 @@ function makeEnv(
     return '';
   };
   // 「脚本要求打开浏览器」记录（java.startBrowser / startBrowserAwait / webView）→
-  // 登录流程用它把登录页交给前端打开（人工/验证码）。不记录会退化成静默失败。
-  const onBrowserOpen = (u: string, kind?: 'show' | 'cookie'): void => {
-    if (!u) return;
-    // ① 单值槽：登录流程读它（保持原语义 —— 最后一个胜出）
-    ctx.variables.set('__browserUrl', u);
-    // `#393` 目的（类型 = core `selector/js.ts` 的 `BrowserOpenKind`）：'cookie' = 脚本在等浏览器里的
-    // 结果 ⇒ 真浏览器；'show' = 打开给人看 ⇒ 应用内浏览器（也只有应用内才点得动「导入书源」）。
-    if (kind === 'cookie') ctx.variables.set('__browserNeedCookie', '1');
-    /**
-     * ② 列表槽（2026-09-25 新增）：**一次请求内可能多次要求开浏览器**，
-     * 而媒体兜底需要**全部**候选，不能被后一个覆盖。
-     * 实测 🎬茶杯狐狸正文规则 `java.startBrowserAwait(pUrl, title)` —— pUrl 就是
-     * 从正文页 `"url_next"` 抽出来的播放页地址，是「未取到媒体地址」唯一的线索来源。
-     */
-    const prev = ctx.variables.get('__browserUrls');
-    const list = Array.isArray(prev) ? (prev as string[]) : [];
-    if (!list.includes(u)) list.push(u);
-    ctx.variables.set('__browserUrls', list);
-  };
+  // 登录流程用它把登录页交给前端打开（人工/验证码）。两槽语义唯一实现在 core/engine-kit。
+  const onBrowserOpen = (u: string, kind?: 'show' | 'cookie'): void => openBrowser(ctx, u, kind);
   const onToast = (m: string, long: boolean): void => {
     const text = String(m ?? '').trim();
     if (!text) return;
@@ -771,19 +760,8 @@ function makeEnv(
     //   这类 toast 看不出是哪个源触发的（用户 2026-10-02 指出）——重名源靠 id 区分。
     console.log(`[legado-toast]${long ? '(long)' : ''} · 源 ${sourceLabel} ${text}`);
   };
-  /**
-   * `java.upLoginData(data)` → 记进 `ctx.variables`，登录流程随结果回传前端回填表单。
-   * 与 `engine-rss` **同一条**语义与落点（上游 `SourceLoginJsExtensions.kt:35-37` →
-   * `SourceLoginDialog.handleUpUiData`：只实时改 UI、不落库）。
-   */
-  const onUpLoginData = (data: unknown): void => {
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
-      if (k && v != null) out[k] = String(v);
-    }
-    if (Object.keys(out).length) ctx.variables.set('__upLoginData', JSON.stringify(out));
-  };
+  /** `java.upLoginData(data)`: 落点唯一实现在 core/engine-kit。 */
+  const onUpLoginData = (data: unknown): void => writeUpLoginData(ctx, data);
   /**
    * 源级默认请求头 —— `java.ajax/connect/post/get/getStrResponse/ajaxAll` 的基底。
    *
@@ -1322,28 +1300,6 @@ function warnOnce(stage: string, key: string, msg: string): void {
   console.warn(`[legado] ${msg}`);
 }
 
-/**
- * `#696` **Legado 调试信息流的一行**（对齐上游 `Debug.log(msg)`，`Debug.kt:66-93`）。
- *
- * 上游那套日志的形制是固定的：`┌标题` / `└值` 成对、`≡` 表示网络事实、`◇` 汇总、
- * `︾` 开始解析某页 / `︽` 完成、`⇒` 开始访问某地址。它不是给人「读」的散文，
- * 而是**规则的执行回执** —— 用户看它主要是确认三件事：
- *  ① 规则到底对哪个页面求值（URL / 是否被重定向）；
- *  ② 每个字段取到了什么（空的就该去修那条规则）；
- *  ③ 走到哪一步停的（哪一步之后没有输出了，问题就在那一步）。
- *
- * 落点：`ctx.trace.push({ msg })`（宿主订阅 trace 即可流式推给前端，
- * 出错时同一批条目还会进 `EngineError.trace`）。**日志绝不允许影响解析** ⇒ 整体 try/catch。
- */
-function dlog(ctx: EngineContext | undefined, msg: string, level?: 'warn' | 'error'): void {
-  if (!ctx) return;
-  try {
-    ctx.trace.push({ stage: 'parse', msg, ...(level ? { level } : {}) });
-  } catch {
-    /* 调试通道故障不能改变解析结果 */
-  }
-}
-
 /** `#696` 字段名 → 上游信息流里的中文标签（`BookInfo.kt:67-137` / `BookList.kt:219-285`） */
 const FIELD_LABEL: Record<string, string> = {
   name: '书名',
@@ -1874,59 +1830,12 @@ function extractFromRaw(
 const MAX_TOC_PAGES = 200;
 const MAX_CONTENT_PAGES = 30;
 
-/**
- * 响应 Set-Cookie 回收进源级 Cookie 存储（对齐 okhttp CookieJar / Legado CookieStore）：
- * 登录与反爬流程常靠「响应下发 cookie → 后续请求自动带上」，此前只发不收 → 会话拿不到。
- * 带 Max-Age=0 / 1970 过期时间的条目视为删除。
- */
-function harvestCookies(ctx: EngineContext, resp: { headers: Record<string, string> }): void {
-  const raw = resp.headers['set-cookie'];
-  if (!raw || !ctx.cookies) return;
-  for (const line of raw.split('\n')) {
-    const pair = (line.split(';')[0] ?? '').trim();
-    const eq = pair.indexOf('=');
-    if (eq <= 0) continue;
-    const name = pair.slice(0, eq).trim();
-    const value = pair.slice(eq + 1).trim();
-    if (!name) continue;
-    if (/max-age=0(?!\d)|expires=thu,\s*01\s*jan\s*1970/i.test(line)) {
-      ctx.cookies.remove?.(name);
-      continue;
-    }
-    ctx.cookies.set(name, value);
-  }
-}
-
 /** 数 Cookie 条数（`a=b; c=d` → 2） */
 function countCookies(header: string): number {
   return header
     .split(';')
     .map((s) => s.trim())
     .filter((s) => s.includes('=')).length;
-}
-
-/**
- * `java.upLoginData(map)` 的收集结果（键 = 登录界面行 `name`）—— 随登录结果回传前端回填表单。
- * 落点与语义见 `makeEnv` 的 `onUpLoginData`；`engine-rss` 用同一条判据（两引擎同一上游 API）。
- */
-function loginDataUpdate(ctx: EngineContext): Record<string, string> {
-  const raw = String(ctx.variables.get('__upLoginData') ?? '');
-  if (!raw) return {};
-  try {
-    const o = JSON.parse(raw) as unknown;
-    return o && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, string>) : {};
-  } catch {
-    return {};
-  }
-}
-
-/** 字节数组归一（图片解密返回值可能是 Array/Uint8Array/Buffer；其它类型视为无效） */
-function toBytesOrNull(v: unknown): Uint8Array | null {
-  if (v == null) return null;
-  if (v instanceof Uint8Array) return v;
-  if (Array.isArray(v)) return Uint8Array.from(v.map((x) => Number(x) & 0xff));
-  if (typeof v === 'string') return null; // 字符串不是图片字节
-  return null;
 }
 
 /**

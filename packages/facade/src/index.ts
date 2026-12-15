@@ -5,7 +5,6 @@ export {
   EngineHub,
   pickFirstExploreUrl,
   type HubOptions,
-  type AggregateEvent,
   type VerifyOutcome,
   type VerifyStage,
 } from './hub';

@@ -3,7 +3,7 @@
  *  - web-dist/   前端构建产物（服务端 YUEDU_WEB_DIST 指向）
  *  - ~~book-482/~~  已退役（）：开发构建也不再拷源，源只存在于 data/yuedu.db
  *  - cms/        CMS 源目录（历史遗留，仅开发/测试构建清理用，服务端不再读取）
- * server-bundle.mjs / xhr-sync-worker.js 由 build-server.sh 产出。
+ * server-bundle.mjs / xhr-sync-worker.js 由 build-server.mjs 产出。
  *
  * ## ★★ 发布模式（`YUEDU_RELEASE=1`，用户 2026-09-28 明确要求）
  * **发布的 server / web / PC 三端都不得携带任何书源 / 影视源** —— 源只能由用户自己导入或新建

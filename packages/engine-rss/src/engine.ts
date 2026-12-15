@@ -87,6 +87,10 @@ import {
   recordImageDecodeL1Cost,
   shouldRetryImageDecodeInL1,
 } from '@yuedu/core';
+import { loginDataUpdate as loginDataUpdateOf } from '@yuedu/core/engine-kit';
+import { toBytesOrNull } from '@yuedu/core/engine-kit';
+import { dlog } from '@yuedu/core/engine-kit';
+import { harvestCookies } from '@yuedu/core/engine-kit';
 import type { HttpRedirect, HttpResponse } from '@yuedu/core/contract';
 import { compileRssSource, detectRssSource, type RssSourceRaw, type RssSourceRule } from './model/rss-source';
 import { parseRssDefaultXml, type RssArticle } from './parser/rss-xml';
@@ -138,61 +142,6 @@ const ENGINE = 'rss';
 function err(code: EngineErrorCode, stage: 'request' | 'parse', sourceId: string, message: string, rule?: string, trace: TraceEntry[] = []): EngineError {
   // EngineError 的 message 由 code@stage 组成；自定义中文消息放 detail.input（排障面板可见）
   return new EngineError(code, stage, { engine: ENGINE, sourceId, rule, input: message, trace });
-}
-
-/**
- * 响应 `Set-Cookie` 回收进源级 Cookie 存储（对齐 okhttp CookieJar / Legado CookieStore）。
- *
- * ## 为什么必须有（`#344` 实测缺陷）
- * 大量站点的**反爬挑战页**是「首次访问下发挑战 cookie（如 `d652…=90aa…`）→ 带该 cookie 重放才给真页面」。
- * 此前 RSS 引擎只发不收（`engine-legado` 早已有 `harvestCookies`，RSS 漏了这一半）⇒
- * 每次请求都拿挑战页 ⇒ 列表规则解析 0 条 ⇒ 报 `SELECTOR_MISS@parse`。
- *
- * 真数据取证（次元小镇 `https://<host>/vip-illustration/page/1`）：
- * ```
- * 初次         status=403 len=133    set-cookie: d652…=90aa…（挑战）
- * 带该 cookie  status=200 len=89480  含目标选择器 `.kzpost-data` ✅
- * ```
- * 即「不是选择器错、不是源坏」，是**会话 cookie 没落库**。
- *
- * 带 `Max-Age=0` / 1970 过期时间的条目视为删除（对齐上游 CookieStore.removeCookie）。
- * 与 `engine-legado` 的同名实现保持**同一语义**（同一判据只此一处，别再各写一份）。
- */
-function harvestCookies(ctx: EngineContext, resp: { headers: Record<string, string> }): void {
-  const raw = resp.headers['set-cookie'];
-  if (!raw || !ctx.cookies) return;
-  for (const line of raw.split('\n')) {
-    const pair = (line.split(';')[0] ?? '').trim();
-    const eq = pair.indexOf('=');
-    if (eq <= 0) continue;
-    const name = pair.slice(0, eq).trim();
-    const value = pair.slice(eq + 1).trim();
-    if (!name) continue;
-    if (/max-age=0(?!\d)|expires=thu,\s*01\s*jan\s*1970/i.test(line)) {
-      ctx.cookies.remove?.(name);
-      continue;
-    }
-    ctx.cookies.set(name, value);
-  }
-}
-
-/**
- * `#698` **订阅源调试信息流的一行**（对齐上游 `Debug.log`，`Debug.kt:66-93`）。
- *
- * 为什么放引擎而不是只放在门面：上游 RSS 的调试行**几乎全是解析过程的回执**
- * （`┌获取列表 / └列表大小:32`、`┌获取标题 / └…`、内容页那份 HTML），
- * 只有门面知道「摘要」，不知道「规则对哪一段求值出了什么」。
- *
- * 落点 `ctx.trace.push({ msg })`：宿主订阅 trace 即可流式推前端；出错时同一批条目
- * 还会进 `EngineError.trace`。**日志绝不允许影响解析** ⇒ 整体 try/catch。
- */
-function dlog(ctx: EngineContext | undefined, msg: string, level?: 'warn' | 'error'): void {
-  if (!ctx) return;
-  try {
-    ctx.trace.push({ stage: 'parse', msg, ...(level ? { level } : {}) });
-  } catch {
-    /* 调试通道故障不能改变解析结果 */
-  }
 }
 
 /**
@@ -1394,22 +1343,8 @@ export class RssEngine implements RuleEngine<RssSourceRule, RssSourceRaw> {
     const beforeCookie = ctx.cookies?.header() ?? '';
     // toast 由 `makeRssEnv` 的 onToast 收进 ctx.toastSink（源脚本的按钮动作常只靠 toast 反馈）
     const toasts = (): string[] => (ctx.toastSink ?? []).slice();
-    /**
-     * `java.upLoginData(data)` 的收集结果 —— **脚本要求实时更新登录界面字段值**
-     * （上游 `SourceLoginJsExtensions.kt:35-37` → 对话框 `handleUpUiData`；只改 UI、不落库）。
-     * 服务端没有 UI ⇒ 随登录结果回传 `loginData`，由前端回填到表单（用户 2026-10-15 实测
-     * 18AV「🌐获取网址」：脚本写了值、界面没回填 —— 真因是 core 此前**整条 API 未实现**）。
-     */
-    const loginDataUpdate = (): Record<string, string> => {
-      const raw = String(ctx.variables.get('__upLoginData') ?? '');
-      if (!raw) return {};
-      try {
-        const o = JSON.parse(raw) as unknown;
-        return o && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, string>) : {};
-      } catch {
-        return {};
-      }
-    };
+    /** 收集结果与落点的唯一实现在 core/engine-kit。 */
+    const loginDataUpdate = (): Record<string, string> => loginDataUpdateOf(ctx);
 
     // ① 只有表单、没有 loginUrl 脚本 → 「保存即完成」（表单值供规则里的 getLoginInfo() 使用）
     if (!plan.js) {
@@ -1561,19 +1496,6 @@ function safeJsonParse(s: string): unknown {
 function cleanCardText(s: string | null | undefined): string | undefined {
   if (!s) return undefined;
   return formatIntro(s) || undefined;
-}
-
-/**
- * `#434` 源脚本返回值 → 图片字节（`null` = 不是字节，调用方回传原图）。
- * 与 `engine-legado` 的同名函数**逐字相同**：`Uint8Array` 直接用；数组按字节钳位；
- * **字符串不是图片字节**（返回 null，避免把 base64 串当字节）。
- */
-function toBytesOrNull(v: unknown): Uint8Array | null {
-  if (v == null) return null;
-  if (v instanceof Uint8Array) return v;
-  if (Array.isArray(v)) return Uint8Array.from(v.map((x) => Number(x) & 0xff));
-  if (typeof v === 'string') return null;
-  return null;
 }
 
 /**

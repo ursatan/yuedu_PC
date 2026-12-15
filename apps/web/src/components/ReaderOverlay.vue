@@ -1,6 +1,9 @@
 ﻿<script setup lang="ts">
 import { onBeforeUnmount, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
+import { useReaderSheet } from '../composables/useReaderSheet';
+// 批5 P2 第 2 组：目录派生（筛选 / 正倒序 / 当前章）
+import { useReaderChapters } from '../composables/useReaderChapters';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { useAudioStore, type AudioChapter } from '../stores/audio';
 // 视频播放浮窗（Legado 视频类源的目录即播放列表 —— 用户要求「点目录项直接切播放页」）
@@ -63,6 +66,8 @@ import {
 // `#144` 净化规则：选区菜单「替换」直接新建一条规则（对齐 Legado 的菜单 Replace 项）
 import { useReplaceRulesStore } from '../stores/replaceRules';
 import type { ReplaceRule, HighlightRule, ContentUiMark } from '@yuedu/core/contract';
+// 批5：`uiMarks` 的分组/取用是纯函数（零共享 ref），搬到 utils 便于单测
+import { fullMarksOf, groupUiMarks, textMarksOf } from '../utils/reader-ui-marks';
 // `#260`：**三处共用的**替换规则编辑对话框（设置页 / 选区「替换」/ 起效列表点击，唯一一份字段表）
 import ReplaceRuleDialog from './ReplaceRuleDialog.vue';
 // `#260`：起效的替换规则列表（对齐上游 `EffectiveReplacesDialog`）
@@ -2278,12 +2283,6 @@ const playingThis = computed(() => {
   }
 });
 
-/** 目录下标（含卷标题行）→ 播放列表下标（卷不入列表，必须重算） */
-function readableIdxOf(chs: Array<{ isVolume?: boolean }>, target: number): number {
-  let n = 0;
-  for (let i = 0; i < chs.length && i < target; i++) if (!chs[i]!.isVolume) n += 1;
-  return n;
-}
 
 function audioBookOpts() {
   const d = r.detail;
@@ -2344,8 +2343,7 @@ function onTocClick(ch: { title?: string; payload?: unknown } | null | undefined
  * 不做「只渲染前 N 条」的窗口化：实测 2170 个项目渲染只要 ~180ms（见探针 `probe-toc-render.mjs`），
  * 而窗口化会让「滚动到第 1500 章」这种操作变复杂 —— 没量到收益就不加。
  */
-const tocFilter = ref('');
-const tocDesc = ref(false);
+const { tocFilter, tocDesc, tocList, readableIdxOf, isCurChapter } = useReaderChapters({ r, audio, isAudio, playingThis });
 /**
  * `#489` **目录「未缓存」云朵标记**（用户口径：区分章节是否已缓存到本地）。
  *
@@ -2491,15 +2489,6 @@ function onAudioCacheChanged(ev: Event): void {
 }
 onMounted(() => window.addEventListener('yuedu:audio-cache-changed', onAudioCacheChanged));
 onBeforeUnmount(() => window.removeEventListener('yuedu:audio-cache-changed', onAudioCacheChanged));
-const tocList = computed(() => {
-  const chs = r.detail?.chapters ?? [];
-  const kw = tocFilter.value.trim().toLowerCase();
-  const idx = chs.map((ch, i) => ({ ch, i }));
-  // 筛选按**显示层**的标题（`#146`：开了简繁转换时，屏幕上看到的是转换后的字，
-  // 用原文去筛会出现「明明看得见却筛不到」）
-  const filtered = kw ? idx.filter(({ i }) => r.tocTitleAt(i).toLowerCase().includes(kw)) : idx;
-  return tocDesc.value ? filtered.slice().reverse() : filtered;
-});
 
 /**
  * 目录为空时**到底为什么空**（`#161`）。
@@ -3925,23 +3914,6 @@ const sourceUiBusy = ref(false);
  * 相邻章的「本章说」必须跟着拼接段一起渲染 —— 否则交接那一刻它从 DOM 里消失，
  * 往回滚再交接回来又出现（用户实测的「本章说闪没 + 正文抖一下」）。
  */
-function groupUiMarks(list: ContentUiMark[] | undefined): Map<number, ContentUiMark[]> {
-  const map = new Map<number, ContentUiMark[]>();
-  for (const m of list ?? []) {
-    const arr = map.get(m.para) ?? [];
-    arr.push(m);
-    map.set(m.para, arr);
-  }
-  return map;
-}
-/** 段内行内小图（段评气泡） */
-function textMarksOf(map: Map<number, ContentUiMark[]>, para: number): ContentUiMark[] {
-  return (map.get(para) ?? []).filter((m) => m.style === 'text');
-}
-/** 段后整宽条（神评这类挂在段落上的条目） */
-function fullMarksOf(map: Map<number, ContentUiMark[]>, para: number): ContentUiMark[] {
-  return (map.get(para) ?? []).filter((m) => m.style !== 'text');
-}
 const uiMarksAt = computed(() => {
   // `#712` 阅读模式文本化后，段落下标来自抽取结果，与引擎 `uiMarks.para` 不再对应 ⇒ 不渲染
   // （错位渲染比不渲染更糟：点「段评」会挂到别的段落上）
@@ -4749,11 +4721,10 @@ function onPageAreaClick(e: MouseEvent): void {
 const edgeFlash = ref<-1 | 0 | 1>(0);
 
 
-/** **4-3 目录 / 书签 / 标注 / 搜索侧滑浮层** */
-const sidePanel = ref(false);
+/** **4-3 目录 / 书签 / 标注 / 搜索侧滑浮层**（开关/滚动定位已抽到 `composables/useReaderSheet`） */
+const { sidePanel, sideTab, sideEl, sideTocEl, scrollSideToCurrent, openSide } = useReaderSheet();
 /** `#274` 换源对话框（原内嵌 switch-panel 已抽独立组件） */
 const switchDlgOpen = ref(false);
-const sideTab = ref<'toc' | 'bookmarks' | 'highlights' | 'search'>('toc');
 const readStyleOpen = ref(false);
 /**
  * `#203` 朗读浮条是否展开。
@@ -4832,9 +4803,6 @@ watch(
     }
   },
 );
-const sideTocEl = ref<HTMLElement | null>(null);
-/** 侧栏根元素（打开「搜索」tab 后把输入框聚焦用） */
-const sideEl = ref<HTMLElement | null>(null);
 /**
  * 「跳到的命中处」临时标记的区间（显示层坐标系）。
  *
@@ -4842,14 +4810,6 @@ const sideEl = ref<HTMLElement | null>(null);
  * 若混进 `currentChapterHighlights` 会被当成真高亮（可点、会推送服务端）—— 那是错的。
  */
 const flashRange = ref<[number, number] | null>(null);
-/** 打开浮层后把**当前章**滚进可视区（用户要求：选中状态 + 自动滚动到可见） */
-function scrollSideToCurrent(): void {
-  const el = sideTocEl.value;
-  if (!el) return;
-  const cur = el.querySelector<HTMLElement>('.is-cur');
-  if (cur) cur.scrollIntoView({ block: 'center' });
-}
-
 /**
  * `#294` 目录项是不是「当前章」（内联目录 + 侧栏目录**共用这一个判据**，不许各写一份）。
  *
@@ -4859,15 +4819,6 @@ function scrollSideToCurrent(): void {
  *   ⚠️ 用户 2026-10-05 实测：「书架书籍打开详情页，目录列表：当前阅读章节应该在可视区域，
  *      且处于选中态」—— 此前只认 `chapterIdx`，而详情页恒为 -1 ⇒ 一章都不高亮、也不滚动。
  */
-function isCurChapter(i: number): boolean {
-  // ⚠️ 必须写 `.value`：这段判据原来直接写在 `:class` 表达式里，模板中 ref **会自动解包**；
-  //   搬进 `<script setup>` 的函数后就**不会**了 —— `isAudio` / `playingThis` 是 ComputedRef
-  //   **对象**，永远为真 ⇒ 所有章节都落进音频分支 ⇒ `audio.index === …` 对谁都不成立 ⇒
-  //   **一章都不高亮**（连原本正常的音频模式也一起坏掉）。上一轮就是这么把 `#294` 做成了哑弹：
-  //   `vue-tsc` 不会报（条件恒真是合法 TS），只有真浏览器探针能抓到。
-  if (isAudio.value) return playingThis.value && audio.index === readableIdxOf(r.detail?.chapters ?? [], i);
-  return (r.chapter ? r.chapterIdx : r.lastReadIdx) === i;
-}
 
 /** `#294` 详情页**内联目录**容器（要滚动的是它自己，不是整个详情页） */
 const detailTocEl = ref<HTMLElement | null>(null);
@@ -4893,13 +4844,6 @@ watch(
   [() => r.detail?.chapters?.length, () => r.chapter, () => r.lastReadIdx, () => r.chapterIdx],
   () => { void nextTick(scrollDetailTocToCurrent); },
 );
-function openSide(tab: 'toc' | 'bookmarks' | 'highlights' | 'search' = 'toc'): void {
-  sideTab.value = tab;
-  sidePanel.value = true;
-  void nextTick(() => {
-    if (tab === 'toc') scrollSideToCurrent();
-  });
-}
 /** 「更新目录」：重拉详情+目录；书架里的书会顺带刷新本地化的目录信息（章节数/更新时间） */
 async function updateToc(): Promise<void> {
   await reloadDetail();

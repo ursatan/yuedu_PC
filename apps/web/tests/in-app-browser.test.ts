@@ -149,7 +149,9 @@ test('#456 内嵌浏览器 cookie 回传：读 partition → 服务端唯一收�
   assert.match(DIALOG, /\/api\/sources\/\$\{props\.sourceId\}\/login\/harvest/, '内嵌里没 cookie 时必须回落既有服务端 harvest');
 
   // 服务端：唯一收口端点 + 复用既有域过滤/合并
-  const SRV = read('../../apps/server/src/index.ts');
+  // 批3：服务端路由装配已搬到 app.ts（index.ts 只剩启动）—— 断言位置随之改，判据不变
+  // 批4 C4-12：登录窗 / 源登录 / Cookie 簇已原样搬到 routes/login.ts —— 只改断言位置，判据不变
+  const SRV = read('../../apps/server/src/routes/login.ts');
   assert.match(SRV, /'\/api\/sources\/:id\/login\/cookies'/, '服务端必须有收口端点');
   assert.match(SRV, /const \{ picked \} = pickLoginCookies\(all, hosts\)/, '域过滤必须复用既有实现');
   assert.match(SRV, /hub\.mergeSourceCookies\(req\.params\.id, map\)/, '合并必须复用既有实现（cookie 存储唯一一份）');

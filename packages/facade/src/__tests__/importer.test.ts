@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EngineHub } from '../hub';
-import { detectImportFormat, parseImportText, deriveId, safeSourceId, sameSourceRaw } from '../importer';
+import { detectImportFormat, parseImportText, deriveId, safeSourceId, sameSourceRaw, sameSourceContent } from '../importer';
 import type { RuleEngine } from '@yuedu/core';
 
 /** mock：认领带 bookSourceUrl 的源，规则队列为空时判为编译失败（模拟 legado 的「不是 Legado 书源」） */
@@ -239,6 +239,60 @@ test('#351 sameSourceRaw：键序不同视为相同，值变了视为不同', ()
   assert.equal(sameSourceRaw({ a: undefined }, { a: undefined }), true);
   // 继承属性不算（Object.keys 只取自有键）
   assert.equal(sameSourceRaw(Object.create({ a: 1 }), {}), true);
+});
+
+/**
+ * `#1070` × `#351`：`customOrder` 是**入库时合成的序号**（库自己发号，已有源再导入沿用旧号），
+ * 不属于用户源内容 ⇒ 去重判据必须忽略它。否则库里 raw 永远比用户原文多一个键，
+ * 「内容完全相同的源再导入」永远落到「更新」，「重复」分类恒为空。
+ */
+test('#351 sameSourceContent：忽略入库合成的 customOrder，其余判据与 sameSourceRaw 一致', () => {
+  assert.equal(sameSourceContent({ ...LEGADO_A, customOrder: 1 }, LEGADO_A), true, '只差 customOrder ⇒ 内容等价');
+  assert.equal(sameSourceContent({ ...LEGADO_A, customOrder: 1 }, { ...LEGADO_A, customOrder: 999 }), true);
+  assert.equal(sameSourceContent(LEGADO_A, { ...LEGADO_A, customOrder: 1 }), true, '单边有也成立（对称）');
+  // 不改调用方对象（剔除走浅拷贝）
+  const stored = { ...LEGADO_A, customOrder: 7 };
+  assert.equal(sameSourceContent(stored, LEGADO_A), true);
+  assert.equal(stored.customOrder, 7, '不得原地删键');
+  // 真内容不同仍然不同
+  assert.equal(sameSourceContent({ ...LEGADO_A, customOrder: 1 }, { ...LEGADO_A, bookSourceName: '源B' }), false);
+  assert.equal(sameSourceContent({ ...LEGADO_A, customOrder: 1 }, { ...LEGADO_A, customOrder: 1, bookSourceComment: '改了' }), false);
+  // 非对象原样比较（不因新判据抛错）
+  assert.equal(sameSourceContent(null, null), true);
+  assert.equal(sameSourceContent(null, {}), false);
+});
+
+/**
+ * 回归（`D10`/`F-1`）：入库时给 raw 注入 `customOrder` 后，**同内容再导入必须判「重复」**。
+ * 这条锁的是「预览三分类」这个用户可见结果，而不是内部函数。
+ */
+test('#351 回归：库内 raw 被注入 customOrder 后，同内容再导入仍判「重复」而不是「更新」', () => {
+  const hub = makeHub();
+  hub.importRows(parseImportText(JSON.stringify([LEGADO_A])).rows);
+  const id = deriveId(LEGADO_A, 'legado');
+  const stored = hub.sources.get(id)!.raw as Record<string, unknown>;
+  // 前提：入库确实发了号 —— 库内 raw 比用户原文多一个键（这正是曾经的污染源）
+  assert.equal(stored['customOrder'], 1, '前提：#1070 新源入库发号 customOrder=1');
+  assert.equal('customOrder' in LEGADO_A, false, '前提：用户原文没有这个键');
+
+  const p = hub.previewImport(JSON.stringify([LEGADO_A]));
+  assert.equal(p.duplicates.length, 1, '同内容再导入 = 重复');
+  assert.equal(p.updatable.length, 0, '不得再误判为「更新」');
+  assert.equal(p.valid.length, 0);
+
+  // 用户原文自带/改过 customOrder 也不算内容变化（该字段由库发号，导入时不生效）
+  const p2 = hub.previewImport(JSON.stringify([{ ...LEGADO_A, customOrder: 999 }]));
+  assert.equal(p2.duplicates.length, 1);
+  assert.equal(p2.updatable.length, 0);
+
+  // 修复不得过头：真内容变了仍判「更新」
+  const p3 = hub.previewImport(JSON.stringify([{ ...LEGADO_A, bookSourceComment: '改了' }]));
+  assert.equal(p3.duplicates.length, 0);
+  assert.equal(p3.updatable.length, 1);
+
+  // 排序/展示仍以 customOrder 为准：覆盖导入沿用库里的号，不重排
+  hub.importRows(parseImportText(JSON.stringify([{ ...LEGADO_A, customOrder: 999 }])).rows, { dedupe: 'overwrite' });
+  assert.equal((hub.sources.get(id)!.raw as Record<string, unknown>)['customOrder'], 1, '再导入不得改写库里的号');
 });
 
 test('#351 previewImport 三分类：库里没有=新增 / 同 id 异内容=更新 / 同 id 同内容=重复', () => {

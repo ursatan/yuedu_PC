@@ -60,6 +60,8 @@ import {
   readSourceHeaderMemo,
   type SourceHeaderResolver,
 } from '@yuedu/core';
+import { onBrowserOpen as openBrowser } from '@yuedu/core/engine-kit';
+import { onUpLoginData as writeUpLoginData } from '@yuedu/core/engine-kit';
 import type { RssSourceRule } from './model/rss-source';
 
 /** 兜底留痕（对齐铁律 3：静默兜底 = 形同问题的温床；同 key 只打一次防刷屏） */
@@ -565,50 +567,12 @@ export function makeRssEnv(
     (ctx.toastSink)?.push(text);
     console.log(`[rss-toast] · 源 ${rule.sourceName}(${ctx.sourceId}) ${text}`);
   };
-  /**
-   * `java.upLoginData(data)` → 记进 `ctx.variables`，登录流程再随结果回传给前端的登录表单。
-   *
-   * 上游语义（`SourceLoginJsExtensions.kt:35-37` → `handleUpUiData`）：**只实时更新登录界面字段值**，
-   * 不落库（18AV「🌐获取网址」`fabuye()` 取到最新域名后 `java.upLoginData({'网址': surl})`）。
-   * 此前 core **整条 API 未实现**（Proxy 兜底空函数）⇒ 脚本静默空转，用户看到「toast 说已填写、输入框仍空」。
-   */
-  const onUpLoginData = (data: unknown): void => {
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
-      if (k && v != null) out[k] = String(v);
-    }
-    if (Object.keys(out).length) ctx.variables.set('__upLoginData', JSON.stringify(out));
-  };
-  /**
-   * 「脚本要求打开浏览器」记录（`java.startBrowser` / `startBrowserAwait` / `webView`）。
-   *
-   * ★ 为什么 RSS 侧必须有（`#387`，用户实测 ˃̶͈ ꇴ ˂̶͈）：订阅源 `loginUi` 的**按钮行**
-   * 语义就是 `java.startBrowser(url, '密钥')` ——「打开页面拿密钥，回来填进输入框」。
-   * 此前只有 `onToast` 接了、这条通道**整个没接** ⇒ 按钮点了既不弹窗也不报错，
-   * login 只回 `ok:true / action:'server'` ⇒ 界面显示「按钮动作已执行」，
-   * 用户看到的是「4 个按钮都只弹一个登录成功提示」。
-   *
-   * 与 `engine-legado` 的 `onBrowserOpen` **同一语义**（两槽都要写）：单值槽供登录流程读，
-   * 列表槽供「一次请求内多次要求开浏览器」不互相覆盖。
-   */
-  const onBrowserOpen = (u: string, kind?: 'show' | 'cookie'): void => {
-    if (!u) return;
-    ctx.variables.set('__browserUrl', u);
-    /**
-     * `#393` 记下这次是**哪种目的**（类型 = core `selector/js.ts` 的 `BrowserOpenKind`；
-     * 它没走 core 桶导出，这里用同形字面量，编译期仍会与 core 的选项类型对齐）：
-     *  · `cookie` = 脚本在等浏览器里的结果（`startBrowserAwait`）⇒ 必须本机真浏览器；
-     *  · `show`   = 打开给人看（`startBrowser`，如「密钥」/「书源更新」按钮）⇒ 应用内浏览器就够，
-     *               而且**只有应用内**才点得动页面里的「导入书源」。
-     * ⚠️ 只要有一次 await 通道 ⇒ 整次登录按 cookie 处理（保守，不猜）。
-     */
-    if (kind === 'cookie') ctx.variables.set('__browserNeedCookie', '1');
-    const prev = ctx.variables.get('__browserUrls');
-    const list = Array.isArray(prev) ? (prev as string[]) : [];
-    if (!list.includes(u)) list.push(u);
-    ctx.variables.set('__browserUrls', list);
-  };
+  /** `java.upLoginData(data)`: 落点唯一实现在 core/engine-kit。 */
+  const onUpLoginData = (data: unknown): void => writeUpLoginData(ctx, data);
+
+  /** 「脚本要求打开浏览器」的两槽语义唯一实现在 core/engine-kit。 */
+  const onBrowserOpen = (u: string, kind?: 'show' | 'cookie'): void => openBrowser(ctx, u, kind);
+
   const syncEvalOpts = {
     variables: ctx.variables,
     cookies: ctx.cookies,

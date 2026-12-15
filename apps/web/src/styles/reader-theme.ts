@@ -196,14 +196,6 @@ export function underlineOf(
   };
 }
 
-/**
- * 「界面里的下划线档位」如果存的是 `6`（旧备份/上游数据）—— 界面上不提供该档，
- * 但要能**如实显示**成「6」而不是静默跳回 0。返回 null 表示落在已知档位上。
- */
-export function underlineModeLabel(v: unknown): string | null {
-  const m = UNDERLINE_MODES.find((x) => x.value === Number(v));
-  return m ? m.label : `未知档位 ${String(v)}`;
-}
 
 /** 是不是合法的 `themeMode`（用于把脏值挡在门外，见 {@link normalizeThemeMode}） */
 export function isReaderThemeMode(v: unknown): v is ReaderThemeMode {

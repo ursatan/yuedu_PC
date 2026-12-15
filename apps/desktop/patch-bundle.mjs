@@ -40,7 +40,7 @@ if (cssRe.test(src)) {
 
 // 2) css-tree patch.json 内联（require2 为 createRequire(import.meta.url) 的实例）
 const patchPath = path.resolve(here, 'data/patch.json');
-if (!fs.existsSync(patchPath)) throw new Error('找不到 apps/data/patch.json（先跑 build-server.sh）');
+if (!fs.existsSync(patchPath)) throw new Error('找不到 apps/data/patch.json（先跑 build-server.mjs）');
 const patchJson = JSON.stringify(JSON.parse(fs.readFileSync(patchPath, 'utf-8')));
 const patchRe = /require\d*\("\.\.\/data\/patch\.json"\)/;
 if (patchRe.test(src)) {

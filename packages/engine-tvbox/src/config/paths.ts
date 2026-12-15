@@ -73,7 +73,3 @@ export function absolutizeSite(site: TvBoxSite, baseUrl: string): TvBoxSite {
   return out;
 }
 
-/** 批量规范化（保持顺序） */
-export function absolutizeSites(sites: TvBoxSite[], baseUrl: string): TvBoxSite[] {
-  return sites.map((s) => absolutizeSite(s, baseUrl));
-}

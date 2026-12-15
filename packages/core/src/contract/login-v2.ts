@@ -31,8 +31,6 @@ export function isLoginUiV2(loginUi: unknown): boolean {
   }
 }
 
-/** V2 行类型（Legado `RowUi.Type`，六个值） */
-export const LOGIN_V2_ROW_TYPES = ['text', 'password', 'button', 'label', 'toggle', 'select'] as const;
 
 /** 需要 `key` 的行（渲染后其值进入 form / loginInfo） */
 const KEYED_TYPES = new Set(['text', 'password', 'select', 'toggle']);
@@ -227,7 +225,3 @@ export function resolveLoginFieldValue(
   return undefined;
 }
 
-/** 渲染行的 key（text/password/select/toggle）；label 行返回 undefined */
-export function loginRowKey(row: LoginField): string | undefined {
-  return KEYED_TYPES.has(row.type) ? row.key : undefined;
-}

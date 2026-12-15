@@ -16,14 +16,20 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createForegroundGate } from '../foreground-gate';
 
-const INDEX = readFileSync(join(process.cwd(), 'src/index.ts'), 'utf8');
+// 批3：路由装配已搬到 app.ts（index.ts 只剩启动）—— 断言位置随之改，判据不变
+const APP = readFileSync(join(process.cwd(), 'src/app.ts'), 'utf8');
+// 批4 C4-7：`/api/diag` 已原样搬到 routes/system.ts —— 只改断言位置，判据（正则）一字不动
+const SYSTEM = readFileSync(join(process.cwd(), 'src/routes/system.ts'), 'utf8');
+// 批4 C4-11：/api/run、/api/run/stream、/api/aggregate/search 已原样搬到 routes/run.ts
+// —— 只改断言位置，判据（正则）一字不动
+const RUN = readFileSync(join(process.cwd(), 'src/routes/run.ts'), 'utf8');
 
-function routeBlock(startMarker: string, endMarker: string): string {
-  const a = INDEX.indexOf(startMarker);
+function routeBlock(src: string, startMarker: string, endMarker: string): string {
+  const a = src.indexOf(startMarker);
   assert.ok(a >= 0, `找不到路由 ${startMarker}`);
-  const b = INDEX.indexOf(endMarker, a);
+  const b = src.indexOf(endMarker, a);
   assert.ok(b > a, `找不到 ${startMarker} 的结束标记`);
-  return INDEX.slice(a, b);
+  return src.slice(a, b);
 }
 
 test('#756 闸：enter/leave 与峰值；resetCounters 只清累计量', () => {
@@ -72,19 +78,19 @@ test('#756 闸：解密队列/执行/让路计数进 snapshot', () => {
 });
 
 test('#756 接线：/api/run 与 /api/run/stream 都登记前台在飞', () => {
-  const run = routeBlock("'/api/run',", '#583');
+  const run = routeBlock(RUN, "'/api/run',", "'/api/source-ui/eval'");
   assert.match(run, /foregroundGate\.enter\(\)/, '/api/run 必须 enter');
   assert.match(run, /foregroundGate\.leave\(\)/, '/api/run 必须 finally leave');
-  const stream = routeBlock("'/api/run/stream'", '// 多源聚合搜索');
+  const stream = routeBlock(RUN, "'/api/run/stream'", '// 多源聚合搜索');
   assert.match(stream, /foregroundGate\.enter\(\)/, '/api/run/stream 漏登记会复现 8~9s');
   assert.match(stream, /foregroundGate\.leave\(\)/, '/api/run/stream 必须在 finally 释放');
 });
 
 test('#756 接线：聚合搜索登记前台；图片解密走 waitIdle；diag 暴露 priority', () => {
-  const agg = routeBlock("'/api/aggregate/search'", '// 静态资源');
+  const agg = routeBlock(RUN, "'/api/aggregate/search'", 'return { registerRun, registerRunStream, registerAggregate };');
   assert.match(agg, /foregroundGate\.enter\(\)/);
   assert.match(agg, /foregroundGate\.leave\(\)/);
-  assert.match(INDEX, /foregroundGate\.waitIdle\(\)/, '图片解密必须先等前台空闲');
-  assert.match(INDEX, /priority: foregroundGate\.snapshot\(\)/, '/api/diag 必须暴露 priority');
-  assert.match(INDEX, /foregroundGate\.resetCounters\(\)/, '?reset=1 必须清优先级计数');
+  assert.match(APP, /foregroundGate\.waitIdle\(\)/, '图片解密必须先等前台空闲');
+  assert.match(SYSTEM, /priority: foregroundGate\.snapshot\(\)/, '/api/diag 必须暴露 priority');
+  assert.match(SYSTEM, /foregroundGate\.resetCounters\(\)/, '?reset=1 必须清优先级计数');
 });

@@ -21,8 +21,6 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const BUCKET_MS = 6 * HOUR_MS;
 
-/** 切片顺序与展示顺序一致 */
-export const READ_TIME_BUCKETS: readonly ReadTimeBucket[] = ['dawn', 'morning', 'afternoon', 'night'];
 
 export interface SessionSlice {
   /** 用户时区的日键 `YYYY-MM-DD` */

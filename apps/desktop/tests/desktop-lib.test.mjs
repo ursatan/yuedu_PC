@@ -101,9 +101,10 @@ test('normalizePrefs：布尔项按 DEFAULT_PREFS 的类型自动覆盖（新加
 /* ---------------- 上限常量不许与服务端漂移 ---------------- */
 
 test('★ MAX_BOOK_BYTES 必须等于服务端 Fastify 的 bodyLimit（同一判据不许写两遍还各写各的）', () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'apps/server/src/index.ts'), 'utf8');
+  // 批3：Fastify 实例已搬到 apps/server/src/app.ts（index.ts 只剩启动）—— 断言位置随之改，判据不变
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'apps/server/src/app.ts'), 'utf8');
   const m = /bodyLimit:\s*(\d+)\s*\*\s*1024\s*\*\s*1024/.exec(src);
-  assert.ok(m, '在 apps/server/src/index.ts 里没找到 `bodyLimit: N * 1024 * 1024` —— 若写法变了，请同步改这条测试');
+  assert.ok(m, '在 apps/server/src/app.ts 里没找到 `bodyLimit: N * 1024 * 1024` —— 若写法变了，请同步改这条测试');
   const serverLimit = Number(m[1]) * 1024 * 1024;
   assert.equal(
     MAX_BOOK_BYTES, serverLimit,

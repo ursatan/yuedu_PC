@@ -17,7 +17,7 @@
  */
 
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { isAbsolute, join, normalize, sep } from 'node:path';
+import { join, normalize, sep } from 'node:path';
 
 export type RepoScope = 'single' | 'multi';
 
@@ -165,7 +165,3 @@ export function describeUrl(url: string): string {
   return `本地包 : ${p.rel}`;
 }
 
-/** 是否为绝对路径（给设置页校验「本地包目录」输入用） */
-export function isAbsolutePath(p: string): boolean {
-  return isAbsolute(p);
-}

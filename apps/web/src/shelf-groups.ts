@@ -173,10 +173,6 @@ export function removeGroupBit(mask: number, bit: number): number {
   return hasGroupBit(mask, bit) ? mask - bit : mask;
 }
 
-/** 所有用户分组的 id 之和（= 并集掩码；groupId 两两不同且都是 2 的幂，故求和即按位或） */
-export function userGroupMask(groups: readonly ShelfGroup[]): number {
-  return groups.reduce((s, g) => s + g.groupId, 0);
-}
 
 /** 该书是否**不属于任何用户分组**（Legado `flowNetNoGroup` 的判据） */
 export function isUngrouped(mask: number | undefined, groups: readonly ShelfGroup[]): boolean {

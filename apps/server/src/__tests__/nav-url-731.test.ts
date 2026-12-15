@@ -14,7 +14,8 @@ import { join } from 'node:path';
 import { normalizeNavUrl } from '../nav-url';
 
 const VERIFY = readFileSync(join(process.cwd(), 'src/verification.ts'), 'utf8');
-const INDEX = readFileSync(join(process.cwd(), 'src/index.ts'), 'utf8');
+// 批3：路由装配已搬到 app.ts（index.ts 只剩启动）—— 断言位置随之改，判据不变
+const APP = readFileSync(join(process.cwd(), 'src/app.ts'), 'utf8');
 const HUB = readFileSync(join(process.cwd(), '../../packages/facade/src/hub.ts'), 'utf8');
 
 test('#731 ⑧ 用户真实复合串：sourceKey|`url` ⇒ 解析出纯 URL', () => {
@@ -47,5 +48,5 @@ test('#731 ⑫ 所有入口共用同一解析函数（不许各写一遍）', ()
   // 服务端：openVerification / navigateVerification / antibotPassPage 都过 normalizeNavUrl
   assert.match(VERIFY, /const url = normalizeNavUrl\(opts\.url\)/);
   assert.match(VERIFY, /u = normalizeNavUrl\(url\)/);
-  assert.match(INDEX, /url = normalizeNavUrl\(url\)/);
+  assert.match(APP, /url = normalizeNavUrl\(url\)/);
 });

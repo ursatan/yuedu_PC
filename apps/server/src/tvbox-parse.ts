@@ -17,7 +17,7 @@
  * - **只接受 http(s)**，且拒绝指向本机/内网地址（避免把用户机器当跳板）；
  * - 只存字符串，不主动请求、不校验可用性 —— 那是用户自己的服务。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export interface TvboxParseConfig {
@@ -109,7 +109,3 @@ export function buildParseUrl(template: string, target: string): string | undefi
   return `${t}${sep}url=${encodeURIComponent(raw)}`;
 }
 
-/** 确保目录存在（写之前调用；独立出来便于测试） */
-export function ensureDirFor(file: string): void {
-  if (!existsSync(dirname(file))) mkdirSync(dirname(file), { recursive: true });
-}

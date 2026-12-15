@@ -384,10 +384,6 @@ export function imageDecodeWorkerMode(): 'auto' | 'on' | 'off' {
   return 'auto';
 }
 
-/** 兼容旧判据：开关是否允许使用 worker（不看单图成本） */
-export function imageDecodeWorkerEnabled(): boolean {
-  return imageDecodeWorkerMode() !== 'off';
-}
 
 /**
  * 大图阈值：**1MB**（`#759`，轮次 797 实测标定，2026-11-06）。

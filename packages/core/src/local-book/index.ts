@@ -558,20 +558,6 @@ export function readLocalBookContent(
   return html ? { title: '', paragraphs, html } : { title: '', paragraphs };
 }
 
-/**
- * `#212` Step4：从 `variable` 里取回 PDF 页数（前端渲染器要它来算总页 / 进度）。
- *
- * 拿不到 / 写坏了都回 `0`（不抛）—— 渲染器按「当前章区间」逐页画，页数只用于显示，
- * 缺了顶多是进度条不准，不该让整章打不开。
- */
-export function pdfPageCountOf(book: Pick<ShelfBook, 'variable'>): number {
-  try {
-    const v = JSON.parse(book.variable ?? '{}') as { pdfPageCount?: unknown };
-    return typeof v.pdfPageCount === 'number' && v.pdfPageCount > 0 ? v.pdfPageCount : 0;
-  } catch {
-    return 0;
-  }
-}
 
 /* ---- 转出子模块的公开符号（调用方只 import `local-book` 一处即可） ---- */
 export { detectCharset, decodeBuffer, normaliseCharset, type BookCharset } from './encoding';

@@ -114,9 +114,6 @@ export const embeddedDetach = (o: { sourceId?: string }): Promise<WebviewResult>
 export const embeddedNav = (o: { sourceId?: string; url?: string; action?: 'back' | 'forward' | 'reload' }): Promise<WebviewResult> =>
   bridge()?.webviewNav(o) ?? Promise.resolve({ ok: false, error: 'NOT_SUPPORTED' });
 
-/** 页面内执行脚本（代点按钮 / 取数据） */
-export const embeddedExec = (o: { sourceId?: string; js: string }): Promise<WebviewResult> =>
-  bridge()?.webviewExec(o) ?? Promise.resolve({ ok: false, error: 'NOT_SUPPORTED' });
 
 /**
  * `#568` 站点定制：给真 view 注入 CSS/JS。
@@ -129,9 +126,6 @@ export const embeddedInject = (o: { sourceId?: string; css?: string; js?: string
 export const embeddedStatus = (o: { sourceId?: string }): Promise<WebviewResult> =>
   bridge()?.webviewStatus(o) ?? Promise.resolve({ ok: false, error: 'NOT_SUPPORTED' });
 
-/** 关掉某会话的 view（partition 保留：登录态在磁盘上，重开即复用） */
-export const embeddedClose = (o: { sourceId?: string }): Promise<WebviewResult> =>
-  bridge()?.webviewClose(o) ?? Promise.resolve({ ok: false, error: 'NOT_SUPPORTED' });
 
 /** 订阅页内事件（返回退订函数）；浏览器里恒返回一个空退订 */
 export function onEmbeddedEvent(cb: (ev: WebviewEvent) => void): () => void {

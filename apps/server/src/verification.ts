@@ -1048,12 +1048,5 @@ export function closeAllVerifications(): void {
   for (const id of [...lives.keys()]) void closeVerification(id);
 }
 
-/** 会话是否还活着（浏览器已崩/被接管时用来判断要不要重开） */
-export async function verificationAlive(id: string): Promise<boolean> {
-  const live = lives.get(id);
-  if (!live || !live.cdp) return false;
-  const s = await getSession(sessionKeyOf(live.meta.sourceId));
-  return !!s;
-}
 
 export const __test = { lives, bySource, CHALLENGE_RE, sleep };

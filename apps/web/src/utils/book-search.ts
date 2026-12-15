@@ -154,5 +154,3 @@ export function sortHits(hits: readonly SearchHit[]): SearchHit[] {
   return [...hits].sort((a, b) => a.chapterIndex - b.chapterIndex || a.chapterPos - b.chapterPos);
 }
 
-/** 拼接片段时用的分隔符（与 `chapter-text.ts` 一致，导出给测试与调用方显式使用） */
-export const SEARCH_TEXT_SEP = CHAPTER_PARA_SEP;

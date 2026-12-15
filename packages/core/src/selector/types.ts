@@ -10,16 +10,6 @@ import type { VariableStore } from '../contract/engine';
 /** 选择器模式（对齐 Legado `AnalyzeRule.Mode`；'Get' 对齐其 getRuleType 段） */
 export type RuleMode = 'XPath' | 'Json' | 'Default' | 'Js' | 'Regex' | 'WebJs' | 'Get';
 
-/**
- * 一次解析的运行态值。
- * Legado 里 running result 可能是 Node / Element / JSON 对象 / 字符串 / 列表，
- * 这里用联合类型显式表达，避免 any 满天飞。
- */
-export type RuleValue =
-  | { type: 'nodes'; nodes: Node[] }
-  | { type: 'json'; value: unknown }
-  | { type: 'string'; value: string }
-  | { type: 'null' };
 
 /** JS 表达式求值器：可同步（L1 进程内）或异步（L4 worker 池）——调用方一律 await */
 export interface JsEvaluator {
@@ -137,20 +127,6 @@ export interface AnalyzeEnv {
   webJsRender?: (html: string, baseUrl: string, js: string) => Promise<string>;
 }
 
-/** 单条 SourceRule（对齐 Legado 内部类 SourceRule 的关键字段） */
-export interface CompiledRule {
-  mode: RuleMode;
-  /** 去掉 @put / 解析 {{}} 之前的原始 rule 文本 */
-  rawRule: string;
-  /** @put:{...} 收集到的变量（key → 待求值的规则串） */
-  putMap: Record<string, string>;
-  /** ## 三段清洗：replaceRegex */
-  replaceRegex: string;
-  /** ## 三段清洗：replacement */
-  replacement: string;
-  /** ## 四段：仅替换首个匹配 */
-  replaceFirst: boolean;
-}
 
 /**
  * 绑定槽：**`document` 的惰性工厂**（挂账 `#92`，2026-09-24）。

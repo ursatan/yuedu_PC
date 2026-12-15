@@ -53,7 +53,6 @@ export {
   resolveLocalUrl,
   describeUrl,
   isDirectory,
-  isAbsolutePath,
   type RepoScope,
   type RepoEntry,
 } from './config/repo';
@@ -82,7 +81,7 @@ export {
   type DrpyItem,
 } from './drpy/rule';
 
-export { absolutizeSite, absolutizeSites, looksLikeRelativePath } from './config/paths';
+export { absolutizeSite, looksLikeRelativePath } from './config/paths';
 export { classNameOf, repairCntvPlayUrl, type JarRuntime, type PyRuntime, type PyPrepared, type TvBoxEngineOptions } from './engine';
 export {
   loadCatvodGraph,

@@ -198,9 +198,3 @@ export function defaultCoverBg(path: string | null | undefined, builtIn: string)
   return resolveDefaultCoverBg(path, builtIn, customDefaultCoverUrl.value);
 }
 
-/** 这次写入是不是「自定义图片」标记（设置页按钮/状态文案用） */
-export function isCustomCover(cfg: Pick<UiCoverConfig, 'defaultCoverPath' | 'defaultCoverDarkPath'>): boolean {
-  const p = String(cfg.defaultCoverPath ?? '').trim();
-  const d = String(cfg.defaultCoverDarkPath ?? '').trim();
-  return p === DEFAULT_COVER_MARKER || d === DEFAULT_COVER_MARKER;
-}

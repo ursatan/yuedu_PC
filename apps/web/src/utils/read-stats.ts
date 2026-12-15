@@ -153,13 +153,6 @@ export function sumRecentDays(n: number, now: Date = new Date(), s?: ReadStatsSt
   return total;
 }
 
-/** 全部本地日桶合计（仅作参考，不是「历史总额」——后者在服务端） */
-export function totalRecordedSec(s?: ReadStatsStorage): number {
-  const data = loadReadStats(s);
-  let total = 0;
-  for (const v of Object.values(data.days)) total += v;
-  return total;
-}
 
 /**
  * 连续有效日（`sec > 60` 才算一天）。

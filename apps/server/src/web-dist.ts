@@ -3,7 +3,7 @@
  *
  * ⚠️ **不能再用 `__dirname` 的相对默认值**（2026-09-23 修，用户实测 ③）：
  * 源码布局下 `apps/server/src/../../web/dist` = `apps/web/dist` ✅，
- * 但服务端会被 `apps/desktop/build-server.sh` 打包成 **`apps/desktop/server-bundle.mjs`**，
+ * 但服务端会被 `apps/desktop/build-server.mjs` 打包成 **`apps/desktop/server-bundle.mjs`**，
  * 此时 `__dirname` = `apps/desktop` ⇒ 解析到 `F:\yuedu_PC\web\dist`（不存在）
  * ⇒ `/*` 路由永远走 `FALLBACK_HTML`，用户看到「EngineHub 聚合搜索（最小演示页）」。
  *

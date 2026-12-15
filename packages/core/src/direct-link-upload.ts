@@ -136,8 +136,6 @@ export function validateDirectLinkUploadRule(raw: unknown): DirectLinkUploadRule
   };
 }
 
-/** `validateDirectLinkUploadRule` 的别名（旧名字更贴近「规范化」的语义，保留两个入口） */
-export const normalizeDirectLinkUploadRule = validateDirectLinkUploadRule;
 
 /**
  * 解析用户**粘贴/导入**的配置 JSON（上游两个菜单：`menu_paste_rule` 传单个对象、

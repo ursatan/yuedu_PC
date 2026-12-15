@@ -36,10 +36,6 @@ export function registerVerificationOpener(fn: VerificationOpener | null): void 
   opener = fn;
 }
 
-/** 有没有已注册的浮层宿主（决定 `requestVerification` 是等还是直接放行） */
-export function hasVerificationOpener(): boolean {
-  return opener !== null;
-}
 
 /** 请求人工过验证；返回「是否通过了验证」 */
 export function requestVerification(req: VerificationRequest): Promise<boolean> {

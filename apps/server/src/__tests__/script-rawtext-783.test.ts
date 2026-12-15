@@ -14,7 +14,8 @@ import { join } from 'node:path';
 import { isNonHtmlTextContentType } from '../browser-session';
 
 const SRC = readFileSync(join(process.cwd(), 'src/browser-session.ts'), 'utf8');
-const INDEX_SRC = readFileSync(join(process.cwd(), 'src/index.ts'), 'utf8');
+// 批3：路由装配已搬到 app.ts（index.ts 只剩启动）—— 断言位置随之改，判据不变
+const APP_SRC = readFileSync(join(process.cwd(), 'src/app.ts'), 'utf8');
 
 test('内容类型判据：脚本 / JSON 取原文；HTML 页面维持 DOM 语义', () => {
   assert.equal(isNonHtmlTextContentType('text/plain'), true);
@@ -30,9 +31,9 @@ test('内容类型判据：脚本 / JSON 取原文；HTML 页面维持 DOM 语�
 });
 
 test('antibotPassPage 的三次取页都必须要求响应原文（否则 jsLib 还是拿到阅读器 DOM）', () => {
-  const start = INDEX_SRC.indexOf('async function antibotPassPage');
+  const start = APP_SRC.indexOf('async function antibotPassPage');
   assert.ok(start >= 0, '找不到 antibotPassPage');
-  const body = INDEX_SRC.slice(start, start + 8000);
+  const body = APP_SRC.slice(start, start + 8000);
   const calls = body.match(/renderWithSession\(url, \{[^}]*\}\)/g) ?? [];
   assert.ok(calls.length >= 3, `antibotPassPage 应有 3 次取页，实际 ${calls.length}`);
   assert.equal(calls.filter((c) => c.includes('rawText: true')).length, 3, '三次取页都要 rawText: true');

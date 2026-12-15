@@ -138,7 +138,8 @@ test('#928 短时效鉴权地址：no-store；普通地址仍长缓存', () => {
 });
 
 test('#914 接线锁：/api/proxy 的 cache-control 必须按「是否播放列表」分流', () => {
-  const src = readFileSync(join(process.cwd(), 'src/index.ts'), 'utf8');
+  // 批4 C4-1：`/api/proxy` 已搬到 routes/proxy.ts —— 断言位置随之改，判据不变
+  const src = readFileSync(join(process.cwd(), 'src/routes/proxy.ts'), 'utf8');
   assert.match(src, /isPlaylistBody = true;/, '必须标出「回传体是真播放列表」');
   assert.match(
     src,

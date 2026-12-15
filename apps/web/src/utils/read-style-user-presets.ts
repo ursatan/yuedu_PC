@@ -170,7 +170,3 @@ export function updateUserPreset(list: UserPreset[], id: string, patch: ReadStyl
   return list.map((p) => (p.id === id ? { ...p, patch } : p));
 }
 
-/** 按 id 改名（空名 / 超长会被 `normalizeOne` 挡掉 ⇒ 那里返回原样） */
-export function renameUserPreset(list: UserPreset[], id: string, name: string): UserPreset[] {
-  return list.map((p) => (p.id === id ? { ...p, name: name.trim().slice(0, MAX_NAME_LEN) } : p));
-}

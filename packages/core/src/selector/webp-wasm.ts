@@ -4,7 +4,7 @@
  * ## 为什么要内联、而不是 require 一个包
  * 上游 `@cwasm/webp@0.1.5`（LinusU/cwasm-webp，MIT）的胶水是这样加载 wasm 的：
  *   const code = fs.readFileSync(path.join(__dirname, 'webp.wasm'))
- * 而本仓服务端用 esbuild 打成 **ESM 单文件**（`apps/desktop/server-bundle.mjs`，见 build-server.sh）——
+ * 而本仓服务端用 esbuild 打成 **ESM 单文件**（`apps/desktop/server-bundle.mjs`，见 build-server.mjs）——
  * ESM 里 **没有 `__dirname`** ⇒ 该模块**顶层**就会抛 ReferenceError ⇒ 整个服务端起不来。
  * 内联成源码常量后：零外部文件依赖（与 jsdom 的内联策略一致）、任何环境（tsx/测试/bundle）都能跑。
  *

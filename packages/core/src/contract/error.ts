@@ -80,18 +80,3 @@ export function isEngineError(e: unknown): e is EngineError {
   return e instanceof EngineError;
 }
 
-/** 把任意异常包装成 EngineError（保留原始 trace） */
-export function wrapError(
-  e: unknown,
-  code: EngineErrorCode,
-  stage: PipelineStage,
-  base: Omit<EngineErrorDetail, 'trace' | 'retryable'>,
-  trace: TraceEntry[],
-): EngineError {
-  if (isEngineError(e)) return e;
-  return new EngineError(code, stage, {
-    ...base,
-    input: e instanceof Error ? e.message : String(e),
-    trace,
-  });
-}

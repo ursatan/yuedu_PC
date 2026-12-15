@@ -189,6 +189,36 @@ export function sameSourceRaw(a: unknown, b: unknown): boolean {
   return stableStringify(a) === stableStringify(b);
 }
 
+/**
+ * 入库时由**本层合成**、不属于用户源内容的 raw 字段（去重判定必须剔除）。
+ *
+ * `#1070`：`hub.importSource` 给新源写 `customOrder = 全库最大 + 1`（见 `withCustomOrder`），
+ * 而用户粘贴/文件/订阅里的原文没有这个键 ⇒ 库里 raw 永远比原文多一个字段。
+ * 若拿它参与比对，**内容完全相同的源再导入会被判「更新」**，「重复」分类恒为空
+ * （`#351` 三分类失真 + 前端「默认不勾重复」的保护失效）。
+ * 语义上也该剔除：`customOrder` 是**库自己发的**序号（已有源再导入一律沿用库里的号），
+ * 用户传什么值都不会生效 ⇒ 不构成「内容变了」。排序/展示仍照常读这个字段（`SourceStore.list`）。
+ */
+const IMPORT_SYNTHETIC_FIELDS = ['customOrder'] as const;
+
+/**
+ * 导入去重判据：两条源**内容等价**（忽略 `IMPORT_SYNTHETIC_FIELDS`）。
+ *
+ * 与 `sameSourceRaw` 的关系：键序无关的串比对仍只有 `sameSourceRaw` 一份实现，
+ * 这里只负责先摘掉「入库合成字段」再交给它 —— 判据不会分叉。
+ */
+export function sameSourceContent(a: unknown, b: unknown): boolean {
+  return sameSourceRaw(withoutImportSynthetic(a), withoutImportSynthetic(b));
+}
+
+/** 浅拷贝并摘掉 `IMPORT_SYNTHETIC_FIELDS`（不改调用方对象；非对象原样返回）。 */
+function withoutImportSynthetic(v: unknown): unknown {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return v;
+  const out = { ...(v as Record<string, unknown>) };
+  for (const k of IMPORT_SYNTHETIC_FIELDS) delete out[k];
+  return out;
+}
+
 /** 递归按**键名升序**串化（数组保序）；见 `sameSourceRaw` 的说明。 */
 function stableStringify(v: unknown): string {
   if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'undefined';

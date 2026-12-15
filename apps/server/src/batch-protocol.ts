@@ -46,13 +46,6 @@ export interface BatchResultMessage {
   version?: number;
 }
 
-/** 主 → 子：源库变了（重载快照；在飞任务结束后再生效） */
-export interface BatchReloadMessage {
-  t: 'reload';
-  version: number;
-  /** 变更原因（只用于日志） */
-  reason?: string;
-}
 
 /** 子 → 主：一次存储写回（`value === null` = 删除） */
 export interface BatchKvWriteMessage {
@@ -174,7 +167,3 @@ export interface BatchVerifyMark {
   group?: string;
 }
 
-export interface BatchVerifyResult {
-  results: unknown[];
-  changed: BatchVerifyMark[];
-}

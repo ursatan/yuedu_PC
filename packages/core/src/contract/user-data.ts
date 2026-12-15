@@ -2351,7 +2351,6 @@ export const READ_TIP = {
   /** 本章正文字数（本仓扩展，上游无此位；见上方 `textLength` 段） */
   textLength: 12,
 } as const;
-export type ReadTipValue = (typeof READ_TIP)[keyof typeof READ_TIP];
 
 /**
  * `#235` 分隔线型（**本仓 Web 端增强，上游没有**）。
@@ -2965,4 +2964,3 @@ export function emptyCacheEntry(key: string, value: string | null = null, deadli
  *     （清掉的表现是「书架里的书打不开」），且需要额外一次请求。
  */
 
-export type UserDataMappingDoc = never;

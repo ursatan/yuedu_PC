@@ -30,10 +30,6 @@ const INDEX_PSEUDO_RE = /:(?:eq|gt|lt)\s*\(/;
 /** 属性选择器里的 jsoup 专有运算符（`~=` 正则 / `!=` 取反）—— CSS 里没有等价语义 */
 const ATTR_OP_RE = /\[[^\]]*(?:~=|!=)/;
 
-/** 选择器里是否含任何 jsoup 专有伪类（用于快速判断走不走本层） */
-export function hasJsoupPseudo(selector: string): boolean {
-  return INDEX_PSEUDO_RE.test(selector) || TEXT_PSEUDO_RE.test(selector);
-}
 
 /** 该选择器是否必须走 JS 过滤路径（索引类可纯 CSS 改写，不需要） */
 export function needsJsoupFilter(selector: string): boolean {

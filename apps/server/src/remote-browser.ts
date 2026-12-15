@@ -29,7 +29,6 @@ const VIEW_W = 1280;
 const VIEW_H = 800;
 const IDLE_MS = 5 * 60_000;
 const MAX_SESSIONS = 3;
-const MAX_TABS = 6;
 
 /** 一个标签页（= 一个 CDP page target） */
 export interface RemoteTab {
@@ -327,44 +326,8 @@ export async function openSession(sourceId: string, url: string): Promise<Remote
   return await sessionInfo(s, true);
 }
 
-/** 标签列表（含每个标签的当前地址与标题） */
-export async function listTabs(id: string): Promise<RemoteSessionInfo> {
-  const s = requireSession(id);
-  s.at = Date.now();
-  return await sessionInfo(s);
-}
 
-/** 新建标签并切过去（超过上限抛错） */
-export async function newTab(id: string, url?: string): Promise<RemoteSessionInfo> {
-  const s = requireSession(id);
-  s.at = Date.now();
-  if (s.tabs.length >= MAX_TABS) throw new Error(`最多 ${MAX_TABS} 个标签`);
-  const t = await attachTab(s.cdp, url && /^https?:\/\//i.test(url) ? url : 'about:blank', s);
-  s.tabs.push(t);
-  s.active = s.tabs.length - 1;
-  await new Promise((r) => setTimeout(r, 800));
-  await syncTabMeta(s, t);
-  return await sessionInfo(s);
-}
 
-/** 关闭某标签（只剩一个时不允许；请直接关整个浏览器） */
-export async function closeTab(id: string, tabId: string): Promise<RemoteSessionInfo> {
-  const s = requireSession(id);
-  s.at = Date.now();
-  const i = s.tabs.findIndex((t) => t.id === tabId);
-  if (i < 0) throw new Error('标签不存在');
-  if (s.tabs.length <= 1) throw new Error('最后一个标签不能关（请关闭整个浏览器）');
-  const [t] = s.tabs.splice(i, 1);
-  try {
-    await s.cdp.send('Page.stopScreencast', {}, t!.sessionId).catch(() => undefined);
-    await s.cdp.send('Target.closeTarget', { targetId: t!.targetId });
-  } catch {
-    /* 已经关掉 */
-  }
-  if (s.active >= s.tabs.length) s.active = s.tabs.length - 1;
-  else if (i < s.active) s.active -= 1;
-  return await sessionInfo(s);
-}
 
 /** 切标签 */
 export async function switchTab(id: string, tabId: string): Promise<RemoteSessionInfo> {
@@ -572,14 +535,6 @@ export function remoteSessionCount(): number {
   return sessions.size;
 }
 
-/** 该源的 profile 目录里是否已有登录态（仅用于提示，不阻塞） */
-export function profileExists(sourceId: string): boolean {
-  try {
-    return existsSync(join(profileDirForKey(sessionKeyOf(sourceId))));
-  } catch {
-    return false;
-  }
-}
 
 /** 该会话已下载的文件（名字 + 大小），最近的在前 */
 export async function listDownloads(id: string): Promise<Array<{ name: string; size: number }>> {

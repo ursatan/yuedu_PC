@@ -71,9 +71,6 @@ const MARK_OFF = MARK_INT_OFF + 16; // Uint8Array：open=…|last=…
 const MARK_CAP = 1024;
 const SAB_SIZE = MARK_OFF + MARK_CAP;
 
-/** GC kind 名字（V8 PerformanceObserver('gc') 的 detail.kind） */
-const GC_KIND_NAME: Record<number, string> = { 1: 'scavenge', 2: 'major', 4: 'incremental', 8: 'weakcb' };
-
 /**
  * 看门狗线程源码。⚠️ 模板串承载 ⇒ 注释里不能出现反引号；且它是**独立线程**，
  * 主线程停摆时它照跑（这正是整件事成立的前提）。
@@ -448,7 +445,3 @@ export async function disposeStallWatch(): Promise<void> {
   if (w) await w.terminate().catch(() => undefined);
 }
 
-/** `#771` GC kind → 名字（供看门狗/文档用；与 WATCHER_SRC 内联表一致） */
-export function gcKindName(kind: number): string {
-  return GC_KIND_NAME[kind] ?? String(kind);
-}
