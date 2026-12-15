@@ -98,7 +98,8 @@ test('#457 判据：纯文本 / JSON / 清单**不算文档**（补丁绝不注�
 
 test('#457 接线锁：`/api/proxy` 的文档补丁必须先过这条判据', () => {
   // 批4 C4-1：`/api/proxy` 已搬到 routes/proxy.ts —— 断言位置随之改，判据不变
-  const src = readFileSync(join(process.cwd(), 'src/routes/proxy.ts'), 'utf8');
+  // Task5：proxy 簇二次拆分 ⇒ 文档补丁的闸门落在 routes/proxy/doc-patch.ts，只改读取路径
+  const src = readFileSync(join(process.cwd(), 'src/routes/proxy/doc-patch.ts'), 'utf8');
   assert.match(
     src,
     /!partial && \/html\/i\.test\(type\) && looksLikeHtmlDocument\(docText\)/,

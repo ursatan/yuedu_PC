@@ -56,7 +56,8 @@ test('#1009 ⑦：四档常量与函数返回值一致', () => {
 
 test('#1009 ⑧ 接线锁：主请求/桌面 UA/5xx 重试都用同一档；封面走独立 lane；体预算 4s+3s', () => {
   // 批4 C4-1：`/api/proxy` 已搬到 routes/proxy.ts —— 断言位置随之改，判据不变
-  const src = readFileSync(fileURLToPath(new URL('../routes/proxy.ts', import.meta.url)), 'utf8');
+  // Task5：proxy 簇二次拆分 ⇒ GET 半边落在 routes/proxy/get.ts，只改读取路径
+  const src = readFileSync(fileURLToPath(new URL('../routes/proxy/get.ts', import.meta.url)), 'utf8');
   assert.match(src, /const headerTimeoutMs = proxyHeaderTimeoutMs\(\{ \.\.\.req\.query, image: imageRequest \}, !!range\)/);
   const uses = [...src.matchAll(/timeout: headerTimeoutMs,/g)].length;
   // 主请求 / 桌面 UA 补发 / 5xx 重试

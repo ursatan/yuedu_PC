@@ -120,7 +120,11 @@ import { createSiteCustomizeStore } from './site-customize-store';
 // `#914` 直播源存储 + m3u/txt 频道清单解析（TVBox 配置的 `lives` 段）
 import { createLiveStore } from './live-store';
 import { registerLiveRoutes } from './routes/live';
-import { createTvboxRoutes } from './routes/tvbox';
+import { registerTvboxAssetRoutes } from './routes/tvbox/assets';
+import { registerTvboxCookieRoutes, registerTvboxPanCleanupRoutes, registerTvboxPanLoginRoutes } from './routes/tvbox/cookies';
+import { registerTvboxJarProxyRoutes } from './routes/tvbox/jar-proxy';
+import { registerTvboxParseRoutes } from './routes/tvbox/parse';
+import { registerTvboxActivatePreviewRoutes, registerTvboxActivateRoutes, registerTvboxSubscriptionRoutes } from './routes/tvbox/subscriptions';
 import { createRemoteBrowserRoutes } from './routes/browser/remote-browser';
 import { createVerifyRoutes } from './routes/browser/verify';
 import { createShareRoutes } from './routes/storage/share';
@@ -128,12 +132,22 @@ import { createWebdavRoutes } from './routes/storage/webdav';
 import { createBackupRoutes } from './routes/storage/backup';
 import { createRunRoutes } from './routes/run';
 import { createLoginRoutes } from './routes/login';
-import { registerAudioRoutes } from './routes/audio';
-import { registerProxyRoutes } from './routes/proxy';
+import { createAudioOffline } from './routes/audio/offline';
+import { registerAudioJobRoutes } from './routes/audio/jobs';
+import { registerAudioCacheAdminRoutes, registerAudioCacheRoutes } from './routes/audio/stats';
+import { registerProxyGetRoutes } from './routes/proxy/get';
+import { registerProxyPostRoutes } from './routes/proxy/post';
 import { registerDoctorRoutes } from './routes/doctor';
-import { createSystemRoutes } from './routes/system';
+import { registerAssetRoutes } from './routes/system/assets';
+import { registerBrowserCacheRoutes } from './routes/system/browser-cache';
+import { registerDiagRoutes } from './routes/system/diag';
+import { registerOpsRoutes } from './routes/system/ops';
+import { registerShelfRoutes } from './routes/system/shelf';
 import { createUserDataRoutes } from './routes/user-data';
-import { createSourceRoutes } from './routes/sources';
+import { registerSourceEditRoutes, registerSourceListRoutes, registerSourceOrderRoutes, registerSourceRemoveRoutes, registerSourceRuleRoutes, registerSourceVariableRoutes } from './routes/sources/crud';
+import { registerSourceExportRoute, registerSourceShareRoutes } from './routes/sources/export';
+import { registerSourceHealthRoutes } from './routes/sources/health';
+import { registerSourceImportRoutes } from './routes/sources/import';
 import { parseLivePlaylist } from './live-playlist';
 // `#914`/`#921` EPG 节目单：XMLTV（含 .gz）抓取/解析/匹配；只认用户自定义源，无内置兜底
 import { createEpgService } from './live-epg';
@@ -1560,32 +1574,32 @@ userDataRoutes.registerUserData();
  */
 const foregroundGate = createForegroundGate({ yieldMaxMs: 5_000 });
 
-// 批4 C4-7：运维 / 诊断 / 资源缓存 / 浏览器开关路由簇已拆到 `routes/system.ts`
-// （两个注册函数：`registerSystem` 在原位置，`registerBrowserCache` 在音频簇之后 —— 保 printRoutes 顺序）
-const systemRoutes = createSystemRoutes(app, {
+// 批4 C4-7 / Task5：运维 / 诊断 / 资源缓存 / 浏览器开关路由簇
+// （`routes/system/{assets,diag,shelf,ops}.ts` + `browser-cache.ts`；按原注册位置分两处调用，保 printRoutes 顺序）
+registerAssetRoutes(app, { dataDir: DATA_DIR, assetStore, assetConfigFile, readAssetTtlDays });
+registerDiagRoutes(app, {
   dataDir: DATA_DIR,
-  port: PORT,
   hub,
   kvStore,
-  assetStore,
-  assetConfigFile,
-  readAssetTtlDays,
   sourceDbFile: SOURCE_DB_FILE,
   sourceDbOpen,
   sourceLayer,
+  foregroundGate,
+});
+registerShelfRoutes(app, { hub, shelfUpdater });
+registerOpsRoutes(app, {
+  dataDir: DATA_DIR,
+  port: PORT,
+  sourceDbFile: SOURCE_DB_FILE,
+  kvStore,
   batchRunner,
   crashLogDir: CRASH_LOG_DIR,
-  shelfUpdater,
-  foregroundGate,
   clearPidFile,
-  cacheStore,
-  readBrowserCfg,
-  writeBrowserCfg,
 });
-systemRoutes.registerSystem();
 
-// 批4 C4-5：源库路由簇已拆到 `routes/sources.ts`（9 段注册，顺序与原位置逐一对应）
-const sourceRoutes = createSourceRoutes(app, {
+// 批4 C4-5 / Task5：源库路由簇（`routes/sources/{crud,import,health,export}.ts`）。
+// 10 段注册在 `app.ts` 里本来就被其它簇隔开 ⇒ 逐个注册函数，调用点留在原位置，保 printRoutes 顺序。
+const sourceDeps = {
   hub,
   sourceLayer,
   batchRunner,
@@ -1604,14 +1618,14 @@ const sourceRoutes = createSourceRoutes(app, {
   removeSourceById,
   getPinState: () => pinState,
   savePins,
-  isPinned: (id) => isPinned(id),
+  isPinned: (id: string) => isPinned(id),
   applyPinOrder,
   getVerifyJobs: () => verifyJobs,
   getHealthJobs: () => healthJobs,
   publicHealthJob,
   getShareDlConfig: () => shareDlConfig,
-});
-sourceRoutes.registerSourceList();
+};
+registerSourceListRoutes(app, sourceDeps);
 /**
  * `#1018` **在线规则缓存回收**：`DATA_DIR/spiders/` 是内容寻址缓存，只增不删会一路涨。
  *
@@ -1635,7 +1649,7 @@ function pruneSpiders(reason: string): void {
   }
 }
 
-sourceRoutes.registerSourceRuleRefresh();
+registerSourceRuleRoutes(app, sourceDeps);
 /** 服务端抓取导入 URL（限 http(s)、10MB、15s） */
 async function fetchImportOnce(
   url: string,
@@ -1862,7 +1876,7 @@ async function resolveImportInput(
   return got;
 }
 
-sourceRoutes.registerSourceImport();
+registerSourceImportRoutes(app, sourceDeps);
 /**
  * `B21` 源订阅地址簿：GET 列表 / PUT 整体替换。
  *
@@ -1880,7 +1894,9 @@ app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, 
   }
 });
 
-const tvboxRoutes = createTvboxRoutes(app, {
+// 批4 C4-8 / Task5：TVBox 路由簇（`routes/tvbox/{subscriptions,cookies,parse,jar-proxy,assets}.ts`）。
+// 9 段注册在 `app.ts` 里本来就被其它簇隔开 ⇒ 逐个注册函数，调用点留在原位置，保 printRoutes 顺序。
+const tvboxDeps = {
   hub,
   dataDir: DATA_DIR,
   localRoot: TVBOX_LOCAL_ROOT,
@@ -1897,8 +1913,8 @@ const tvboxRoutes = createTvboxRoutes(app, {
   markSourcesChanged,
   deleteSourceCascade,
   persistDeleteArtifacts,
-});
-tvboxRoutes.registerSubscriptions();
+};
+registerTvboxSubscriptionRoutes(app, tvboxDeps);
 
 
 
@@ -2135,9 +2151,9 @@ app.post<{
 
 remoteBrowserRoutes.registerRemoteBrowserStatus();
 
-tvboxRoutes.registerActivatePreview();
+registerTvboxActivatePreviewRoutes(app, tvboxDeps);
 
-tvboxRoutes.registerActivate();
+registerTvboxActivateRoutes(app, tvboxDeps);
 
 /** `#920` 预览里的直播清单摘要：facade 只负责识别，频道数/分组数由这里解析补充 */
 function livePreviewOf(text: string, base?: { format?: string; name?: string }) {
@@ -2166,11 +2182,11 @@ registerLiveRoutes(app, { liveStore, liveEpg, epgSourcesStore, liveSourceName })
  *
  * 只存用户自己填的模板；空串 = 关闭。**不内置、不预置任何解析服务**（见 NOTICE）。
  */
-tvboxRoutes.registerCookies();
+registerTvboxCookieRoutes(app, tvboxDeps);
 
-tvboxRoutes.registerPanLogin();
+registerTvboxPanLoginRoutes(app, tvboxDeps);
 
-tvboxRoutes.registerPanCleanup();
+registerTvboxPanCleanupRoutes(app, tvboxDeps);
 
 /**
  * `#947` **转存前清理**（用户实测：夸克只有 10G，播放前必须腾地方）。
@@ -2219,7 +2235,7 @@ async function prePlayPanCleanup(sourceId: string): Promise<void> {
   }
 }
 
-tvboxRoutes.registerParse();
+registerTvboxParseRoutes(app, tvboxDeps);
 
 
 /**
@@ -2255,9 +2271,9 @@ function quarantineArmOnlySource(sourceId: string): boolean {
   }
 }
 
-tvboxRoutes.registerJarProxy();
+registerTvboxJarProxyRoutes(app, tvboxDeps);
 
-tvboxRoutes.registerAssetsPackages();
+registerTvboxAssetRoutes(app, tvboxDeps);
 
 /**
  * `#1050` **改域名 ⇒ 迁 id**（用户 2026-12-12 需求 ⑤-4：旧域名失效，规则其余都还好，
@@ -2439,7 +2455,7 @@ async function replaceSourceById(id: string, raw: unknown, reply: FastifyReply, 
   }
 }
 
-sourceRoutes.registerSourceEdit();
+registerSourceEditRoutes(app, sourceDeps);
 /**
  * 源**置顶 / 置底**（`#166`）+ **多源置顶名单**（`#238`）。
  *
@@ -2554,7 +2570,7 @@ function cleanupPins(): void {
   if (pinState.ids.length !== before) savePins();
 }
 
-sourceRoutes.registerSourceOrder();
+registerSourceOrderRoutes(app, sourceDeps);
 
 // 删除源（M5 源管理）
 const loginRoutes = createLoginRoutes(app, {
@@ -2711,7 +2727,7 @@ function persistDeleteArtifacts(): void {
   }
 }
 
-sourceRoutes.registerSourceRemove();
+registerSourceRemoveRoutes(app, sourceDeps);
 /**
  * `#550` **源医生 · 编辑器内联诊断**（无 LLM、纯离线）。
  *
@@ -2845,7 +2861,7 @@ app.post<{ Body: { hours?: number } }>('/api/doctor/patrol/config', async (req, 
   return { ok: true, hours, options: PATROL_HOUR_OPTIONS, everyMs: ms };
 });
 
-sourceRoutes.registerSourceVariable();
+registerSourceVariableRoutes(app, sourceDeps);
 // `#692` Body 新增 `checkSearch` / `checkDiscovery`（二选一，一次只跑一条链）与 `explorePick`（指定发现分类）。
 type VerifyBody = {
   keyword?: string;
@@ -3368,7 +3384,8 @@ app.post<{
   return { jobId: job.id, total: ids.length, ids };
 });
 
-sourceRoutes.registerSourceHealth();
+registerSourceHealthRoutes(app, sourceDeps);
+registerSourceExportRoute(app, sourceDeps);
 
 /* ---------------- `#208` 源分享（直链上传 + 分享口令） ---------------- */
 
@@ -3383,7 +3400,7 @@ const shareDlConfig = new DirectLinkUploadConfig(SHARE_DL_FILE);
 const shareRoutes = createShareRoutes(app, { shareDlConfig });
 shareRoutes.registerShare();
 
-sourceRoutes.registerSourceShare();
+registerSourceShareRoutes(app, sourceDeps);
 
 /* ---------------- `#208` WebDAV 同步 ---------------- */
 
@@ -3627,8 +3644,9 @@ function queuedDecodeImage(
   return run;
 }
 
-// 批4 C4-1：`/api/proxy`（GET + POST）已拆到 `routes/proxy.ts`（注册顺序与原位置一致）
-registerProxyRoutes(app, {
+// 批4 C4-1 / Task5：`/api/proxy`（GET + POST）拆到 `routes/proxy/{guard,get,post,doc-patch,range-hls,upstream}.ts`
+// （注册顺序与原位置一致：GET 先、POST 后，中间不插别的路由）
+const proxyDeps = {
   hub,
   dataDir: DATA_DIR,
   cacheStore,
@@ -3642,7 +3660,9 @@ registerProxyRoutes(app, {
   queuedDecodeImage,
   PROXY_UA_MOBILE,
   PROXY_UA_DESKTOP,
-});
+};
+registerProxyGetRoutes(app, proxyDeps);
+registerProxyPostRoutes(app, proxyDeps);
 
 /**
  * `#394` **解析云二级解析**：把「解析页 URL」换成「可播直链」。
@@ -3742,20 +3762,29 @@ const runRoutes = createRunRoutes(app, {
 });
 runRoutes.registerRun();
 
-systemRoutes.registerBrowserCache();
+// Task5：浏览器共享开关 + 六类缓存治理（原注册位置：音频簇之后、站点定制之前）
+registerBrowserCacheRoutes(app, { cacheStore, readBrowserCfg, writeBrowserCfg });
 
-// 批4 C4-4：音频缓存 / 离线任务路由簇已拆到 `routes/audio.ts`（注册顺序与原位置一致）
-registerAudioRoutes(app, {
+/**
+ * 批4 C4-4 / Task5：音频缓存 / 离线任务路由簇（`routes/audio/{stats,jobs,offline}.ts`）。
+ *
+ * 注册顺序 = 契约（`printRoutes()` 的子节点按注册顺序排列，inject 基线含路由树）：
+ * 缓存直出（`GET /api/audio`、`POST /api/audio/status`）→ 离线任务 4 段 → 缓存治理 6 段。
+ * 引擎状态（任务表 / 并发闸 / 槽位队列）在 `createAudioOffline()` 里只建一份，两处路由共用。
+ */
+const audioOffline = createAudioOffline({
   hub,
   audioCache,
   audioJobHistory,
   proxyHttp,
   sourceProxyHeaders,
   sourceAllowsInsecureTls,
-  userStoreOr503,
   PROXY_UA_MOBILE,
   PROXY_UA_DESKTOP,
 });
+registerAudioCacheRoutes(app, { audioCache });
+registerAudioJobRoutes(app, { audioCache, audioJobHistory, offline: audioOffline });
+registerAudioCacheAdminRoutes(app, { audioCache, offline: audioOffline, userStoreOr503 });
 
 /**
  * `#568` **P3 站点定制配置 API**（本地独立配置，按域名）。

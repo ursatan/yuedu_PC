@@ -19,7 +19,8 @@ import { createForegroundGate } from '../foreground-gate';
 // 批3：路由装配已搬到 app.ts（index.ts 只剩启动）—— 断言位置随之改，判据不变
 const APP = readFileSync(join(process.cwd(), 'src/app.ts'), 'utf8');
 // 批4 C4-7：`/api/diag` 已原样搬到 routes/system.ts —— 只改断言位置，判据（正则）一字不动
-const SYSTEM = readFileSync(join(process.cwd(), 'src/routes/system.ts'), 'utf8');
+// Task5：system 簇二次拆分 ⇒ `/api/diag` 落在 routes/system/diag.ts，只改读取路径
+const SYSTEM = readFileSync(join(process.cwd(), 'src/routes/system/diag.ts'), 'utf8');
 // 批4 C4-11：/api/run、/api/run/stream、/api/aggregate/search 已原样搬到 routes/run.ts
 // —— 只改断言位置，判据（正则）一字不动
 const RUN = readFileSync(join(process.cwd(), 'src/routes/run.ts'), 'utf8');

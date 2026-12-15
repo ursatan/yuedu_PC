@@ -105,6 +105,14 @@ export interface DomEnv {
   setMedia(query: string, matches: boolean): void;
   /** `scrollIntoView` / `scrollTo` / `scrollBy` 的调用记录 */
   scrollCalls: Array<{ el: Element; kind: 'intoView' | 'to' | 'by'; top?: number }>;
+  /**
+   * 给**选区**设一个假视口矩形（jsdom 的 `Range` 没有 `getBoundingClientRect`）。
+   *
+   * 划词菜单的锚点、`#255`「更多」下拉的翻转判据都读 `selection.getRangeAt(0).getBoundingClientRect()`；
+   * 不补这一层，「选中文字 → 弹菜单」这条路径在 jsdom 里会直接抛
+   * `sel.getRangeAt(...).getBoundingClientRect is not a function`。
+   */
+  setSelectionRect(spec: { left?: number; top?: number; width?: number; height?: number }): void;
   restore(): void;
 }
 
@@ -172,6 +180,23 @@ export function installDomEnv(): DomEnv {
     scrollCalls.push({ el: this, kind: 'intoView' });
   };
   saved.push(() => { HTMLElement.prototype.scrollIntoView = prevIntoView; });
+
+  // ---- 选区矩形：`Range#getBoundingClientRect`（jsdom 未实现，划词菜单的锚点靠它）----
+  const selRect = { left: 0, top: 120, width: 200, height: 20 };
+  const rangeProto = Range.prototype as unknown as Record<string, unknown>;
+  const prevRangeRect = rangeProto.getBoundingClientRect;
+  rangeProto.getBoundingClientRect = function (this: Range) {
+    const left = selRect.left;
+    const top = selRect.top;
+    return {
+      x: left, y: top, left, top, right: left + selRect.width, bottom: top + selRect.height,
+      width: selRect.width, height: selRect.height, toJSON() { return this; },
+    } as DOMRect;
+  };
+  saved.push(() => {
+    if (prevRangeRect) rangeProto.getBoundingClientRect = prevRangeRect;
+    else delete rangeProto.getBoundingClientRect;
+  });
 
   // ---- 观察者 ----
   const prevRO = g.ResizeObserver;
@@ -259,6 +284,12 @@ export function installDomEnv(): DomEnv {
     fireResize() { for (const o of [...ResizeObserverStub.live]) o.fire(); },
     fireIntersect(isIntersecting = true) { for (const o of [...IntersectionObserverStub.live]) o.fire(isIntersecting); },
     setMedia(query, matches) { media.set(query, matches); },
+    setSelectionRect(spec) {
+      if (spec.left !== undefined) selRect.left = spec.left;
+      if (spec.top !== undefined) selRect.top = spec.top;
+      if (spec.width !== undefined) selRect.width = spec.width;
+      if (spec.height !== undefined) selRect.height = spec.height;
+    },
     scrollCalls,
     restore() { while (saved.length) saved.pop()!(); },
   };

@@ -1,0 +1,194 @@
+/**
+ * `/api/proxy` 的**前置守卫**（SSRF 判定 / 负缓存短路 / 封面采样与二次熔断；Task5 二次拆分：
+ * `routes/proxy.ts` → `routes/proxy/{guard,get,post,doc-patch,range-hls}.ts`）。
+ *
+ * 为什么单独一层：这四段都是「发请求之前」的判定，且 GET / POST 半边要用同一份口径
+ * （CORS 例外逐字相同、负缓存同一个 `proxyFailureGate` 实例）。
+ *
+ * ⚠️ 纪律：只**调用** `guardProxyUrl` / `proxyFailureGate`（唯一实现），不重新实现任何判据；
+ * 状态码、响应体、诊断头、日志文案逐字保留。
+ */
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { panPlatformOfUrl } from '@yuedu/core';
+import { CoverLaneBusyError, coverLane, type CoverLaneLease } from '../../cover-lane';
+import { guardProxyUrl, type createFailureGate } from '../../proxy-guard';
+import { loadTvboxCookies } from '../../tvbox-cookies';
+import { coverFailureSampler, hostOf, isTimeoutLikeError, shouldNoteCoverFailure } from '../../proxy-failure-log';
+
+/**
+ * `#326` **本路由唯一的 CORS 例外：回显 `Origin: null`**（`/api/*` 白名单判据不动，见 `cors.ts`）。
+ *
+ * 为什么需要：RSS 正文里的 `<script>`（源作者写的播放器/加载器，如饭团动漫的
+ * `fetch(playUrl)` + hls.js）跑在 `ReaderOverlay` 的 `<iframe srcdoc sandbox>` 里 ——
+ * 不透明 origin（opaque）的页面**连同源 3000 都是跨源**，发出的请求 `Origin: null`。
+ * 前端（`#326`）把这些请求改写到 `/api/proxy`，但响应没有 ACAO 头 ⇒ 依旧读不到 ⇒
+ * `Failed to fetch` 原样复发。`imgSrc()` 的 `<img>` 场景不受 CORS 管，所以以前没暴露。
+ *
+ * 为什么不违反 `#154`/`#155` 的收紧结论：那两条锁的是**有用户数据/凭据的 `/api` 端点**
+ * （snapshot、login-info），且 `corsOriginFor` 回归锁钉死「不出现 `*`」——本路由是
+ * **无凭据只读资源端点**（图/音视频/HTML 字节），`sid` 只用于取源头 Referer 与图片解密。
+ * `null` 可由父页伪造（`#155` 注释）⇒ 伪造者读到的也只是 proxy 本来就会取的资源，
+ * 不涉及任何用户数据端点；请求能力（SSRF 面）与 CORS 无关，加头前后完全一致。
+ */
+export function applyProxyCorsException(req: FastifyRequest, reply: FastifyReply): void {
+  if (req.headers.origin !== 'null') return;
+  reply.header('access-control-allow-origin', 'null');
+  reply.header('vary', 'origin');
+  /**
+   * `#446` **必须是 `credentials: include` 的那一半**：源作者的页面脚本常用
+   * `fetch(u, { credentials: 'include' })` 抓下一页/楼层（千白羽详情页的
+   * 「生成 HTML」`downloadThread()` → `Re()` 就是它）。CORS 规范：凭据模式下 **ACAO 不能是
+   * `*`**（这里回 `null` ✓）**且必须有 `ACAC: true`**；缺后者时浏览器**直接判 CORS 失败**
+   * （字节读不到、`fetch` 抛 TypeError）⇒ 用户看到的「下载 HTML 点了没反应」。
+   * 安全性同上面这段：本路由无用户数据，源站 Cookie 由服务端按 `sid` 注入，客户端带不带
+   * 凭据都不改变「取到什么」。
+   */
+  reply.header('access-control-allow-credentials', 'true');
+}
+
+export type ProxyGuardOutcome = { ok: true; url: string } | { ok: false };
+
+/**
+ * `#968` **先守卫再请求**：`www.sudugu.orghttp://…` 这类拼接坏链根本不该发请求。
+ * `#967` **负缓存/主机短路**：已经确认取不到的 URL/host 立刻失败，不再等满图片预算。
+ * `#1009` 封面短路回 **504 + no-store**（前端 `<img>` 立即走默认封面，不再排队等满超时）。
+ *
+ * 返回 `{ ok: false }` 表示已经把响应写进 `reply`，调用方立刻 `return`。
+ */
+export function guardProxyRequest(
+  raw: string,
+  gate: ReturnType<typeof createFailureGate>,
+  reply: FastifyReply,
+): ProxyGuardOutcome {
+  const guard = guardProxyUrl(raw);
+  if (!guard.ok) {
+    console.warn(`[proxy] 源规则 URL 非法（${guard.reason}）：${String(raw).slice(0, 120)}`);
+    reply.code(400).send({ error: `URL 非法：${guard.reason}`, url: String(raw).slice(0, 200) });
+    return { ok: false };
+  }
+  if (gate.hostBlocked(guard.url)) {
+    reply.header('cache-control', 'no-store');
+    reply.header('retry-after', '120');
+    reply.header('x-yuedu-cover-blocked', '1');
+    reply.code(504).send({ error: '该图床近期连续失败，已临时跳过（2 分钟后自动恢复）', url: guard.url });
+    return { ok: false };
+  }
+  if (gate.urlBlocked(guard.url)) {
+    reply.header('cache-control', 'no-store');
+    reply.header('retry-after', '300');
+    reply.header('x-yuedu-cover-blocked', '1');
+    reply.code(504).send({ error: '该资源近期取不到，已临时跳过（5 分钟后自动重试）', url: guard.url });
+    return { ok: false };
+  }
+  return { ok: true, url: guard.url };
+}
+
+/**
+ * `#1009` **封面通道的二次熔断判定**（拿到槽位之后）。
+ *
+ * 为什么拿到槽位后**再判一次**：一批几十张封面会同时通过路由入口的检查；
+ * 第一波 3 张在 4s 后超时并触发主机短路时，剩余请求已经排在队列里 ——
+ * 这里二次判定让它们立刻 504，而不是再排队、再等满一个超时。
+ *
+ * 返回 `true` = 已回过 504，调用方立刻 `return`。
+ */
+export function coverLaneBreakerBlocked(
+  raw: string,
+  gate: ReturnType<typeof createFailureGate>,
+  reply: FastifyReply,
+): boolean {
+  if (gate.hostBlocked(raw)) {
+    reply.header('cache-control', 'no-store');
+    reply.header('retry-after', '120');
+    reply.header('x-yuedu-cover-blocked', '1');
+    reply.code(504).send({ error: '该图床近期连续失败，已临时跳过（2 分钟后自动恢复）', url: raw });
+    return true;
+  }
+  if (gate.urlBlocked(raw)) {
+    reply.header('cache-control', 'no-store');
+    reply.header('retry-after', '300');
+    reply.header('x-yuedu-cover-blocked', '1');
+    reply.code(504).send({ error: '该资源近期取不到，已临时跳过（5 分钟后自动重试）', url: raw });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * `#780` ③：封面失败**采样**日志（只观测）。
+ * 目的：补上「14/40 到底是 404、429、5xx 还是超时」这个缺失维度 ——
+ * 401/403/404 本来就有 `[proxy] 上游 …换 Referer` 痕迹，而 5xx/429/超时此前完全静默。
+ * 口径：`cover=1` 才记，每 host 每 60s 最多 5 条（见 `proxy-failure-log.ts`）。
+ * 不改重试策略 / 熔断计数 / 超时值 / 响应码，只在 `console.warn` 多一行。
+ */
+export function createCoverFailureRecorder(
+  raw: string,
+  coverParam: string | undefined,
+  gate: ReturnType<typeof createFailureGate>,
+  startedAt: number,
+): (status?: number, err?: unknown) => void {
+  return (status?: number, err?: unknown): void => {
+    if (!shouldNoteCoverFailure({ cover: coverParam, status, hasError: err !== undefined })) return;
+    const line = coverFailureSampler.note({
+      host: hostOf(raw),
+      ...(typeof status === 'number' ? { status } : {}),
+      timedOut: err !== undefined ? isTimeoutLikeError(err) : false,
+      ms: Date.now() - startedAt,
+      url: raw,
+    });
+    // `#967` 无论是否被采样限流，都要进负缓存（限流只影响日志，不影响策略）
+    gate.noteFail(String(raw));
+    if (line) console.warn(line);
+  };
+}
+
+/**
+ * `#943` **网盘直链必须带登录 Cookie**（实测：同一 URL 无 Cookie → 412 / 262B HTML，
+ * 带 Cookie → 206 / 512B / 魔数 `1a45dfa3`）。而浏览器 `<video>`/`hls.js` 设不了 Cookie 头，
+ * 所以前端把这类地址标 `pan=1` 交给本路由，由服务端按 host 判定平台、从自己的网盘 cookie
+ * 库里取登录态注入（Cookie 不出服务端，也不进 URL）。
+ */
+export function applyPanCookieHeaders(headers: Record<string, string>, raw: string, dataDir: string): void {
+  const platform = panPlatformOfUrl(raw);
+  const panCookie = platform ? String(loadTvboxCookies(dataDir).byPan?.[platform] ?? '').trim() : '';
+  if (!panCookie) return;
+  headers['Cookie'] = panCookie;
+  // 网盘 CDN 对 Referer 也挑剔；缺省给平台首页（有源侧 Referer 时不覆盖）
+  if (!Object.keys(headers).some((k) => k.toLowerCase() === 'referer')) {
+    headers['Referer'] = platform === 'baidu' ? 'https://pan.baidu.com/' : platform === 'uc' ? 'https://drive.uc.cn/' : 'https://pan.quark.cn/';
+  }
+}
+
+/**
+ * `#1009` **封面通道排队 + 二次熔断判定**（判据见上面 `coverLaneBreakerBlocked`）。
+ *
+ * 为什么必须在缓存命中之后调用：命中不占上游槽位，不该被封面洪峰误伤。
+ * 拿到槽位后立刻挂 `close` 释放（响应结束或客户端断开都会触发，天然幂等）。
+ *
+ * 返回 `blocked: true` = 已回过 503/504，调用方立刻 `return`。
+ */
+export async function acquireCoverLane(params: {
+  raw: string;
+  signal: AbortSignal;
+  reply: FastifyReply;
+  gate: ReturnType<typeof createFailureGate>;
+}): Promise<{ lease: CoverLaneLease | null; blocked: boolean }> {
+  const { raw, signal, reply, gate } = params;
+  let lease: CoverLaneLease;
+  try {
+    lease = await coverLane().acquire(hostOf(raw) || 'unknown', { signal });
+  } catch (e) {
+    if (e instanceof CoverLaneBusyError) {
+      reply.header('cache-control', 'no-store');
+      reply.header('retry-after', '1');
+      reply.header('x-yuedu-cover-busy', '1');
+      reply.code(503).send({ error: 'COVER_BUSY', reason: e.message, upstreamUrl: raw });
+      return { lease: null, blocked: true };
+    }
+    throw e;
+  }
+  if (reply.raw.destroyed) lease.release();
+  else reply.raw.once('close', () => lease?.release());
+  if (coverLaneBreakerBlocked(raw, gate, reply)) return { lease, blocked: true };
+  return { lease, blocked: false };
+}

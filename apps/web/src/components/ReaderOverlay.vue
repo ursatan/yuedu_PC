@@ -4,6 +4,12 @@ import { useRouter } from 'vue-router';
 import { useReaderSheet } from '../composables/useReaderSheet';
 // 批5 P2 第 2 组：目录派生（筛选 / 正倒序 / 当前章）
 import { useReaderChapters } from '../composables/useReaderChapters';
+// 批5 P2 第 4 组：键盘（onKey + scrollByScreen + readerModalOpen）
+import { useReaderKeyboard } from '../composables/useReaderKeyboard';
+// 批5 P2 第 5 组：书签 / 标注的写回（选区动作 + 高亮动作栏 + 备注）
+import { useReaderMarks } from '../composables/useReaderMarks';
+// 批5 P2 第 3 组：分页状态机（curPage / flip / gotoPage / turnPage；卷曲与无限滚动仍留在组件）
+import { useReaderPaging } from '../composables/useReaderPaging';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { useAudioStore, type AudioChapter } from '../stores/audio';
 // 视频播放浮窗（Legado 视频类源的目录即播放列表 —— 用户要求「点目录项直接切播放页」）
@@ -126,7 +132,6 @@ import { AUTO_PAGE_SECONDS, autoPageInterval, setAutoPageInterval } from '../uti
 import { keepAwakePref, setReaderAwake } from '../utils/keep-awake';
 // 高亮样式（上游 `HighlightStyle.kt`；`#256` 起是「独立一套配置」——与阅读样式的全局下划线无关）
 import {
-  HIGHLIGHT_STYLE_EMPTY,
   highlightClass, highlightStyleVars, parseHighlightStyle, serializeHighlightStyle,
   visibleHighlightStyle,
   type HighlightStyleView,
@@ -370,13 +375,6 @@ const isPaged = computed(() => r.viewMode === 'paged');
 const pagedActive = computed(() => isPaged.value && !!r.chapter && !isComic.value && !isPdfChapter.value && !isHtmlChapter.value);
 
 /**
- * 当前页（1 起）与总页数。
- *
- * `#825`：总页数不再「由浏览器列数算出来」，而是 `paged-layout` 测量切页的结果派生；
- * 翻页只改 `curPage`（见 `gotoPage`）。
- */
-const curPage = ref(1);
-/**
  * `#825` 分页状态机：**测量切页**（不再用 CSS 多列）。
  *
  * 组件只提供「页尺寸 + 排版变量 + 章文本」，页由 `utils/paged-layout.ts` 量出来；
@@ -388,6 +386,51 @@ const pagedPages = paged.pages;
 const pagedReady = paged.ready;
 /** 总页数（派生自布局结果；没有布局时恒为 1） */
 const pageCount = paged.pageCount;
+
+/**
+ * 正文区是否**已经向下滚过**（页眉 `headerMode = 0` 的「自动隐藏」判据）。
+ *
+ * ⚠️ 声明位置在 `#825` 分页状态机**之前**：`gotoPage` 会写它（翻过页 = 收起页眉），
+ * 而本文件里有若干**顶层 `watch`** 直接读 `curPage`（`watch` 建表时会先跑一次 getter）。
+ */
+/** 正文区是否**已经向下滚过**（页眉 `headerMode = 0` 的「自动隐藏」判据） */
+const scrolledDown = ref(false);
+// 翻章后回到新的一章 ⇒ 页眉重新露出（不翻页的话滚动归零也会触发，这里是双保险：
+// 某些章节内容不足一屏、根本不会触发 scroll 事件）
+watch(() => r.chapterIdx, () => { scrolledDown.value = false; });
+
+/**
+ * 第 3 组「滚动与翻页」的**分页状态机**：`curPage` / `flip` / `gotoPage` / `turnPage` /
+ * `pageTransform` 已搬到 `composables/useReaderPaging.ts`（边界表与已知 TDZ 地雷见该文件顶部）。
+ *
+ * ★ 卷曲（`#849` 仿真档，30+ 函数）与无限滚动（`#833` `inf*` 三段）**仍留在组件里**；
+ *   `turnPage` 只通过 `tryCurl` 回调它们 —— 语义与搬之前一模一样：
+ *   上一次没翻完 ⇒ 只排队一次并返回 true；起手成功 ⇒ true；拿不到容器 ⇒ false（走近似动画）。
+ */
+const { curPage, pagedVertical, pageTransform, flip, clearFlip, markFlip, gotoPage, turnPage } = useReaderPaging({
+  pagedActive,
+  pageCount,
+  pageAnim,
+  scrolledDown,
+  updateProgress,
+  reducedMotionNow,
+  tryCurl: (dir, target) => {
+    if (pageAnim.value !== 2 || reducedMotionNow()) return false;
+    if (curlOn.value) {
+      // 上一次还没翻完：只排队一次（连点不丢最后一下，也不会叠加纹理）
+      curlPendingDir = dir;
+      return true;
+    }
+    // 容器/页表还拿不到 ⇒ 返回 false，调用方退回原来的近似动画（不改变既有行为）
+    return startPageCurl(dir, target);
+  },
+});
+
+// 翻页计数（滚动模式没有「页」，不计）
+watch(curPage, (next, prev) => {
+  if (p1Tracker && pagedActive.value && next !== prev) p1Tracker.addPage();
+});
+
 
 /** 分页视口 / 正文格的限宽 —— 与滚动模式 `.rd-content` 的 `max-width: 918px` 同一口径 */
 const PAGED_VIEW_MAX_W = 918;
@@ -571,75 +614,6 @@ async function jumpToParaPaged(idx: number, start = 0): Promise<void> {
  * 带着旧动画规格。一个动画窗口结束就清掉，class 随之回落到普通页。
  * ⚠️ 清掉时**不改任何页的 inline `transform`**（页码早就是终态）⇒ 不触发重排/测量。
  */
-/**
- * `#848` 翻页动画的方向轴：**「滚动」档位是纵向（从下往上）**，其余档位仍水平。
- *
- * 用户实机反馈：「滚动」档位现在跟「滑动」一样从右往左，应该是从下往上滚动。
- * 页轨道本来就是「按页码差 ±100% 位移」，换轴只需换 `translateY` —— 零测量、零重排。
- */
-const pagedVertical = computed(() => pageAnim.value === 3);
-function pageTransform(dx: number): string {
-  return `${pagedVertical.value ? 'translateY' : 'translateX'}(${dx * 100}%)`;
-}
-
-const FLIP_MS: Record<number, number> = { 0: 240, 1: 330, 2: 320, 3: 300, 4: 0 };
-const flip = ref<{ from: number; to: number; dir: -1 | 1 } | null>(null);
-let flipTimer = 0;
-function clearFlip(): void {
-  if (flipTimer) { window.clearTimeout(flipTimer); flipTimer = 0; }
-  flip.value = null;
-}
-function markFlip(from: number, to: number, dir: -1 | 1): void {
-  const ms = FLIP_MS[pageAnim.value] ?? 0;
-  if (ms <= 0) { clearFlip(); return; }
-  flip.value = { from, to, dir };
-  if (flipTimer) window.clearTimeout(flipTimer);
-  flipTimer = window.setTimeout(() => { flip.value = null; flipTimer = 0; }, ms + 40);
-}
-
-/**
- * 跳到第 p 页（1 起）。
- *
- * ★★ **翻页路径上零测量、零同步重排**（`#825` 的核心纪律）：
- * 这里只改 `curPage`，渲染层按页码换切片，`transform` 由 CSS 过渡 ——
- * 不读任何布局、不写 inline 尺寸。
- */
-function gotoPage(p: number): void {
-  if (!pagedActive.value) { curPage.value = 1; return; }
-  const n = Math.min(Math.max(1, p), pageCount.value);
-  if (n === curPage.value) return;
-  curPage.value = n;
-  scrolledDown.value = n > 1; // 页眉自动隐藏的判据：翻过页就收起（滚动模式下才有「滚下去」）
-  // 翻页后同步一次阅读进度（否则进度条要等下一次滚动才动）
-  void nextTick(updateProgress);
-}
-
-/**
- * 分页下的**翻页动作**（点正文两侧 / 键盘 ←→ 都走这里）。
- *
- * @param dir `-1` 上一页 · `1` 下一页
- * @returns 是否真的翻了（用于「翻不动」时的视觉反馈）
- */
-function turnPage(dir: -1 | 1): boolean {
-  if (!pagedActive.value) return false;
-  const target = curPage.value + dir;
-  if (target < 1) return false;
-  if (target > pageCount.value) return false;
-  // `#849` 「仿真」档 = 真卷曲（其余四档、漫画、PDF、滚动、朗读一律走原来的几何）
-  if (pageAnim.value === 2 && !reducedMotionNow()) {
-    if (curlOn.value) {
-      // 上一次还没翻完：只排队一次（连点不丢最后一下，也不会叠加纹理）
-      curlPendingDir = dir;
-      return true;
-    }
-    if (startPageCurl(dir, target)) return true;
-    // 容器/页表还拿不到 ⇒ 退回原来的近似动画，不改变既有行为
-  }
-  // `#830` 先派发角色再改页码：同一帧里页面既拿到 `se-pg-in/out`，也拿到新的 `dx`
-  markFlip(curPage.value, target, dir);
-  gotoPage(target);
-  return true;
-}
 
 /* ════════════════════════════════════════════════════════════════════════
  * `#849` 「仿真」档 = **真卷曲**（几何/光栅器在 `utils/page-curl`）
@@ -4921,9 +4895,6 @@ const selPos = ref(0);
  * 对齐上游：`ContentTextView.createHighlight()` 里 `if (startLine.isTitle || endLine.isTitle) return null`。
  */
 const selRange = ref<[number, number] | null>(null);
-/** 「笔记」的内联输入（不用 `window.prompt`：它会阻塞整个页面，且样式与阅读界面完全脱节） */
-const noteOpen = ref(false);
-const noteText = ref('');
 /**
  * 选区菜单「替换」：新建一条净化规则（对齐 Legado 的菜单 Replace 项）。
  * `#260` 起**不再是本组件里的简化弹窗** —— 改用三处共用的 `ReplaceRuleDialog`
@@ -4944,26 +4915,6 @@ async function saveRuleEdit(rule: HighlightRule): Promise<void> {
   ruleEditDraft.value = null;
   toast('已保存高亮规则');
 }
-/**
- * `#256` 点已有高亮弹出的**动作栏**（对齐上游 `showHighlightActionMenu`，
- * `ReadBookActivity.kt:1148-1183`：样式 / 备注 / 创建规则 / 复制 / 删除）。
- *
- * ★ 与 `#146`~`#255` 的旧实现差别：旧的是一个「就地改样式」的面板（底色/下划线/文字 + 删除），
- *   现在改成**先选动作、再进各自的界面** —— 与上游一致，也才装得下「备注 / 创建规则 / 复制」。
- */
-const hlMenuOpen = ref(false);
-const hlMenuXY = ref({ x: 0, y: 0 });
-/** 当前操作的那条高亮的 `time`（主键）。动作栏 / 样式对话框 / 备注框三处共用 */
-const hlMenuTime = ref(0);
-/** 当前那条高亮**文字**（样式对话框的预览条要拿它当样本） */
-const hlMenuText = ref('');
-/** 样式对话框是否打开（`#256`） */
-const hlStyleOpen = ref(false);
-/** 样式对话框的初值：当前那条高亮**解析后**的样式 */
-const hlStyleDraft = ref<HighlightStyleView>({ ...HIGHLIGHT_STYLE_EMPTY });
-/** 备注框是否打开（`#256`）+ 草稿（改的是副本，「保存」才落库） */
-const hlNoteOpen = ref(false);
-const hlNoteText = ref('');
 /** 菜单锚点：`x` = 选区水平中心（已做左右防越界），`y` = 贴的那条边，`below` = 上方放不下改放下方 */
 const selXY = ref({ x: 0, y: 0, below: false });
 /** `#255`：菜单根节点（量「更多」下拉的几何用；`.rd-selmenu` 带 transform ⇒ 也是下拉的定位容器） */
@@ -5386,17 +5337,6 @@ function selectAllText(): void {
   // 但它是用户下一步操作的入口，收掉反而要多选一次）—— 只收起二级下拉，别让它悬在半空。
   selMoreOpen.value = false;
 }
-function addBookmarkFromSelection(): void {
-  if (!r.chapter) return;
-  r.addBookmark({
-    chapterIndex: Math.max(0, r.chapterIdx),
-    chapterPos: selPos.value,
-    chapterName: r.chapter.title ?? '',
-    content: selText.value,
-  });
-  toast('已加书签', 'ok');
-  hideSelMenu();
-}
 function lookupSelection(): void {
   // ★ 用户 2026-09-28：打开字典窗**一条请求都不发** —— 只准备 tab，点哪个字典查哪个
   dict.prepareLookup(selText.value);
@@ -5615,43 +5555,6 @@ const pagedViews = computed(() => {
   return out;
 });
 
-/** 点在某条高亮上：弹样式菜单（不再直接删除 —— 用户 2026-09-30 Add） */
-function onHighlightClick(h: { time: number } | null | undefined, ev?: MouseEvent): void {
-  if (!h) return;
-  openHighlightMenu(h.time, ev);
-}
-
-/** 从当前选区新建划线（`note` 为空 = 纯划线） */
-function addHighlightFromSelection(note?: string): void {
-  const range = selRange.value;
-  if (!range || !r.chapter) {
-    toast('这里不能高亮（标题或图片上不支持）', 'warn');
-    return;
-  }
-  const h = r.addHighlight({
-    chapterIndex: Math.max(0, r.chapterIdx),
-    start: range[0],
-    end: range[1],
-    text: selText.value,
-    note,
-  });
-  if (!h) {
-    toast('选区太短，没划上', 'warn');
-    return;
-  }
-  toast(note ? '已高亮并记下笔记' : '已高亮', 'ok');
-  hideSelMenu();
-}
-
-/** 点「笔记」：先展开内联输入（不弹 `prompt`，见 `noteOpen` 的注释） */
-function openNoteInput(): void {
-  noteText.value = '';
-  noteOpen.value = true;
-  // `autofocus` 只在页面首次加载时生效，动态插入的输入框必须自己聚焦
-  void nextTick(() => {
-    bodyEl.value?.querySelector<HTMLInputElement>('.rd-notein-input')?.focus();
-  });
-}
 
 /**
  * 选区菜单「替换」：新建一条净化规则，pattern 预填选中文本、scope 预填书名（对齐 Legado
@@ -5692,65 +5595,6 @@ function cancelQuickReplace(): void {
  * 锚点：以点击处为中心、右移 60px（动作栏宽约 132px），并做四边防越界。
  * ★ 与选区菜单同理 —— 位置只做「不出视口」的粗保护，没有量 DOM（动作栏很小，不值得再走一轮 `nextTick`）。
  */
-function openHighlightMenu(time: number, ev?: MouseEvent): void {
-  const h = r.currentHighlights.find((x) => x.time === time);
-  if (!h) return;
-  hlMenuTime.value = time;
-  hlMenuText.value = h.bookText;
-  hlStyleDraft.value = parseHighlightStyle(h.style);
-  const x = ev?.clientX ?? 0;
-  const y = ev?.clientY ?? 0;
-  hlMenuXY.value = {
-    x: Math.max(12, Math.min(window.innerWidth - 168, x - 60)),
-    y: Math.max(12, Math.min(window.innerHeight - 200, y + 12)),
-  };
-  hlMenuOpen.value = true;
-}
-
-/* ---------------- `#256` 动作栏的五个出口 ---------------- */
-
-/** 动作栏 →「样式」：弹共用的 `HighlightStyleDialog`（关掉动作栏，别让两层浮层叠着） */
-function openHlStyle(): void {
-  hlMenuOpen.value = false;
-  hlStyleOpen.value = true;
-}
-
-/**
- * 样式对话框「改一下发一次」⇒ 直接写库（实时预览）。
- * ★ 写库即记成「上次样式」（`setHighlightStyle` 内），下一条新划的沿用。
- */
-function onHlStyleChange(s: HighlightStyleView): void {
-  hlStyleDraft.value = s;
-  r.setHighlightStyle(hlMenuTime.value, serializeHighlightStyle(s));
-}
-
-/** 动作栏 →「备注」：打开备注框（草稿 = 当前那条的备注） */
-function openHlNote(): void {
-  const h = r.currentHighlights.find((x) => x.time === hlMenuTime.value);
-  hlNoteText.value = h?.note ?? '';
-  hlMenuOpen.value = false;
-  hlNoteOpen.value = true;
-}
-function saveHlNote(): void {
-  r.setHighlightNote(hlMenuTime.value, hlNoteText.value.trim());
-  hlNoteOpen.value = false;
-  toast(hlNoteText.value.trim() ? '已保存备注' : '已清除备注', 'ok');
-}
-
-/** 动作栏 →「复制」：复制这条高亮的正文（上游 `ACTION_HIGHLIGHT_COPY` → `sendToClip`） */
-async function copyHighlightText(): Promise<void> {
-  const text = hlMenuText.value;
-  hlMenuOpen.value = false;
-  if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    toast('已复制高亮文字', 'ok');
-  } catch {
-    // 非安全上下文（http + 非 localhost）或用户拒绝授权 ⇒ 如实说，不假装成功
-    toast('复制失败：浏览器不允许（需要 https 或手动复制）', 'warn');
-  }
-}
-
 /**
  * 动作栏 →「创建规则」：`#262` 真实现（上游 `ACTION_HIGHLIGHT_RULE` 打开
  * `HighlightRuleEditDialog.create(pattern…)`）。
@@ -5771,12 +5615,6 @@ function createRuleFromHighlight(): void {
     style: h ? serializeHighlightStyle(visibleHighlightStyle(parseHighlightStyle(h.style))) : '',
   };
   ruleEditCreating.value = true;
-}
-
-function removeCurrentHighlight(): void {
-  r.removeHighlight(hlMenuTime.value);
-  hlMenuOpen.value = false;
-  toast('已删除高亮', 'ok');
 }
 
 /* ---------------- `#146` 书内全文搜索：界面侧 ---------------- */
@@ -5830,14 +5668,6 @@ async function jumpToHit(hit: { chapterIndex: number; chapterPos: number; query:
   window.setTimeout(() => {
     if (flashRange.value && flashRange.value[0] === start) flashRange.value = null;
   }, 2600);
-}
-function saveNote(): void {
-  const note = noteText.value.trim();
-  if (!note) {
-    toast('笔记是空的，只高亮的话请点「高亮」', 'warn');
-    return;
-  }
-  addHighlightFromSelection(note);
 }
 /** 本地字典：**远期功能**，先明确告知（不做假实现） */
 function lookupLocalDict(): void {
@@ -6129,125 +5959,6 @@ watch(
   },
 );
 
-// 翻页快捷键（浮层打开时生效）：←/→ 上下章、PageUp/PageDown 整屏上下翻（到顶/到底才翻章）、
-// Enter 开关目录、空格 下一章、Esc 关闭、+/- 字号
-function onKey(e: KeyboardEvent) {
-  if (!r.open) return;
-  const tag = (e.target as HTMLElement | null)?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  // `#808` `D9`：任何阅读按键（↑/↓、PageUp/PageDown、←/→ …）都算手动操作 ⇒ 自动滚动立即停
-  if (autoScrollOn.value) stopAutoScroll();
-  const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
-  /**
-   * ★ `#224` **分页模式**：`←/→` 改成**页内翻页**，上下章让给 `PageUp/PageDown` 与 `↑/↓`。
-   *
-   * ## 为什么这样分配
-   * 滚动模式下 `←/→` 的语义是「上一章/下一章」（`#222` 加的）；分页模式下用户对
-   * `←/→` 的直觉是「上一页/下一页」—— 让它继续跳章会**一按就跳出整章**，
-   * 正好是分页要解决的问题。上下章挪到 `PageUp/PageDown`（与 `Space` 同侧，肌肉记忆一致）。
-   *
-   * ## 边界行为
-   * 末页往后 ⇒ **接下一章**（与滚动模式「滚到底自动续章」同一条边界，不让用户卡住）。
-   * 首页往前 ⇒ 上一章末页（对称，否则「往前」在每章第一页都会失灵）。
-   */
-  if (pagedActive.value) {
-    switch (e.key) {
-      case 'ArrowLeft':
-      case 'ArrowUp':
-      case 'PageUp':
-        e.preventDefault();
-        // ★ `#244`：到首页再往前 ⇒ 进**上一章末页**（与点正文左侧一致，见 `prevChapterToEnd`）
-        if (!turnPage(-1)) void prevChapterToEnd();
-        return;
-      case 'ArrowRight':
-      case 'ArrowDown':
-      case 'PageDown':
-      case ' ':
-        e.preventDefault();
-        if (!turnPage(1)) void nextChapterPastEnd();
-        return;
-      default:
-        break;
-    }
-  }
-  switch (e.key) {
-    case 'ArrowLeft':
-      if (r.chapter && r.chapterIdx > 0) { e.preventDefault(); r.chOffset(-1); }
-      break;
-    case 'ArrowRight':
-    case ' ':
-      if (r.chapter && r.chapterIdx < lastIdx) { e.preventDefault(); r.chOffset(1); }
-      break;
-    /**
-     * `#1066` **PageUp / PageDown = 整屏上下翻**（原先是「上/下翻章」，与 ←/→ 完全重叠）。
-     *
-     * 用户 2026-12-13 口径：按 PageUp 的直觉是「往上翻一屏」，一按就跳整章太重。
-     * 所以：①先滚一屏（留 10% 重叠，免得漏行）；②**已经到顶/到底才翻章**（滚不动 = 边界）。
-     * 内容不足一屏（`scrollByScreen` 返回 false）也直接翻章，否则在短章里永远只按一次不动。
-     */
-    case 'PageUp':
-      if (!r.chapter) break;
-      e.preventDefault();
-      if (!scrollByScreen(-1) && r.chapterIdx > 0) r.chOffset(-1);
-      break;
-    case 'PageDown':
-      if (!r.chapter) break;
-      e.preventDefault();
-      if (!scrollByScreen(1) && r.chapterIdx < lastIdx) r.chOffset(1);
-      break;
-    /**
-     * `#1066` **Enter = 目录开关**：开着（且停在目录 tab）就关，否则打开并定位到当前章。
-     * 与点工具条「☰」等价（同一个 `openSide('toc')`），不另写一套定位逻辑。
-     * 有整屏对话框时不响应 —— 那些浮层里 Enter 常是「确认」，不能再顺手把目录开出来。
-     */
-    case 'Enter':
-      if (readerModalOpen()) return;
-      e.preventDefault();
-      if (sidePanel.value && sideTab.value === 'toc') sidePanel.value = false;
-      else openSide('toc');
-      break;
-    // `#459`：Escape 不再在这里处理 —— 交给 `utils/esc-layer` 的层级栈（见 `onReaderEsc`）。
-    // 那边是**捕获阶段**的单例监听，本函数（冒泡阶段）根本收不到 Escape。
-    case '+':
-    case '=':
-      if (r.chapter) { e.preventDefault(); r.setFont(Math.min(80, r.readerFont + 1)); }
-      break;
-    case '-':
-    case '_':
-      if (r.chapter) { e.preventDefault(); r.setFont(Math.max(8, r.readerFont - 1)); }
-      break;
-  }
-}
-/**
- * `#1066` 滚动模式「整屏翻」：滚得动返回 true，已经在顶/底（或内容不足一屏）返回 false ⇒ 交给翻章。
- *
- * 滚动容器是 `.se-body`（`#251` 起滚动职责只在它身上，`.se-scroll` 是 `overflow:hidden`），
- * 分页模式走不到这里（`pagedActive` 在 `onKey` 上半段已 `return`）。
- * 留 10% 重叠：整屏硬翻最容易「上一屏的最后两行被顶走」，重叠一屏的 1/10 刚好够回看。
- */
-function scrollByScreen(dir: -1 | 1): boolean {
-  const el = bodyEl.value;
-  if (!el) return false;
-  const max = el.scrollHeight - el.clientHeight;
-  if (max <= 2) return false; // 内容不足一屏：这里没法「翻屏」，直接翻章
-  if (dir > 0 && el.scrollTop >= max - 2) return false;
-  if (dir < 0 && el.scrollTop <= 2) return false;
-  const step = Math.max(60, Math.round(el.clientHeight * 0.9));
-  el.scrollTop = Math.min(max, Math.max(0, el.scrollTop + dir * step));
-  return true;
-}
-/**
- * `#1066` 是否有**整屏对话框**压在上面（Enter 的守卫）。
- * 列表与 `onReaderEsc` 的层级栈逐条对齐：那边多一层就说明这里也该拦一层。
- */
-function readerModalOpen(): boolean {
-  return !!(
-    addShelfOpen.value || hlNoteOpen.value || readStyleOpen.value || ruleEditDraft.value
-    || hrRulesOpen.value || hlStyleOpen.value || effReplacesOpen.value || manualRulesOpen.value
-    || replaceDraft.value || cacheOpen.value || switchDlgOpen.value || dict.lookupOpen
-    || ctxMenuOpen.value || selMenuOpen.value
-  );
-}
 /**
  * `#459` 阅读浮层的 Esc 处理 —— 一次只退**一层**，从最里往外，最后才轮到正文层/详情层（`closeTopLayer`）。
  *
@@ -7016,10 +6727,6 @@ function p1Tick(): void {
 }
 
 watch([p1Meta, p1Mode, statsDocHidden], p1Sync, { immediate: true });
-// 翻页计数（滚动模式没有「页」，不计）
-watch(curPage, (next, prev) => {
-  if (p1Tracker && pagedActive.value && next !== prev) p1Tracker.addPage();
-});
 
 const p1CheckpointTimer = window.setInterval(() => {
   if (p1Tracker) saveCheckpoint(p1Tracker.snapshot());
@@ -7208,11 +6915,6 @@ let tipClockTimer = 0;
  */
 const tipBattery = ref<number | null>(null);
 
-/** 正文区是否**已经向下滚过**（页眉 `headerMode = 0` 的「自动隐藏」判据） */
-const scrolledDown = ref(false);
-// 翻章后回到新的一章 ⇒ 页眉重新露出（不翻页的话滚动归零也会触发，这里是双保险：
-// 某些章节内容不足一屏、根本不会触发 scroll 事件）
-watch(() => r.chapterIdx, () => { scrolledDown.value = false; });
 
 /**
  * `{正文字数}`（**本仓扩展**，上游没有这个占位符/信息位）：**本章**正文字数。
@@ -7300,6 +7002,80 @@ const headerVisible = computed(() => {
 });
 /** 页脚可见性：`0` 显示 / `1` 隐藏（上游 `getFooterModes`） */
 const footerVisible = computed(() => !!r.chapter && r.readStyle.footerMode !== 1);
+
+/**
+ * 第 5 组「书签 / 标注」的**写回**：选区动作（书签 / 划线 / 笔记）+ 高亮动作栏 + 备注框
+ * 已搬到 `composables/useReaderMarks.ts`（批5 P2 一组一个 commit，行为一字未改）。
+ *
+ * ★ 渲染侧（`hlLayout` / `hlRanges` / `hlSegments` / 规则命中）**留在组件里**：
+ *   它与分页切片 `RenderChunk`、无限滚动三段共用同一套分段，属第 3 组「滚动与翻页」的地盘。
+ * ★ `createRuleFromHighlight`（动作栏第 3 个出口）也留在组件里：它写 `ruleEditDraft` /
+ *   `ruleEditCreating`，属第 6 组「高亮规则」，只从本组读 `hlMenuText` / `hlMenuTime`。
+ */
+const {
+  noteOpen,
+  noteText,
+  hlMenuOpen,
+  hlMenuXY,
+  hlMenuTime,
+  hlMenuText,
+  hlStyleOpen,
+  hlStyleDraft,
+  hlNoteOpen,
+  hlNoteText,
+  addBookmarkFromSelection,
+  addHighlightFromSelection,
+  openNoteInput,
+  saveNote,
+  onHighlightClick,
+  openHlStyle,
+  onHlStyleChange,
+  openHlNote,
+  saveHlNote,
+  copyHighlightText,
+  removeCurrentHighlight,
+} = useReaderMarks({ r, selRange, selText, selPos, hideSelMenu, bodyEl });
+
+/**
+ * 第 4 组「键盘」：`onKey` 与其两个只读派生（`scrollByScreen` / `readerModalOpen`）
+ * 已搬到 `composables/useReaderKeyboard.ts`（批5 P2 一组一个 commit，行为一字未改）。
+ *
+ * ★ **调用点必须在 `autoScrollOn` / `stopAutoScroll` 声明之后**：本文件里 `autoScrollOn`
+ *   是 `const`，提前引用会踩 TDZ ⇒ 这里不放在原先键盘代码的位置，而是挪到 `onMounted` 前面
+ *   （挂载时才 `addEventListener`，对运行期没有任何顺序影响）。
+ * ★ `onForceScrollKey`（`#811` `Ctrl+Shift+M`）与 `onReaderEsc`（`#459` 层级栈）**刻意留在组件里**：
+ *   前者落点是 `forceScrollMode()`（属第 3 组分页/滚动状态机），后者要从里往外退 14 层子浮层，
+ *   跟着键盘一起搬会把三组绑死。
+ */
+const { onKey, readerModalOpen, scrollByScreen } = useReaderKeyboard({
+  r,
+  pagedActive,
+  turnPage,
+  prevChapterToEnd,
+  nextChapterPastEnd,
+  bodyEl,
+  openSide,
+  sidePanel,
+  sideTab,
+  autoScrollOn,
+  stopAutoScroll,
+  modals: {
+    addShelfOpen,
+    hlNoteOpen,
+    readStyleOpen,
+    ruleEditDraft,
+    hrRulesOpen,
+    hlStyleOpen,
+    effReplacesOpen,
+    manualRulesOpen,
+    replaceDraft,
+    cacheOpen,
+    switchDlgOpen,
+    dict,
+    ctxMenuOpen,
+    selMenuOpen,
+  },
+});
 
 onMounted(() => {
   // ★ `#144`：进入阅读 = 阅读时长开始计时（离开/关页/翻章各自结算，见 stores/reader.ts）
