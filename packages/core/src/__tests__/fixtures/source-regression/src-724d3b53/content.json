@@ -1,0 +1,20 @@
+{
+  "id": "src-724d3b53",
+  "action": "content",
+  "kind": "rss",
+  "recordedAt": "2026-12-12T09:31:36.127Z",
+  "expects": [
+    "media.url",
+    "media.url~=.m3u8"
+  ],
+  "payload": {
+    "title": "<str:40>",
+    "paragraphs": [],
+    "html": "<str:929>",
+    "media": {
+      "url": "https://src-724d3b53.test/<path.m3u8>",
+      "format": "<str:4>"
+    },
+    "htmlBaseUrl": "https://src-724d3b53.test/<path>"
+  }
+}
