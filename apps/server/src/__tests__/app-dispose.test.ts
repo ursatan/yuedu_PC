@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { runDispose, type DisposeSteps } from '../app-dispose';
+import { DISPOSE_STEPS, runDispose, type DisposeSteps } from '../app-dispose';
 
 /** 记录调用顺序的假实现（`fail` 里列出的步骤会抛错） */
 function recorder(fail: ReadonlyArray<keyof DisposeSteps> = []): {
@@ -113,4 +113,51 @@ test('后 4 步不吞异常（与拆分前逐行一致）：关库抛错 ⇒ blo
   const { steps, order } = recorder(['closeUserStore']);
   assert.throws(() => runDispose(steps), /closeUserStore 炸了/);
   assert.deepEqual(order, ['flushKv', 'flushSources', 'closeSessions', 'closeUserStore']);
+});
+
+/* ===========================================================================================
+ * R5 Task 2：**顺序表**（`DISPOSE_STEPS`）的契约
+ *
+ * 抽成表的目的就是「以后加/删步骤不靠人肉排序」，所以表本身必须被钉住：
+ *  ① 表的 name **恰好覆盖** `DisposeSteps` 的全部键（多一个 = 调不存在的步骤；少一个 = 该步静默不跑）；
+ *  ② 表里的顺序 = 退出收尾的顺序契约（关库必须在清 PID 之前那一条）；
+ *  ③ 吞并策略与拆分前一致：前 3 步吞错留日志，后 4 步不吞。
+ * 这三条一起，才能在「改表」时第一时间红 —— 而不是等用户退出时丢数据。
+ * =========================================================================================== */
+
+test('顺序表 · 表项恰好覆盖 DisposeSteps 的全部 7 个键，不重不漏', () => {
+  const { steps } = recorder();
+  const expected = (Object.keys(steps) as Array<keyof DisposeSteps>).sort();
+  const actual = DISPOSE_STEPS.map((s) => s.name).slice().sort();
+  assert.deepEqual(actual, expected, '表里的 name 必须与 DisposeSteps 的键一一对应');
+  assert.equal(DISPOSE_STEPS.length, 7, '收尾固定 7 步');
+  assert.equal(new Set(actual).size, actual.length, '表里不许出现重复步骤');
+});
+
+test('顺序表 · 顺序 = 契约顺序，清 PID 恒为最后一步', () => {
+  assert.deepEqual(DISPOSE_STEPS.map((s) => s.name), [
+    'flushKv',
+    'flushSources',
+    'closeSessions',
+    'closeUserStore',
+    'closeSourceStore',
+    'closeBlobs',
+    'clearPidFile',
+  ]);
+  assert.equal(DISPOSE_STEPS.at(-1)?.name, 'clearPidFile', '清 PID 永远是最后一步（关库之后）');
+});
+
+test('顺序表 · 吞并策略：前 3 步 swallow+有日志文案，后 4 步不吞', () => {
+  const forgiving = DISPOSE_STEPS.filter((s) => s.swallow);
+  assert.deepEqual(forgiving.map((s) => s.name), ['flushKv', 'flushSources', 'closeSessions'], '只有前 3 步吞错');
+  for (const s of forgiving) assert.ok(s.logLabel && s.logLabel.length > 0, `${s.name} 吞错时必须留日志文案`);
+  for (const s of DISPOSE_STEPS.filter((x) => !x.swallow)) {
+    assert.equal(s.logLabel, undefined, `${s.name} 不吞错 ⇒ 不该有日志文案（免得以后误以为它会 log）`);
+  }
+});
+
+test('顺序表 · runDispose 严格按表遍历（顺序由表决定，不写在函数体里）', () => {
+  const { steps, order } = recorder();
+  runDispose(steps);
+  assert.deepEqual(order, DISPOSE_STEPS.map((s) => s.name), '执行顺序必须逐项等于表顺序');
 });

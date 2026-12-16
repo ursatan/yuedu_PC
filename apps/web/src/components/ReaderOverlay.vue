@@ -16,6 +16,10 @@ import { useReaderHighlightRender, type RenderChunk } from '../composables/useRe
 import { useReaderPaging } from '../composables/useReaderPaging';
 import { useReaderCurl } from '../composables/useReaderCurl';
 import { useReaderInfinite } from '../composables/useReaderInfinite';
+// `#221` 工具条 + `#806` `D8` 标题栏悬停显隐（state + 定时器，行为一字未改）
+import { useReaderToolbar } from '../composables/useReaderToolbar';
+// `#808` `D9` 自动滚动（帧循环 + 互斥停，行为一字未改）
+import { useReaderAutoScroll } from '../composables/useReaderAutoScroll';
 import { useReaderComments } from '../composables/useReaderComments';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { useAudioStore, type AudioChapter } from '../stores/audio';
@@ -125,12 +129,10 @@ import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 import { hostOfUrl, readerModeAppliesTo, siteCustomizeHeadHtml, type SiteCustomize } from '@yuedu/core/site-customize';
 import {
   READER_TOOLS,
-  loadToolPins,
-  saveToolPins,
   type ReaderToolId,
 } from '../utils/reader-toolbar';
 // `#814` 自动滚动速度档位：与「设置 → 阅读」共用同一个 ref（见该文件顶部）
-import { autoScrollSpeed, setAutoScrollSpeed, AUTO_SCROLL_MIN_SPEED, AUTO_SCROLL_MAX_SPEED } from '../utils/auto-scroll';
+import { autoScrollSpeed, AUTO_SCROLL_MIN_SPEED, AUTO_SCROLL_MAX_SPEED } from '../utils/auto-scroll';
 // B8 自动翻页档位（4/8/12/20/30 秒；开关是会话态）
 import { AUTO_PAGE_SECONDS, autoPageInterval, setAutoPageInterval } from '../utils/auto-page';
 // B8 屏幕常亮（Screen Wake Lock；默认关，只在阅读浮层打开期间生效）
@@ -227,7 +229,6 @@ import PageCurl from '../utils/page-curl/PageCurl.vue';
 // Web 端常规 / 条形与歌词**只走 Document PiP**（页内浮条、页内浮窗已退役；PiP 不可用时明确提示、不降级）
 import {
   isDesktop, getSmallState, toggleSmallMode, setSmallWindowTier, onSmallStateChange,
-  getDesktopPrefs, setDesktopPrefs,
 } from '../desktop';
 import type { DesktopSmallTier } from '../desktop';
 import ReaderMiniBar from './ReaderMiniBar.vue';
@@ -5030,159 +5031,26 @@ function toggleWebLyricsFloat(): void {
  * 语义逐条对齐上游 `ReadTipConfig.kt` + `ReaderInfoTemplate.kt`（契约里有出处注释）。
  */
 
-/**
- * 顶部工具栏：哪些按钮**直接显示在标题栏**，哪些收进「更多」。
- * ★ 关掉的按钮**不是消失** —— 它在「更多」菜单里照样能点到（用户 2026-10-03 的原话）。
+/* ---------------- 顶部工具栏 / 标题栏悬停显隐 ----------------
+ * `#221` 按钮固定（`toolPins` / 「更多」/ 按钮显示设置 / 小窗入口是否钉回标题栏）与
+ * `#806` `D8` 标题栏悬停显隐（`headAutoHide` / `headHidden` / 3 秒定时器 / `headCollapsed`）
+ * 已搬到 `composables/useReaderToolbar.ts`（本轮搬移：state + 纯函数 + watch 原样搬出，行为一字未改）。
+ * ★ 解构名与搬走前逐字一致 —— `<template>` 按名字取用；依赖（`r` / `inPageSmall` /
+ *   `toggleSmallWindow` / `toggleWebLyricsFloat` / `addShelfOpen`）全部参数注入，composable 里不碰 store。
  */
-const toolPins = ref<Record<ReaderToolId, boolean>>(loadToolPins());
-const moreOpen = ref(false);
-const toolSettingsOpen = ref(false);
-/* B18：小窗阅读入口默认收进「更多」菜单；想让它在标题栏常显时用这个开关把它钉回来
-   （与 `toolPins` 分开：那条是「工具按钮是否常显」，这条是「窗口形态入口是否常显」）。 */
-const MINI_PIN_KEY = 'yuedu.reader.mini.pin';
-function loadMiniPin(): boolean {
-  try { return localStorage.getItem(MINI_PIN_KEY) === '1'; } catch { return false; }
-}
-const miniPin = ref<boolean>(loadMiniPin());
-function toggleMiniPin(): void {
-  miniPin.value = !miniPin.value;
-  try { localStorage.setItem(MINI_PIN_KEY, miniPin.value ? '1' : '0'); } catch { /* 存不下只影响下次默认 */ }
-}
-/** 「更多」里的小窗阅读入口：先收菜单再切（桌面进 Electron 小窗，Web 开/关浏览器小窗/页内浮窗） */
-function onSmallMenuClick(): void {
-  moreOpen.value = false;
-  void toggleSmallWindow('regular');
-}
-
-/**
- * 桌面歌词浮窗的可发现入口（用户 2026-11-08 反馈：只在设置页深处，阅读时找不到）。
- * · 这里只切 `lyricsEnabled`（与设置页同一个落盘字段），不改朗读状态；
- * · 默认仍是 **关闭**（系统级置顶窗首次出现比「找不到入口」更打扰）；
- * · 打开后只要「朗读中 + 有当前句 + 未锁屏 + 不在小窗」就显示（见 desktop-lib.lyricsShouldShow）；
- *   语义与条形档一致：**浮条的一个功能模式**，由用户主动开关，不再要求主窗失焦。
- */
-const lyricsFloatEnabled = ref(false);
-async function refreshLyricsFloatPref(): Promise<void> {
-  if (!isDesktop()) return;
-  try {
-    const p = await getDesktopPrefs();
-    if (p?.prefs) lyricsFloatEnabled.value = p.prefs.lyricsEnabled === true;
-  } catch { /* 旧外壳 / 读取失败：保持关闭态，不打断阅读 */ }
-}
-async function toggleLyricsFloat(): Promise<void> {
-  if (!isDesktop()) { toggleWebLyricsFloat(); return; }
-  const next = !lyricsFloatEnabled.value;
-  lyricsFloatEnabled.value = next;
-  try {
-    const res = await setDesktopPrefs({ lyricsEnabled: next });
-    if (res && !res.ok) {
-      lyricsFloatEnabled.value = !next;
-      toast(`保存失败：${res.error || '未知原因'}`, 'warn', 8000);
-      return;
-    }
-    toast(next
-      ? '已开启桌面歌词浮窗：朗读中就显示当前句（暂停或进入小窗即隐藏）'
-      : '已关闭桌面歌词浮窗', 'info', 8000);
-  } catch (e) {
-    lyricsFloatEnabled.value = !next;
-    toast(`保存失败：${e instanceof Error ? e.message : String(e)}`, 'warn', 8000);
-  }
-}
-function openMoreMenu(): void {
-  moreOpen.value = !moreOpen.value;
-}
-function toggleToolPin(id: ReaderToolId): void {
-  toolPins.value = { ...toolPins.value, [id]: !toolPins.value[id] };
-  saveToolPins(toolPins.value);
-}
-
-/**
- * `#806` `D8` **标题栏悬停显隐**。
- *
- * 口径（用户 2026-11-06 拍板）：鼠标移入顶部热区 → 标题栏显示；移出 3 秒 → 收起。
- * · **只作用于正文阅读态**（`r.chapter` 非空）；详情页标题栏常显，不进这套判据；
- * · 不碰 `headerVisible`（那是页眉，判据完全独立，见上方 `headerVisible` 的注释）；
- * · `toolPins` 只决定「哪些按钮常显在标题栏」，本功能只控制**整条标题栏**的显隐，两者互不影响；
- * · 触屏没有 hover ⇒ 不启用自动隐藏（否则用户点不到按钮），触屏仍常显。
- *
- * ★ 收起只切 `opacity` / `pointer-events`，**不改高度** —— 与页眉 `.rd-tip-off` 同一条纪律：
- *   布局高度恒定就不会出现「收起 → 内容上跳 → 用户滚动 → 是否显示判据翻转」的反馈环。
- */
-const HEAD_AUTOHIDE_KEY = 'yuedu.reader.toolbar.autohide';
-function loadHeadAutoHide(): boolean {
-  try {
-    const v = localStorage.getItem(HEAD_AUTOHIDE_KEY);
-    return v == null ? true : v === '1';
-  } catch {
-    return true; // 隐私模式/坏数据：按默认启用，存不下不影响阅读
-  }
-}
-const headAutoHide = ref<boolean>(loadHeadAutoHide());
-function saveHeadAutoHide(v: boolean): void {
-  try { localStorage.setItem(HEAD_AUTOHIDE_KEY, v ? '1' : '0'); } catch { /* 不打断阅读 */ }
-}
-const HEAD_HIDE_DELAY = 3000;
-const headHidden = ref(false);
-/** 鼠标是否停在热区内 —— 3 秒定时到点时若仍停着就不收（避免「手还在上面，栏先消失」） */
-const headHovering = ref(false);
-let headHideTimer = 0;
-function clearHeadHideTimer(): void {
-  if (headHideTimer) { window.clearTimeout(headHideTimer); headHideTimer = 0; }
-}
-/** 立刻露出标题栏（移入热区 / 点热区 / 关闭子浮层都走这里） */
-function revealHead(): void {
-  clearHeadHideTimer();
-  headHidden.value = false;
-}
-function onHeadZoneEnter(): void {
-  headHovering.value = true;
-  revealHead();
-}
-function onHeadZoneLeave(): void {
-  headHovering.value = false;
-  scheduleHeadHide();
-}
-/** 移出热区后 3s 收起；「更多」/按钮设置/加入书架还开着时先不收（否则用户点开菜单整条消失） */
-function scheduleHeadHide(): void {
-  clearHeadHideTimer();
-  // B18：两档小窗都禁用悬停隐藏（否则小窗里标题栏一收，用户找不到退出/切档/关闭）
-  if (inPageSmall.value) return;
-  if (!headAutoHide.value || !r.chapter) return;
-  // 触屏没有 hover：收起后用户没有「移入」这个动作，会点不到按钮 ⇒ 不启用
-  if (window.matchMedia && !window.matchMedia('(hover: hover)').matches) return;
-  headHideTimer = window.setTimeout(() => {
-    headHideTimer = 0;
-    if (!headAutoHide.value || !r.chapter) return;
-    if (inPageSmall.value || headHovering.value) return; // 小窗态 / 手还在顶部：这次定时作废
-    if (moreOpen.value || toolSettingsOpen.value || addShelfOpen.value) return;
-    headHidden.value = true;
-  }, HEAD_HIDE_DELAY);
-}
-function toggleHeadAutoHide(): void {
-  headAutoHide.value = !headAutoHide.value;
-  saveHeadAutoHide(headAutoHide.value);
-  if (!headAutoHide.value) revealHead();
-  else scheduleHeadHide();
-}
-/** 真正应用「收起」：子浮层开着 / 详情态 / 关闭开关时都不收 */
-const headCollapsed = computed(() =>
-  !inPageSmall.value // B18：两档小窗标题栏常显（它是唯一的退出/切档/关闭入口）
-  && headAutoHide.value
-  && !!r.chapter
-  && headHidden.value
-  && !moreOpen.value
-  && !toolSettingsOpen.value
-  && !addShelfOpen.value,
-);
-// 打开正文 / 换章 ⇒ 给用户 3 秒看标题栏；退回详情或关浮层 ⇒ 立刻恢复常显
-watch(
-  () => [r.open, r.chapter] as const,
-  ([open, ch]) => {
-    if (open && ch) scheduleHeadHide();
-    else revealHead();
-  },
-);
-onBeforeUnmount(clearHeadHideTimer);
+const {
+  toolPins, moreOpen, toolSettingsOpen, miniPin, toggleMiniPin, onSmallMenuClick,
+  lyricsFloatEnabled, refreshLyricsFloatPref, toggleLyricsFloat,
+  openMoreMenu, toggleToolPin,
+  headAutoHide, headHidden, revealHead, onHeadZoneEnter, onHeadZoneLeave,
+  scheduleHeadHide, toggleHeadAutoHide, headCollapsed,
+} = useReaderToolbar({
+  r,
+  inPageSmall,
+  toggleSmallWindow,
+  toggleWebLyricsFloat,
+  addShelfOpen,
+});
 
 /**
  * `#811` **逃生口：全局 `Ctrl+Shift+M` 强制切回滚动并落盘**。
@@ -5223,77 +5091,21 @@ function onForceScrollKey(e: KeyboardEvent): void {
   forceScrollMode();
 }
 
-/**
- * `#808` `D9` **自动滚动阅读**（仅滚动模式）。
- *
- * 口径（用户 2026-11-06 拍板）：
- * · 用 `requestAnimationFrame` 每帧 `scrollBy(0, speed)`；速度按「px/帧 @60fps」记录，
- *   实际按帧间隔换算 ⇒ 高刷屏不会滚得更快（验收要求「匀速」）；
- * · 用户滚轮 / 触摸 / 点击 / 按键 ⇒ **立即停**；切到分页模式 ⇒ 自动停；朗读开始 ⇒ 自动停；
- * · 到本章末尾 ⇒ 停（本轮不做「滚到底自动续章」，也不做分页定时翻页）。
- *
- * ★ `#814`：速度档位已抽到 `utils/auto-scroll.ts`，**阅读页与设置页共用同一个 ref**
- *   （旧版只写 localStorage ⇒ 设置页改完，开着的阅读页要重开才生效）。
- *   开关（`autoScrollOn`）仍是会话态 —— 它只在阅读时才有意义，不该在设置页「预置为开」。
+/* ---------------- `#808` `D9` 自动滚动阅读 ----------------
+ * 状态 + 帧循环 + 两个「互斥停」的 watch 已搬到 `composables/useReaderAutoScroll.ts`
+ * （本轮搬移：判据、时序、localStorage key、文案一字未改）。
+ * ★ 解构名与搬走前逐字一致 —— `<template>` 的 `data-style-autoscroll` 与键盘/统计/会话流水
+ *   都按名字取用；`stopAutoPage` 留在组件里（B8 自动翻页），这里以参数注入 ——
+ *   所以本块的调用点**仍必须排在 `stopAutoPage` 的声明之后**（原本就在它之前，未动位置）。
  */
-const autoScrollOn = ref(false);
-let autoScrollRaf = 0;
-let autoScrollLastTs = 0;
-function onAutoScrollSpeedInput(e: Event): void {
-  setAutoScrollSpeed(Number((e.target as HTMLInputElement).value));
-}
-function stopAutoScroll(): void {
-  if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = 0; }
-  autoScrollLastTs = 0;
-  autoScrollOn.value = false;
-}
-/** 滚轮 / 触摸 / 按键都会走到这里（任何「手动操作」的意图都立即停） */
-function onAutoScrollUserInput(): void {
-  if (autoScrollOn.value) stopAutoScroll();
-}
-function tickAutoScroll(ts: number): void {
-  autoScrollRaf = 0;
-  if (!autoScrollOn.value) return;
-  const el = pageBodyEl.value;
-  if (!el || isPaged.value) { stopAutoScroll(); return; }
-  // 到底（或本章不足一屏）：不再滚（本轮不做自动续章）
-  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) {
-    stopAutoScroll();
-    toast('已到本章末尾，自动滚动停止', 'info');
-    return;
-  }
-  if (!autoScrollLastTs) autoScrollLastTs = ts;
-  const dt = Math.min(50, ts - autoScrollLastTs); // 标签页切回时别一次滚一大段
-  autoScrollLastTs = ts;
-  el.scrollBy(0, autoScrollSpeed.value * (dt / (1000 / 60)));
-  autoScrollRaf = requestAnimationFrame(tickAutoScroll);
-}
-function toggleAutoScroll(): void {
-  if (autoScrollOn.value) { stopAutoScroll(); return; }
-  if (isPaged.value) { toast('分页模式不支持自动滚动，请先切到滚动模式', 'warn'); return; }
-  if (al.isPlaying) { toast('朗读进行中，先停止朗读再开自动滚动', 'warn'); return; }
-  if (!pageBodyEl.value) { toast('正文还没准备好', 'warn'); return; }
-  autoScrollOn.value = true;
-  autoScrollLastTs = 0;
-  autoScrollRaf = requestAnimationFrame(tickAutoScroll);
-}
-// 切到分页 / 离开正文 ⇒ 自动停（用户「切分页自动停」的验收点）
-// ★ B8：切到滚动 ⇒ 自动翻页也停（两种「自动往下看」各自只在自己的模式里生效）
-watch(isPaged, (paged) => {
-  if (paged) stopAutoScroll();
-  else stopAutoPage();
+const {
+  autoScrollOn, onAutoScrollSpeedInput, stopAutoScroll, onAutoScrollUserInput, toggleAutoScroll,
+} = useReaderAutoScroll({
+  pageBodyEl,
+  isPaged,
+  isPlaying: () => al.isPlaying,
+  stopAutoPage: () => stopAutoPage(),
 });
-/**
- * `#814` 朗读一开始就停。
- * 旧版只在「开自动滚动」时检查 `al.isPlaying`（拒启）—— 反过来的顺序（先开滚动、再点朗读）
- * 不会停，而「朗读中」是用户列的必停入口之一。
- */
-watch(() => al.isPlaying, (playing) => {
-  if (!playing) return;
-  stopAutoScroll();
-  stopAutoPage(); // B8：开朗读 ⇒ 自动翻页停（对齐上游「互斥」）
-});
-onBeforeUnmount(stopAutoScroll);
 
 /* ════════════════════════════════════════════════════════════════════════
  * B8 **自动翻页**（分页模式）

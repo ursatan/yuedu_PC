@@ -23,17 +23,14 @@ import { createForegroundGate } from './foreground-gate';
 // `#746` B1：源体检 / 批量校验搬到独立子进程（默认由 `YUEDU_BATCH_PROCESS` 控制，`=0` 回落同进程）
 // `#753` B2：登录求值 / Cookie 写 / 源变更失效钩子（`YUEDU_B2_PROCESS=1` 才启用，默认关）
 import { createBatchRunner, batchProcessEnabled, b2ProcessEnabled, type BatchRunner } from './batch-runner';
+// R5 Task 2：存储/缓存/进程设施/渲染器的**构造装配**（`createApp()` 只留装配与生命周期）
+import { createDeps } from './app-deps';
 // `D5` 导入分片执行 + 失败聚合（纯逻辑在 import-job.ts，便于单测）
 // `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
-import { createSourceSubsStore } from './source-subscriptions';
-// `#918`/`#937` TVBox 订阅链接地址簿（独立文件，允许 clan:// / file:// 本地包地址）
-import { createTvboxSubsStore } from './tvbox-subscriptions';
 import { FIXTURE_HTML, FIXTURE_RULE, reviewDetailOf, reviewDetailUrlOf, reviewSummaryOf, runFixture } from './review';
-import { closeAllSessions, setRemoteDataDir } from './remote-browser';
+import { closeAllSessions } from './remote-browser';
 
 // `#919` 当前启用仓库台账：切换仓库时只清理上一仓导入且未被用户改过的源
-import { createTvboxActiveStore } from './tvbox-active';
-import { createTvboxAssetsStore } from './tvbox-assets';
 import { createCatvodModuleLoader } from './tvbox-catvod-modules';
 import { createTvboxJarRuntime } from './tvbox-jar-runtime';
 import { createTvboxPyRuntime } from './tvbox-py-runtime';
@@ -43,15 +40,8 @@ import { loadTvboxCookies } from './tvbox-cookies';
 import { cleanupPanWorkspaces } from './tvbox-pan-cleanup';
 import { findRepoRoot } from './repo-root';
 import { BROWSER_UA, describeFetchError, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
-import { createTvboxPackageStore } from './tvbox-package';
 // `#1087` 在线 JS 蜘蛛：导入期下载规则并注入 `_ruleText`（只 http(s)、≤2MB、不自动随远端更新）
 import { pruneSpiderCache } from './tvbox-online-js';
-// `#816` B5：六类缓存的分区记账 / 配额 / LRU 驱逐（服务端四类落盘，浏览器两类由设置页本地统计）
-import { createCacheStore } from './cache-store';
-// **音频缓存**（对齐上游 `AudioCacheManager`）：独立根目录 + 文件存在即权威 + 后台整章落盘
-import { createAudioCache } from './audio-cache';
-// **音频任务历史**（只落失败/取消）：重启后仍能查到失败原因；7 天 / 最近 200 条
-import { createAudioJobHistory } from './audio-job-history';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
 import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
@@ -97,8 +87,6 @@ import {
   touchSession,
   render as renderWithSession,
   sessionKeyOf,
-  setBrowserProfileRoot,
-  setBrowserContextMode,
   renderHtmlScript,
 } from './browser-session';
 // `#482` Web 端内嵌验证窗（服务端半边：screencast 帧 + 输入回灌 + 清关判据）
@@ -112,13 +100,8 @@ import {
   requestVerificationCode,
   setVerificationCodeSink,
 } from './verification-code';
-import { createLayeredRenderer } from './renderer';
 // `#731` 导航 URL 的**唯一清洗入口**（复合键 `sourceKey|`url`` → 纯 URL；非法直接抛）
 import { normalizeNavUrl } from './nav-url';
-// `#568` P3 站点定制：本地配置存储（per-site CSS/JS · 阅读模式开关）
-import { createSiteCustomizeStore } from './site-customize-store';
-// `#914` 直播源存储 + m3u/txt 频道清单解析（TVBox 配置的 `lives` 段）
-import { createLiveStore } from './live-store';
 // Task D：12 个路由簇的**注册装配**（import + 依赖字面量 + 注册映射）已集中到 `routes/index.ts`。
 // 本文件只在原来的行位置调用各「簇族」方法 —— 注册顺序 = `printRoutes` 契约，不许合并或挪位。
 import {
@@ -142,20 +125,13 @@ import { createLoginRoutes } from './routes/login';
 import { createAudioOffline } from './routes/audio/offline';
 import { createUserDataRoutes } from './routes/user-data';
 import { parseLivePlaylist } from './live-playlist';
-// `#914`/`#921` EPG 节目单：XMLTV（含 .gz）抓取/解析/匹配；只认用户自定义源，无内置兜底
-import { createEpgService } from './live-epg';
-// `#921` 自定义 EPG 源地址簿（增删改复制 + 单选启用）
-import { createEpgSourcesStore } from './epg-sources';
-// `#820` B2 第一批：HTTP TTS（引擎配置存储 / `@js:` 沙箱 / 合成服务 / 路由；UI 留给后续会话）
-import { createTtsStore } from './tts-store';
 // `B6` 书源体检结果（五态 + 质量分 + `dead` 3 天跳过）持久化
 import { createSourceHealthStore } from './source-health';
 // `#1069` 体检抽样（轮转）——纯函数单独成文件，便于单测（本文件有启动副作用）
 import { pickHealthTargets } from './health-pick';
 // `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
-import { startStallWatch, trackStart } from './stall-watch';
-// `#476` TTY 日志卸载：控制台写挪到 worker 线程（Windows conhost 同步写是 5s stall 真因）
-import { installOffloadedLogSink } from './log-sink';
+// 看门狗的**安装**已随 `createDeps()` 搬到 `app-deps.ts`；这里只剩请求级埋点 `trackStart`
+import { trackStart } from './stall-watch';
 // `#651` 源库：运行时唯一的源存储（SQLite，替代旧的 `source-overlay.ts` JSON 覆盖层）
 import { SourceDbLayer } from './source-db';
 import { migrateLegacySources } from './source-migrate';
@@ -172,7 +148,6 @@ import { recordCrash } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
 import { corsOriginFor, corsPreflightFor } from './cors';
 import { runDispose } from './app-dispose';
-import { createUserStoreSlot } from './user-store-slot';
 import type { UserDataStore } from '@yuedu/core';
 import {
   createWorkerSandboxPool,
@@ -180,9 +155,6 @@ import {
   harvestHosts,
   // `#456` 内嵌真浏览器回传 cookie 的域过滤（与登录窗 harvest 用同一份，别重写）
   pickLoginCookies,
-  openUserStore,
-  createBlobStore,
-  installGcProbe,
   // `#743` P0：三个盲区阻塞埋点之一 —— `/api/proxy` 文本通道（解码/补丁/重写）
   lintSource, // #550 源医生·编辑器内联诊断（与 #542 同一判据）
   sourceKindOf, // #552 源形态判定的唯一实现（inspect 与离线巡检共用）
@@ -329,156 +301,61 @@ function legacySourceDirs(): string[] {
 }
 /** 运行期数据目录（cookies / 用户源覆盖层 / kv）：可用 YUEDU_DATA_DIR 覆盖 */
 const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
-// 远程浏览器下载回传目录（与 yuedu.db 同级）
-setRemoteDataDir(DATA_DIR);
-/** `B21` 源订阅地址簿（独立 JSON；内容不缓存） */
-const sourceSubsStore = createSourceSubsStore(DATA_DIR);
-/** `#918` TVBox 订阅链接地址簿（独立 JSON；允许 clan:// / file:// 本地包地址） */
-const tvboxSubsStore = createTvboxSubsStore(DATA_DIR);
-/** `#919` 当前启用仓库台账（独立 JSON；切换时按它精确清理上一仓的源） */
-const tvboxActiveStore = createTvboxActiveStore(DATA_DIR);
-/** `#918` TVBox 本地包根：默认 `<DATA_DIR>/TVBox`，可用 YUEDU_TVBOX_ROOT 覆盖 */
-const TVBOX_LOCAL_ROOT = process.env.YUEDU_TVBOX_ROOT ?? path.join(DATA_DIR, 'TVBox');
-/** `#914` 直播源（TVBox 配置 `lives` 段导入后的落盘位置，独立 JSON） */
-const liveStore = createLiveStore(DATA_DIR);
-/** `#914` EPG：按「源 + 地址」缓存解析后的 XMLTV（30 分钟），坏地址短期负缓存 */
-const liveEpg = createEpgService();
-/** `#921` 用户自定义 EPG 地址簿（同一时刻只启用一条；不预置任何地址） */
-const epgSourcesStore = createEpgSourcesStore(DATA_DIR);
-// `#891` B2：TVBox 本地资产（用户导入的 .py/.js 蜘蛛文件）
-const tvboxAssets = createTvboxAssetsStore(DATA_DIR);
-const tvboxPackages = createTvboxPackageStore(DATA_DIR);
-/** `#1087` 在线 JS 蜘蛛的内容寻址缓存（`<sha256>.js`，源的 raw 里只记 hash 不记绝对路径） */
-const SPIDERS_DIR = path.join(DATA_DIR, 'spiders');
-// 登录窗口的浏览器 profile 根目录（每个源一个持久子目录：关窗/重启服务都不丢登录态）
-setBrowserProfileRoot(path.join(DATA_DIR, 'browser-profiles'));
 /**
- * `#816` B5 **六类缓存的分区记账**：服务端四类（封面/漫画/图片/本地书）落盘在
- * `DATA_DIR/cache/<类>/`，配额在 `DATA_DIR/cache-config.json`（设置页有入口）。
- * 浏览器两类（目录/正文）的权威数据在 IndexedDB，本模块只提供配额配置。
- * 启动放后台初始化（第一个请求会 await，不阻塞端口监听）。
+ * 桌面端 WebView 桥端口（`#453`）：环境变量给初值，运行期还会被 `/api/system/render-bridge` 改写
+ * ⇒ 必须留在本文件用 `let`，渲染器通过 getter 读它（见下面 `createDeps` 的 `renderBridgePort`）。
  */
-const cacheStore = createCacheStore({
-  dir: path.join(DATA_DIR, 'cache'),
-  configFile: path.join(DATA_DIR, 'cache-config.json'),
-});
-void cacheStore.init().catch(() => {});
-
+let renderBridgePort = Number(process.env.YUEDU_RENDER_PORT ?? 0);
 /**
- * **音频缓存**（P1）：独立根目录 `DATA_DIR/audio-cache/`，与六类缓存互不相干。
- * 文件存在即已缓存；`index.json` 只做映射与统计。配额默认 2GB，超限只淘汰 `stream`。
- */
-const audioCache = createAudioCache({ dir: path.join(DATA_DIR, 'audio-cache') });
-void audioCache.init().catch(() => {});
-/**
- * **音频任务历史**（B2 方案 2）：只落 `error` / `cancelled`，独立文件，不写源库。
- * 构造时同步读盘并做一次清理（7 天 / 200 条），所以重启后立刻可查。
- */
-const audioJobHistory = createAudioJobHistory({ file: path.join(DATA_DIR, 'audio-job-history.json') });
-
-/**
- * `#515` **服务端设置**（目前只有一项）：渲染是否共享宿主浏览器。
+ * R5 Task 2：**依赖装配层**（落盘存储 / 缓存 / 进程设施 / 渲染器）已抽到 `app-deps.ts`。
  *
- * 为什么不用环境变量：设置页要能直接开关、且重启后保持 ⇒ 必须落盘 + 运行时生效。
- * 文件独立（`data/browser-config.json`），不污染引擎 kv（`data/kv.json` 是源变量）。
+ * 解构名必须与拆分前的 `const` 名**逐字一致**：下游几千行路由与闭包都按这些名字取用，
+ * 改名等于把「纯搬移」变成「连锁改写」。构造顺序仍在 `app-deps.ts` 里按原行序保留
+ * （`setRemoteDataDir` → 各 JSON 存储 → 日志卸载/看门狗 → 用户库 → 渲染层）。
  */
-const BROWSER_CFG_FILE = path.join(DATA_DIR, 'browser-config.json');
-function readBrowserCfg(): { context?: boolean } {
-  try {
-    return JSON.parse(fs.readFileSync(BROWSER_CFG_FILE, 'utf-8')) as { context?: boolean };
-  } catch {
-    return {};
-  }
-}
-function writeBrowserCfg(patch: { context?: boolean }): void {
-  const next = { ...readBrowserCfg(), ...patch };
-  fs.mkdirSync(path.dirname(BROWSER_CFG_FILE), { recursive: true });
-  fs.writeFileSync(BROWSER_CFG_FILE, JSON.stringify(next, null, 2));
-}
-{
-  const cfg0 = readBrowserCfg();
-  // 只在配置里有明确布尔值时才覆盖环境变量（否则让 env 决定）
-  if (typeof cfg0.context === 'boolean') setBrowserContextMode(cfg0.context);
-}
+const deps = createDeps({ dataDir: DATA_DIR, renderBridgePort: () => renderBridgePort });
+const {
+  sourceSubsStore,
+  tvboxSubsStore,
+  tvboxActiveStore,
+  tvboxLocalRoot: TVBOX_LOCAL_ROOT,
+  liveStore,
+  liveEpg,
+  epgSourcesStore,
+  tvboxAssets,
+  tvboxPackages,
+  spidersDir: SPIDERS_DIR,
+  cacheStore,
+  audioCache,
+  audioJobHistory,
+  browserCfg,
+  blobStore,
+  userStoreReady,
+  userStoreSlot,
+  siteCustomizeStore,
+  ttsStore,
+  webRenderer,
+} = deps;
+/** `#515` 服务端设置（`<data>/browser-config.json`）的读/写：实现与落盘在 `app-deps.ts` */
+const readBrowserCfg = browserCfg.read;
+const writeBrowserCfg = browserCfg.write;
 const PORT = Number(process.env.PORT ?? 3000);
-/**
- * `#460` 起卡死看门狗：主线程停摆（同步阻塞）⇒ **cmd 窗口会直接打出 `[stall] stall ms=…`**，
- * 同时追写 `DATA_DIR/stall-report.log`（带「卡死前在飞的源与动作」）。
- * 关掉：`YUEDU_STALL_WATCH=0`。
- */
-/**
- * `#476` **先装日志卸载，再装看门狗**：服务跑在可见 cmd 窗口（stdout=TTY）时，
- * 主线程直写 conhost 会随日志刷屏/QuickEdit 拖选阻塞数秒到 71 秒（stall 报告实证）。
- * 卸载后控制台写在专用 worker 线程，全量日志异步落 `DATA_DIR/server.log`。
- * 非 TTY（electron/管道）自动 no-op。关闭：`YUEDU_LOG_SINK=0`。
- */
-installOffloadedLogSink({ file: path.join(DATA_DIR, 'server.log') });
-startStallWatch({ reportFile: path.join(DATA_DIR, 'stall-report.log') });
-/**
- * `#771` 冻结定向探针（**默认关**）：`YUEDU_FREEZE_PROBE=1` 时在可疑同步边界打标记，
- * 由上面这块 SAB 交给看门狗在 `[stall]`/`recover` 行输出 `freeze=`；同时装 GC 观测。
- * 关着时这里只有一次 `PerformanceObserver` 的短路判断，开销可忽略。
- */
-installGcProbe();
-
-// ---------------------------------------------------------------------------
-// 用户数据存储（Phase 1.2）：结构化 → SQLite（DATA_DIR/yuedu.db）；二进制 → 文件 blob
-// ---------------------------------------------------------------------------
-// 为什么异步打开：`openUserStore` 要动态探测 `node:sqlite`（缺了就回落 JSON 实现），
-// 探测是异步的；用 promise 持有结果，需要写数据的端点 await 它即可，不必让整个启动阻塞。
-// 打不开也不能让服务起不来 —— 书架/进度坏了是"功能降级"，服务整个挂掉是"不可用"。
-const blobStore = createBlobStore(DATA_DIR);
-const userStoreReady = openUserStore({ dir: DATA_DIR, maintenance: true });
-/**
- * 已打开的 store 落位槽（退出时同步关库并 checkpoint 用；见文件末尾的 signal 处理）。
- * 用槽而不是裸 ref：open 是异步的，**落位前就 dispose** 时裸 ref 还是 null ⇒ 什么都不关，
- * 句柄泄漏到进程结束（Windows 上临时库目录 EBUSY）。竞态与单测见 `user-store-slot.ts`。
- */
-const userStoreSlot = createUserStoreSlot();
-userStoreReady
-  .then((r) => {
-    userStoreSlot.attach(r.store);
-    console.log(
-      `[yuedu] 用户数据存储：${r.store.kind}（${DATA_DIR}）` +
-        (r.degraded ? ` ⚠️ 已降级：${r.reason ?? ''}` : ''),
-    );
-  })
-  .catch((e: unknown) => {
-    console.error('[yuedu] 用户数据存储打开失败（书架/进度将不可用）：', e);
-  });
 
 // ---------------------------------------------------------------------------
 // 启动 EngineHub
 // ---------------------------------------------------------------------------
-// WebViewProvider 桥：桌面端 Electron 主进程开本地渲染口（环境变量或运行时注册），
-// java.webView 经此走真渲染；无桌面端时走**分层渲染器**（远端渲染服务 / 无头 Chromium
-// dump-dom / 静态抓取兜底）——见 apps/server/src/renderer.ts。
-let renderBridgePort = Number(process.env.YUEDU_RENDER_PORT ?? 0);
-/**
- * `#568` P3 站点定制（per-site CSS/JS · 阅读模式开关）的**本地配置存储**。
- * 独立文件（见 `site-customize-store.ts` 头注）；渲染器与阅读壳读同一份。
- */
-const siteCustomizeStore = createSiteCustomizeStore(path.join(DATA_DIR, 'site-customize.json'));
 /**
  * `B6` **书源体检结果**（五态/质量分/`deadUntil`）。
  * 独立文件：源定义要能干净导入导出，体检结论是「本机事实」，不该随源走。
+ *
+ * ⚠️ 它**留在本文件**而不是 `app-deps.ts`：`rawOf` 要读 `hub`（引擎注册后的源 raw），
+ * 而 `hub` 的构造依赖本文件的闭包（过盾 / 验证码 / webView），搬不动。
  */
 const sourceHealthStore = createSourceHealthStore(path.join(DATA_DIR, 'source-health.json'), {
   // `#1064` 体检结果里带上**静态能力缺口**（L131：调了桥没实现的 `java.*` ⇒ 静默空值）。
   // `hub` 在本行之后才实例化，但闭包只在体检真正落库时才被调用，不存在 TDZ 问题。
   rawOf: (id) => (hub.sources.get(id)?.raw ?? undefined) as Record<string, unknown> | undefined,
 });
-/**
- * `#820` **HTTP TTS 引擎配置**（默认关：文件不存在 = 一条引擎都没有）。
- * 独立文件而非用户快照：引擎头里可能有 API Key，备份 ZIP 不能带走（见 `tts-store.ts` 头注）。
- */
-const ttsStore = createTtsStore(path.join(DATA_DIR, 'tts-engines.json'));
-const webRenderer = createLayeredRenderer({
-  bridgePort: () => renderBridgePort,
-  // `#568` 渲染输出按站点补注入（唯一注入点在 renderer.ts 的 withCustomize）
-  customizeFor: (url) => siteCustomizeStore.match(url),
-});
-console.log(`[yuedu] 渲染层：${webRenderer.layer()}`);
 
 
 /**
