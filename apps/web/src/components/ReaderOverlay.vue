@@ -25,6 +25,12 @@ import { useReaderComments } from '../composables/useReaderComments';
 import { useReaderTipBar } from '../composables/useReaderTipBar';
 // 阅读进度（几何 + 总进度文本 + scrolledDown，行为一字未改）
 import { useReaderProgress } from '../composables/useReaderProgress';
+// `#807` `D3` 正文右键菜单（位置 / 开合 / 点击外部与 Esc 关闭，行为一字未改）
+import { useReaderContextMenu } from '../composables/useReaderContextMenu';
+// 划词菜单（选区 → 正文偏移 → 定位 → 消失；含内联笔记输入，行为一字未改）
+import { useReaderTextMenu } from '../composables/useReaderTextMenu';
+// `#377①` 站点浮层的几何回灌（yueduLayer → yueduVpTop，行为一字未改）
+import { useReaderSiteLayer } from '../composables/useReaderSiteLayer';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { useAudioStore, type AudioChapter } from '../stores/audio';
 // 视频播放浮窗（Legado 视频类源的目录即播放列表 —— 用户要求「点目录项直接切播放页」）
@@ -81,7 +87,7 @@ import { isLocalBookSource } from '../utils/book-fetch';
 import { READER_THEME_MODES } from '../styles/reader-theme';
 // `#146` 划线高亮：正文偏移坐标系（**只此一份**，说明见该文件顶部）
 import {
-  bodyPosToPara, buildChapterText, domRangeToBodyEx, anchorRange, trimRange,
+  bodyPosToPara, buildChapterText, anchorRange,
 } from '../utils/chapter-text';
 // `#144` 净化规则：选区菜单「替换」直接新建一条规则（对齐 Legado 的菜单 Replace 项）
 import { useReplaceRulesStore } from '../stores/replaceRules';
@@ -2738,43 +2744,11 @@ function takeLiveMedia(d: unknown): void {
 }
 
 /* ── `#377①` 站点浮层「对齐父页可见带」────────────────────────────────────
- *
- * ## 缺陷（用户实测）
- * yckceo 列表页「生成」弹层（layui `layer.open`）落在文档中段（`top≈2188px`，实测），
- * 用户必须**滚动**才看得到。根因见 `html-shell.ts` 的 `LAYER_FIX_CSS` 注释：
- * iframe 被撑到内容全高 ⇒ 子文档 `innerHeight` = 全高 ⇒ 站点用文档高算的居中必然错位。
- *
- * ## 父页侧：算「iframe 自身视口里，可见带顶部在哪」并回灌
- * 子文档里 `position:fixed` 的浮层，其 `top` 是**相对 iframe 自身盒子**（被撑到内容全高）
- * 的坐标，不是相对父页可见窗口。所以要把「可见带顶部」换算进**同一个坐标系**：
- *
- *   iframe 顶边相对可见带顶的距离 `bandRelTop = frameRect.top - scrollerRect.top`
- *   ⇒ 要让浮层落在可见带内 `MARGIN` 处，桥里 `T` 必须满足 `bandRelTop + T = MARGIN`
- *   ⇒ `T = MARGIN - bandRelTop`（钳到 ≥0）
- *
- * 全程不用 `scrollTop`（`bandRelTop` 已含滚动效应）⇒ 滚动中/滚动后都自动正确。
- *
- * ⚠️ 用户 2026-10-09 修正：「**不是**固定到视口中间，是弹出时在**页面上方**、滚动条还没滚动
- *   时的视口内，无需固定」⇒ 目标位置 = 可见带**顶部偏内一点**（MARGIN），不做垂直居中。
- * ⚠️ 只在**真的出现过浮层**后回灌（`yueduLayer` 报文触发）—— 不给所有页面加噪声。
+ * 几何回灌（`yueduLayer → yueduVpTop`）与「浮层出现后每次滚动重推」已搬到
+ * `composables/useReaderSiteLayer.ts`（本轮搬移，行为一字未改）。
+ * ★ 串扰防护（`#444`，只认本组件正文 iframe 的报文）仍留在下面的报文入口。
  */
-/** 浮层目标位置：可见带顶往下留白（避免贴边 + 让过站点自己的带动画） */
-const LAYER_MARGIN = 28;
-function pushLayerViewportTop(): void {
-  const scroller = pageBodyEl.value;
-  const frame = scroller?.querySelector<HTMLIFrameElement>('.rd-html-frame');
-  if (!frame?.contentWindow || !scroller) return;
-  // 可见带顶（`.se-body` 盒子顶）与 iframe 顶都在屏幕坐标系里量，差即「iframe 顶边相对可见带顶」
-  const bandRelTop = frame.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-  const vpTop = Math.max(0, Math.round(LAYER_MARGIN - bandRelTop));
-  try {
-    frame.contentWindow.postMessage({ yueduVpTop: vpTop }, '*');
-  } catch {
-    /* 跨域/已卸载：静默（退回 CSS 兜底 0） */
-  }
-}
-/** 浮层出现标记：只有真出现过浮层才在滚动时回灌（不给所有页面加噪声） */
-const layerSeen = ref(false);
+const { onLayerSeen, syncLayerOnScroll } = useReaderSiteLayer({ pageBodyEl });
 
 /**
  * `#408` **正文页 `java` 垫片的宿主消费**（`html-shell.ts` 的 `buildContentJavaShim` 发
@@ -3109,14 +3083,7 @@ function onHtmlFrameMessage(e: MessageEvent): void {
   // `#376` LIVE 观察桥：页内媒体地址变化（切集/换线路）
   if (d && 'yueduLiveMedia' in d) takeLiveMedia(d.yueduLiveMedia);
   // `#377①` 站点浮层出现 / 数量变化 ⇒ 把「当前可见带顶部」回灌（弹层才落在用户看得到的地方）
-  if (d && 'yueduLayer' in d) {
-    layerSeen.value = true;
-    // ⚠️ 只推一次不够：弹层出现瞬间 iframe 可能仍在重排（内容撑高 ⇒ frameTop 变了）
-    // ⇒ 用一串延迟重推追平布局落定（`setTimeout` 里再量一次真几何）；用户「无需固定」
-    //   ⇒ 不做常驻轮询，这几次落定后即止。
-    pushLayerViewportTop();
-    for (const delay of [120, 360, 800]) window.setTimeout(pushLayerViewportTop, delay);
-  }
+  if (d && 'yueduLayer' in d) onLayerSeen();
 }
 onMounted(() => window.addEventListener('message', onHtmlFrameMessage));
 onBeforeUnmount(() => window.removeEventListener('message', onHtmlFrameMessage));
@@ -3461,7 +3428,7 @@ function onPageScroll(): void {
   // `#815`：划词菜单同理（选区在滚出视口后就点不到了）—— 两种文字菜单的关闭条件必须一致
   if (selMenuOpen.value) hideSelMenu();
   // `#377①` 站点浮层出现后：用户滚到哪，弹层就跟着待在**可见带中央**（回灌 iframe 坐标系 Y）
-  if (layerSeen.value) pushLayerViewportTop();
+  syncLayerOnScroll();
   // ★ `#251` 滚动模式：`.se-body` 是**唯一**的滚动容器（`.se-scroll` 已 overflow:hidden）
   //   ⇒ 「向下滚过 40px」的判据改读正文格自己的 scrollTop。
   //   原来读 `.se-scroll` 的（`onPanelScroll` 里）—— 三段布局后它恒为 0，
@@ -3700,41 +3667,23 @@ function goDownloads(): void {
   void router.push('/downloads');
 }
 
-/**
- * **4-4 选中文字菜单**。
- *
- * ★★ `#255`（用户 2026-10-04）把菜单分成**一级 / 二级**：
- *   一级 = 复制 / 书签 / 字典 / 高亮 / 笔记 / 更多（最常用的六枚）
- *   二级（「更多」下拉）= 全选 / 替换 / 搜全书 / 本地字典
- *
- * 为什么必须分：Web 端横排 9 枚会撑到 **比正文还宽**（`SELMENU_HALF_W` 的左右防越界就是被它逼出来的），
- * 且越靠右的按钮越要「顺着菜单往右瞄」才找得到。
- *
- * ★ 上游对照：`res/menu/content_select_action.xml` 里带 `app:showAsAction="never"` 的条目
- *   （高亮 / 搜索正文 / 浏览器 / 分享）就是 Android 的「收进溢出菜单」语义
- *   ⇒ **上游本来就有这条分界**，本条是按用户要求重排，不是凭空发明。
- *   （上游一级是 替换/复制/书签/朗读/字典，本仓按用户口径改，理由记在此处便于日后对照。）
- *
- * ⚠️ 标签也从「划线」改成 **`高亮`** —— 内部实现本来就叫 highlight（`addHighlightFromSelection`
- *   / `HIGHLIGHT_STYLE_*`），只有按钮文案是「划线」，属历史遗留；`#256` 才做「独立配置的高亮标记」。
+/* ---------------- **4-4 选中文字菜单** ----------------
+ * 状态（选区 → 正文偏移 / 锚点 / 一二级开合 / 内联笔记输入）、定位与关闭时机
+ * 已搬到 `composables/useReaderTextMenu.ts`（本轮搬移，行为一字未改）。
+ * ★ 菜单动作（复制 / 书签 / 字典 / 高亮 / 笔记 / 更多）仍是模板直连的组件动作；
+ *   书签 / 高亮的写回在 `useReaderMarks`（借用本组暴露的 `selText` / `selPos` / `selRange`）。
  */
-const selMenuOpen = ref(false);
-/**
- * `#255`：二级菜单（「更多」）是否展开。
- * ★ 必须跟着一级一起收（见 `hideSelMenu`），否则下次选中会**自带一个开着的下拉**。
- */
-const selMoreOpen = ref(false);
-/** `#255`：下拉朝向 —— `true` = 朝下（默认朝上，理由见 `toggleSelMore()`） */
-const selMoreDown = ref(false);
-const selText = ref('');
-/** 选区起点（书签跳转用）。**现在是准确值** —— 由 `domRangeToBody()` 算出，不再是 `indexOf` 的首个命中 */
-const selPos = ref(0);
-/**
- * 选区的 `[起点, 终点)`（正文偏移）。
- * `null` = 选区**不是一段可高亮的正文**（落在标题上 / 漫画图 / 跨出正文容器）⇒ 「高亮」按钮要禁用。
- * 对齐上游：`ContentTextView.createHighlight()` 里 `if (startLine.isTitle || endLine.isTitle) return null`。
- */
-const selRange = ref<[number, number] | null>(null);
+const {
+  selMenuOpen, selMoreOpen, selMoreDown, selText, selPos, selRange, selXY, selMenuEl,
+  noteOpen, noteText,
+  hideSelMenu, showSelMenuFromSelection, suppressAutoMenu,
+  onDocMouseDown, onDocMouseUp, onSelectionChangeThrottled, toggleSelMore,
+} = useReaderTextMenu({
+  r,
+  isCtxMenuOpen: () => ctxMenuOpen.value,
+  hideCtxMenu: () => hideCtxMenu(),
+  hideHlMenu,
+});
 /**
  * 选区菜单「替换」：新建一条净化规则（对齐 Legado 的菜单 Replace 项）。
  * `#260` 起**不再是本组件里的简化弹窗** —— 改用三处共用的 `ReplaceRuleDialog`
@@ -3758,16 +3707,7 @@ async function saveRuleEdit(rule: HighlightRule): Promise<void> {
   ruleEditDraft.value = null;
   toast('已保存高亮规则');
 }
-/** 菜单锚点：`x` = 选区水平中心（已做左右防越界），`y` = 贴的那条边，`below` = 上方放不下改放下方 */
-const selXY = ref({ x: 0, y: 0, below: false });
-/** `#255`：菜单根节点（量「更多」下拉的几何用；`.rd-selmenu` 带 transform ⇒ 也是下拉的定位容器） */
-const selMenuEl = ref<HTMLElement | null>(null);
-function hideSelMenu(): void {
-  selMenuOpen.value = false;
-  noteOpen.value = false;
-  selMoreOpen.value = false; // `#255`：二级下拉必须跟着一级一起收
-  selMoreDown.value = false; // 朝向复位，否则下次开菜单会先以「上次的朝向」画一帧
-}
+/** 菜单锚点 / 根节点（`selXY` / `selMenuEl`）与 `hideSelMenu` 已随 `useReaderTextMenu` 搬走 */
 /**
  * `#256`：收起**高亮动作栏**。
  *
@@ -3784,67 +3724,18 @@ function hideHlMenu(): void {
   hlMenuOpen.value = false;
 }
 
-/* ---------------- `#807` `D3` 正文右键菜单 ---------------- */
-
-/**
- * 正文右键菜单（`#807` `D3`；`#815` 起与划词菜单**互斥分配**）。
- *
- * ## 为什么要互斥（用户 2026-11-06：「阅读界面，划词 → 菜单 和 右键菜单有重叠」）
- * `#807` 把「复制 / 搜全书 / 加书签」也挂进了右键菜单，而这三项**前提都是「有选区」**
- * —— 恰好和划词菜单重号：选中一段再右键 ⇒ 两套菜单同时抢同一批动作。
- *
- * ## 分配口径（一条铁律：**选区类动作只由划词菜单出**）
- * · **有选区 + 右键** ⇒ 本菜单**不接管**（不 `preventDefault`）：留给划词菜单 + 浏览器系统菜单（「复制」）；
- * · **无选区 + 右键** ⇒ 只保留非选区类动作：加书签（本段） / 朗读本段 / 切换分页·滚动；
- * · 图片 / iframe / PDF / canvas 一律不拦截（系统菜单的「图片另存为 / 在新标签打开」更合适）。
- *
- * 关：Esc（`onReaderEsc` 最上层）、在别处按下（`onDocMouseDown`）、正文滚动、换章 / 退出正文。
+/* ---------------- `#807` `D3` 正文右键菜单 ----------------
+ * 状态（位置 / 开关）与纯函数（`onContentContextMenu` 的分配判据与定位）已搬到
+ * `composables/useReaderContextMenu.ts`（本轮搬移，行为一字未改）。
+ * ★ 菜单里的三个动作（`ctxBookmark` / `ctxReadAloud` / `ctxToggleViewMode`）**留在组件**：
+ *   它们落在书签 / TTS / 视图模式三块，搬进来会把四组绑死。
  */
-const ctxMenuOpen = ref(false);
-const ctxXY = ref({ x: 0, y: 0 });
-/** 右键所在**段落**的正文起点（加书签 / 朗读都落在本段，而不是整章开头） */
-const ctxPos = ref(0);
-const CTX_MENU_W = 132;
-/** 3 项 ≈ 3×34 + 内边距（`#815` 删掉「复制 / 搜全书」后从 206 收窄，定位才不会偏） */
-const CTX_MENU_H = 128;
-function hideCtxMenu(): void {
-  ctxMenuOpen.value = false;
-}
-
-function onContentContextMenu(e: MouseEvent): void {
-  if (!r.chapter) return;
-  const t = e.target as HTMLElement | null;
-  // 只在**正文容器**里接管：标题/页眉/页脚/媒体区/空白处保留浏览器系统菜单
-  const content = t?.closest?.('.rd-content') as HTMLElement | null;
-  if (!content) return;
-  // 图片/iframe/PDF/画布保留浏览器系统菜单（漫画「另存为」、PDF 文本选择等）
-  // ★ 漫画整块（`.rd-comic`，含图片间隙与章节分隔条）也保留系统菜单：这里的阅读菜单
-  //   只有「加书签 / 朗读本段（禁用）/ 切换分页」——「切换分页」对图片章是**死动作**
-  //   （`pagedActive` 不含 `isComic`），与 `onPageAreaClick` 里排除 `.rd-comic` 同一口径。
-  if (t?.closest?.('img, iframe, canvas, .rd-pdf, .rd-comic')) return;
-  /**
-   * `#815` **有选区 ⇒ 不接管**：不调 `preventDefault()`，系统菜单照样弹出（「复制」用它）。
-   * 选区类动作（复制 / 搜全书 / 选中加书签 / 高亮 / 笔记…）一律归划词菜单，
-   * 避免两套菜单对「当前选区」各算一份偏移。
-   */
-  const selNow = window.getSelection();
-  if (selNow && selNow.rangeCount && (selNow.toString().trim() ?? '')) return;
-
-  e.preventDefault();
-  hideSelMenu();
-  hideHlMenu();
-  hideCtxMenu();
-
-  ctxPos.value = 0;
-  const pEl = t?.closest?.('p[data-p]') as HTMLElement | null;
-  const idx = pEl ? Number(pEl.dataset.p) : -1;
-  if (idx >= 0) ctxPos.value = hlLayout.value.starts[idx] ?? 0;
-
-  const x = Math.max(8, Math.min(e.clientX + 2, window.innerWidth - CTX_MENU_W - 8));
-  const y = Math.max(8, Math.min(e.clientY + 2, window.innerHeight - CTX_MENU_H - 8));
-  ctxXY.value = { x, y };
-  ctxMenuOpen.value = true;
-}
+const { ctxMenuOpen, ctxXY, ctxPos, hideCtxMenu, onContentContextMenu } = useReaderContextMenu({
+  r,
+  paragraphStarts: () => hlLayout.value.starts,
+  hideSelMenu,
+  hideHlMenu,
+});
 
 function ctxBookmark(): void {
   hideCtxMenu();
@@ -3893,145 +3784,8 @@ function ctxToggleViewMode(): void {
   hideCtxMenu();
   r.setViewMode(isPaged.value ? 'scroll' : 'paged');
 }
-/** 菜单大致高度与半宽：只用来判「上方放得下吗 / 左右越界吗」，比量 DOM 稳（首帧量不到会抖） */
-const SELMENU_H = 34;
-const SELMENU_HALF_W = 175;
-/**
- * 由**当前选区**决定菜单位置并显示。
- *
- * ★★ 调用时机是本轮修复的核心（用户 2026-09-28）：**只在鼠标松开（`mouseup`）/ 键盘选完之后**调用。
- * 修复前用 `selectionchange`（拖选**过程中**每 150ms 触发）直接弹菜单，造成三个问题：
- *  ① 菜单跟着光标在选区内跑，看着"先出现在光标下方、再跳到选区上方"；
- *  ② 鼠标拖过菜单时，菜单里的「复制/全选…」文字被**选进选区**（`user-select` 修复 + 拖选期不显示彻底解决）；
- *  ③ 松开时若落到浮层背景上，`click` 的 target 变成 `.se-mask` 自身 ⇒ 命中 `@click.self` ⇒ **阅读界面被关掉**。
- */
-function showSelMenuFromSelection(): void {
-  if (suppressMenu) return;
-  // `#807`：右键菜单开着时不再被「松开鼠标 / 选区变化」带出选区菜单（两者互斥）
-  if (ctxMenuOpen.value) return;
-  const sel = window.getSelection();
-  const text = sel?.toString().trim() ?? '';
-  if (!sel || !text || !sel.rangeCount) {
-    /**
-     * 选区空了要收面板 —— 但**「笔记」输入展开时不能收**。
-     *
-     * ⚠️ 先把话说准（2026-09-30 更正）：**真实鼠标点击不会清掉选区** ——
-     * `.rd-selmenu` 上挂着 `@mousedown.prevent`（见模板注释），mousedown 的默认行为被拦掉了。
-     * 所以这不是「用户会遇到的问题」。
-     *
-     * 真正会遇到的是**程序化点击**（自动化/探针 `el.click()` 只派发 click、不派发 mousedown）
-     * 以及其它会清掉选区的路径（例如浏览器把焦点移到别处）：那时 `selectionchange` 兜底
-     * 会把整个面板收掉 ⇒ 「点了『笔记』，输入框还没来得及输入就没了」。
-     * 划线不受影响，因为它用的是**已经存下来的 `selRange`**，不再读 DOM 选区；
-     * 笔记要先把字打完，所以这一段必须留住。
-     * 用户在别处按下鼠标（`onDocMouseDown`）仍会正常收掉，不会赖着不走。
-     */
-    if (!noteOpen.value) hideSelMenu();
-    return;
-  }
-  const anchor = sel.anchorNode;
-  const el = anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : (anchor as HTMLElement | null);
-  const content = el?.closest?.('.rd-content');
-  if (!content) { hideSelMenu(); return; }
-  const rect = sel.getRangeAt(0).getBoundingClientRect();
-  /**
-   * ★ 选区 → 正文偏移：**必须按段落寻址算**，不能用 `content.textContent.indexOf(text)`。
-   * 老写法有三个真问题：① `textContent` 把整块 `.rd-content`（**含标题**）拼在一起 ⇒ 偏移含标题长度；
-   * ② `indexOf` 返回的是**首次出现**位置 ⇒ 选正文里重复出现的短语（「他说」这类）必然定位错；
-   * ③ `textContent` 在段落之间**没有分隔符** ⇒ 与渲染时的段落结构对不上。
-   * 这三点对「划线」是致命的（划歪、划到别处），对书签跳转同样是错的。
-   *
-   * ★★ 还要 `trimRange`：菜单/落库的文字是 trim 过的，而选区端点常多吃一个空格/换行。
-   * 区间与文字**必须同源** —— 不同源的后果是 `reanchor()` 判定「这里不是我要的文字」
-   * 然后跑去找别处的同一句话（实测过：高亮被挪到了另一段）。所以顺序是
-   * **先裁区间，再由区间切出文字**，绝不用 `selection.toString()` 当文字来源。
-   */
-  const range0 = sel.getRangeAt(0);
-  const layout = buildChapterText(r.displayParagraphs ?? []);
-  const mapped = domRangeToBodyEx(layout, content as HTMLElement, {
-    startContainer: range0.startContainer,
-    startOffset: range0.startOffset,
-    endContainer: range0.endContainer,
-    endOffset: range0.endOffset,
-  });
-  const raw = mapped.range;
-  const trimmed = raw ? trimRange(layout.text, raw[0], raw[1]) : null;
-  selRange.value = trimmed && trimmed[1] > trimmed[0] ? trimmed : null;
-  selText.value = selRange.value ? layout.text.slice(selRange.value[0], selRange.value[1]) : text;
-  selPos.value = selRange.value ? selRange.value[0] : 0;
-  if (!selRange.value) {
-    /**
-     * 铁律 3（兜底必须留痕）：选区映射不上时**必须**能查出来。
-     * 否则用户看到的是「选中了字、点『划线』却点不动」，而控制台一片安静，无从下手。
-     */
-    console.warn(
-      '[reader] 选区无法映射到正文偏移（划线/笔记不可用）：'
-      + `why=${mapped.why ?? '区间为空'}`
-      + ` paragraphs=${layout.starts.length}`
-      + ` raw=${raw ? raw.join('~') : 'null'}`
-      + ` trimmed=${trimmed ? trimmed.join('~') : 'null'}`
-      + ` contentParas=${content.querySelectorAll('p[data-p]').length}`
-      + ` selection=${JSON.stringify(text.slice(0, 20))}`,
-    );
-  }
-  const cx = Math.round(rect.left + rect.width / 2);
-  const x = Math.min(Math.max(cx, SELMENU_HALF_W + 8), window.innerWidth - SELMENU_HALF_W - 8);
-  // 选区贴近顶部（上方放不下菜单）⇒ 改放选区下方；否则一律贴选区上方
-  const below = rect.top < SELMENU_H + 12;
-  selXY.value = { x, y: below ? Math.round(rect.bottom + 8) : Math.round(rect.top - 8), below };
-  selMenuOpen.value = true;
-}
-/** 「全选」会把菜单顶到整个正文的包围盒上（位置没意义）⇒ 这段时间不重定位 */
-let suppressMenu = false;
-/** 鼠标左键是否还按着（拖着选字的过程中不弹菜单 —— 见 showSelMenuFromSelection 的注释） */
-let pointerDown = false;
-function onDocMouseDown(e: MouseEvent): void {
-  const t = e.target as HTMLElement | null;
-  if (t?.closest?.('.rd-selmenu')) return; // 点菜单本身：不动（否则会先把自己收掉）
-  /**
-   * `#256`：同理，点**高亮动作栏**自身也不能先把它收掉 ——
-   * 元素在 `mousedown` 与 `mouseup` 之间被移除时，浏览器**不再派发 `click`**
-   * ⇒ 五个动作全都会「点了没反应」。
-   */
-  if (t?.closest?.('[data-hl-menu]')) return;
-  pointerDown = true;
-  hideHlMenu(); // `#256`：动作栏的关闭时机与选区菜单**不同源**（理由见 hideHlMenu）
-  hideCtxMenu(); // `#807`：左键/右键在别处按下 ⇒ 先收右键菜单（右键会由 contextmenu 重新定位）
-  /**
-   * `#815` **互斥分配**：右键 + 已有选区 ⇒ **保留**划词菜单，不要收掉。
-   * 此时右键菜单自己不会弹（`onContentContextMenu` 有选区直接返回到系统菜单），
-   * 于是「选区类动作」只有划词菜单这一套 —— 两套菜单不会同时抢同一批动作。
-   */
-  if (e.button === 2 && (window.getSelection()?.toString().trim() ?? '')) return;
-  hideSelMenu(); // 开始新的选择：先收起上一轮的菜单
-}
-function onDocMouseUp(e: MouseEvent): void {
-  const t = e.target as HTMLElement | null;
-  pointerDown = false;
-  // `#807`：只对左键弹选区菜单 —— 右键的 `mouseup` 也会走到这里，
-  //   否则用户「选中一段 → 右键」会同时冒出选区菜单和右键菜单。
-  if (e.button !== 0) return;
-  if (t?.closest?.('.rd-selmenu')) return;
-  // ★ 松开在**按钮/输入框**上不弹：点顶部工具栏（如「☰ 目录」）时，正文里可能还残留着上一段选区，
-  //   若照弹就会出现「点了目录按钮、菜单又冒出来」的怪现象。
-  if (t?.closest?.('button, a, input, select, textarea')) return;
-  // ★ 等本 tick 结束再读：mouseup 当下读到的可能是**拖选过程中**的旧选区
-  window.setTimeout(showSelMenuFromSelection, 0);
-}
-/**
- * 选区变化：**拖拽中只收不弹**；非拖拽（键盘 Shift+方向键、程序性选择）才跟随更新。
- * 节流 150ms（键盘连续选择时避免频繁 layout）。
- */
-let selTimer = 0;
-function onSelectionChangeThrottled(): void {
-  if (pointerDown) { hideSelMenu(); return; }
-  if (selTimer) return;
-  selTimer = window.setTimeout(() => {
-    selTimer = 0;
-    if (pointerDown) { hideSelMenu(); return; }
-    showSelMenuFromSelection();
-  }, 150);
-}
+/** `showSelMenuFromSelection` / `onDocMouseDown` / `onDocMouseUp` / `onSelectionChangeThrottled`
+ *  与 `SELMENU_H` / `SELMENU_HALF_W` 已随 `useReaderTextMenu` 搬走（行为一字未改）。 */
 /**
  * `#370` **关闭当前最上层**（用户需求：「将详情页/阅读页两个页面进行独立，保留各页面
  * 按钮、功能、布局等不变」；书院/影院 = 点卡片进详情 → 点目录进阅读，两层各自可退）。
@@ -4093,76 +3847,7 @@ async function copySelection(): Promise<void> {
   }
   hideSelMenu();
 }
-/** 当前选区的视口矩形（`null` = 选区已经没了） */
-function selectionRect(): DOMRect | null {
-  const sel = window.getSelection();
-  if (!sel || !sel.rangeCount) return null;
-  const b = sel.getRangeAt(0).getBoundingClientRect();
-  return b.width || b.height ? b : null;
-}
-
-/**
- * `#255`：开关「更多」二级下拉。
- *
- * ## 为什么朝向 / 位置必须**量过再定**（第一版在这里连着翻两次车）
- *
- * **第一次翻车**：写死「菜单挂在选区上方 ⇒ 下拉也向上」（理由是「向下会盖住刚选中的字」）。
- * 探针实测下拉顶边 = **-15px**（最上面一行被视口裁掉）。根因：菜单自身「在上/在下」用的判据是
- * `rect.top < SELMENU_H + 12` —— 那是个**估计值**（46px），于是 `selTop ∈ [46, ~160]` 这一带里
- * **菜单在上、可上方只够放菜单（34px）、放不下下拉（~112px）**。
- *
- * **第二次翻车**：改成「放不下就往下翻」之后，视口不裁了，但下拉**正好压住刚选中的那句字**
- * （探针量到 下拉 143~259 覆盖 选区 154~179）。
- *
- * ⇒ 正解是**把整个浮动组挪到选区另一侧**，而不是只翻下拉：
- *   ① 先按「下拉背离选区」渲染（菜单在上 ⇒ 下拉朝上，反之朝下）；
- *   ② 量下拉实际高度；上方连「菜单 + 下拉」都放不下、而选区**下方**还有地方 ⇒
- *      把菜单本体一起改挂到选区下方（`selXY.below = true`），下拉自然朝下
- *      ⇒ 覆盖的是选区**下面的**正文（与 Android 溢出菜单同观感），选中那句字始终露着；
- *   ③ 反向对称处理「菜单在下但下方放不下」。
- *
- * ★ 本仓一贯的取舍：**几何结论要量，不要用估计值推断**（`#224`/`#244` 的 CSS 坑同源）。
- */
-async function toggleSelMore(): Promise<void> {
-  if (selMoreOpen.value) { selMoreOpen.value = false; return; }
-  const EDGE = 8; // 与视口留 8px，别贴着边
-  /**
-   * 浮动组与选区之间的**固有间隙**：菜单本体 16px（`showSelMenuFromSelection` 给的 `-8px`
-   * 加上 CSS `translate(… -8px)`）+ 下拉与菜单之间的 6px。写死是因为它由两处 CSS/JS 决定，
-   * 量不出来；但它与「放不放得下」相关的是**菜单与下拉的实际尺寸**，那两个还是要量。
-   */
-  const GAP = 16 + 6;
-  selMoreDown.value = selXY.value.below; // 先按「背离选区」渲染
-  selMoreOpen.value = true;
-  await nextTick();
-  const menuBox = selMenuEl.value?.getBoundingClientRect();
-  const selRect = selectionRect();
-  const dropH = selMenuEl.value?.querySelector<HTMLElement>('.rd-sel-more')?.getBoundingClientRect().height ?? 0;
-  if (!menuBox || !selRect || !dropH) return;
-  /** 整组（菜单 + 下拉 + 间隙）的高度 —— 判断的是它，不是下拉自己 */
-  const block = GAP + menuBox.height + dropH;
-  const fitsUp = selRect.top - block >= EDGE;                       // 整组都在选区上方
-  const fitsDown = window.innerHeight - selRect.bottom - block >= EDGE; // 整组都在选区下方
-  /**
-   * ① 保持菜单原本在哪一侧；那一侧放不下、而**另一侧放得下**时才整组翻过去。
-   * 两侧都放不下（窗口矮到装不下整条菜单）⇒ 保持不动 + 留痕（铁律 3），
-   * 宁可压住一点正文，也不要把菜单裁到视口外 —— 裁掉的那部分**点都点不到**。
-   */
-  const flip = selXY.value.below ? (!fitsDown && fitsUp) : (!fitsUp && fitsDown);
-  if (flip) {
-    selXY.value = selXY.value.below
-      ? { x: selXY.value.x, y: Math.round(selRect.top - 8), below: false }   // 整组挪到选区上方
-      : { x: selXY.value.x, y: Math.round(selRect.bottom + 8), below: true }; // 整组挪到选区下方
-    selMoreDown.value = selXY.value.below;
-    await nextTick();
-  } else if (!fitsUp && !fitsDown) {
-    console.warn(
-      '[reader] 「更多」下拉两侧都放不下（窗口太矮）：'
-      + `block=${Math.round(block)} selTop=${Math.round(selRect.top)} selBottom=${Math.round(selRect.bottom)}`
-      + ` vh=${window.innerHeight}`,
-    );
-  }
-}
+/** `selectionRect` 与 `toggleSelMore` 已随 `useReaderTextMenu` 搬走（行为一字未改） */
 function selectAllText(): void {
   // 分页时「全选」只能选**当前页**（轨道里还有前后页；选到隐藏页会拿到看不见的文字）
   const content = pagedActive.value
@@ -4174,8 +3859,7 @@ function selectAllText(): void {
   const sel = window.getSelection();
   sel?.removeAllRanges();
   sel?.addRange(range);
-  suppressMenu = true;
-  window.setTimeout(() => { suppressMenu = false; }, 400);
+  suppressAutoMenu();
   // `#255`：全选后一级菜单**留在原地**（它现在盖在全文包围盒上、位置已无意义，
   // 但它是用户下一步操作的入口，收掉反而要多选一次）—— 只收起二级下拉，别让它悬在半空。
   selMoreOpen.value = false;
@@ -5466,8 +5150,6 @@ const {
  *   `ruleEditCreating`，属第 6 组「高亮规则」，只从本组读 `hlMenuText` / `hlMenuTime`。
  */
 const {
-  noteOpen,
-  noteText,
   hlMenuOpen,
   hlMenuXY,
   hlMenuTime,
@@ -5487,7 +5169,7 @@ const {
   saveHlNote,
   copyHighlightText,
   removeCurrentHighlight,
-} = useReaderMarks({ r, selRange, selText, selPos, hideSelMenu, bodyEl });
+} = useReaderMarks({ r, selRange, selText, selPos, hideSelMenu, noteOpen, noteText, bodyEl });
 
 /**
  * 第 6 组「高亮规则」的编辑器草稿 + 动作栏「创建规则」（`composables/useReaderHighlightRule.ts`）。

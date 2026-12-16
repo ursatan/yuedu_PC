@@ -17,7 +17,9 @@ import {
  *    `openNoteInput` + `saveNote`（带笔记的划线）；
  *  · 点已有高亮 → 动作栏：`onHighlightClick` / `openHighlightMenu` / `openHlStyle` /
  *    `onHlStyleChange` / `openHlNote` / `saveHlNote` / `copyHighlightText` / `removeCurrentHighlight`；
- *  · 上面这些动作的浮层状态（动作栏 / 样式对话框 / 备注框 / 内联笔记输入）。
+ *  · 上面这些动作的浮层状态（动作栏 / 样式对话框 / 备注框）。
+ *  · 内联笔记输入（`noteOpen` / `noteText`）**不在这里**：它渲染在划词菜单里，
+ *    归属 `useReaderTextMenu`（`hideSelMenu()` 要能一起收掉），本组只借用。`
  *
  * ⚠️ 刻意**没搬**（留在组件里）：
  *  · 渲染侧（`hlLayout` / `hlRanges` / `hlSegments` / `ruleMatches`）—— 它跟分页切片
@@ -39,16 +41,20 @@ export interface ReaderMarksDeps {
   selPos: Ref<number>;
   /** 收起划词菜单（动作完成后由本组调用） */
   hideSelMenu: () => void;
+  /**
+   * 划词菜单里的内联笔记输入状态（`noteOpen` / `noteText`）。
+   * ★ 归属在 `useReaderTextMenu`：它渲染在划词菜单里、且必须能被 `hideSelMenu()` 一起收掉；
+   *   本组只负责「写什么 / 何时保存」。
+   */
+  noteOpen: Ref<boolean>;
+  noteText: Ref<string>;
   /** 滚动容器（内联笔记输入的聚焦用） */
   bodyEl: Ref<HTMLElement | null>;
 }
 
 export function useReaderMarks(deps: ReaderMarksDeps) {
-  const { r, selRange, selText, selPos, hideSelMenu, bodyEl } = deps;
+  const { r, selRange, selText, selPos, hideSelMenu, noteOpen, noteText, bodyEl } = deps;
 
-  /** 选区菜单「笔记」的内联输入（不用 `window.prompt`：它会阻塞整个页面，且样式与阅读界面完全脱节） */
-  const noteOpen = ref(false);
-  const noteText = ref('');
   /**
    * `#256` 点已有高亮弹出的**动作栏**（对齐上游 `showHighlightActionMenu`，
    * `ReadBookActivity.kt:1148-1183`：样式 / 备注 / 创建规则 / 复制 / 删除）。
