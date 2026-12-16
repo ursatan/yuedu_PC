@@ -21,6 +21,10 @@ import { useReaderToolbar } from '../composables/useReaderToolbar';
 // `#808` `D9` 自动滚动（帧循环 + 互斥停，行为一字未改）
 import { useReaderAutoScroll } from '../composables/useReaderAutoScroll';
 import { useReaderComments } from '../composables/useReaderComments';
+// `#221` 页眉 / 页脚信息位（三段模板 + 显隐三态 + 30s 时钟 / 电池，行为一字未改）
+import { useReaderTipBar } from '../composables/useReaderTipBar';
+// 阅读进度（几何 + 总进度文本 + scrolledDown，行为一字未改）
+import { useReaderProgress } from '../composables/useReaderProgress';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { useAudioStore, type AudioChapter } from '../stores/audio';
 // 视频播放浮窗（Legado 视频类源的目录即播放列表 —— 用户要求「点目录项直接切播放页」）
@@ -112,12 +116,9 @@ import { matchHighlightRules } from '@yuedu/core/highlight-rule-matcher';
 // media-extract 自 `#374` 起依赖链已收敛到零依赖叶子，可安全进浏览器 bundle）
 // `#376`：LIVE 桥报文的 format 也用同一实现补（桥内不抄第二份判据）
 import { inferPlayFormat, mediaFromRaw, unwrapPlayerUrl } from '@yuedu/core/media-extract';
-// `#221`：页眉 / 页脚的模板解析（纯函数在契约层，UI 只负责取值与渲染）
+// `#221`：页眉 / 页脚的模板解析已随 `useReaderTipBar` 搬走（纯函数仍在契约层）
 import {
   encodeItemKey,
-  readTipDefaultTemplate,
-  renderReaderInfoTemplate,
-  type ReaderInfoValues,
   type ReadSessionMode,
 } from '@yuedu/core/contract';
 import ReaderTipBar from './ReaderTipBar.vue';
@@ -393,16 +394,23 @@ const pagedReady = paged.ready;
 const pageCount = paged.pageCount;
 
 /**
- * 正文区是否**已经向下滚过**（页眉 `headerMode = 0` 的「自动隐藏」判据）。
- *
- * ⚠️ 声明位置在 `#825` 分页状态机**之前**：`gotoPage` 会写它（翻过页 = 收起页眉），
- * 而本文件里有若干**顶层 `watch`** 直接读 `curPage`（`watch` 建表时会先跑一次 getter）。
+/* ---------------- 阅读进度（几何 + 总进度文本） ----------------
+ * `scrolledDown` / `curImg` / `readRatio` / `totalCh` / `comicImgCount` / `totalPct` / `totalPctText` /
+ * `updateProgress` / `onPanelScroll`（含 `progressRaf` 一帧一次的闸门）已搬到
+ * `composables/useReaderProgress.ts`（本轮搬移：state + 纯函数 + watch 原样搬出，行为一字未改）。
+ * ★ 解构名与搬走前逐字一致 —— `<template>` 与 `useReaderPaging` 按名字取用；
+ *   `bodyEl` / `curPage` / `comicCurIdx` 在组件里声明比这里靠后 ⇒ 惰性读（见 composable 头注释）。
  */
-/** 正文区是否**已经向下滚过**（页眉 `headerMode = 0` 的「自动隐藏」判据） */
-const scrolledDown = ref(false);
-// 翻章后回到新的一章 ⇒ 页眉重新露出（不翻页的话滚动归零也会触发，这里是双保险：
-// 某些章节内容不足一屏、根本不会触发 scroll 事件）
-watch(() => r.chapterIdx, () => { scrolledDown.value = false; });
+const { scrolledDown, totalCh, totalPctText, updateProgress, scheduleProgress, onPanelScroll } = useReaderProgress({
+  r,
+  isComic,
+  bodyEl: () => pageBodyEl.value,
+  scrollEl: () => scrollEl.value,
+  pagedActive,
+  pageCount,
+  curPage: () => curPage.value,
+  comicCurIdx: () => comicCurIdx.value,
+});
 
 /**
  * 第 3 组「滚动与翻页」的**分页状态机**：`curPage` / `flip` / `gotoPage` / `turnPage` /
@@ -2460,18 +2468,6 @@ watch(() => r.open, (open) => {
 // `#841` 切图片展示模式（FULL/SINGLE/TEXT）也复位缩放（对齐「切模式复位 1x」）
 watch(comicStyle, () => { comicZoom.value = 1; });
 
-/**
- * **4-2 半透明浮动进度条**。
- *  · 漫画：`章回名 · 图 x/y · 章节 x/y · 总进度 %`
- *  · 书籍：`章节名 · 章节 x/y · 总进度 %`
- * 「总进度」= `(已读完章数 + 本章内进度) / 总章数`；本章内进度：漫画按**当前图序号**，
- * 文本按**已滚过的正文比例**（用 rect 计算，不依赖 offsetParent）。
- */
-const curImg = ref(1);
-const readRatio = ref(0);
-const totalCh = computed(() => r.detail?.chapters?.length ?? 0);
-const comicImgCount = computed(() => (isComic.value ? (r.chapter?.paragraphs?.length ?? 0) : 0));
-
 /* ============================ `#308` 正文 HTML（订阅源 / 组装型） ============================ */
 
 /**
@@ -3448,76 +3444,6 @@ async function navReload(): Promise<void> {
 
 // 换章要复位导航栈，否则会沿用上一章的来路
 watch(() => r.chapterIdx, () => { resetNav(); stopAutoScroll(); });
-const totalPct = computed(() => {
-  const n = totalCh.value;
-  if (!n || !r.chapter) return 0;
-  const done = Math.max(0, r.chapterIdx);
-  const within = isComic.value ? (comicImgCount.value ? curImg.value / comicImgCount.value : 1) : readRatio.value;
-  const pct = ((done + Math.min(1, Math.max(0, within))) / n) * 100;
-  return Math.min(100, Math.max(0, pct));
-});
-/**
- * 总进度的**显示文本**：位数自适应。
- *
- * 为什么不能直接用整数：一本 2170 章的书，第 1 章读到底也只有 `0.046%` ——
- * 四舍五入成整数会**长时间显示 0%**，看着像坏了。所以 <1% 给两位、<10% 给一位、其余取整。
- */
-const totalPctText = computed(() => {
-  const p = totalPct.value;
-  if (p >= 10) return `${Math.round(p)}%`;
-  if (p >= 1) return `${p.toFixed(1)}%`;
-  return `${p.toFixed(2)}%`;
-});
-function updateProgress(): void {
-  // ★ `#251`：几何基准改用**正文格 `.se-body`**（唯一滚动容器）。
-  //   旧注释说「用 .se-scroll」的前提是页眉页脚在滚动内容里 —— 三段布局后它们在容器外面，
-  //   `.se-scroll` 的 bottom 会把页脚高度算进可视区，读数会偏；正文格才是「用户看到的正文窗口」。
-  const el = pageBodyEl.value ?? scrollEl.value;
-  if (!el || !r.chapter) return;
-  // `#224` **分页模式**：整列都在视口内 ⇒ 滚动那套几何算出来恒为 1（读数不动）。
-  // 改用「当前页 / 总页数」—— 这也正是分页语义下用户理解的「读到哪了」。
-  if (pagedActive.value) {
-    const n = pageCount.value;
-    readRatio.value = n <= 1 ? 1 : Math.min(1, Math.max(0, (curPage.value - 1) / n));
-    return;
-  }
-  if (isComic.value) {
-    // `#834` 按**占位容器**计数，不能按 `.rd-comic img` —— 只有预取完成的图才挂 `<img>`，
-    // 按 img 数会把「读到第几张」算小（未加载的图全被漏掉）。
-    // `#841` 三章拼接后容器里同时有前/后章 ⇒ **只按当前章**统计（data-cch），
-    // 视口落在下一章算本章读完、落在上一章算本章未开始。
-    const top = el.getBoundingClientRect().top + 8;
-    const all = Array.from(el.querySelectorAll<HTMLElement>('.rd-comic .rd-imgwrap[data-cch]'));
-    const count = comicImgCount.value;
-    if (!all.length || !count) { curImg.value = 1; readRatio.value = 1; return; }
-    const cur = comicCurIdx.value;
-    let idx = count;
-    const vis = all.find((w) => w.getBoundingClientRect().bottom > top);
-    if (vis) {
-      const ch = Number(vis.dataset['cch']);
-      if (ch < cur) idx = 1;
-      else if (ch > cur) idx = count;
-      else idx = Number(vis.dataset['ci']) + 1;
-    }
-    curImg.value = Math.min(count, Math.max(1, idx));
-    readRatio.value = curImg.value / count;
-    return;
-  }
-  const content = el.querySelector<HTMLElement>('.rd-content');
-  if (!content) { readRatio.value = 1; return; }
-  const bodyRect = el.getBoundingClientRect();
-  const cRect = content.getBoundingClientRect();
-  const h = cRect.height || 1;
-  readRatio.value = Math.min(1, Math.max(0, (bodyRect.bottom - cRect.top) / h));
-}
-let progressRaf = 0;
-function onPanelScroll(): void {
-  // ★ `#251`：`.se-scroll` 已改 `overflow: hidden`（自身不滚）⇒ 这个回调正常**永远不触发**，
-  //   保留只为防御：万一未来布局回退成「.se-scroll 可滚」，进度条不至于静默失灵。
-  //   「向下滚过 40px」的判据已移到 `onPageScroll`（读 `.se-body`，唯一滚动容器）。
-  if (progressRaf) return;
-  progressRaf = requestAnimationFrame(() => { progressRaf = 0; updateProgress(); });
-}
 
 /**
  * `#224` 分页时列容器（`.se-body`）的横向滚动回调。
@@ -3544,10 +3470,9 @@ function onPageScroll(): void {
   //   偏好还是分页时会误把详情页的竖向滚动当成「翻页」。
   if (!pagedActive.value) {
     scrolledDown.value = el.scrollTop > 40;
-    if (progressRaf) return;
-    progressRaf = requestAnimationFrame(() => {
-      progressRaf = 0;
-      updateProgress();
+    // 进度更新与「无限滚动 / 漫画三章交接」在**同一帧**（一帧至多一次几何判定）；
+    // 闸门在 `useReaderProgress` 里，与 `onPanelScroll` 共用同一个 `requestAnimationFrame`。
+    scheduleProgress(() => {
       // `#833` 无限滚动：与进度更新同一帧（一帧至多一次几何判定）
       infOnScroll();
       // `#841` 漫画三章拼接：同一拍做方向判定 + 交界交接
@@ -5519,103 +5444,17 @@ watch(() => r.chapter, (ch) => {
   hlNoteOpen.value = false;
 });
 
-/** `{时间}`：页眉常显时间，不能只在打开时算一次 ⇒ 30s 走一格 */
-const tipClock = ref(new Date());
-let tipClockTimer = 0;
-
-/**
- * `{电量}`：Web 只有部分浏览器实现了 `navigator.getBattery()`。
- * ★ 拿不到就是 `null`（渲染成空串）—— 编一个「0%」比留空更糟。
+/* ---------------- `#221` 页眉 / 页脚（信息位渲染 + 显隐判据） ----------------
+ * `tipClock` / `tipBattery` / `chapterTextLength` / `readerInfoValues` / `tipText` /
+ * `headerTip` / `footerTip` / `headerVisible` / `footerVisible`（连 30s 时钟与电池探测的起停）
+ * 已搬到 `composables/useReaderTipBar.ts`（本轮搬移：state + 纯函数 + 生命周期原样搬出，
+ * 行为一字未改）。★ 解构名与搬走前逐字一致 —— `<template>` 按名字取用；
+ * 依赖（`pagedActive` / `scrolledDown` / `totalPctText`）全部参数注入，composable 里不碰组件状态。
  */
-const tipBattery = ref<number | null>(null);
-
-
-/**
- * `{正文字数}`（**本仓扩展**，上游没有这个占位符/信息位）：**本章**正文字数。
- *
- * ## 口径（用户 2026-10-04 拍板：「本章正文字数」）
- *  = 去掉所有空白字符后的长度（**含标点**）—— 与常见「字数统计」一致。
- *  · **只算正文段落**，不含章节标题（否则同一章会因为标题长短而飘）；
- *  · 用 `displayParagraphs`（显示层，与正文渲染、高亮坐标**同一份**，见 `hlLayout` 的注释）
- *    ⇒ 开了简繁转换后数字跟着变，与用户眼睛看到的一致。
- *  · `\s` 本身已包含全角空格 U+3000（中文缩进常用）⇒ 不用额外补字符类。
- *
- * ⚠️ 媒体类章节（视频 / m3u8 / 文件）的 `paragraphs` **本来就是空的**（正文在 `media` 里）
- *   ⇒ 显示「0」是**对的**，不是算错。见 `stores/reader.ts` 里 `detailErr` 那段注释。
- *
- * ★ 类型门控（用户 2026-10-06 反馈，`#301`）：**只有文本类（book / article）才显示字数**；
- *   音频 / 图片（漫画）/ 文件 / 视频四类返回**空串**（占位符渲染成空，而不是误导性的「0」）。
- *   判据用 `r.detail?.kind`（契约 `UnifiedItem['kind']`：book / video / article / audio / image / file）
- *   —— 与本文件既有的 `isComic` / `isAudio` 同一数据源，不引入第二份类型真相。
- */
-const chapterTextLength = computed(() => {
-  const k = r.detail?.kind;
-  if (k === 'video' || k === 'audio' || k === 'image' || k === 'file') return '';
-  let n = 0;
-  for (const p of r.displayParagraphs ?? []) n += p.replace(/\s+/gu, '').length;
-  return String(n);
-});
-
-const readerInfoValues = computed<ReaderInfoValues>(() => {
-  const d = tipClock.value;
-  return {
-    bookName: r.detail?.title ?? '',
-    chapterTitle: r.displayTitle ?? '',
-    time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
-    battery: tipBattery.value,
-    // ⚠️ 滚动模式**没有「页」**这个概念 ⇒ 页码留空；`#222` 起分了页才填。
-    //    默认值因此不用 `pageAndTotal`（那会渲染成「/  12%」），见契约里 `tipFooterRightTemplate` 的注释。
-    page: '',
-    totalPages: '',
-    readProgress: totalPctText.value,
-    chapter: String(r.chapterIdx + 1),
-    totalChapters: String(totalCh.value),
-    textLength: chapterTextLength.value,
-  };
-});
-
-/** 渲染一段信息位：`非空自定义模板` 优先，否则用该信息位的默认模板（上游 `ReadTipConfig.effectiveTemplate`）
- *
- * ⚠️ 面板里「留空 = 用上面选的内容的默认模板」—— 但输入框清空后存的是**空串**（不是 null），
- *  `??` 会把空串当成「有模板」⇒ 该信息位永远渲染成空白，切换「内容」选项也看不到变化。
- *  这里按**去空白后是否为空**判定，空串/纯空格一律回落到默认模板。 */
-function tipText(tip: number, tpl: string | null): string {
-  const text = tpl && tpl.trim() ? tpl : readTipDefaultTemplate(tip);
-  if (!text) return '';
-  return renderReaderInfoTemplate(text, readerInfoValues.value);
-}
-
-const headerTip = computed(() => ({
-  left: tipText(r.readStyle.tipHeaderLeft, r.readStyle.tipHeaderLeftTemplate),
-  middle: tipText(r.readStyle.tipHeaderMiddle, r.readStyle.tipHeaderMiddleTemplate),
-  right: tipText(r.readStyle.tipHeaderRight, r.readStyle.tipHeaderRightTemplate),
-}));
-const footerTip = computed(() => ({
-  left: tipText(r.readStyle.tipFooterLeft, r.readStyle.tipFooterLeftTemplate),
-  middle: tipText(r.readStyle.tipFooterMiddle, r.readStyle.tipFooterMiddleTemplate),
-  right: tipText(r.readStyle.tipFooterRight, r.readStyle.tipFooterRightTemplate),
-}));
-
-/** 页眉可见性：`2` 隐藏 / `1` 始终显示 / `0` 自动（向下滚动阅读时收起） */
-const headerVisible = computed(() => {
-  if (!r.chapter) return false;
-  const m = r.readStyle.headerMode;
-  if (m === 2) return false;
-  if (m === 1) return true;
-  /**
-   * ★★ `#811`/`#825` **分页模式下页眉常显**（`0` 档不自动隐藏）。
-   *
-   * 「自动隐藏」是**滚动语义**（向下滚过 40px 收起，见 `onPageScroll`）。分页模式没有纵向滚动，
-   * `scrolledDown` 只是「翻到第 2 页」的副作用（`gotoPage` 写着 `n > 1`）。
-   * 若在分页里按它收页眉，`.rd-tip-off` 从占位变 `display:none` ⇒ `.se-body` 可用高突变
-   * ⇒ 触发一轮重建并改页高（`#811` 实测：按 → 后页码变 2/11 但视觉停在第 1 页，
-   * 用户看到的就是「翻页失效」）。⇒ 页眉高度稳定 = 页高稳定，翻页才可靠。
-   */
-  if (pagedActive.value) return true;
-  return !scrolledDown.value;
-});
-/** 页脚可见性：`0` 显示 / `1` 隐藏（上游 `getFooterModes`） */
-const footerVisible = computed(() => !!r.chapter && r.readStyle.footerMode !== 1);
+const {
+  tipClock, tipBattery, chapterTextLength, readerInfoValues, tipText,
+  headerTip, footerTip, headerVisible, footerVisible,
+} = useReaderTipBar({ r, pagedActive, scrolledDown, totalPctText });
 
 /**
  * 第 5 组「书签 / 标注」的**写回**：选区动作（书签 / 划线 / 笔记）+ 高亮动作栏 + 备注框
@@ -5705,19 +5544,7 @@ const { onKey, readerModalOpen, scrollByScreen } = useReaderKeyboard({
 onMounted(() => {
   // ★ `#144`：进入阅读 = 阅读时长开始计时（离开/关页/翻章各自结算，见 stores/reader.ts）
   r.beginReadSession();
-  tipClockTimer = window.setInterval(() => {
-    tipClock.value = new Date();
-  }, 30_000);
-  void (async () => {
-    try {
-      const nav = navigator as Navigator & { getBattery?: () => Promise<{ level: number }> };
-      if (typeof nav.getBattery !== 'function') return;
-      const b = await nav.getBattery();
-      tipBattery.value = Math.round((b.level ?? 0) * 100);
-    } catch {
-      tipBattery.value = null;
-    }
-  })();
+  // `{时间}` 的 30s 时钟与 `{电量}` 的探测已随 `useReaderTipBar` 一起搬走（在那边 `onMounted` 起表）
   window.addEventListener('keydown', onKey);
   // `#811` 逃生口：**捕获阶段**（第三个参数 true）—— 优先于 `onKey` 与所有菜单的冒泡监听
   window.addEventListener('keydown', onForceScrollKey, true);
@@ -5773,7 +5600,7 @@ onBeforeUnmount(() => {
   pendingTailFor.value = null; // `#829` 卸载时清掉在途落点
   // `#432`：组件卸载也要解锁背景滚动（否则整站从此滚不动）
   releaseBodyScrollLock();
-  if (tipClockTimer) window.clearInterval(tipClockTimer);
+  // `{时间}` 的 30s 时钟已随 `useReaderTipBar` 搬走（停表在那边 `onBeforeUnmount`）
   clearFlip(); // `#830` 卸载时清掉翻页动画的 timer
   infResetState(); // `#833` 卸载：作废拼接章与在途预取（避免落到已关闭的浮层）
   pageRO?.disconnect();

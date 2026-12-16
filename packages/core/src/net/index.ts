@@ -332,6 +332,25 @@ export function resetCoverLanePeak(): void {
 }
 
 /**
+ * 令牌桶用的**可替换时钟**。
+ *
+ * 为什么要有这个缝：桶的语义是「按时间补令牌」，而它的回归用例若只能靠「真跑一会儿再数令牌」，
+ * 判据就会被机器负载与 OS 的分块长度左右（Windows 上时红时绿，Linux 高负载时也红）。
+ * 注入时钟之后，单测可以逐毫秒推进、把「补多少 / 等多久 / 取整方向」锁成确定性。
+ *
+ * ★ 默认实现与从前**逐字等价**：`Date.now()` + 全局 `setTimeout`，生产路径一行没变。
+ * ★ 这个缝只给内部单测用（见文件末尾的 `__testing`），不进任何公开参数表。
+ */
+export interface TokenBucketClock {
+  now(): number;
+  setTimeout(fn: () => void, ms: number): void;
+}
+const realBucketClock: TokenBucketClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => { setTimeout(fn, ms); },
+};
+
+/**
  * 全局令牌桶：**唯一**的带宽闸门。
  *
  * 语义：取到令牌才允许把这段字节读进来。速率 = `maxBytesPerSec`，桶容量 = 速率的 1/4
@@ -339,11 +358,16 @@ export function resetCoverLanePeak(): void {
  */
 class TokenBucket {
   private tokens = 0;
-  private last = Date.now();
+  private last: number;
   private waiters: Array<{ need: number; resolve: () => void }> = [];
 
+  /** `clock` 缺省 = 真实时钟（`Date.now` / 全局 `setTimeout`）—— 生产路径的构造点不传第二参 */
+  constructor(private readonly clock: TokenBucketClock = realBucketClock) {
+    this.last = clock.now();
+  }
+
   private refill(): void {
-    const now = Date.now();
+    const now = this.clock.now();
     const rate = netGuardConfig().maxBytesPerSec;
     this.tokens = Math.min(capacityOf(rate), this.tokens + ((now - this.last) / 1000) * rate);
     this.last = now;
@@ -363,7 +387,7 @@ class TokenBucket {
       const waitMs = Math.max(5, Math.ceil((miss / rate) * 1000));
       await new Promise<void>((resolve) => {
         this.waiters.push({ need, resolve });
-        setTimeout(() => {
+        this.clock.setTimeout(() => {
           const i = this.waiters.findIndex((w) => w.resolve === resolve);
           if (i >= 0) {
             this.waiters.splice(i, 1);
@@ -378,6 +402,15 @@ function capacityOf(rate: number): number {
   return Math.max(64 * 1024, Math.floor(rate / 4));
 }
 const bucket = new TokenBucket();
+
+/**
+ * **内部测试缝**（不是公开 API 的语义承诺）：把令牌桶本体与容量公式暴露给
+ * `net/token-bucket.test.ts`，让「补令牌速率 / 取整方向 / 0 与满桶边界」能用注入的假时钟锁死。
+ *
+ * ★ 生产代码**不读**这里；`packages/core/src/index.ts` 的 `export * from './net'` 会把这个对象
+ *   一并带出去，但它是内部缝、名字带 `__`，与 `selector/cryptojs.ts` 的 `__testing` 同一约定。
+ */
+export const __testing = { TokenBucket, capacityOf, realBucketClock };
 
 /**
  * 网络护栏统计（诊断/测试用；`/api/diag`、`scripts/baseline.mjs` 与回归测试都读它）。
