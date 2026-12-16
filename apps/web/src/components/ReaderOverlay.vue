@@ -31,6 +31,8 @@ import { useReaderContextMenu } from '../composables/useReaderContextMenu';
 import { useReaderTextMenu } from '../composables/useReaderTextMenu';
 // `#377①` 站点浮层的几何回灌（yueduLayer → yueduVpTop，行为一字未改）
 import { useReaderSiteLayer } from '../composables/useReaderSiteLayer';
+// `#224` 正文格的滚动总回调（文字菜单收起 / 浮层回灌 / 40px 判据 / 同一帧交给进度，行为一字未改）
+import { useReaderScrollHost } from '../composables/useReaderScrollHost';
 // `#841`/`#907`/`#910` 漫画三章拼接：预取 + 交界交接 + 滚动几何（本轮搬移，行为一字未改）
 import { useReaderComicHandoff } from '../composables/useReaderComicHandoff';
 // `#583` 源界面弹层（打开 / 关闭 / 标题缺省，行为一字未改）
@@ -2922,43 +2924,28 @@ async function navReload(): Promise<void> {
 watch(() => r.chapterIdx, () => { resetNav(); stopAutoScroll(); });
 
 /**
- * `#224` 分页时列容器（`.se-body`）的横向滚动回调。
+ * `#224` **正文格（`.se-body`）的滚动总回调**已搬到
+ * `composables/useReaderScrollHost.ts`（本轮搬移，行为一字未改：收起两个文字菜单 →
+ * 站点浮层回灌 → `scrolledDown` 判据 → 同一帧交给 `scheduleProgress`）。
  *
- * 与 `onPanelScroll` 分开是因为**判据不同**：
- *  · 容器滚动（`.se-scroll`）⇒ 纵向位置变了 ⇒ 判「向下滚过没有」
- *  · 列滚动（`.se-body`）⇒ 横向位置变了 ⇒ 判「翻到第几页」
- * 合成一个函数里会互相覆盖状态（这正是 `#231` 页眉闪烁那类反馈环的来源）。
+ * ★ 解构名与搬走前逐字一致 —— 模板 `@scroll.passive="onPageScroll"` 不改；
+ *   菜单相关的依赖在组件里声明比这里靠后 ⇒ 惰性读（见 composable 头注释）。
+ * ★ 进度闸门仍在 `useReaderProgress` 的 `progressRaf`：本轮**没有**把「进度」与
+ *   「滚动节流」合并成一个新闸门（R9 §8 的建议明确不做，行为风险不划算）。
  */
-function onPageScroll(): void {
-  const el = pageBodyEl.value;
-  if (!el) return;
-  // `#807`：右键菜单是光标锚定的，正文一滚就失去语境 ⇒ 直接收掉
-  if (ctxMenuOpen.value) hideCtxMenu();
-  // `#815`：划词菜单同理（选区在滚出视口后就点不到了）—— 两种文字菜单的关闭条件必须一致
-  if (selMenuOpen.value) hideSelMenu();
-  // `#377①` 站点浮层出现后：用户滚到哪，弹层就跟着待在**可见带中央**（回灌 iframe 坐标系 Y）
-  syncLayerOnScroll();
-  // ★ `#251` 滚动模式：`.se-body` 是**唯一**的滚动容器（`.se-scroll` 已 overflow:hidden）
-  //   ⇒ 「向下滚过 40px」的判据改读正文格自己的 scrollTop。
-  //   原来读 `.se-scroll` 的（`onPanelScroll` 里）—— 三段布局后它恒为 0，
-  //   页眉的「自动隐藏」就永远不会触发。进度条几何也跟着换基准（见 `updateProgress`）。
-  // ★ `#811` **这里绝对不能读 `isPaged`** —— 详情页也共用 `.se-body`，
-  //   偏好还是分页时会误把详情页的竖向滚动当成「翻页」。
-  if (!pagedActive.value) {
-    scrolledDown.value = el.scrollTop > 40;
-    // 进度更新与「无限滚动 / 漫画三章交接」在**同一帧**（一帧至多一次几何判定）；
-    // 闸门在 `useReaderProgress` 里，与 `onPanelScroll` 共用同一个 `requestAnimationFrame`。
-    scheduleProgress(() => {
-      // `#833` 无限滚动：与进度更新同一帧（一帧至多一次几何判定）
-      infOnScroll();
-      // `#841` 漫画三章拼接：同一拍做方向判定 + 交界交接
-      comicOnScroll();
-    });
-    return;
-  }
-  // `#825` 分页模式**没有滚动**（`.se-body` 是 `overflow:hidden`，翻页只换切片）
-  // ⇒ 落到这里就直接结束：**不许**在滚动回调里做任何测量/重排（`#811` 卡死的教训）。
-}
+const { onPageScroll } = useReaderScrollHost({
+  bodyEl: () => pageBodyEl.value,
+  pagedActive,
+  scrolledDown,
+  scheduleProgress,
+  onInfiniteScroll: infOnScroll,
+  onComicScroll: comicOnScroll,
+  syncLayerOnScroll,
+  ctxMenuOpen: () => ctxMenuOpen.value,
+  hideCtxMenu: () => hideCtxMenu(),
+  selMenuOpen: () => selMenuOpen.value,
+  hideSelMenu: () => hideSelMenu(),
+});
 
 /**
  * `#224` **点正文左右两侧翻页**。
