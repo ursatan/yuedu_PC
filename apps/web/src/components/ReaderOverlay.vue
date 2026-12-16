@@ -20,6 +20,10 @@ import { useReaderInfinite } from '../composables/useReaderInfinite';
 import { useReaderToolbar } from '../composables/useReaderToolbar';
 // `#808` `D9` 自动滚动（帧循环 + 互斥停，行为一字未改）
 import { useReaderAutoScroll } from '../composables/useReaderAutoScroll';
+// B8 自动翻页（定时器 + 轨位判定 + 互斥语义，本轮搬移，行为一字未改）
+import { useReaderAutoPage } from '../composables/useReaderAutoPage';
+// B8 屏幕常亮（进阅读申请 / 退阅读释放，本轮搬移，行为一字未改）
+import { useReaderKeepAwake } from '../composables/useReaderKeepAwake';
 import { useReaderComments } from '../composables/useReaderComments';
 // `#221` 页眉 / 页脚信息位（三段模板 + 显隐三态 + 30s 时钟 / 电池，行为一字未改）
 import { useReaderTipBar } from '../composables/useReaderTipBar';
@@ -33,6 +37,8 @@ import { useReaderTextMenu } from '../composables/useReaderTextMenu';
 import { useReaderSiteLayer } from '../composables/useReaderSiteLayer';
 // `#224` 正文格的滚动总回调（文字菜单收起 / 浮层回灌 / 40px 判据 / 同一帧交给进度，行为一字未改）
 import { useReaderScrollHost } from '../composables/useReaderScrollHost';
+// `#224` 点正文左右两侧翻页（热区 / 交互元素排除 / 拖拽尾抑制 / 章边界，本轮搬移，行为一字未改）
+import { useReaderPageTap } from '../composables/useReaderPageTap';
 // `#841`/`#907`/`#910` 漫画三章拼接：预取 + 交界交接 + 滚动几何（本轮搬移，行为一字未改）
 import { useReaderComicHandoff } from '../composables/useReaderComicHandoff';
 // `#583` 源界面弹层（打开 / 关闭 / 标题缺省，行为一字未改）
@@ -661,6 +667,14 @@ const {
   beginCurlHop, animateCurlHop, cancelCurlHop,
   onCurlPointerDown, onCurlPointerMove, onCurlPointerUp,
 } = curl;
+
+/**
+ * 到边界的短暂提示（`±1` 表示在左/右侧闪一下，0 = 无）。
+ *
+ * ★ 声明点比「点正文翻页」早：章边界导航（`nextChapterPastEnd` / `prevChapterToEnd`）
+ *   与 `useReaderPageTap` **写的是同一个 ref**（本轮搬移只换位置、不换语义）。
+ */
+const edgeFlash = ref<-1 | 0 | 1>(0);
 
 /** 末页再往后 ⇒ 接下一章（滚动模式里 `fillViewport` 已有等价逻辑，分页是同一条边界） */
 async function nextChapterPastEnd(fromDrag = false): Promise<void> {
@@ -2947,55 +2961,12 @@ const { onPageScroll } = useReaderScrollHost({
   hideSelMenu: () => hideSelMenu(),
 });
 
-/**
- * `#224` **点正文左右两侧翻页**。
- *
- * ## 为什么用「两侧热区」而不是点任意处
- * ① 选文（划线/高亮）也是点正文 —— 若整块都当翻页热区，**选完字会立刻翻页**。
- * ② 滚动模式里点正文是滚动的自然延续，分页模式里「点 = 翻」必须给明确的落点。
- *
- * ## 为什么要排除交互元素
- * 段落里的 `<img>`（点开看大图）、`<a>`、按钮、输入框都不能触发翻页 ——
- * `closest()` 一次判掉，比逐个 class 排除可靠（新增交互元素时不会漏）。
- */
-function onPageAreaClick(e: MouseEvent): void {
-  // `#811`：详情页共用 `.se-body` ⇒ 只认「真的在阅读」的分页，否则详情页点击会被当成翻页
-  if (!pagedActive.value) return;
-  // 手势拖拽结束后紧跟的 click 不能再触发一次翻页（拖拽本身已经决定了结果）
-  if (performance.now() - curl.dragEndAt() < 350) return;
-  // 拖动选区（划线）结束的 click 也会冒到这里 ⇒ 有选区就不翻页
-  if (typeof window.getSelection === 'function' && !window.getSelection()?.isCollapsed) return;
-  const t = e.target as HTMLElement | null;
-  if (t?.closest('a, button, input, textarea, select, .rd-media, .rd-comic, [contenteditable="true"]')) return;
-  const body = pageBodyEl.value;
-  if (!body) return;
-  const rect = body.getBoundingClientRect();
-  const ratio = (e.clientX - rect.left) / (rect.width || 1);
-  // 正中间留一块**误触区**：分页里点正文最可能是想选字，不该立刻翻页
-  if (ratio >= 0.38 && ratio <= 0.62) return;
-  const dir: -1 | 1 = ratio < 0.38 ? -1 : 1;
-  if (!turnPage(dir)) {
-    /**
-     * ★ `#244` 翻到边界时的行为：**两个方向都要接相邻章**。
-     *
-     * 原先只做了「末页往后 → 下一章」，而「首页往前」只闪一下 ⇒
-     * 用户报「**无法向前翻页**」：从第 2 页往前能翻（页内），但从第 1 页往前就卡住了。
-     * 键盘 `←` 已经是「到首页 ⇒ 上一章末页」，这里必须**与它一致**（否则鼠标与键盘行为分裂）。
-     * 真的到全书首尾才闪提示。
-     */
-    const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
-    if (dir === 1 && curPage.value >= pageCount.value && r.chapter && r.chapterIdx < lastIdx) {
-      void nextChapterPastEnd();
-    } else if (dir === -1 && curPage.value <= 1 && r.chapter) {
-      void prevChapterToEnd(); // 含「第 1 章首页」：函数内闪一下 + toast 已是第一页
-    } else {
-      edgeFlash.value = dir;
-      setTimeout(() => { edgeFlash.value = 0; }, 260);
-    }
-  }
-}
-/** 到边界的短暂提示（`±1` 表示在左/右侧闪一下，0 = 无） */
-const edgeFlash = ref<-1 | 0 | 1>(0);
+/* `#224` 点正文左右两侧翻页 → `composables/useReaderPageTap.ts`（本轮搬移）。
+ * 判定顺序 / 0.38~0.62 误触区 / 350ms 拖拽尾抑制 / 两侧都接相邻章一字未改；`edgeFlash` 共用。 */
+const { onPageAreaClick } = useReaderPageTap({
+  pagedActive, dragEndAt: () => curl.dragEndAt(), bodyEl: () => pageBodyEl.value,
+  turnPage, r, curPage, pageCount, nextChapterPastEnd, prevChapterToEnd, edgeFlash,
+});
 
 
 /** **4-3 目录 / 书签 / 标注 / 搜索侧滑浮层**（开关/滚动定位已抽到 `composables/useReaderSheet`） */
@@ -4212,101 +4183,18 @@ const {
   stopAutoPage: () => stopAutoPage(),
 });
 
-/* ════════════════════════════════════════════════════════════════════════
- * B8 **自动翻页**（分页模式）
- *
- * ## 上游口径（`F:\legado`，GPL-3.0：只参考机制，独立实现）
- * · `AutoPager.kt:155-165`：定时到点就 `fillPage(NEXT)`；返回 `false` ⇒ `stop()`（**读到底自动停**）。
- * · `TextPageFactory.kt:46-64`：`moveToNext` 在章末走 `ReadBook.moveToNextChapter` ⇒
- *   **自动续下一章**，不是停在章末。
- * · `ReadBookActivity.kt:2063-2073`：开自动翻页**先 `ReadAloud.stop(this)`** ⇒ 与朗读互斥；
- *   同时 `screenTimeOut = -1L`（顺带屏幕常亮）。
- * · `ReadBookActivity.kt:745`：Activity `onPause` ⇒ `autoPageStop()`（离开前台即停）。
- *
- * ## 本仓实现（有意偏离）
- * · 只在**分页模式**（`pagedActive`）生效：滚动模式已有「自动滚动」（匀速下滑），
- *   不必再做一份「定时滚动」；漫画/PDF/HTML 也不参与分页 ⇒ 一并不可用。
- * · 档位 4/8/12/20/30 秒（用户拍板）；上游是 1~60 秒滑块。
- * · 章末续下一章、**最后一章末页自动停**（并给出提示，上游是静默停）。
- * · 计时期间**不计入阅读时长**（`statsCountable` 里排除）——上游无对应统计，本仓口径。
- * · 屏幕常亮是**独立开关**（默认关），不随自动翻页强制打开（上游会强制常亮，这里有意偏离：
- *   用户明确要求常亮默认关，且不应该被别的开关偷偷打开）。
- * ════════════════════════════════════════════════════════════════════════ */
-const autoPageOn = ref(false);
-let autoPageTimer = 0;
+/* B8 自动翻页 → `composables/useReaderAutoPage.ts`（本轮搬移，行为一字未改）。
+ * 解构名与搬走前一致：模板 `data-style-autopage`、`statsCountable` / `p1Mode` 按名取用；
+ * `useReaderAutoScroll` 的互斥停仍以 `stopAutoPage` 参数注入，调用点位置未动。 */
+const { autoPageOn, stopAutoPage, toggleAutoPage } = useReaderAutoPage({
+  r, pagedActive, isPaged, paged: { measuring: paged.measuring, ready: paged.ready },
+  curPage, pageCount, turnPage, nextChapterPastEnd, autoPageInterval,
+  readAloud: al, readAloudOpen: alOpen, autoScrollOn, stopAutoScroll,
+});
 
-function clearAutoPageTimer(): void {
-  if (autoPageTimer) { window.clearTimeout(autoPageTimer); autoPageTimer = 0; }
-}
-
-function stopAutoPage(notice = ''): void {
-  clearAutoPageTimer();
-  if (!autoPageOn.value) return;
-  autoPageOn.value = false;
-  if (notice) toast(notice, 'info');
-}
-
-function scheduleAutoPage(): void {
-  clearAutoPageTimer();
-  if (!autoPageOn.value) return;
-  autoPageTimer = window.setTimeout(tickAutoPage, autoPageInterval.value * 1000);
-}
-
-/**
- * 到点翻一页。
- * · 本章末页 ⇒ 接下一章（对齐上游 `moveToNext`）；已经是全书最后一章 ⇒ 停。
- * · 页表重建中 ⇒ **顺延一档**，不叠加一次翻页（防止连翻丢页）。
- * · 标签页隐藏 ⇒ 停（对齐上游 `onPause → autoPageStop`）。
- */
-function tickAutoPage(): void {
-  autoPageTimer = 0;
-  if (!autoPageOn.value) return;
-  if (!pagedActive.value) { stopAutoPage(); return; }
-  if (typeof document !== 'undefined' && document.hidden) { stopAutoPage(); return; }
-  if (paged.measuring.value || !paged.ready.value) {
-    scheduleAutoPage();
-    return;
-  }
-  if (curPage.value >= pageCount.value) {
-    const lastIdx = (r.detail?.chapters?.length ?? 0) - 1;
-    if (!r.chapter || r.chapterIdx >= lastIdx) {
-      stopAutoPage('已到全书末尾，自动翻页停止');
-      return;
-    }
-    void nextChapterPastEnd();
-    scheduleAutoPage();
-    return;
-  }
-  turnPage(1);
-  scheduleAutoPage();
-}
-
-function toggleAutoPage(): void {
-  if (autoPageOn.value) { stopAutoPage(); return; }
-  if (!pagedActive.value) {
-    toast(isPaged.value ? '当前章节不支持分页（漫画/PDF/HTML），自动翻页不可用' : '自动翻页只在分页模式下可用', 'warn');
-    return;
-  }
-  // ★ 与朗读**强制互斥**（对齐上游 `autoPage(): ReadAloud.stop()`）：
-  //   连暂停态也一并停 —— 「暂停」仍占着句子表与浮条，开自动翻页时不该两套状态并行。
-  if (al.active) { al.stop(); alOpen.value = false; }
-  // 自动滚动不可能与自动翻页同时开（模式互斥），这里再兜一次，防止切模式瞬间的残留
-  if (autoScrollOn.value) stopAutoScroll();
-  autoPageOn.value = true;
-  scheduleAutoPage();
-}
-
-onBeforeUnmount(() => { clearAutoPageTimer(); });
-
-/* ── B8 屏幕常亮 ───────────────────────────────────────────────────────
- * 只在阅读浮层打开、且用户开了常亮时持有；关浮层立即释放（不把整站变成永不熄屏）。
- * 系统/浏览器回收锁（切后台）后由 `keep-awake.ts` 在回到前台时重取。
- * 开关本身已迁到「设置 → 阅读」（用户 2026-11-09），这里只保留「进阅读就申请/退阅读就释放」。 */
-watch(
-  () => [r.open, keepAwakePref.value] as const,
-  ([open, on]) => setReaderAwake(!!open && on === true),
-  { immediate: true },
-);
+/* B8 屏幕常亮 → `composables/useReaderKeepAwake.ts`（本轮搬移：`keep-awake.ts` 本体未动，
+ * 判据 `!!open && on === true` 与 `immediate: true` 的首次结算时机一字未改）。 */
+useReaderKeepAwake({ isOpen: () => r.open, pref: keepAwakePref, setAwake: setReaderAwake });
 
 /* ===================================================================================
  * B1 阅读统计 · **本地日桶**埋点（用户 2026-11-06 拍板）
