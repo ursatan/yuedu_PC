@@ -114,6 +114,13 @@ const dict = useDictStore();
 const origin = window.location.origin;
 
 /**
+ * R17 P1-4：关于页的源计数与首页 / 源管理同一口径 —— **演示源不计入「已导入源」**。
+ * 服务端每次启动都注入一条 `{kind:'demo'}`，直接数 `st.sources` 会让空库显示「1 个已导入源」，
+ * 与源管理页的「源库是空的」自相矛盾。
+ */
+const demoSources = computed(() => st.sources.filter((s) => s.kind === 'demo'));
+
+/**
  * `#811` 设置页 → **翻页动画**档位。
  * （用户 2026-11-09：设置页里的「阅读视图模式」与「自动滚动速度」已移除 ——
  *  它们与阅读界面「更多 → 样式 → 动画」重复；屏幕常亮迁到这里，与阅读页共用同一份偏好。）
@@ -2075,32 +2082,35 @@ watch(section, (s) => {
           <div class="setting-info">
             <b>颜色</b><span>主色 / 强调色 / 界面底色 / 侧栏底色</span>
           </div>
-          <div class="color-row">
-            <label class="color-item"><input type="color" :value="toRrGgBb(theme.primaryColor)" @change="reader.patchUiTheme({ primaryColor: ($event.target as HTMLInputElement).value })" /><span>主色</span></label>
-            <label class="color-item"><input type="color" :value="toRrGgBb(theme.accentColor)" @change="reader.patchUiTheme({ accentColor: ($event.target as HTMLInputElement).value })" /><span>强调</span></label>
-            <label class="color-item"><input type="color" :value="toRrGgBb(theme.backgroundColor)" @change="reader.patchUiTheme({ backgroundColor: ($event.target as HTMLInputElement).value })" /><span>界面底</span></label>
-            <label class="color-item"><input type="color" :value="toRrGgBb(theme.bottomBackground)" @change="reader.patchUiTheme({ bottomBackground: ($event.target as HTMLInputElement).value })" /><span>侧栏底</span></label>
-          </div>
-          <!-- 用户 2026-12-09：文字颜色（原来没有入口，只能跟着底色自动选黑/白） -->
-          <div class="color-row" style="margin-top: 8px">
-            <label class="color-item">
-              <input type="color" :value="toRrGgBb(theme.textColor ?? '')" @change="reader.patchUiTheme({ textColor: ($event.target as HTMLInputElement).value })" />
-              <span>文字</span>
-            </label>
-            <label class="color-item">
-              <input type="color" :value="toRrGgBb(theme.textColor2 ?? '')" @change="reader.patchUiTheme({ textColor2: ($event.target as HTMLInputElement).value })" />
-              <span>次要文字</span>
-            </label>
-            <label class="color-item">
-              <input type="color" :value="toRrGgBb(theme.textColor3 ?? '')" @change="reader.patchUiTheme({ textColor3: ($event.target as HTMLInputElement).value })" />
-              <span>弱文字</span>
-            </label>
-            <button class="btn sm" title="恢复自动（按底色亮度选黑/白）"
-              @click="reader.patchUiTheme({ textColor: null, textColor2: null, textColor3: null })">自动</button>
-          </div>
-          <div v-if="textContrast" class="hint" :class="{ warn: !textContrast.ok }" data-text-contrast>
-            文字与界面底对比度 <b>{{ textContrast.ratio }}:1</b>
-            {{ textContrast.ok ? '（达到 WCAG AA 4.5:1）' : '（低于 4.5:1，正文可能不好读；可调亮/调暗文字或改底色）' }}
+          <!-- R17 P0-1：色板 + 「自动」收在一个控件区里 —— 宽屏靠右一列；≤1200 铺满并按 4 列网格排（4+3）。 -->
+          <div class="setting-colors">
+            <div class="color-row">
+              <label class="color-item"><input type="color" :value="toRrGgBb(theme.primaryColor)" @change="reader.patchUiTheme({ primaryColor: ($event.target as HTMLInputElement).value })" /><span>主色</span></label>
+              <label class="color-item"><input type="color" :value="toRrGgBb(theme.accentColor)" @change="reader.patchUiTheme({ accentColor: ($event.target as HTMLInputElement).value })" /><span>强调</span></label>
+              <label class="color-item"><input type="color" :value="toRrGgBb(theme.backgroundColor)" @change="reader.patchUiTheme({ backgroundColor: ($event.target as HTMLInputElement).value })" /><span>界面底</span></label>
+              <label class="color-item"><input type="color" :value="toRrGgBb(theme.bottomBackground)" @change="reader.patchUiTheme({ bottomBackground: ($event.target as HTMLInputElement).value })" /><span>侧栏底</span></label>
+            </div>
+            <!-- 用户 2026-12-09：文字颜色（原来没有入口，只能跟着底色自动选黑/白） -->
+            <div class="color-row">
+              <label class="color-item">
+                <input type="color" :value="toRrGgBb(theme.textColor ?? '')" @change="reader.patchUiTheme({ textColor: ($event.target as HTMLInputElement).value })" />
+                <span>文字</span>
+              </label>
+              <label class="color-item">
+                <input type="color" :value="toRrGgBb(theme.textColor2 ?? '')" @change="reader.patchUiTheme({ textColor2: ($event.target as HTMLInputElement).value })" />
+                <span>次要文字</span>
+              </label>
+              <label class="color-item">
+                <input type="color" :value="toRrGgBb(theme.textColor3 ?? '')" @change="reader.patchUiTheme({ textColor3: ($event.target as HTMLInputElement).value })" />
+                <span>弱文字</span>
+              </label>
+              <button class="btn sm" title="恢复自动（按底色亮度选黑/白）"
+                @click="reader.patchUiTheme({ textColor: null, textColor2: null, textColor3: null })">自动</button>
+            </div>
+            <div v-if="textContrast" class="hint" :class="{ warn: !textContrast.ok }" data-text-contrast>
+              文字与界面底对比度 <b>{{ textContrast.ratio }}:1</b>
+              {{ textContrast.ok ? '（达到 WCAG AA 4.5:1）' : '（低于 4.5:1，正文可能不好读；可调亮/调暗文字或改底色）' }}
+            </div>
           </div>
         </div>
 
@@ -2274,9 +2284,9 @@ watch(section, (s) => {
         <div class="setting-row">
           <div class="setting-info">
             <b>默认封面图片</b>
-            <span>
+            <span title="技术细节：图片存本机（IndexedDB / Electron 用户数据目录），偏好只记标记">
               没有真实封面的书用这张图（日/夜槽共用）。PNG / JPG / WebP，≤2MB；
-              图片存本机（IndexedDB / Electron 用户数据目录），偏好只记标记。
+              图片只存本机、不会上传，换设备需要重新选。
               有真实封面的书不受影响。
             </span>
             <span :class="{ 'cover-state-on': hasCustomCover }">
@@ -2311,7 +2321,7 @@ watch(section, (s) => {
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-info"><b>封面显示书名 / 作者 —— 夜间</b><span>同上，对应 `coverShowNameN` / `coverShowAuthorN`</span></div>
+          <div class="setting-info"><b>封面显示书名 / 作者 —— 夜间</b><span title="技术细节：对应上游 coverShowNameN / coverShowAuthorN">夜间模式下同样生效：关掉书名时作者一并禁用</span></div>
           <div class="duo">
             <div class="switch" :class="{ on: reader.prefs.cover.coverShowNameN }" @click="reader.patchCover({ coverShowNameN: !reader.prefs.cover.coverShowNameN })"></div>
             <div class="switch" :class="{ on: reader.prefs.cover.coverShowAuthorN, off: !reader.prefs.cover.coverShowNameN }" @click="reader.prefs.cover.coverShowNameN && reader.patchCover({ coverShowAuthorN: !reader.prefs.cover.coverShowAuthorN })"></div>
@@ -2325,7 +2335,7 @@ watch(section, (s) => {
           <div class="switch" :class="{ on: reader.prefs.cover.coverHorizontal }" @click="reader.patchCover({ coverHorizontal: !reader.prefs.cover.coverHorizontal })"></div>
         </div>
         <div class="setting-row">
-          <div class="setting-info"><b>封面保留标点</b><span>上游 `coverKeepPunctuation`；关闭时去掉 Unicode 标点（`bdRegex` = `\p{P}`）</span></div>
+          <div class="setting-info"><b>封面保留标点</b><span title="技术细节：上游 coverKeepPunctuation；关闭时按 bdRegex = \p{P} 去掉 Unicode 标点">关闭后书名里的标点会被去掉，封面文字更紧凑</span></div>
           <div class="switch" :class="{ on: reader.prefs.cover.coverKeepPunctuation }" @click="reader.patchCover({ coverKeepPunctuation: !reader.prefs.cover.coverKeepPunctuation })"></div>
         </div>
       </template>
@@ -2500,7 +2510,7 @@ watch(section, (s) => {
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-info"><b>播放内核</b><span>m3u8/mp4 直链（video 标签）；播放页管道待接入 play action</span></div>
+          <div class="setting-info"><b>播放内核</b><span title="技术细节：m3u8/mp4 直链走 video 标签；播放页管道待接入 play action">常见直链可在应用内直接播放；部分站点需要先解析出真实地址</span></div>
           <span class="tag orange">建设中</span>
         </div>
         <!-- `#891` TVBox 外部解析：只接用户自己的服务，不内置不预置 -->
@@ -2611,7 +2621,7 @@ watch(section, (s) => {
           </div>
         </div>
         <div class="setting-row">
-          <div class="setting-info"><b>Cookie / 登录态</b><span>按源隔离，服务端持久化（data/cookies.json）</span></div>
+          <div class="setting-info"><b>Cookie / 登录态</b><span title="技术细节：按源隔离，服务端持久化在 data/cookies.json">按源分别保存，关掉应用也不会丢</span></div>
           <span class="tag">{{ st.sources.length }} 源</span>
         </div>
         <!-- `#515` P1-2/P1-3 收尾：渲染共享宿主（`#525` 10-23 观察期满改**默认开**，
@@ -2641,7 +2651,7 @@ watch(section, (s) => {
         <div class="setting-row" style="align-items: flex-start">
           <div class="setting-info">
             <b>引擎走系统代理</b>
-            <span>让引擎与浏览器走同一条代理出网（绕开直连被断的网段）。地址留空 = 读服务端环境变量 http_proxy</span>
+            <span title="技术细节：地址留空 = 读服务端环境变量 http_proxy">让引擎与浏览器走同一条代理出网（绕开直连被断的网段）。留空则跟随服务端已配置的代理</span>
           </div>
           <label style="display:flex;align-items:center;gap:8px;white-space:nowrap">
             <input
@@ -3524,7 +3534,12 @@ watch(section, (s) => {
             <div class="about-meta">
               <span>{{ st.engines.length }} 个解析引擎</span>
               <i>·</i>
-              <span>{{ st.sources.length }} 个已导入源</span>
+              <span :title="demoSources.length ? '不含内置演示源' : undefined">{{ st.realSources.length }} 个已导入源</span>
+              <!-- R17 P1-4：演示源单列，空库时不会把「1 个演示源」读成「1 个可用源」 -->
+              <template v-if="demoSources.length">
+                <i>·</i>
+                <span title="内置演示源：只用于走通搜索 / 发现的界面链路，不是真实可用的源">{{ demoSources.length }} 个演示源</span>
+              </template>
               <i>·</i>
               <span>GPL-3.0-only</span>
             </div>
@@ -3674,10 +3689,17 @@ watch(section, (s) => {
 .sh-sub { font-size: 11.5px; color: var(--faint); margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .setting-row {
   display: flex; justify-content: space-between; align-items: center; gap: 20px;
+  /* R17 P0-1：控件最多的行（外观 › 颜色：7 个色块 + 自动开关）允许换行 ——
+     不放 `flex-wrap` 时 flex 会把说明区压到几十像素，标签被挤成逐字竖排。 */
+  flex-wrap: wrap;
   padding: 13px 0; border-bottom: 1px solid var(--border);
 }
 .setting-row:last-child { border-bottom: none; }
-.setting-info b { font-size: 13px; display: block; }
+/* R17 P0-1：说明区可以真的收缩（`min-width: 0` 是 flex 子项收缩的前提，默认 `auto` 会撑住内容宽），
+   控件区不参与压缩（`flex: 0 0 auto`）—— 否则窄宽度下先压标签、后压开关。 */
+.setting-info { min-width: 0; flex: 1 1 auto; }
+.setting-input { flex: 0 0 auto; }
+.setting-info b { font-size: 13px; display: block; white-space: nowrap; }
 .setting-info span { font-size: 11px; color: var(--muted); margin-top: 3px; display: block; }
 .setting-input input, .setting-input select {
   width: 200px; background: var(--bg-3); border: 1px solid var(--border); border-radius: 8px;
@@ -3687,11 +3709,17 @@ watch(section, (s) => {
 
 /* ---- `#163` 界面主题 ---- */
 .color-row { display: flex; gap: 10px; }
+/* R17 P0-1：颜色行的控件区（4+3 色块 + 「自动」+ 对比度提示）。
+   宽屏靠右占一列；≤1200 铺满并按 4 列网格排（见文件末尾的 1200 断点）。 */
+.setting-colors { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 .color-item { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; color: var(--muted); }
+/* R17 P0-1：色块命中区 ≥32×32（原 40×26 高度不够，1024 下被压成细条后几乎点不到） */
 .color-item input[type="color"] {
-  width: 40px; height: 26px; padding: 0; border: 1px solid var(--border); border-radius: 6px;
+  width: 40px; height: 32px; padding: 0; border: 1px solid var(--border); border-radius: 6px;
   background: var(--bg-3); cursor: pointer;
 }
+/* 「自动」按钮同样保持 ≥32 高，窄态下才点得中 */
+.setting-colors .btn { min-height: 32px; min-width: 44px; }
 .duo { display: flex; gap: 8px; align-items: center; }
 /* 上游联动：关掉「显示书名」时「显示作者」禁用（CoverConfigFragment.kt:52-55） */
 .duo .switch.off { opacity: 0.35; cursor: not-allowed; }
@@ -3775,6 +3803,31 @@ watch(section, (s) => {
 .about-disc li { margin-bottom: 6px; }
 .about-disc li:last-child { margin-bottom: 0; }
 .about-disc b { color: var(--text-0); }
+
+/* ============================================================================
+ * R17 P0-1 **≤1200 的设置行堆叠**（1024 / 1100 是 13/14 寸笔记本的常见有效宽度）
+ *
+ * 崩坏现象（1024 实测）：「外观 › 颜色」一行的说明被压成「颜 / 色 / 主 / 色 …」逐字竖排，
+ * 右侧「自动」开关被挤成一条竖条 ⇒ 看不全、也点不到。
+ * 根因：`.setting-row` 是不换行的 flex + `justify-content: space-between`，
+ * `.setting-info` 没有 `min-width: 0`，而这一行有 7 个色块 + 1 个开关（全页最宽）。
+ *
+ * 改法：说明在上、控件在下；控件区铺满并允许换行；色板固定 4 列（7 色块 = 4 + 3 两行），
+ * 「自动」独占一行。宽屏（>1200，含 1440 回归档）保持原来的左右一行，不产生多余换行。
+ * ========================================================================== */
+@media (max-width: 1200px) {
+  .setting-row { flex-direction: column; align-items: stretch; gap: 10px; }
+  .setting-info { min-width: 0; flex: 1 1 auto; }
+  .setting-input, .setting-colors { flex: 1 1 auto; width: 100%; }
+  .setting-colors { align-items: flex-start; }
+  /* 7 个色块：4 + 3 两行（固定 4 列，第 8 格放「自动」） */
+  .color-row {
+    display: grid; grid-template-columns: repeat(4, 56px);
+    justify-content: start; gap: 10px; width: 100%;
+  }
+  /* 「自动」独占一行（不占色块格），命中区仍 ≥32×32 */
+  .color-row .btn { grid-column: 1 / -1; justify-self: start; }
+}
 
 @media (max-width: 900px) {
   .about-row { grid-template-columns: minmax(0, 1fr); gap: 3px; }

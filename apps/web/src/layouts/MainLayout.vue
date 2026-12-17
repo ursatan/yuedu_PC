@@ -560,7 +560,13 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   line-height: normal !important;
   gap: 2px;
 }
-.nav-label.narrow { font-size: 10px; text-align: center; line-height: 1.15; max-width: 60px; overflow: hidden; white-space: normal; }
+/* R17 P1-3：窄态（88px）标签必须**单行**。原来 10px + `white-space: normal` 会把「书架」拆成
+   「书 / 架」逐字竖排，与「仅图标」态几乎无法区分；模板已优先用 `shortLabel`（2 字简称），
+   这里把字号提到 12px、禁止换行、超长省略 —— 「书院」不会被裁成「书」。 */
+.nav-label.narrow {
+  font-size: 12px; text-align: center; line-height: 1.15;
+  max-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 
 .nav-footer {
   display: flex; align-items: center; gap: 6px;

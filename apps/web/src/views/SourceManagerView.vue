@@ -30,6 +30,7 @@ import { SOURCE_QUERY_PLACEHOLDER } from '../utils/source-query';
 import { useHealthStore } from '../stores/health';
 // `#560` 「这个服务实例读的是哪」的判据来源（`/api/diag` 的 `paths`）
 import { getDiag } from '../ops-api';
+import { toast } from '../toast';
 /**
  * `#310` 门控判据**唯一实现**（源管理页 / 发现页 / 聚合搜索 / 换源搜索共用，见 `utils/source-gate.ts`）。
  * 本页用到四个：
@@ -627,6 +628,29 @@ onMounted(() => {
     });
 });
 
+/**
+ * R17 P2-4：空库引导**不再首屏展示库文件绝对路径**（`/…/yuedu.db` 对普通用户无意义，
+ * 也把服务端目录结构暴露在界面上）。排障需要时点「复制诊断信息」一次性取走：
+ * 路径 + 读入/回收站计数 + 本页源数，粘给维护者即可。
+ */
+async function copyDiag(): Promise<void> {
+  const p = srcPaths.value;
+  const lines = [
+    `源库：${p?.sourceDb ?? '（未读取到）'}`,
+    `数据目录：${p?.dataDir ?? '（未读取到）'}`,
+    `读入源：${p?.sourceCount ?? '—'} 条 · 回收站：${p?.trashCount ?? 0} 条`,
+    `本页源数：${st.sources.length} 条（真实 ${st.realSources.length} 条）`,
+  ];
+  const text = lines.join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制诊断信息', 'info', 4000);
+  } catch {
+    // 剪贴板不可用（非安全上下文 / 权限拒绝）：退化成可见文本，让用户自己复制
+    alert(text);
+  }
+}
+
 /** 导入完成 → 提示 + 刷新源列表（「导入源」与「口令导入」共用一套收尾） */
 async function onImported(r: { inserted: number; updated: number; skipped: number; failed: number }) {
   const subId = importInitial.value?.subId;
@@ -1106,7 +1130,7 @@ function startEdit(s: SourceInfo) {
         <div class="eg-ic">🗃️</div>
         <div class="eg-t">源库是空的 —— 这是全新安装</div>
         <p class="eg-p">
-          库文件 <code>{{ srcPaths?.sourceDb || 'data/yuedu.db' }}</code> 已自动创建，但里面还没有任何源。
+          本地源库已自动创建，但里面还没有任何源。
           本软件<strong>不内置、也不提供任何源</strong>，需要你自行导入或新建。
         </p>
         <p class="eg-p" v-if="st.sources.length">
@@ -1116,6 +1140,8 @@ function startEdit(s: SourceInfo) {
         <div class="eg-btns">
           <button class="btn primary sm" @click="importOpen = true">＋ 导入源</button>
           <button class="btn sm" @click="router.push('/workshop?new=legado')">新建源 →</button>
+          <!-- R17 P2-4：绝对路径只在需要排障时复制，首屏不展示 -->
+          <button class="btn sm ghost" data-sm-diag title="复制源库路径与计数，便于排查问题" @click="copyDiag()">复制诊断信息</button>
         </div>
       </div>
       <div v-else-if="!shownList.length" class="empty">没有匹配的源。</div>

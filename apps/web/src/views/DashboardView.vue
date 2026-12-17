@@ -20,7 +20,10 @@ const vod = useVodStore();
 
 onMounted(() => void st.loadMeta());
 
-const enabledCount = computed(() => st.sources.filter((s) => s.state.enabled).length);
+// R17 P1-4：统计口径区分**真实源 / 内置演示源**。服务端每次启动都会注入一条 `{kind:'demo'}`，
+// 直接取 `st.sources.length` 会让空库显示「已导入源 1」，与源管理页「源库是空的」自相矛盾。
+const enabledCount = computed(() => st.realSources.filter((s) => s.state.enabled).length);
+const demoSources = computed(() => st.sources.filter((s) => s.kind === 'demo'));
 const bookCount = computed(() => st.sources.filter((s) => s.kind === 'legado').length);
 const videoCount = computed(() => st.sources.filter((s) => s.kind === 'maccms').length);
 const rssCount = computed(() => st.sources.filter((s) => s.kind === 'rss').length);
@@ -56,10 +59,15 @@ function whenLabel(ts?: number): string {
         <h2>阅读 YueDu</h2>
         <p>插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / TVBox 站点源 / RSS 订阅</p>
         <div class="hstats">
-          <div class="hstat"><b>{{ st.sources.length }}</b><i>已导入源</i></div>
+          <div class="hstat" title="你自己导入的源（不含内置演示源）"><b>{{ st.realSources.length }}</b><i>已导入源</i></div>
           <div class="hstat"><b>{{ enabledCount }}</b><i>已启用</i></div>
           <div class="hstat"><b>{{ st.engines.length }}</b><i>解析引擎</i></div>
           <div class="hstat"><b>{{ errorCount }}</b><i>校验失败标记</i></div>
+          <!-- R17 P1-4：演示源单列，不混进「已导入源」—— 空库时这里显示「0 已导入源 + 1 演示源」 -->
+          <div
+            v-if="demoSources.length" class="hstat"
+            title="内置演示源：只用于走通搜索 / 发现的界面链路，不是真实可用的源"
+          ><b>{{ demoSources.length }}</b><i>演示源</i></div>
         </div>
       </div>
     </div>
@@ -77,7 +85,7 @@ function whenLabel(ts?: number): string {
         <span v-else class="trend" style="color: var(--muted)">未导入</span>
       </div>
       <div class="card mstat" @click="router.push('/shelf')">
-        <b style="color: var(--gold)">{{ reader.bookShelf.length }}</b><span>书架藏書</span>
+        <b style="color: var(--gold)">{{ reader.bookShelf.length }}</b><span>书架藏书</span>
         <span class="trend" style="color: var(--muted)">含阅读进度</span>
       </div>
       <div class="card mstat" @click="router.push('/discovery/rss')">

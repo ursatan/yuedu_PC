@@ -3522,6 +3522,40 @@ const {
 });
 
 /**
+ * R17 P0-2 **标题栏收起后的键盘 / 触屏出口**。
+ *
+ * 现状（R17 base）：收起 = `opacity:0` + `pointer-events:none` + `inert`，整棵 `.se-head`
+ * 不可聚焦 ⇒ 键盘用户 Tab 不到「目录 / 样式 / 朗读 / 关闭」；`Esc` 已被「逐层关闭」占用，
+ * 本轮不动。D8 的 3 秒计时与 `inert` 语义也**不动**（删 `inert` 会让收起态误点，是回归）。
+ *
+ * 做法：在顶部热区里放一枚透明、可聚焦的 `button`（`aria-label="显示阅读工具栏"`）：
+ *  · `focus` / `Enter` / `Space` / `click` 任一都走 {@link revealHeadFromEntry}；
+ *  · 展开后把这枚按钮藏起来（`v-show`），焦点交给标题栏第一枚可用按钮 ——
+ *    否则按钮随展开隐藏，焦点会掉回 `body`，键盘用户又得从头 Tab。
+ *
+ * 焦点转移的另一半：`headCollapsed` 变 true 时，若焦点还在 `.se-head`（即将 `inert`）里，
+ * `nextTick` 后移到唤出入口。唤出入口的 `focus` 会立刻展开标题栏，因此焦点不会停在
+ * `inert` 子树里，也不会丢给 `body`。
+ */
+const headRevealEl = ref<HTMLButtonElement | null>(null);
+const seHeadEl = ref<HTMLElement | null>(null);
+function revealHeadFromEntry(): void {
+  revealHead();
+  void nextTick(() => {
+    const first = seHeadEl.value?.querySelector<HTMLElement>('button:not([disabled])');
+    first?.focus();
+  });
+}
+watch(headCollapsed, (collapsed) => {
+  if (!collapsed) return;
+  void nextTick(() => {
+    const ae = document.activeElement as HTMLElement | null;
+    if (!ae || !seHeadEl.value?.contains(ae)) return;
+    headRevealEl.value?.focus();
+  });
+});
+
+/**
  * `#811` **逃生口：全局 `Ctrl+Shift+M` 强制切回滚动并落盘**。
  *
  * ## 为什么必须有它（用户 2026-11-06 的实机事故）
@@ -4216,7 +4250,22 @@ watch(
         @mouseleave="onHeadZoneLeave()"
         @click="revealHead()"
       >
-      <div class="se-head" :class="{ 'rd-head-hidden': headCollapsed }" :inert="headCollapsed ? true : undefined">
+      <!-- R17 P0-2：收起态唯一可聚焦的出口（透明覆盖顶部热区）。展开时 `v-show` 隐藏 ⇒ 不进 Tab 序，
+           也不挡标题栏按钮的鼠标命中。`keydown` 显式拦掉默认行为：Enter/Space 对原生 button 会再触发一次 click。 -->
+      <button
+        v-show="headCollapsed"
+        ref="headRevealEl"
+        type="button"
+        class="rd-head-reveal"
+        tabindex="0"
+        aria-label="显示阅读工具栏"
+        title="显示阅读工具栏"
+        @focus="revealHeadFromEntry()"
+        @click.stop="revealHeadFromEntry()"
+        @keydown.enter.prevent="revealHeadFromEntry()"
+        @keydown.space.prevent="revealHeadFromEntry()"
+      ></button>
+      <div ref="seHeadEl" class="se-head" :class="{ 'rd-head-hidden': headCollapsed }" :inert="headCollapsed ? true : undefined">
         <!-- 顶部左上角：正文视图**不放章节标题**；详情视图用固定文案「书籍详情」
              （用户 2026-10-23：原「书名-作者」去掉，书名/作者在信息区各占一行）。 -->
         <template v-if="!r.chapter">
@@ -4229,7 +4278,9 @@ watch(
           <button v-if="!r.inCurrentShelf" class="btn mini" @click="openShelfDialog('add')">加入书架</button>
           <button v-else class="btn mini" @click="r.toggleShelf()">移出书架</button>
         </template>
-        <span style="flex: 1"></span>
+        <!-- R17 P1-1：弹性留白改用类（`flex: 1 1 auto; min-width: 0`）—— 窄面板时它是第一个被压缩的，
+             工具按钮保持内容宽，不会被挤成两行。 -->
+        <span class="rd-head-spacer"></span>
         <!-- 缓存进度（4-3 → `#207`）：后台跑，不挡阅读；任务统一由**下载中心**承载 -->
         <span v-if="cacheJob && (cacheJob.state === 'running' || cacheJob.state === 'queued')" class="rd-cachechip">
           ⬇ 缓存 {{ cacheJob.done + cacheJob.failed + cacheJob.skipped }}/{{ cacheJob.total }}<template v-if="cacheJob.failed">（失败 {{ cacheJob.failed }}）</template>
@@ -4243,9 +4294,10 @@ watch(
             class="btn mini" data-tool-detail="refreshDetail" :title="refreshDetailHint"
             :disabled="refreshing || r.detailLoading" @click="onRefreshDetail()"
           >{{ refreshDetailLabel }}</button>
-          <!-- `#516` 本书正文缓存用量（章数 + 估算占用）；口径与「🧹 清缓存」一致 -->
+          <!-- `#516` 本书正文缓存用量（章数 + 估算占用）；口径与「🧹 清缓存」一致。
+               R17 P2-11：未缓存时整枚隐藏 —— 原来显示「0 章 · 0 B」会被读成「本书 0 章」。 -->
           <span
-            v-if="bookCacheUsage" class="rd-cachechip" data-tool-detail="cacheUsage"
+            v-if="bookCacheUsage && bookCacheUsage.items > 0" class="rd-cachechip" data-tool-detail="cacheUsage"
             title="本书正文缓存的章数与估算占用（IndexedDB 序列化后的字节数，非精确配额）"
           >💾 {{ bookCacheUsage.items }} 章 · {{ fmtCacheBytes(bookCacheUsage.bytes) }}</span>
           <!-- `#516` 只清这本书（正文 + 目录本地化），不影响其它书 -->
@@ -5722,13 +5774,36 @@ watch(
 /* `#806` `D8`：标题栏热区。**详情页**仍在文档流里（标题栏常显，占位是正常的）；
    阅读态改为绝对定位浮层见 `#811` 的规则块（`position: absolute`，完全不占位）。 */
 .rd-head-dock { flex: none; }
+/* R17 P0-2：收起态的键盘 / 触屏唤出入口 —— 透明覆盖顶部热区（`inset: 0` 跟着 dock 的盒子，
+   阅读态收起时就是 `#811` 的顶部窄带热区），只有「可聚焦落点」这一个作用，不改变外观。
+   展开时由模板的 `v-show` 整条隐藏 ⇒ 不进 Tab 序，也不挡标题栏按钮的鼠标命中。 */
+.rd-head-dock .rd-head-reveal {
+  position: absolute; inset: 0; z-index: 1;
+  margin: 0; padding: 0; border: 0; background: transparent;
+  opacity: 0; cursor: pointer;
+}
+.rd-head-dock .rd-head-reveal:focus-visible { opacity: 1; outline: 2px solid var(--acc-dim); outline-offset: -2px; }
 .se-head {
   display: flex; gap: 8px; align-items: center;
+  /* R17 P1-1：单行工具条的弹性契约 —— 标题区可收缩（省略号收尾）、工具区不压缩；
+     面板窄到放不下时**整行换行**（按钮标签不折行、基线不错位），而不是把标题挤成多行/把按钮压扁。 */
+  flex-wrap: wrap;
+  min-width: 0;
   padding: 12px 16px; border-bottom: 1px solid var(--border);
   transition: opacity 0.22s ease;
 }
 .se-head.rd-head-hidden { opacity: 0; pointer-events: none; }
-.se-head strong { font-size: 15px; }
+/* 工具区：按钮/状态条一律按内容宽，不参与压缩（压缩会把 11px 文字压成两行 ⇒ 基线错位） */
+.se-head > * { flex: 0 0 auto; }
+/* 标题区：长标题省略号收尾（详情页「书籍详情」；正文页当前不显示章名 —— 用户 2026-10-23 移除） */
+.se-head strong,
+.se-head .rd-head-title {
+  flex: 1 1 auto; min-width: 0; font-size: 15px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 标题区与工具区之间的弹性留白：宽度够时把工具区推到右端，不够时它是第一个被压缩的 */
+.se-head .rd-head-spacer { flex: 1 1 auto; min-width: 0; }
+.se-head .btn { white-space: nowrap; }
 .rd-head-chapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .rd-pos { display: inline-flex; align-items: center; gap: 6px; min-width: 0; margin: 0 auto; font-family: var(--font); }
 .rd-pos-title { font-size: 13px; font-weight: 600; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
