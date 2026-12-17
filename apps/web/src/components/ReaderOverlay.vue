@@ -24,6 +24,8 @@ import { useReaderAutoScroll } from '../composables/useReaderAutoScroll';
 import { useReaderAutoPage } from '../composables/useReaderAutoPage';
 // B8 屏幕常亮（进阅读申请 / 退阅读释放，本轮搬移，行为一字未改）
 import { useReaderKeepAwake } from '../composables/useReaderKeepAwake';
+// G 块嗅探条 / 手动嗅探（R12 本轮搬移：选源优先级 + 播放器接线 + 收缩条，行为一字未改）
+import { useReaderSniff } from '../composables/useReaderSniff';
 import { useReaderComments } from '../composables/useReaderComments';
 // `#221` 页眉 / 页脚信息位（三段模板 + 显隐三态 + 30s 时钟 / 电池，行为一字未改）
 import { useReaderTipBar } from '../composables/useReaderTipBar';
@@ -75,11 +77,9 @@ import { isInGroup } from '../shelf-groups';
 import { fetchWebPage } from '../utils/web-doc';
 // `#207` 整本下载中心：阅读器的「⬇ 缓存」与书架的「⬇ 下载整本」是**同一个任务**
 import { useDownloadsStore } from '../stores/downloads';
-// 字典（4-5）：规则 + 查词（执行在服务端 `/api/dict/query`，见 stores/dict.ts）
-import { useDictStore } from '../stores/dict';
-// 字典结果渲染前处理：相对地址补全 / 图片走代理 / 链接新标签 / 发音按钮接管（用户 2026-09-28）
-// （内含 `sanitizeHtml` 的最小消毒，见该文件顶部注释：**先消毒再 decorate**，白名单不放宽）
-import { decorateDictHtml, dictResultIsPlain, playDictAudio, playDictGif } from '../utils/dict-html';
+// 字典窗（4-5）：C 块本轮搬移到 `composables/useReaderDict.ts`（dict / dictActive* / 发音按钮
+// 接管 / 遮罩关闭；结果渲染前处理仍走 `utils/dict-html.ts`，行为一字未改）
+import { useReaderDict } from '../composables/useReaderDict';
 // `#326` 正文 iframe 壳拼装唯一实现（跨域通路桥 + hls.js 注入；探针也用这一份，防复制漂移）
 import { buildHtmlDoc, serverOriginOf } from '../utils/html-shell';
 // `#408`：WebView 型正文页（`ruleContent` 合成页）的 `playu` RPC 走「解析页 → 直链」同一实现
@@ -133,7 +133,11 @@ import { matchHighlightRules } from '@yuedu/core/highlight-rule-matcher';
 // `#374` NAV 嗅探：媒体直链提取走 core 的**唯一实现**（窄子路径，同上理由——
 // media-extract 自 `#374` 起依赖链已收敛到零依赖叶子，可安全进浏览器 bundle）
 // `#376`：LIVE 桥报文的 format 也用同一实现补（桥内不抄第二份判据）
-import { inferPlayFormat, mediaFromRaw, unwrapPlayerUrl } from '@yuedu/core/media-extract';
+import { inferPlayFormat, mediaFromRaw } from '@yuedu/core/media-extract';
+// R12 G 块：嗅探媒体的判定/归一/优先级纯函数（从本文件的 sniffUrl / takeLiveMedia 等逐字搬出）
+import {
+  ensureCurrentItem, isLikelyPlayerPageUrl, normalizeLiveMedia, pickSniffUrl, sameOriginAlternatives,
+} from '../utils/sniff-media';
 // `#221`：页眉 / 页脚的模板解析已随 `useReaderTipBar` 搬走（纯函数仍在契约层）
 import {
   encodeItemKey,
@@ -267,6 +271,8 @@ import { usePagedChapter } from '../composables/usePagedChapter';
 import type { MeasureInput } from '../utils/paged-layout';
 // B1 阅读统计：只落前端本地日桶（不进服务端；存储取舍见 utils/read-stats.ts 头注释）
 import { addReadingMs } from '../utils/read-stats';
+// 自动翻页会话的结算口径（>30s 整段计入；用户 2026-12-17 拍板）
+import { settleAutoPageSession } from '../utils/read-stats-auto';
 // P1 `#863` 会话流水（服务端主存；visual/listen/auto 各自独立会话）
 import {
   CHECKPOINT_INTERVAL_MS,
@@ -1123,190 +1129,6 @@ function openPlayerAt(i: number, referer = ''): void {
     // `#1017` 会话级 Referer 兜底（纯媒体直链没有 media.headers 时用源站点 origin）
     ...(referer ? { referer } : {}),
   });
-}
-
-/**
- * `#352` **嗅探播放**：直链已在手上（`chapter.media`）。
- *
- * `#374`（用户 2026-10-09）分流为两路 ——「把播放统一到影视源播放器界面」：
- * · **常规详情**（书源/RSS 真详情、目录在手）⇒ `openPlayerAt(当前章)`：
- *   `player.openSession(mode:'content')` —— 目录整个拉进来当**选集列表**，
- *   当前章即嗅探到的媒体章；可上一集/下一集、可刷新重解析。单链接与多链接
- *   （RSS 正文页多选集）从此同一界面。resolve 失败的章由播放器面板展示错误。
- * · **`r.webDoc` 合成详情**（`openWeb`，`#370`）：目录只有该网页一章、跑 content
- *   动作会撞 UNSUPPORTED ⇒ 保持 `openDirect` 直链直放。
- * · 目录为空（openSession 会报「没有可播放的选集」）⇒ 同样回落 openDirect。
- */
-function openSniffPlayer(): void {
-  // `#376` **LIVE 嗅探优先** —— 页内观察桥手里有实时挂载地址（页内切过的集都在
-  // items 里）：整个交给 openDirect（direct 会话 + 选集列表，resolve 直取零网络）。
-  // 实时状态 > 静态快照（navSniffMedia/chapter.media 都可能已是旧集）。
-  const live = liveSniff.value;
-  if (live?.cur) {
-    const items = live.items.map((it) => ({
-      url: it.url,
-      ...(it.format ? { format: it.format } : {}),
-      ...(it.title ? { title: it.title } : {}),
-    }));
-    // cur 理论上总在 items 里（桥的 cur 就取自候选）；上限截断/竞态下可能不在 ⇒ 补进去防「选集列表没有当前集」
-    let idx = items.findIndex((it) => it.url === live.cur);
-    if (idx < 0) {
-      const f = inferPlayFormat(live.cur);
-      items.unshift({ url: live.cur, ...(f && f !== 'unknown' ? { format: f } : {}) });
-      idx = 0;
-    }
-    const curFmt = items[idx]?.format;
-    player.openDirect({
-      title: r.displayTitle,
-      sourceId: r.sourceId, // `#422`：带上源 id ⇒ /api/proxy 才注入源 header（防盗链）
-      url: live.cur,
-      ...(curFmt ? { format: curFmt } : {}),
-      items,
-      index: idx,
-    });
-    return;
-  }
-  // `#374`：**NAV 页内嗅探优先** —— 嗅探条显示的是当前 NAV 页的直链（`navSniffMedia`），
-  // 这里就播它；NAV 页的直链是页级信息，与章级 `chapter.media` 无关 ⇒ 走 openDirect
-  // 直链直放（播放器面板自带刷新重载）。判据与 `sniffUrl` 同源，防「显示 A 播 B」。
-  const nav = navSniffMedia.value;
-  if (nav?.url) {
-    player.openDirect({
-      title: r.displayTitle,
-      sourceId: r.sourceId, // `#422`
-      url: nav.url,
-      ...(nav.format ? { format: nav.format } : {}),
-      ...(nav.alternatives?.length ? { alternatives: nav.alternatives } : {}),
-      ...(nav.headers?.['Referer'] ? { referer: nav.headers['Referer'] } : {}),
-    });
-    return;
-  }
-  const m = r.chapter?.media;
-  if (!m?.url) return;
-  /**
-   * `#643` **内容形态是音频 ⇒ 切到音频浮窗**（不是视频播放器）。
-   *
-   * 判据三条同时成立（窄）：`format === 'audio'` + **正文没有文字段落** + 目录多于一章。
-   *  · 为什么要第三条：影视源的「单篇 + 多条备选」也走这里，但它 `format` 是 `m3u8`；
-   *  · 为什么要「无文字段落」：防止把「正文里插了一条背景音乐」的文本源误判成听书。
-   * 命中后记进 `audioByContent`，之后点目录直接进音频浮窗（不必每次都先抓一次正文）。
-   */
-  if (m.format === 'audio' && !(r.chapter?.paragraphs?.length ?? 0)) {
-    audioByContent.value = true;
-    playChapter(r.chapterIdx);
-    return;
-  }
-  const d = r.detail;
-  const chapters = (d?.chapters ?? []).filter((c) => !c.isVolume);
-  /**
-   * `#439` **「单篇文章 + 多条备选直链」⇒ 备选就是剧集**（用户实测：影视聚合 / MacCMS 播放页）。
-   *
-   * 引擎侧（`#438`）已把「整页 hls.js 播放器」的 `vod_play_url`（`集名$直链#集名$直链#…`）
-   * 拆成候选：`media.url` = 第 1 集、`media.alternatives` = 第 2…N 集。但前端此前只把
-   * `alternatives` 当**兜底播放链**（一个失败换下一个）⇒ 选集条仍只有「章节数」条
-   * （用户：「单集嗅探已成功，(需) 嗅探播放列表」）。
-   * 这里把备选**提升为可点选集**。
-   *
-   * ⚠️ 判据必须**只落在「单章会话」**上（`chapters.length <= 1`）—— 用户明确要求
-   *   「AGE 的当前 tab 多集进列表、书源类影视源的**目录进选集**都不要动」：
-   *   · 目录型（AGE / 书源类影视源）：`chapters.length > 1` ⇒ 判据为假 ⇒ 仍走
-   *     `openPlayerAt`（目录即选集）★ 一行未改；
-   *   · 多集页（本判据命中）：`alternatives` 与主候选**同源同路径前缀**（MacCMS 同线路的各集），
-   *     与「多线路镜像」形态不同 —— 故再要求与主候选同 `origin`，避免把线路当集。
-   */
-  const sameOriginAlts = (m.alternatives ?? []).filter((u) => {
-    try {
-      return new URL(u).origin === new URL(m.url).origin;
-    } catch {
-      return false;
-    }
-  });
-  /**
-   * `#441` **判据换成「会话是 RSS/WebView 型正文」**（不再是「只有一章」）。
-   *
-   * 用户实测「12 集只嗅探 2 集」：该会话的详情给了 **2 章** ⇒ 旧判据（`chapters ≤ 1`）为假
-   * ⇒ 没走本分支 ⇒ 选集 = 那 2 章（而不是当前播放页的 12 集）。
-   * 而「当前这一章」的 `content` 结果就是**这一页的播放列表**（`media.alternatives` = 各集直链）
-   * —— 与它有 1 章还是 2 章无关。
-   *
-   * 保护面（用户明确要求不要动）：
-   *  · **书源类影视源「目录即选集」** ⇒ `r.rssArticle === false`（`readFirstDirect`/`openWeb` 才置位）
-   *    ⇒ 判据为假，仍走 `openPlayerAt`（目录即选集）★ 一行未改；
-   *  · **AGE「当前 tab 多集」** ⇒ 那条路走的是 LIVE 观察桥（`liveSniff` 优先级更高，根本不进来）；
-   *    即便走到这里，AGE 的章级 `media` 是**解析页 URL**（无同源备选）⇒ 判据为假。
-   *  · **各线路集数可以不同**（用户原话）⇒ 我们列的是**当前页实际给的那条线路**（引擎只把
-   *    「像媒体」的候选交出来 —— 真机实测 4 家 MacCMS：候选数 == 该源 `*m3u8` 线路的集数）。
-   */
-  const episodeLike = !!r.rssArticle && sameOriginAlts.length >= 1;
-  // `#1017` 本章的 Referer 兜底只算一次（引擎 headers 优先，缺省用源站点 origin）
-  // ⚠️ 变量名不能用 `ref`（会遮蔽 vue 的 `ref`，同函数后续 `ref(...)` 全落 TDZ）
-  const mRef = mediaRefererOf(m);
-  if (episodeLike) {
-    const urls = [m.url, ...sameOriginAlts];
-    const items = urls.map((u, i) => {
-      const f = inferPlayFormat(u);
-      return { url: u, ...(f && f !== 'unknown' ? { format: f } : {}), title: `第${i + 1}集` };
-    });
-    player.openDirect({
-      title: r.displayTitle,
-      sourceId: r.sourceId, // `#422`
-      url: m.url,
-      ...(m.format ? { format: m.format } : {}),
-      items,
-      index: 0,
-      // `#1017` 纯直链章也要带 Referer（缺省用源站点），否则首播会先直连失败一次
-      ...(mRef ? { referer: mRef } : {}),
-    });
-    return;
-  }
-  const canSession = !r.webDoc && !!d && chapters.length > 0;
-  if (!canSession) {
-    player.openDirect({
-      title: r.displayTitle,
-      sourceId: r.sourceId, // `#422`
-      url: m.url,
-      ...(m.format ? { format: m.format } : {}),
-      ...(m.alternatives?.length ? { alternatives: m.alternatives } : {}),
-      ...(mRef ? { referer: mRef } : {}),
-    });
-    return;
-  }
-  // `#1017` 目录即选集的会话：把本章的 Referer 兜底带进去（逐集解析时生效）
-  openPlayerAt(r.chapterIdx, mRef);
-}
-
-/**
- * `#1010` 手动嗅探当前页：后台取回 `htmlBaseUrl` 原页，`mediaFromRaw` 提取直链后交给播放器。
- *
- * 与 `openSniffPlayer` 的分工：后者消费**引擎已下发**的 `chapter.media`；本函数用于
- * 「引擎没拿到 media（webView/preloadJs 型源）但原页 HTML 里其实有直链」的场景。
- * 失败必须可见（铁律 3）—— 提示「没有嗅探到」而不是静默。
- */
-async function manualSniff(): Promise<void> {
-  const url = pageUrl.value;
-  if (!url || manualSniffing.value) return;
-  manualSniffing.value = true;
-  try {
-    const page = await fetchWebPage(url, String(r.sourceId ?? ''));
-    const m = mediaFromRaw(page.raw, url);
-    if (!m?.url) {
-      toast('本页没有嗅探到可播放的媒体地址（可能需要先点击/滑动让播放器加载）', 'info', 6000);
-      return;
-    }
-    player.openDirect({
-      title: r.displayTitle,
-      sourceId: r.sourceId, // `#422`：带源 id ⇒ /api/proxy 注入 Referer/UA/Cookie
-      url: m.url,
-      ...(m.format ? { format: m.format } : {}),
-      ...(m.alternatives?.length ? { alternatives: m.alternatives } : {}),
-      // `#1017` 手动嗅探同样预置 Referer（缺省源站点）⇒ 一上来就过代理，少一次失败
-      ...(mediaRefererOf(m) ? { referer: mediaRefererOf(m) } : {}),
-    });
-  } catch (e) {
-    toast(`嗅探失败：${e instanceof Error ? e.message : String(e)}`, 'error', 6000);
-  } finally {
-    manualSniffing.value = false;
-  }
 }
 
 /* ---- 音频源（bookSourceType=1）：目录即播放列表，播放交给全局浮窗播放器 ----
@@ -2285,20 +2107,8 @@ function takeLiveMedia(d: unknown): void {
    * （引擎侧的 `unwrapPlayerUrl` 只覆盖 `mediaFromRaw`，管不到 LIVE 桥）。
    * 解包与引擎共用 core 唯一实现。
    */
-  const un = (v: string): string => unwrapPlayerUrl(v) ?? v;
-  const items: LiveMediaItem[] = [];
-  for (const x of lm.items) {
-    const raw = typeof x?.u === 'string' ? x.u : '';
-    if (!raw) continue;
-    const u = un(raw);
-    const f = inferPlayFormat(u);
-    // `#377②` 集名（桥从 data-title/title/文本抽）——选集列表用它显示，比序号友好
-    const t = typeof x?.t === 'string' ? x.t.trim() : '';
-    items.push({ url: u, ...(f && f !== 'unknown' ? { format: f } : {}), ...(t ? { title: t } : {}) });
-  }
-  const cur0 = typeof lm.cur === 'string' ? lm.cur : '';
-  const cur = cur0 ? un(cur0) : '';
-  liveSniff.value = { items, cur: cur || items[0]?.url || '' };
+  // `#377②` 集名（桥从 data-title/title/文本抽）由纯函数一起归一（trim，空串不写）
+  liveSniff.value = normalizeLiveMedia(lm.items, lm.cur);
 }
 
 /* ── `#377①` 站点浮层「对齐父页可见带」────────────────────────────────────
@@ -2694,7 +2504,6 @@ const customizeHtml = computed(() =>
  *   ⇒ 渲染树中断 ⇒ 整个阅读浮层（.se-mask）静默消失（store 状态一切正常，
  *   console 里有错但用户视角是「点了没反应」）。块内顺序同理：被引用者必须在前。
  */
-const SNIFF_COLLAPSE_MS = 10_000;
 /**
  * `#374` NAV 页内嗅探：阅读页里**跳转过**（NAV 第 1+ 项）后，对当前页 HTML 跑
  * core 的媒体直链提取（唯一实现 `mediaFromRaw`，含「主候选必须像媒体」门槛 +
@@ -2723,11 +2532,28 @@ watch(frameDoc, () => { liveSniff.value = null; });
  * ★ 排除 `file` / `audio`：这两类在正文区另有**语义不同**的入口（下载链接 / 「由浮窗播放器
  *   播放」说明），再叠一个「▶ 唤起播放器」就是同一件事两个入口、且 file 根本播不了。
  */
-const sniffUrl = computed(() =>
-  ['file', 'audio'].includes(String(r.detail?.kind ?? ''))
-    ? ''
-    // `#376` 三级优先：LIVE（页内**实时**挂载，切集即变）> NAV 静态快照提取 > 章级 media
-    : (liveSniff.value?.cur || navSniffMedia.value?.url || String(r.chapter?.media?.url ?? '')));
+// `#376` 三级优先：LIVE（页内**实时**挂载，切集即变）> NAV 静态快照提取 > 章级 media
+const sniffUrl = computed(() => pickSniffUrl({
+  kind: String(r.detail?.kind ?? ''),
+  liveCur: liveSniff.value?.cur ?? '',
+  navUrl: navSniffMedia.value?.url ?? '',
+  chapterMediaUrl: String(r.chapter?.media?.url ?? ''),
+}));
+
+/* ── G 块 **嗅探条 / 手动嗅探** → `composables/useReaderSniff.ts`（本轮搬移，行为一字未改）
+ * 搬出：`openSniffPlayer`（选源优先级 + 播放器接线）、`manualSniff`（#1010 兜底）、
+ * `canManualSniff`、收缩条状态机（10s 自动收缩 / 展开 / 手动收起）与卸载清表。
+ * ⚠️ 调用点必须在「#1015 自动起播」watch **之前**：那个 watch 是 `immediate`，
+ *    建立时就会跑一次回调并可能调 `openSniffPlayer`（函数声明搬走后不再是提升的）。
+ * ------------------------------------------------------------------ */
+const {
+  manualSniffing, canManualSniff, sniffCollapsed,
+  openSniffPlayer, manualSniff, expandSniffAndPlay, collapseSniff,
+} = useReaderSniff({
+  r, player, liveSniff, navSniffMedia, sniffUrl,
+  isHtmlChapter, pageUrl, rawChapterHtml,
+  audioByContent, playChapter, openPlayerAt, mediaRefererOf,
+});
 
 /**
  * `#1015` **纯媒体章自动起播**（用户 2026-12-11：「正文是可播放链接时自动唤起播放器」）。
@@ -2783,25 +2609,6 @@ watch(
 );
 
 /**
- * `#1010` **手动嗅探兜底**（用户报「国产黑料（优）页面没有嗅探按钮」）。
- *
- * 常规嗅探条（上面的 `sniffUrl`）只在**引擎已经拿到 `chapter.media`** 时出现。
- * 但 webView/preloadJs 型 RSS 源（国产黑料、18AV 等）的直链常由页面脚本在 WebView
- * 网络层里嗅探，服务端引擎不跑 `preloadJs` ⇒ `media` 为空 ⇒ 用户连入口都看不到。
- *
- * 兜底口径：RSS HTML 正文 + 有真实来源页地址 + 当前没有直链时，给一枚「嗅」徽标；
- * 点击后**后台重取原页 HTML**（`/api/proxy` 带源 header），用 core 的 `mediaFromRaw`
- * 提取 m3u8/mp4，再交给全局播放浮窗（`player.openDirect`，带 sourceId 走代理）。
- * 不改变源规则展示结果，只是补一条「用户可主动发起」的嗅探通路。
- */
-const manualSniffing = ref(false);
-const canManualSniff = computed(() =>
-  !sniffUrl.value && isHtmlChapter.value && !!pageUrl.value && !!r.rssArticle
-    // 只在「看起来像播放页」时给入口，避免每篇普通 RSS 文章右下角都挂一个「嗅」
-    && /\/(?:vodplay|play|player)\//i.test(pageUrl.value)
-    && /<video|m3u8|mp4|正在抓取视频流|后台解析超时/i.test(rawChapterHtml.value),
-);
-/**
  * `#462`（`D14` = **A**）**「播放器页」线路的写明** —— 用户 2026-10-15 拍板：保持现状 + dock 写明。
  *
  * 背景（真机取证，见 logs-15 §六十八 (C)）：MacCMS 类源的一集可能有两种形态 ——
@@ -2812,57 +2619,7 @@ const canManualSniff = computed(() =>
  * 用户实测两条线路因此「一条 1 条、一条 12 条」看着像 bug —— 拍板 **A**：不改判据，
  * 但要**把这件事写明**，别让用户以为是漏抽。
  */
-const sniffIsPlayerPage = computed(() => {
-  const u = sniffUrl.value;
-  if (!u) return false;
-  const bare = u.replace(/\?.*$/, '');
-  return !/\.(m3u8|mp4|flv|mkv|ts|webm|mov)$/i.test(bare) && !/\/m3u8|hls|\.mp4|\/video\//i.test(bare);
-});
-const sniffCollapsed = ref(false);
-let sniffTimer: ReturnType<typeof setTimeout> | null = null;
-/** 重新计 10s（展开 / 换章都调它） */
-function armSniffTimer(): void {
-  if (sniffTimer) clearTimeout(sniffTimer);
-  sniffTimer = null;
-  if (!sniffUrl.value) return;
-  sniffTimer = setTimeout(() => { sniffCollapsed.value = true; }, SNIFF_COLLAPSE_MS);
-}
-/** 点收缩态的「嗅」图标 ⇒ 展开并重计时 */
-function expandSniff(): void {
-  sniffCollapsed.value = false;
-  armSniffTimer();
-}
-/**
- * 点收缩态徽标的**播放**语义：`title` 写的是「点此唤起播放器」。
- *
- * 旧行为只 `expandSniff()`（把条展开），用户点完看到的是「条又弹出来」而不是播放器
- * ——反馈即「正文是 m3u8 直链时，嗅探没正确播放」。现在一次点击同时展开 + 唤起播放器：
- * 成功则播放浮窗盖上来；失败则读屏条已经展开，错误/「播放器页」提示都在眼前。
- */
-function expandSniffAndPlay(): void {
-  expandSniff();
-  openSniffPlayer();
-}
-/** 手动收起（展开态的「›」）—— 与自动收缩共用一个状态位，不写第二套 */
-function collapseSniff(): void {
-  sniffCollapsed.value = true;
-  if (sniffTimer) clearTimeout(sniffTimer);
-  sniffTimer = null;
-}
-watch(sniffUrl, (u) => {
-  sniffCollapsed.value = false; // 换章 ⇒ 重新浮出（本章的直链是新信息）
-  if (!u) {
-    if (sniffTimer) clearTimeout(sniffTimer);
-    sniffTimer = null;
-    return;
-  }
-  armSniffTimer();
-});
-onBeforeUnmount(() => {
-  if (sniffTimer) clearTimeout(sniffTimer);
-  sniffTimer = null;
-});
-
+const sniffIsPlayerPage = computed(() => isLikelyPlayerPageUrl(sniffUrl.value));
 function resetNav(): void {
   navStack.value = [];
   navIdx.value = 0;
@@ -3548,11 +3305,6 @@ async function jumpToHit(hit: { chapterIndex: number; chapterPos: number; query:
     if (flashRange.value && flashRange.value[0] === start) flashRange.value = null;
   }, 2600);
 }
-/** 本地字典：**远期功能**，先明确告知（不做假实现） */
-function lookupLocalDict(): void {
-  toast('本地字典（离线词库）为远期功能，暂未实现', 'warn', 6000);
-  hideSelMenu();
-}
 
 /**
  * 书签跳转：换到那一章并把位置滚进视区（Legado 用 chapterPos 定位）。
@@ -3742,25 +3494,15 @@ watch(
 );
 
 /**
- * 字典结果的消毒 + 渲染前处理都在 `utils/dict-html.ts` 的 `decorateDictHtml` 里
- * （内部先调 `sanitizeHtml`）—— 这里不再单独引用消毒函数，避免两处规则漂移。
+ * 字典窗（C 块 → `composables/useReaderDict.ts`，本轮搬移，行为一字未改）：
+ * `dict` / `dictActive` / `dictActiveHtml` / `dictActivePlain` / `lookupLocalDict` /
+ * `onDictBodyClick` / 遮罩关闭判据全部在那边；结果渲染前处理仍走 `utils/dict-html.ts`
+ * （先 `sanitizeHtml` 再 decorate，白名单不放宽）。
  */
-
-const dict = useDictStore();
-/** 字典窗当前 tab 的结果（模板里据此判 idle / loading / done） */
-const dictActive = computed(() => dict.results.find((x) => x.name === dict.activeName) ?? null);
-/**
- * 当前 tab 结果**渲染前处理过**的 HTML（用户 2026-09-28）：
- * 相对地址补全 / 图片走代理 / 链接新标签打开 / 发音按钮补回行为 —— 见 `utils/dict-html.ts` 顶部注释。
- */
-const dictActiveHtml = computed(() =>
-  dictActive.value ? decorateDictHtml(dictActive.value.text, dictActive.value.base) : '',
-);
-/**
- * 结果是「站点返回的短文本」而不是正文 HTML（未收录该词 / 站点 404 / 代理回话）。
- * 实测：查不成词的「她犹」时汉典 404，本机代理把响应换成 18 字节文案 —— 当正文渲染会莫名其妙。
- */
-const dictActivePlain = computed(() => (dictActive.value ? dictResultIsPlain(dictActive.value.text) : false));
+const {
+  dict, dictActive, dictActiveHtml, dictActivePlain,
+  lookupLocalDict, onDictBodyClick, onDictMaskDown, onDictMaskClick,
+} = useReaderDict({ toast, hideSelMenu });
 /**
  * 阅读浮层「最大化」（用户 2026-09-28）：让浮层**铺满整个界面**（不是浏览器的全屏 API，
  * 不改变窗口/不请求全屏权限）。
@@ -3799,30 +3541,6 @@ watch(
     }
   },
 );
-
-/** 字典正文里的发音按钮（汉典 `<button data-audio>`）：站点自己的 JS 我们跑不了 ⇒ 自己接管点击 */
-function onDictBodyClick(e: MouseEvent): void {
-  const t = e.target as HTMLElement | null;
-  const audioEl = t?.closest?.('[data-dict-audio]');
-  if (audioEl) {
-    e.preventDefault();
-    void playDictAudio(audioEl);
-    return;
-  }
-  // 笔顺动画（汉典 `data-gif`）：同样由我们插入 GIF 播放，再点一次重放
-  const gifEl = t?.closest?.('[data-dict-gif]');
-  if (gifEl) {
-    e.preventDefault();
-    playDictGif(gifEl);
-  }
-}
-/** 字典浮层的「点遮罩关闭」也要防拖选误关（同 `#459` 之前 `.se-mask` 的判据：拖选松在遮罩上会误关） */
-let dictMaskDownSelf = false;
-function onDictMaskDown(e: MouseEvent): void { dictMaskDownSelf = e.target === e.currentTarget; }
-function onDictMaskClick(e: MouseEvent): void {
-  if (dictMaskDownSelf && e.target === e.currentTarget) dict.lookupOpen = false;
-  dictMaskDownSelf = false;
-}
 
 /**
  * 音频源：所有「打开正文」的入口（卡片「阅读」= readFirst、书架续读、换源）
@@ -4201,8 +3919,11 @@ useReaderKeepAwake({ isOpen: () => r.open, pref: keepAwakePref, setAwake: setRea
  *
  * 口径（与看板文案一致）：
  *  · 只统计「正文已就绪」的时长 —— 目录 / 详情 / 加载中不算；
- *  · **自动滚动、自动翻页、朗读（听书）不计**（用户决策；B8 明确「自动阅读不计入」）；
- *    标签页隐藏（`document.hidden`）不计；
+ *  · **自动滚动、朗读（听书）不计**（用户决策）；
+ *  · **自动翻页单独结算**（用户 2026-12-17 拍板）：「一次连续自动翻页会话」跨度
+ *    **严格大于 30s ⇒ 整段计入**（从开启时刻起算），**≤ 30s ⇒ 0**；会话内切章不重置；
+ *    隐藏 / 关闭浮层 / 切模式即结算（见下方 `autoStatsRunning`）；
+ *  · 标签页隐藏（`document.hidden`）不计；
  *  · 受 `prefs.enableReadRecord` 门控：关掉「记录阅读时长」就连本地日桶一起停，
  *    不能出现「设置里关了、统计里还在涨」的自相矛盾；
  *  · 只写 localStorage，**不进服务端**；历史总额仍来自服务端旧 `read-records`。
@@ -4229,6 +3950,34 @@ const statsTimer = window.setInterval(() => {
   p1Tick();
 }, 15_000);
 watch(statsCountable, (active) => settleReadStats(active), { immediate: true });
+/**
+ * 自动翻页会话（用户 2026-12-17 拍板：**> 30s 整段计入**，≤ 30s 记 0）。
+ *
+ * 为什么**不**把自动翻页并进 `statsCountable` 的 15s 心跳：
+ * 心跳会把 30s 之前的半段先记进去，之后无论怎么补都违反「≤30s 记 0 / >30s 记整段」——
+ * 所以这里单独记「会话起点」，**结算时一次性**按结果补账（`utils/read-stats-auto.ts`）。
+ *
+ * 会话边界（全部落在 `autoStatsRunning` 的依赖里）：
+ *  · `autoPageOn` 打开 → 起会话；关闭（`stopAutoPage` / 切模式 / 退出分页）→ 结算；
+ *  · `statsDocHidden` 变真（切后台）→ 结算；恢复可见且仍开着 → **新会话**；
+ *  · `r.open` 关浮层 / 无当前章 / `enableReadRecord` 关闭 → 结算；
+ *  · **切章不是边界**（依赖里没有 `chapterIdx`）⇒ 跨章仍是一段。
+ */
+let autoStatsSince = 0;
+const autoStatsRunning = computed(() => !!r.open
+  && !!r.chapter
+  && r.prefs.enableReadRecord !== false
+  && autoPageOn.value
+  && !statsDocHidden.value);
+function settleAutoStats(activeNow: boolean): void {
+  const now = Date.now();
+  if (autoStatsSince > 0) {
+    const { countedMs } = settleAutoPageSession(autoStatsSince, now);
+    if (countedMs > 0) addReadingMs(countedMs, new Date(now));
+  }
+  autoStatsSince = activeNow ? now : 0;
+}
+watch(autoStatsRunning, (on) => settleAutoStats(on), { immediate: true });
 if (typeof document !== 'undefined') {
   // 用 `storage event` 之外最可靠的一条：同一页面隐藏/恢复只走 visibilitychange
   document.addEventListener('visibilitychange', () => { statsDocHidden.value = document.hidden; });
@@ -4236,6 +3985,7 @@ if (typeof document !== 'undefined') {
 onBeforeUnmount(() => {
   window.clearInterval(statsTimer);
   settleReadStats(false);
+  settleAutoStats(false);
 });
 
 /* ===================================================================================
