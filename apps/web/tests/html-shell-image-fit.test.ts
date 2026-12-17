@@ -46,6 +46,10 @@ test('#459 传 capTallImages:false ⇒ 只放开高度上限，不额外提权 w
 });
 
 test('#459 阅读浮层按会话类型分档：RSS 文章 false、书籍走缺省 true', () => {
-  const src = readFileSync(join(process.cwd(), 'src/components/ReaderOverlay.vue'), 'utf8');
+  // R13 A 块：`htmlDoc` 的 `buildHtmlDoc` 组装搬到 `composables/useReaderHtmlShell.ts`
+  const src = readFileSync(join(process.cwd(), 'src/composables/useReaderHtmlShell.ts'), 'utf8');
   assert.match(src, /capTallImages: !r\.rssArticle/, '唯一接线点：RSS 文章关上限、书籍保留');
+  // 组件侧不再有第二份组装（同一判据写两处必然漂移）
+  const overlay = readFileSync(join(process.cwd(), 'src/components/ReaderOverlay.vue'), 'utf8');
+  assert.doesNotMatch(overlay, /capTallImages:/, 'ReaderOverlay 不得再自行组装壳层参数');
 });

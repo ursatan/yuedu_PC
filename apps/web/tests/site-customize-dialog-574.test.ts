@@ -45,13 +45,16 @@ test('#574 CodeField：放大宿主改为组件内 ref（多实例不串台）',
 
 test('#574 阅读器：把当前页原始 HTML 传给弹窗（不传补壳后的文档）', () => {
   const RO = read('src/components/ReaderOverlay.vue');
+  // R13：导航栈搬到 `useReaderFrameNav.ts`、报文入口搬到 `useReaderHtmlShell.ts`
+  const NAV = read('src/composables/useReaderFrameNav.ts');
+  const BRIDGE = read('src/composables/useReaderHtmlShell.ts');
   assert.match(RO, /:html="customizeHtml"/, '弹窗必须收到当前页源码');
   assert.match(RO, /:source-id="r\.sourceId \?\? ''"/, '取页要带源身份（Referer/UA/Cookie）');
-  assert.match(RO, /interface NavEntry \{[\s\S]*?raw: string;[\s\S]*?\}/, '导航栈要保存原始 HTML（与补壳文档同一次取页带回）');
-  assert.match(RO, /const customizeHtml = computed\(\(\) =>\s*navIdx\.value > 0 \? String\(navStack\.value\[navIdx\.value\]\?\.raw/, '有页内导航时必须用当前页的 raw');
-  assert.match(RO, /const page = await fetchWebPage\(url/, 'navGo 必须一次取回 raw + doc');
+  assert.match(NAV, /interface NavEntry \{[\s\S]*?raw: string;[\s\S]*?\}/, '导航栈要保存原始 HTML（与补壳文档同一次取页带回）');
+  assert.match(NAV, /const customizeHtml = computed\(\(\) =>\s*navIdx\.value > 0 \? String\(navStack\.value\[navIdx\.value\]\?\.raw/, '有页内导航时必须用当前页的 raw');
+  assert.match(NAV, /const page = await fetchWebPage\(url/, 'navGo 必须一次取回 raw + doc');
   // `#575`：网页即正文会话的同站链接走页内导航（不重开会话）
-  assert.match(RO, /if \(!r\.webDoc && sameSite\(nav\.url, siteUrl\) && looksLikePageUrl\(nav\.url\)\)/, 'webDoc 会话的同站链接必须走 navGo，不能 readFirstDirect 重开会话');
+  assert.match(BRIDGE, /if \(!r\.webDoc && sameSite\(nav\.url, siteUrl\) && looksLikePageUrl\(nav\.url\)\)/, 'webDoc 会话的同站链接必须走 navGo，不能 readFirstDirect 重开会话');
 });
 
 test('#574 内置浏览器：内联页直接给源码，跨域页由弹窗自己取', () => {

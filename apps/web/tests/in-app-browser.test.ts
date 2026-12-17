@@ -185,9 +185,12 @@ test('#392 唤起导入宿主必须**常驻且不受 r.open 门控**（否则非
 
   // ③ ReaderOverlay 交出宿主身份：只投递，不再自己注册/渲染导入对话框
   const overlay = read('src/components/ReaderOverlay.vue');
+  // R13 A 块：报文入口（含 `yueduNav` 的导入分支）搬到 `useReaderHtmlShell.ts`，判据不变
+  const htmlShell = read('src/composables/useReaderHtmlShell.ts');
   assert.doesNotMatch(overlay, /setSchemeImportHandler\(/, '不得再在 ReaderOverlay 里注册（那会又回到受 r.open 门控的旧结构）');
+  assert.doesNotMatch(htmlShell, /setSchemeImportHandler\(/, '搬移后的报文入口同样不得注册处理器（只投递）');
   assert.doesNotMatch(overlay, /<ImportSourcesDialog/, '导入对话框不得再住在 ReaderOverlay 里');
-  assert.match(overlay, /dispatchSchemeImport\(nav\.url\)/, '正文里的导入链接必须走统一派发器');
+  assert.match(htmlShell, /dispatchSchemeImport\(nav\.url\)/, '正文里的导入链接必须走统一派发器（R13 后实体在 useReaderHtmlShell）');
   // 对偶：根节点仍是 v-if="r.open"（正是「导入宿主不能住这儿」的原因，别顺手改成常驻）
   assert.match(overlay, /<div class="se-mask" v-if="r\.open"/, 'ReaderOverlay 根节点仍是阅读态门控（本次结论的前提）');
 });
