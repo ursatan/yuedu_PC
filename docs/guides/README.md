@@ -21,7 +21,7 @@
 3. **补齐 R14 安全面**：`proxy-private-guard.ts`、`proxy-credential-scope.ts`、`site-same.ts` + `site-same.cases.json`；书源指南新增 §7「跨域图床取图与凭据」（含方案 A 未落地前的现状），开发者文档新增 §7「代理安全边界」。
 4. **UI 更正**：`@media` 为 **15 文件 / 22 块**，结论改为「无统一三档断点 + `MainLayout`/`SearchView` 无断点」；P0-2 保留键盘不可达，删除「触屏无出口」。
 5. **误传清单化**：`@textNode`、`@attr(x)`、`@元素名`、`updateJs`、`exploreList`、`bookInfoUrl`、`java.createSign`、`java.utf8ToGbk`、`ajax(url,timeout)`、`encodeURI(str,enc)` 等 20 条只出现在书源指南 §8 反例表。
-6. **截图出库**：用户手册 55 处图注逐一改为「截图见交付包 ui/screenshots/<file>.png」；截图不进仓库。
+6. **截图**：用户手册的图注改为内联图片，文件在 `docs/guides/images/`（900px 宽 JPEG，总计约 1.5MB）。
 7. **快照裁剪说明**：5 个内部脚本、根 17 个 scripts、内部 768 篇 docs（公开树只随附读者文档）、`pnpm yuedu` / `scripts/source-tdd.mts` 仅内部存在；唯一保留漂移是 `start-server.bat` 4 处写死本机绝对路径（P2）。
 
 ## 维护约定
@@ -29,7 +29,7 @@
 - 只改 `docs/guides/**` 与 `docs/adr/**`；不改 `apps/`、`packages/`、`scripts/`、根 `package.json`、`README.md`、`docs/README.md`、`docs/rules/**`。
 - 每册 ≤30,000 非空白字符；ADR ≤7,500。超了按册拆分，并在本索引串联。
 - 代码行号随 base 变动；下次重锚时逐条核对，核不准就删行号。
-- 截图只进交付包 `ui/screenshots/`，不进仓库。
+- 截图在 `docs/guides/images/`，随仓库发布（已压缩）。
 - 不写本仓不存在的能力；不确定的写进「未验证清单」，不写成结论。
 
 ## 快照裁剪说明（不是缺陷）
