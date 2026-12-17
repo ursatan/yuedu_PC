@@ -193,7 +193,7 @@ describe('`onPageScroll` 残余胶水：搬到 useReaderScrollHost 的前置基�
     env.setSize(body, { height: 600, scrollTop: 0 });
     env.setSize(frame, { height: 800 });
     // 浮层报文 ⇒ `layerSeen = true`（没出现过浮层时滚动必须零开销，见 reader-site-layer 基线）
-    window.dispatchEvent(new MessageEvent('message', { data: { yueduLayer: { count: 1 } }, source: cw }));
+    window.dispatchEvent(new MessageEvent('message', { data: { yueduLayer: { count: 1 } }, source: cw, origin: 'null' }));
     await w.vm.$nextTick();
     const before = spy.mock.calls.length;
     expect(before).toBeGreaterThan(0);

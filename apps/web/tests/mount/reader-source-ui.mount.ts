@@ -75,10 +75,10 @@ function mountHtml(): { wrapper: VueWrapper; r: ReaderStore; frame: HTMLIFrameEl
   return { wrapper: w, r, frame };
 }
 
-/** 正文 iframe 报「源自绘按钮被点」 */
+/** 正文 iframe 报「源自绘按钮被点」（`#R14`：沙箱 iframe 的报文 origin 恒为 'null'） */
 function clickSourceUi(frame: HTMLIFrameElement, click: string, type: string): void {
   const cw = frame.contentWindow as Window;
-  window.dispatchEvent(new MessageEvent('message', { data: { yueduSourceUi: { click, type } }, source: cw }));
+  window.dispatchEvent(new MessageEvent('message', { data: { yueduSourceUi: { click, type } }, source: cw, origin: 'null' }));
 }
 
 /** 当前面板（shallow ⇒ `InAppBrowser` 是桩，但 props 仍在） */

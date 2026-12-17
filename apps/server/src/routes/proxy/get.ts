@@ -22,13 +22,14 @@ import {
 import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction, shouldRetryUpstream5xx } from '../../proxy-status';
 import { REFERER_RETRY_STATUS } from '../../proxy-referer';
 import { isImageProxyRequest, proxyHeaderTimeoutMs } from '../../proxy-timeout';
-import { acquireCoverLane, applyPanCookieHeaders, applyProxyCorsException, createCoverFailureRecorder, guardProxyRequest } from './guard';
+import { acquireCoverLane, applyPanCookieHeaders, applyProxyCorsException, blockCrossOriginPrivateTarget, createCoverFailureRecorder, guardProxyRequest } from './guard';
 import type { ServerCacheCategory } from '../../cache-store';
 import { hlsPlaylistCacheControl, isHlsPlaylist, looksLikeHlsBody } from '../../hls';
 import { decodeProxyTextBody, maybeDecodeImageBytes, maybePatchHtmlDocument, normalizeProxyTextCharset, serveInlineDataImage } from './doc-patch';
 import { sendPassthrough4xx } from './upstream';
 import { parseProxyRangeHeader, rewritePlaylistBody, sendMediaStream, sendPartialBody } from './range-hls';
 import { originOf, refererChain } from '../../proxy-referer';
+import { scopeProxyCredentialHeaders } from '../../proxy-credential-scope';
 import { trackStart } from '../../stall-watch';
 import type { createCacheStore } from '../../cache-store';
 import type { createFailureGate } from '../../proxy-guard';
@@ -63,8 +64,17 @@ export function registerProxyGetRoutes(app: FastifyInstance, deps: ProxyRoutesDe
   } = deps;
 
 app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; retry?: string; cs?: string; ty?: string; dnsIp?: string; h?: string; ua?: string; pan?: string } }>('/api/proxy', async (req, reply) => {
-  applyProxyCorsException(req, reply);
   const raw = req.query.u ?? '';
+  applyProxyCorsException(req, reply, raw);
+  /**
+   * `#R14-P0-1` **跨源 ⇒ 私网/回环目标一律 403**（缺陷与口径见 `proxy-private-guard.ts` 头注）。
+   *
+   * 位置纪律：必须在任何取字节的动作（内联 data 图 / 缓存 / 上游请求）之前 —— 这是
+   * 「本机页面用 `/api/proxy` 读 `/api/user/snapshot`」的唯一拦截点；`?dnsIp=` 是实际
+   * 连接地址，一并判（否则 `u=http://public.example/&dnsIp=127.0.0.1` 绕过）。
+   * 不带 `Origin`（服务端自调 / 同源）保持放行：见 `blockCrossOriginPrivateTarget` 头注。
+   */
+  if (await blockCrossOriginPrivateTarget(req, reply, raw, typeof req.query.dnsIp === 'string' ? req.query.dnsIp : undefined)) return;
   /**
    * `#1009` **先分类再排队**：封面/图片走独立通道，后面的闸门与熔断都按这个判据分岔。
    * `cover=1` 优先（前端封面专属）；`Accept: image/*` 覆盖正文图与 `<img>`。
@@ -110,12 +120,27 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
    * 主请求与下面的桌面 UA 补发**共用这一档**（补发不得把预算抬回 20s）。
    */
   const headerTimeoutMs = proxyHeaderTimeoutMs({ ...req.query, image: imageRequest }, !!range);
+  /**
+   * `#369`：RSS 源的站点在 `sourceUrl`（legado/MacCMS 才叫 `bookSourceUrl`）——只读后者
+   * 会让**全部 RSS 源**的 `srcSite` 为空，referer 阶梯丢「源站点」这一环（AGE 动漫实测）。
+   * ⚠️ `#R14-P0-2`：这里算出的 `srcSite` 同时是「源凭据只在同站注入」的判据基准，
+   * 因此**上移到取 header 之前**（判据必须先于注入）。
+   */
+  const srcRaw = hub.sources.get(sid ?? '')?.raw as Record<string, unknown> | undefined;
+  const srcSite = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
   // 源自己的头（含源 header 规则里的 Referer / UA / 登录头 / Cookie）作为基底
   const srcHeaders = await sourceProxyHeaders(sid);
+  /**
+   * `#R14-P0-2` **凭据类只在同站注入**（缺陷与口径见 `proxy-credential-scope.ts` 头注）。
+   * 非同站 ⇒ 丢 `Cookie` / `Authorization` / `*token*` / `*login*`，`Referer` / `UA` 照常；
+   * 丢弃时打一条每 host 60s 最多 5 条的 `[proxy-cred]` warn（唯一新增观测面）。
+   * `pan=1` 的网盘 Cookie 走下面的 `applyPanCookieHeaders`（按平台取），不受本判据影响。
+   */
+  const scoped = scopeProxyCredentialHeaders({ headers: srcHeaders, targetUrl: raw, siteUrl: srcSite, ...(sid ? { sid } : {}) });
   const headers: Record<string, string> = {
     'User-Agent': PROXY_UA_MOBILE,
     Accept: '*/*',
-    ...srcHeaders,
+    ...scoped.headers,
   };
   /**
    * `#897` 图片地址自带的 `@User-Agent=…`（TVBox 形态，瓜子封面就是它）：
@@ -140,10 +165,7 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
    * 「两段阶梯」取代 —— 那时的单值顺序对 CDN 图床正确、对媒体直链会把 Referer 设错（403）。
    * 历史保留在 git；规则与理由见 `proxy-referer.ts`（含回归锁）。
    */
-  // `#369`：RSS 源的站点在 `sourceUrl`（legado/MacCMS 才叫 `bookSourceUrl`）——只读后者
-  // 会让**全部 RSS 源**的 `srcSite` 为空，referer 阶梯丢「源站点」这一环（AGE 动漫实测）。
-  const srcRaw = hub.sources.get(sid ?? '')?.raw as Record<string, unknown> | undefined;
-  const srcSite = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
+  // `#369`：`srcSite` 已在取 header 之前算好（`#R14-P0-2` 的判据基准，见上）
   const refKey = Object.keys(headers).find((k) => k.toLowerCase() === 'referer');
   const headerRef = refKey ? headers[refKey]! : '';
   if (refKey) delete headers[refKey]; // 统一由 refererChain 设置，避免出现两个 Referer

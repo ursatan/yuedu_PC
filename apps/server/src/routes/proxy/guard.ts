@@ -12,6 +12,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { panPlatformOfUrl } from '@yuedu/core';
 import { CoverLaneBusyError, coverLane, type CoverLaneLease } from '../../cover-lane';
 import { guardProxyUrl, type createFailureGate } from '../../proxy-guard';
+import { crossOriginPrivateTarget, isCrossOriginRequest, proxyTargetVerdict } from '../../proxy-private-guard';
 import { loadTvboxCookies } from '../../tvbox-cookies';
 import { coverFailureSampler, hostOf, isTimeoutLikeError, shouldNoteCoverFailure } from '../../proxy-failure-log';
 
@@ -29,9 +30,15 @@ import { coverFailureSampler, hostOf, isTimeoutLikeError, shouldNoteCoverFailure
  * **无凭据只读资源端点**（图/音视频/HTML 字节），`sid` 只用于取源头 Referer 与图片解密。
  * `null` 可由父页伪造（`#155` 注释）⇒ 伪造者读到的也只是 proxy 本来就会取的资源，
  * 不涉及任何用户数据端点；请求能力（SSRF 面）与 CORS 无关，加头前后完全一致。
+ *
+ * ⚠️ `#R14-P0-1` **上面那句「不涉及任何用户数据端点」在回环目标上不成立**：
+ * `u=http://127.0.0.1:<port>/api/user/snapshot` 时 proxy 取到的就是用户数据。
+ * ⇒ 私网/回环目标**一律不发这组头**（纵深防御：即使某条路径漏了 403 判定，浏览器也读不到）。
+ * 判据仍是 `proxy-private-guard.ts` 的 `proxyTargetVerdict`（唯一实现，此处只调用）。
  */
-export function applyProxyCorsException(req: FastifyRequest, reply: FastifyReply): void {
+export function applyProxyCorsException(req: FastifyRequest, reply: FastifyReply, targetUrl: string): void {
   if (req.headers.origin !== 'null') return;
+  if (proxyTargetVerdict(targetUrl).private) return;
   reply.header('access-control-allow-origin', 'null');
   reply.header('vary', 'origin');
   /**
@@ -47,6 +54,29 @@ export function applyProxyCorsException(req: FastifyRequest, reply: FastifyReply
 }
 
 export type ProxyGuardOutcome = { ok: true; url: string } | { ok: false };
+
+/**
+ * `#R14-P0-1` **跨源请求的私网/回环目标**：带 `Origin` 头 + 目标落私网 ⇒ 403。
+ *
+ * 为什么必须区分「带不带 Origin」：`app.ts` 的段评接口自调
+ * `http://127.0.0.1:${port}/api/proxy?u=…`（服务端 fetch，无 Origin），一刀切会把
+ * 「本章说 / 段评详情」全部打死。同源页面与浏览器扩展同理。
+ *
+ * 判定与 DNS 复核的唯一实现在 `proxy-private-guard.ts`（本函数只做接线 + 固定响应体）。
+ * 返回 `true` = 已回过 403，调用方立刻 `return`。
+ */
+export async function blockCrossOriginPrivateTarget(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  raw: string,
+  dnsIp?: string,
+): Promise<boolean> {
+  if (!isCrossOriginRequest(req.headers as Record<string, unknown>)) return false;
+  const check = await crossOriginPrivateTarget(raw, dnsIp);
+  if (!check.blocked) return false;
+  reply.code(403).send({ error: '目标地址不允许跨源代理', url: raw });
+  return true;
+}
 
 /**
  * `#968` **先守卫再请求**：`www.sudugu.orghttp://…` 这类拼接坏链根本不该发请求。

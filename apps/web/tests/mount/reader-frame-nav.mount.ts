@@ -89,10 +89,11 @@ function frameEl(w: VueWrapper): HTMLIFrameElement {
   return w.find('iframe.rd-html-frame').element as HTMLIFrameElement;
 }
 
-/** 模拟正文 iframe 上报文（`e.source` 必须是本组件的 iframe，否则会被 `#444` 过滤掉） */
+/** 模拟正文 iframe 上报文（`e.source` 必须是本组件的 iframe，否则会被 `#444` 过滤掉；
+ *  `#R14` 起沙箱正文 iframe 的报文 `origin` 恒为字符串 `'null'`，非 `'null'` 会被忽略） */
 function postFromFrame(w: VueWrapper, data: unknown): void {
   const cw = frameEl(w).contentWindow;
-  window.dispatchEvent(new MessageEvent('message', { data, source: cw }));
+  window.dispatchEvent(new MessageEvent('message', { data, source: cw, origin: 'null' }));
 }
 
 async function flush(w: VueWrapper): Promise<void> {

@@ -4631,6 +4631,14 @@ watch(
             </div>
             <!-- `#432` **不再按内容高度撑 iframe**（原因见样式块 `.se-body.se-html` 的注释）：
                  iframe 定高（= 正文格可见高）**自滚**，页面里的 vh/dvh 才有稳定基准。 -->
+            <!-- `#R14` **`sandbox` 取值一个字都不改**（用户 2026-12-17 拍板；回归锁见
+                 `tests/mount/reader-sandbox.mount.ts`）。两条「为什么不」：
+                 ① **不加 `allow-same-origin`**：`srcdoc` 子文档一旦拿到它就会**继承父页 origin**，
+                    等于把「源站页面」当可信同源 —— 它能读本仓 `localStorage`、能直调 `/api/*`
+                    （含 `#154` 收紧前的所有面）。`allow-scripts` + `allow-same-origin` 同时给时，
+                    沙箱**形同不存在**。
+                 ② **不删 `allow-popups`**：源站 `target=_blank` 的「打开原站/下载」会失效
+                    （`#446` 实测教训同源）。 -->
             <iframe
               ref="htmlFrame"
               class="rd-html-frame" :srcdoc="frameDoc"

@@ -24,8 +24,9 @@ import type { FastifyInstance } from 'fastify';
 import type { EngineHub } from '@yuedu/facade';
 import type { createHttpClient } from '@yuedu/core';
 import { originOf, refererChain } from '../../proxy-referer';
+import { scopeProxyCredentialHeaders } from '../../proxy-credential-scope';
 import { trackStart } from '../../stall-watch';
-import { applyProxyCorsException } from './guard';
+import { applyProxyCorsException, blockCrossOriginPrivateTarget } from './guard';
 
 export interface ProxyPostRoutesDeps {
   hub: EngineHub;
@@ -50,8 +51,10 @@ export function registerProxyPostRoutes(app: FastifyInstance, deps: ProxyPostRou
 // ⇒ 这里补一个，两条路都拿到 `req.body` 字符串。
 app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => done(null, body));
 app.post<{ Querystring: { u?: string; sid?: string; r?: string; dnsIp?: string; ct?: string } }>('/api/proxy', async (req, reply) => {
-  applyProxyCorsException(req, reply);
   const raw = (req.query.u ?? '').trim();
+  applyProxyCorsException(req, reply, raw);
+  // `#R14-P0-1` 与 GET 半边同一判据（POST 也接受任意 `u`，开的只是「方法」不是「可达主机」）
+  if (await blockCrossOriginPrivateTarget(req, reply, raw, typeof req.query.dnsIp === 'string' ? req.query.dnsIp : undefined)) return;
   if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ error: 'BAD_URL' });
   // `#462` 与 GET 半边同款：登记在飞（收尾用 `res.on('close')`，见 GET 半边的注释）
   {
@@ -59,15 +62,18 @@ app.post<{ Querystring: { u?: string; sid?: string; r?: string; dnsIp?: string; 
     reply.raw.on('close', endTrack);
   }
   const sid = req.query.sid;
+  // `#369`：RSS 源的站点在 `sourceUrl`（legado/MacCMS 才叫 `bookSourceUrl`）
+  const srcRaw = hub.sources.get(sid ?? '')?.raw as Record<string, unknown> | undefined;
+  const srcSite = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
   const srcHeaders = await sourceProxyHeaders(sid);
-  const headers: Record<string, string> = { 'User-Agent': PROXY_UA_MOBILE, Accept: '*/*', ...srcHeaders };
+  // `#R14-P0-2` 与 GET 半边同一判据：非同站只丢凭据类键，Referer/UA 照常（见 proxy-credential-scope.ts）
+  const scoped = scopeProxyCredentialHeaders({ headers: srcHeaders, targetUrl: raw, siteUrl: srcSite, ...(sid ? { sid } : {}) });
+  const headers: Record<string, string> = { 'User-Agent': PROXY_UA_MOBILE, Accept: '*/*', ...scoped.headers };
   // Referer 统一由 refererChain 给（避免出现两个 Referer，与 GET 半边同一处理）
   const refKey = Object.keys(headers).find((k) => k.toLowerCase() === 'referer');
   const headerRef = refKey ? headers[refKey]! : '';
   if (refKey) delete headers[refKey];
   // `#369`：RSS 源的站点在 `sourceUrl`（legado/MacCMS 才叫 `bookSourceUrl`）
-  const srcRaw = hub.sources.get(sid ?? '')?.raw as Record<string, unknown> | undefined;
-  const srcSite = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
   const ref = refererChain({ explicit: req.query.r ?? '', headerRef, srcSite, assetOrigin: originOf(raw) })[0] ?? '';
   if (ref && /^https?:\/\//i.test(ref)) headers['Referer'] = ref;
   const body = typeof req.body === 'string' ? req.body : '';

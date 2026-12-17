@@ -30,10 +30,14 @@ import { toast } from '../toast';
  * `onLayerSeen`）在组件里的声明**晚于**调用点 ⇒ 这里一律用**取值函数**注入：
  * 报文/动作到达时才求值，setup 同步段不会碰到未初始化的 `const`（否则就是 TDZ 崩溃）。
  *
- * ## 禁止顺手做（任务书 §2.7，本轮全部保持现状）
- * · `postMessage` 目标仍是 `'*'`（不改 origin）；
- * · 未知报文键**不加** `console.warn`；
- * · 六类报文的分发顺序与短路语义逐字保留。
+ * ## 禁止顺手做（任务书 §2.7，R13 全部保持现状；R14 只做下面三条）
+ * · `postMessage` 目标仍是 `'*'`（不改 origin —— 子文档是 opaque origin，父→子改传 origin
+ *   技术上不可行，见 `#R14` 注释）；
+ * · 六类报文的分发顺序与短路语义逐字保留；
+ * · R14 新增（用户 2026-12-17 定稿，均为零行为变更）：
+ *   ① 父页侧补 `e.origin === 'null'` 校验（沙箱正文 iframe 的报文 origin 恒为字符串 `'null'`）；
+ *   ② 未知报文键打一条**限流** `console.warn`（只观测，不改变任何分支走向）；
+ *   ③ `html-shell.ts` 一个字符都不改（注入脚本是契约）。
  * ════════════════════════════════════════════════════════════════════════ */
 
 /** 本块从书源状态里真正用到的字段/动作 */
@@ -253,6 +257,30 @@ function onReaderJavaMessage(msg: { m?: unknown; args?: unknown[]; id?: unknown 
 }
 
 /** HTML 正文 iframe 的报文入口：滚轮转发 / 页内导航 / LIVE 媒体 / 浮层 / `java` 垫片 */
+/**
+ * `#R14` **六个已知报文键**（`onHtmlFrameMessage` 的分发白名单）。
+ * 不在其中且非空的报文 ⇒ 只打一条限流 warn（排障用：能区分「页面没发」与「发了但我没收」）。
+ */
+const KNOWN_MESSAGE_KEYS = [
+  'yueduWheel', 'yueduNav', 'yueduLiveMedia', 'yueduLayer', 'yueduReaderJava', 'yueduSourceUi',
+] as const;
+
+const UNKNOWN_KEY_WARN_WINDOW_MS = 60_000;
+const UNKNOWN_KEY_WARN_MAX = 5;
+const unknownKeyWarnAt: number[] = [];
+
+/**
+ * `#R14` 未知报文键的**限流** warn：每 60s 最多 5 条（形态照抄 `proxy-failure-log.ts`）。
+ * ⚠️ 纯观测：不返回任何值、不短路任何分支 —— 调用它之后报文仍按原路径走完。
+ */
+function warnUnknownMessageKeys(keys: string[]): void {
+  const now = Date.now();
+  while (unknownKeyWarnAt.length && now - unknownKeyWarnAt[0]! >= UNKNOWN_KEY_WARN_WINDOW_MS) unknownKeyWarnAt.shift();
+  if (unknownKeyWarnAt.length >= UNKNOWN_KEY_WARN_MAX) return;
+  unknownKeyWarnAt.push(now);
+  console.warn(`[reader-bridge] 未知报文键：${keys.join(',').slice(0, 40)}`);
+}
+
 function onHtmlFrameMessage(e: MessageEvent): void {
   const d = e.data as {
     yueduWheel?: number;
@@ -271,6 +299,27 @@ function onHtmlFrameMessage(e: MessageEvent): void {
    * ⇒ 谁家的 iframe 发报文，三个宿主**全都处理**。这里只认**本组件的正文 iframe**。
    */
   if (e.source !== frameWindow()) return;
+  /**
+   * `#R14` **父页侧补 origin 校验**（`e.source` 只证明「是那个 window」，不证明「是谁的文档」）。
+   *
+   * 沙箱正文 iframe（`sandbox` 无 `allow-same-origin`）是不透明 origin ⇒ 它发出的报文
+   * `e.origin` **恒为字符串 `'null'`**；任何非 `'null'` 的报文（例如同窗口被导航到外站后
+   * 又发上来的 `https://evil.example`）一律忽略。
+   *
+   * 子 → 父的 `parent.postMessage(…, '*')` **一个字符都不改**：父页无法用一个确定的 origin
+   * 去匹配不透明源，传 `'null'` 也匹配不上（报文会被静默丢弃）。这里只收紧「收」的一侧。
+   */
+  if (e.origin !== 'null') return;
+  /**
+   * `#R14` **未知报文键的限流 warn**（零行为变更：只多一行日志，不改变任何分支）。
+   * 判据：`d` 是非空普通对象、且六个已知键一个都不含。
+   */
+  if (d && typeof d === 'object' && !Array.isArray(d)) {
+    const keys = Object.keys(d as Record<string, unknown>);
+    if (keys.length && !keys.some((k) => (KNOWN_MESSAGE_KEYS as readonly string[]).includes(k))) {
+      warnUnknownMessageKeys(keys);
+    }
+  }
 
   // `#408` WebView 型正文页的 java 垫片报文（与高度/导航同一监听器，少一个全局监听）
   if (d?.yueduReaderJava) onReaderJavaMessage(d.yueduReaderJava);

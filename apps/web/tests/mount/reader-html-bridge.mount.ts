@@ -12,8 +12,9 @@
  *  · `yueduReaderJava{id}` 的回填**只发给本 iframe 的 `contentWindow`**（不广播）；
  *  · `frameDoc` 一变（换页/换章）⇒ 旧页的 LIVE 观察结果作废（嗅探条不挂旧直链）。
  *
- * ⚠️ 锁的是**现状**：`postMessage` 目标仍是 `'*'`（本轮禁止改 origin），未知报文键**不加**
- *   `console.warn`。搬移必须零行为变更。
+ * ⚠️ 锁的是**现状**：`postMessage` 目标仍是 `'*'`（父→子改 origin 技术上不可行）。
+ *   `#R14` 起父页侧多了两条**零行为变更**的收紧：`e.origin !== 'null'` 的报文忽略；
+ *   未知报文键打一条限流 `console.warn`（只观测，不改变任何分支走向 —— 用例 6/7 钉住）。
  *
  * 不断言的部分：桥脚本注入到子文档里的内容（`html-shell.ts` 一字不动，由既有
  * `html-*.test.ts` 覆盖）、真实取页/解析网络（`fetchWebPage` / `fetch` 被替换）。
@@ -89,8 +90,9 @@ function frameWindow(w: VueWrapper): Window {
   return frameEl(w).contentWindow as Window;
 }
 
-function postFromFrame(w: VueWrapper, data: unknown): void {
-  window.dispatchEvent(new MessageEvent('message', { data, source: frameWindow(w) }));
+function postFromFrame(w: VueWrapper, data: unknown, origin = 'null'): void {
+  // `#R14`：沙箱正文 iframe（无 allow-same-origin）的报文 origin 恒为字符串 'null'
+  window.dispatchEvent(new MessageEvent('message', { data, source: frameWindow(w), origin }));
 }
 
 async function flush(w: VueWrapper): Promise<void> {
@@ -223,5 +225,61 @@ describe('HTML 壳 + 报文桥（搬到 useReaderHtmlShell 的前置基线）', 
     await flush(w);
     expect(frameEl(w).getAttribute('srcdoc')).toContain('跳转后的页面');
     expect(w.find('[data-sniff-dock]').exists()).toBe(false);
+  });
+
+  test("6) `e.source` 命中但 `e.origin` 不是 'null' ⇒ 一律忽略（`#R14`）", async () => {
+    const { w } = mountChapter();
+    await w.vm.$nextTick();
+    const body = w.find('.se-body').element;
+    const got: string[] = [];
+    setSchemeImportHandler((u) => got.push(u));
+
+    // 同一个 iframe window，但报文声称来自 https://evil.example ⇒ 三类副作用都不许发生
+    postFromFrame(w, { yueduWheel: 120 }, 'https://evil.example');
+    postFromFrame(w, { yueduNav: { url: NAV_URL } }, 'https://evil.example');
+    postFromFrame(w, {
+      yueduNav: { url: 'legado://import/bookSource?src=https://x.example/a.json', kind: 'legado' },
+    }, 'https://evil.example');
+    await flush(w);
+
+    expect(env.scrollCalls.filter((c) => c.el === body)).toEqual([]);
+    expect(got).toEqual([]);
+    expect(frameEl(w).getAttribute('srcdoc')).toContain('本章正文');
+    expect(frameEl(w).getAttribute('srcdoc')).not.toContain('跳转后的页面');
+
+    // 同一批报文换成 origin='null' ⇒ 照常生效（证明被拦的是 origin，不是报文本身）
+    postFromFrame(w, { yueduWheel: 120 });
+    await w.vm.$nextTick();
+    expect(env.scrollCalls.filter((c) => c.el === body && c.top === 120)).toHaveLength(1);
+  });
+
+  test('7) 未知报文键 ⇒ 无副作用 + 限流 warn（每 60s 最多 5 条，`#R14`）', async () => {
+    const { w } = mountChapter();
+    await w.vm.$nextTick();
+    const body = w.find('.se-body').element;
+    const got: string[] = [];
+    setSchemeImportHandler((u) => got.push(u));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    for (let i = 0; i < 8; i += 1) postFromFrame(w, { yueduUnknownKey: i, yueduAnother: 'x' });
+    await flush(w);
+
+    // 零副作用：不滚、不跳、不派发导入
+    expect(env.scrollCalls.filter((c) => c.el === body)).toEqual([]);
+    expect(got).toEqual([]);
+    expect(frameEl(w).getAttribute('srcdoc')).toContain('本章正文');
+
+    // 只数本桥的日志行（同一窗口里可能还有其它模块的 warn，例如拉取失败提示）
+    const bridgeLines = (): string[] => warn.mock.calls
+      .map((c) => String(c[0]))
+      .filter((l) => l.startsWith('[reader-bridge]'));
+    const lines = bridgeLines();
+    expect(lines).toHaveLength(5); // 限流：8 条只放 5 条
+    expect(lines[0]).toMatch(/^\[reader-bridge\] 未知报文键：yueduUnknownKey,yueduAnother$/);
+
+    // 已知键不触发这条 warn（同一个 mock 里再发一条滚轮报文）
+    postFromFrame(w, { yueduWheel: 40 });
+    await w.vm.$nextTick();
+    expect(bridgeLines()).toHaveLength(5);
   });
 });

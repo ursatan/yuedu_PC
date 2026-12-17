@@ -98,7 +98,7 @@ describe('站点浮层（`#377①`）：触发条件 / 跟随滚动 / 关闭路�
     env.setSize(w.find('.se-body').element, { height: 600, scrollTop: 0 });
     env.setSize(frame, { height: 800 });
 
-    window.dispatchEvent(new MessageEvent('message', { data: { yueduLayer: { count: 1 } }, source: cw }));
+    window.dispatchEvent(new MessageEvent('message', { data: { yueduLayer: { count: 1 } }, source: cw, origin: 'null' }));
     await w.vm.$nextTick();
 
     expect(layerMessages(spy)).toContain(28);
@@ -116,7 +116,7 @@ describe('站点浮层（`#377①`）：触发条件 / 跟随滚动 / 关闭路�
     const body = w.find('.se-body').element;
     env.setSize(body, { height: 600, scrollTop: 0 });
     env.setSize(frame, { height: 800 });
-    window.dispatchEvent(new MessageEvent('message', { data: { yueduLayer: { count: 1 } }, source: cw }));
+    window.dispatchEvent(new MessageEvent('message', { data: { yueduLayer: { count: 1 } }, source: cw, origin: 'null' }));
     await w.vm.$nextTick();
     expect(layerMessages(spy)).toContain(28);
 
@@ -147,7 +147,7 @@ describe('站点浮层（`#377①`）：触发条件 / 跟随滚动 / 关闭路�
     const spy = vi.spyOn(cw, 'postMessage').mockImplementation((() => {}) as never);
     const body = w.find('.se-body').element;
     env.setSize(body, { height: 600, scrollTop: 0 });
-    window.dispatchEvent(new MessageEvent('message', { data: { yueduLayer: { count: 1 } }, source: cw }));
+    window.dispatchEvent(new MessageEvent('message', { data: { yueduLayer: { count: 1 } }, source: cw, origin: 'null' }));
     await w.vm.$nextTick();
     const before = spy.mock.calls.length;
     expect(before).toBeGreaterThan(0);
