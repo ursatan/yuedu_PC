@@ -55,7 +55,7 @@ const styleIdx = computed({
   set: (i: number) => {
     const d = draft.value;
     if (!d) return;
-    d.style = serializeHighlightStyle(HIGHLIGHT_PRESETS[i]?.style ?? HIGHLIGHT_PRESETS[0].style);
+    d.style = serializeHighlightStyle(HIGHLIGHT_PRESETS[i]?.style ?? HIGHLIGHT_PRESETS[0]!.style);
   },
 });
 

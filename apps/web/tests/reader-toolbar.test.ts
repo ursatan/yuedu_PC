@@ -6,7 +6,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { READER_TOOLS, loadToolPins, saveToolPins } from '../src/utils/reader-toolbar';
+import { READER_TOOLS, loadToolPins, saveToolPins, type ReaderToolId } from '../src/utils/reader-toolbar';
 
 const KEY = 'yuedu.reader.toolbar.pins';
 
@@ -72,7 +72,8 @@ test('#221 ⑤ localStorage 整个不可用（隐私模式）⇒ 读回落默认
     removeItem: () => { throw new Error('denied'); },
   };
   assert.equal(loadToolPins().refresh, true, '读不到 ⇒ 默认值，不抛');
-  assert.doesNotThrow(() => saveToolPins({ refresh: false }));
+  // 本用例只验「写不抛」：`saveToolPins` 仅 JSON 序列化入参、不按键读，故传部分键等价
+  assert.doesNotThrow(() => saveToolPins({ refresh: false } as Record<ReaderToolId, boolean>));
 });
 
 /**

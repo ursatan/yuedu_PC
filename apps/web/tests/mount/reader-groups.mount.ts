@@ -130,7 +130,7 @@ describe('第 2 组 目录（useReaderChapters）基线', () => {
 
   test('6) 卷标题行渲染成 `.rd-vol`（不是可点的 `.rd-ch` 按钮）', async () => {
     const withVolume = [
-      { title: '第一卷', isVolume: true },
+      { title: '第一卷', isVolume: true, payload: {} },
       { title: '第一章', payload: { url: 'u1' } },
     ];
     const { wrapper: w } = await openToc((store) => {

@@ -17,8 +17,25 @@ import { mergeDetail, normalizeDetail } from '../src/utils/detail-merge';
 const CARD_COVER = 'https://cdn.h5120db.test/bookimg/public/images/cover/65bb2c9e6f315_288x384.jpg';
 const DETAIL_COVER = 'https://cdn.h5120db.test/bookimg/public/images/cover/65bb2c9e6f315_600x800.jpg?f=webp&q=60';
 
+/**
+ * 用例里的详情对象形状：`mergeDetail`/`normalizeDetail` 都是泛型 `T extends object`，
+ * 不显式给类型参数时 T 会被推断成**字面量自身的键集**（`out.author` 就读不到了）。
+ * 这里只补类型，跑的数据与断言不变。
+ */
+type DetailShape = {
+  id?: string;
+  title?: string;
+  subtitle?: string;
+  summary?: string;
+  author?: string;
+  intro?: string;
+  cover?: string;
+  tags?: string[];
+  chapters?: { title: string; payload: unknown }[];
+};
+
 test('#750 normalizeDetail：subtitle/summary 补成 author/intro（原字段仍保留）', () => {
-  const out = normalizeDetail({ title: 'x', subtitle: '作者', summary: '简介' });
+  const out = normalizeDetail<DetailShape>({ title: 'x', subtitle: '作者', summary: '简介' });
   assert.equal(out.author, '作者');
   assert.equal(out.intro, '简介');
   assert.equal(out.subtitle, '作者');
@@ -26,7 +43,7 @@ test('#750 normalizeDetail：subtitle/summary 补成 author/intro（原字段仍
 });
 
 test('#750 卡片种子（无 id）+ 详情封面为空 ⇒ 保留卡片封面（不再整体替换）', () => {
-  const out = mergeDetail(
+  const out = mergeDetail<DetailShape>(
     { title: '显微镜下的大明', cover: CARD_COVER },
     { title: '显微镜下的大明', cover: undefined, chapters: [{ title: '第1章', payload: {} }] },
   );

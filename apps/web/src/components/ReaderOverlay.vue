@@ -1772,7 +1772,8 @@ function onComicPointerDown(e: PointerEvent): void {
   comicPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   const el = e.currentTarget as HTMLElement;
   if (comicPointers.size === 2) {
-    const [a, b] = [...comicPointers.values()];
+    // 双指手势：`size === 2` 已保证两个点都在（类型断言只为 `noUncheckedIndexedAccess`）
+    const [a, b] = [...comicPointers.values()] as [{ x: number; y: number }, { x: number; y: number }];
     comicPinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: comicZoom.value };
     comicDrag = null;
   } else if (comicPointers.size === 1) {
@@ -1790,7 +1791,8 @@ function onComicPointerMove(e: PointerEvent): void {
   if (comicZoom.value <= 1) return;
   if (comicPointers.has(e.pointerId)) comicPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (comicPinch && comicPointers.size >= 2) {
-    const [a, b] = [...comicPointers.values()];
+    // 同上：`size >= 2` 已保证至少两个点
+    const [a, b] = [...comicPointers.values()] as [{ x: number; y: number }, { x: number; y: number }];
     const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
     void setComicZoom(comicPinch.z0 * (d / comicPinch.d0), false);
     e.preventDefault();
@@ -1813,7 +1815,7 @@ function onComicPointerUp(e: PointerEvent): void {
     comicDrag = null;
     return;
   }
-  const [p] = [...comicPointers.values()];
+  const [p] = [...comicPointers.values()] as [{ x: number; y: number }]; // `size > 0`（上面已提前 return）
   comicDrag = {
     x: p.x,
     y: p.y,
@@ -2847,7 +2849,7 @@ const titleRuleStyle = computed<HighlightStyleView | null>(() => {
     t.length,
   );
   if (!res.completed || !res.matches.length) return null;
-  return ruleStyleById.value.get(res.matches[0].ruleId) ?? null;
+  return ruleStyleById.value.get(res.matches[0]!.ruleId) ?? null; // 上面已保证 matches 非空
 });
 
 /**
@@ -5657,7 +5659,7 @@ watch(
         <div class="rd-cv-stage">
           <img
             v-if="comicViewerList[comicViewerIdx]"
-            :src="comicViewerList[comicViewerIdx].url" alt=""
+            :src="comicViewerList[comicViewerIdx]!.url" alt=""
             draggable="false"
           />
         </div>

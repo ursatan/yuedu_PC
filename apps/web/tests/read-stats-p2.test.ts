@@ -125,11 +125,11 @@ test('星期 × 四时段：按周几折叠，四桶同时累加', () => {
   ];
   const rows = weekdayPeriodRows(days);
   assert.equal(rows.length, 7);
-  assert.equal(rows[6].totalMs, 800, '两个周日（11-08、11-15）合并');
-  assert.deepEqual(rows[6].cells, { dawn: 0, morning: 100, afternoon: 150, night: 550 });
-  assert.equal(rows[0].totalMs, 400);
-  assert.equal(rows[0].cells.morning, 380);
-  assert.equal(rows[1].totalMs, 0);
+  assert.equal(rows[6]!.totalMs, 800, '两个周日（11-08、11-15）合并');
+  assert.deepEqual(rows[6]!.cells, { dawn: 0, morning: 100, afternoon: 150, night: 550 });
+  assert.equal(rows[0]!.totalMs, 400);
+  assert.equal(rows[0]!.cells.morning, 380);
+  assert.equal(rows[1]!.totalMs, 0);
 });
 
 test('最长连续有效日：只数真正相邻的日期，缺一天即断', () => {
@@ -162,11 +162,11 @@ test('常读作者：同作者合并且跳过空作者', () => {
   ];
   const rows = authorRows(books, 5);
   assert.equal(rows.length, 2);
-  assert.equal(rows[0].author, '作者甲');
-  assert.equal(rows[0].effectiveMs, 900, '同作者两本合并后应排在 700 之前');
-  assert.equal(rows[0].bookCount, 2);
-  assert.equal(rows[1].author, '作者乙');
-  assert.equal(rows[1].effectiveMs, 700);
+  assert.equal(rows[0]!.author, '作者甲');
+  assert.equal(rows[0]!.effectiveMs, 900, '同作者两本合并后应排在 700 之前');
+  assert.equal(rows[0]!.bookCount, 2);
+  assert.equal(rows[1]!.author, '作者乙');
+  assert.equal(rows[1]!.effectiveMs, 700);
 });
 
 test('会话间隔分桶：边界值落在上界桶，负间隔按 0 处理', () => {

@@ -39,7 +39,11 @@ vi.mock('../../src/utils/audio-cache', async (importOriginal) => {
   return { ...actual, fetchAudioCacheStatus: async () => null };
 });
 
-const { playAudio, playGif } = vi.hoisted(() => ({ playAudio: vi.fn(async () => {}), playGif: vi.fn() }));
+const { playAudio, playGif } = vi.hoisted(() => ({
+  // 入参类型补齐（`noImplicitAny` 之外，`mock.calls[0][0]` 才能取到元素）——行为不变
+  playAudio: vi.fn<(el: Element) => Promise<void>>(async () => {}),
+  playGif: vi.fn<(el: Element) => void>(),
+}));
 vi.mock('../../src/utils/dict-html', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/utils/dict-html')>();
   return { ...actual, playDictAudio: playAudio, playDictGif: playGif };

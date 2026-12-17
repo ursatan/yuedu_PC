@@ -110,7 +110,7 @@ test('漫画/PDF 章不抽段落（带 html 的图集章不被文本化成 [图]
 test('阅读模式切换后书签仍指向同一段文本（唯一命中兜底）', () => {
   const oldParas = ['开头段', '这段话是书签所在', '结尾段'];
   const oldLayout = buildChapterText(oldParas);
-  const pos = oldLayout.starts[1];
+  const pos = oldLayout.starts[1]!;
   const snippet = '这段话是书签所在';
 
   // 新正文 = 抽取结果：前面插了 400 字（超过 reanchor 的 ±256 窗口 ⇒ 必须走整章兜底）
@@ -125,7 +125,7 @@ test('阅读模式切换后书签仍指向同一段文本（唯一命中兜底�
 test('同名文本出现多处 ⇒ 不挪动（宁可略偏，也不悄悄移到另一处）', () => {
   const oldParas = ['第1章', '正文', '第1章'];
   const oldLayout = buildChapterText(oldParas);
-  const pos = oldLayout.starts[2];
+  const pos = oldLayout.starts[2]!;
   const newParas = [`前插${'y'.repeat(400)}`, '第1章', '正文', '第1章'];
   const newLayout = buildChapterText(newParas);
   const [s] = anchorRange(newLayout.text, pos, pos + '第1章'.length, '第1章');

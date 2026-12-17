@@ -115,5 +115,9 @@ test('⑩ 防空转：每本覆盖经 pickReadStyle 后过 readerContentVars，�
   const effective = mergeReadStyle(g, { textSize: 44 });
   assert.equal(readerContentVars(effective)['--rd-fs'], '44px');
   // 反向：只覆盖字号时，别的键保持全局（`{...g, ...o}` 那种写法会在这里红）
-  assert.equal(readerContentVars(effective)['--rd-ps'], readerContentVars(pickReadStyle(g))['--rd-ps']);
+  // 断言只比 `--rd-ps`：缺的排版键与全局同源（`g` 就是全局），故按参数类型收窄一次
+  assert.equal(
+    readerContentVars(effective)['--rd-ps'],
+    readerContentVars(pickReadStyle(g) as Parameters<typeof readerContentVars>[0])['--rd-ps'],
+  );
 });

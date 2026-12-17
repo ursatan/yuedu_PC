@@ -579,7 +579,7 @@ export function coverTitleLayout(
     charSize: textSize,
     step: renderLineHeight,
   });
-  const bottoms = offsets.map((col) => col[col.length - 1]);
+  const bottoms = offsets.map((col) => col[col.length - 1]!); // 列若为空则为 undefined（与改动前同）
   const maxColumnBottom = bottoms.length ? Math.max(...bottoms) : 0;
   // ⚠️ 上游是**逐字推进 nameIndex**（`:374-386`）：第 n 列拿到的是「前n 列用掉的字数之后」那些字。
   //   所以这里是**按各列字数累加切片**，不是按 bottom 值去找列（后者在两列等高时会取错）。
@@ -589,7 +589,7 @@ export function coverTitleLayout(
   //     且最长列（从 0.2H 起）的 em 底已被分列阈值压在 ≤0.9H（不越 0.930H 的装饰横线）。
   //   （旧版的 `字数×(renderLH−textH)` 修正量已被这个公式取代 —— 那是决策/渲染双行高
   //     不一致时的补丁，现在分列本身就按渲染步进算，不再需要。）
-  const tallest = offsets.length ? offsets[0].length : 0;
+  const tallest = offsets.length ? offsets[0]!.length : 0;
   const columns = offsets.map((col, ci) => {
     const slice = chars.slice(consumed, consumed + col.length);
     consumed += col.length;

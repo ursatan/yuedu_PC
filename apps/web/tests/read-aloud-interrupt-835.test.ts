@@ -64,6 +64,7 @@ test('#835 上句/下句：cancel 后旧 utterance 的 interrupted 不上浮', (
 
   engine.speak('第一句', {
     rate: 1,
+    voiceId: null, // 系统语音引擎对该字段只做真值判断（null 与缺省等价）
     onStart: () => events.push('start:1'),
     onEnd: () => events.push('end:1'),
     onError: (m) => events.push(`error:1:${m}`),
@@ -73,6 +74,7 @@ test('#835 上句/下句：cancel 后旧 utterance 的 interrupted 不上浮', (
   engine.cancel();
   engine.speak('第二句', {
     rate: 1,
+    voiceId: null, // 系统语音引擎对该字段只做真值判断（null 与缺省等价）
     onStart: () => events.push('start:2'),
     onEnd: () => events.push('end:2'),
     onError: (m) => events.push(`error:2:${m}`),
@@ -95,6 +97,7 @@ test('#835 右键朗读本段：play → 立刻 pause → resume 的同一拍不
   // ① play() 起播第 1 句
   engine.speak('开头', {
     rate: 1,
+    voiceId: null, // 系统语音引擎对该字段只做真值判断（null 与缺省等价）
     onStart: () => events.push('start:1'),
     onEnd: () => events.push('end:1'),
     onError: (m) => events.push(`error:1:${m}`),
@@ -105,6 +108,7 @@ test('#835 右键朗读本段：play → 立刻 pause → resume 的同一拍不
   // ③ resume() 从本段重念
   engine.speak('本段', {
     rate: 1,
+    voiceId: null, // 系统语音引擎对该字段只做真值判断（null 与缺省等价）
     onStart: () => events.push('start:2'),
     onEnd: () => events.push('end:2'),
     onError: (m) => events.push(`error:2:${m}`),
@@ -125,6 +129,7 @@ test('#835 章末换章：旧章 utterance 的 end/error 不会打断新章', ()
 
   engine.speak('末句', {
     rate: 1,
+    voiceId: null, // 系统语音引擎对该字段只做真值判断（null 与缺省等价）
     onStart: () => events.push('start:old'),
     onEnd: () => events.push('end:old'),
     onError: (m) => events.push(`error:old:${m}`),
@@ -134,6 +139,7 @@ test('#835 章末换章：旧章 utterance 的 end/error 不会打断新章', ()
   engine.cancel();
   engine.speak('新章首句', {
     rate: 1,
+    voiceId: null, // 系统语音引擎对该字段只做真值判断（null 与缺省等价）
     onStart: () => events.push('start:new'),
     onEnd: () => events.push('end:new'),
     onError: (m) => events.push(`error:new:${m}`),
@@ -153,6 +159,7 @@ test('#835 非中断类系统错误翻成人话（不暴露英文原名）', () 
 
   engine.speak('文本', {
     rate: 1,
+    voiceId: null, // 系统语音引擎对该字段只做真值判断（null 与缺省等价）
     onStart: () => {},
     onEnd: () => {},
     onError: (m) => errors.push(m),

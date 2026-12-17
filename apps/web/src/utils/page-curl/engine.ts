@@ -914,10 +914,12 @@ export class PageCurlEngine {
     c: number,
     d: number,
   ): void {
-    const p00 = this.project(data[a], data[a + 1], data[a + 2]);
-    const p10 = this.project(data[b], data[b + 1], data[b + 2]);
-    const p01 = this.project(data[c], data[c + 1], data[c + 2]);
-    const p11 = this.project(data[d], data[d + 1], data[d + 2]);
+    // `a/b/c/d` 是网格顶点在 `data` 里的起始下标（每顶点 5 个 float：xyz + uv），
+    // 由调用方按网格尺寸生成 ⇒ 恒有 `下标 + 4 < data.length`（`noUncheckedIndexedAccess` 断言依据）。
+    const p00 = this.project(data[a]!, data[a + 1]!, data[a + 2]!);
+    const p10 = this.project(data[b]!, data[b + 1]!, data[b + 2]!);
+    const p01 = this.project(data[c]!, data[c + 1]!, data[c + 2]!);
+    const p11 = this.project(data[d]!, data[d + 1]!, data[d + 2]!);
     const area =
       (p10.x - p00.x) * (p01.y - p00.y) - (p10.y - p00.y) * (p01.x - p00.x);
     // 屏幕绕序（y 向下）为正 = 平展的正面；卷过半圆柱后绕序反过来 = 纸背
@@ -927,10 +929,10 @@ export class PageCurlEngine {
 
     const w = this.textureWidth(tex);
     const h = this.textureHeight(tex);
-    const u0 = data[a + 3];
-    const u1 = data[b + 3];
-    const v0 = data[a + 4];
-    const v1 = data[c + 4];
+    const u0 = data[a + 3]!;
+    const u1 = data[b + 3]!;
+    const v0 = data[a + 4]!;
+    const v1 = data[c + 4]!;
     const y0 = Math.min(v0, v1) * h;
     const y1 = Math.max(v0, v1) * h;
 

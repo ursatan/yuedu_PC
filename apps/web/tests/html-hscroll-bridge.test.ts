@@ -26,8 +26,16 @@ interface Ev {
   clientX?: number;
 }
 
-/** 假元素：`scrollLeft` 可写且**会钳位**（真 DOM 语义 —— 用来验「滚到头就放行」） */
-function fakeEl(o: { overflowX?: string; overflowY?: string; scrollLeft?: number; scrollWidth?: number; clientWidth?: number }) {
+/**
+ * 假元素：`scrollLeft` 可写且**会钳位**（真 DOM 语义 —— 用来验「滚到头就放行」）。
+ *
+ * ⚠️ `scrollHeight` / `clientHeight` 只是让用例能声明「这一页能不能纵向滚」，
+ *   假元素内部仍固定为 0（历史行为，改它会让现有断言翻转）。
+ */
+function fakeEl(o: {
+  overflowX?: string; overflowY?: string; scrollLeft?: number; scrollWidth?: number; clientWidth?: number;
+  scrollHeight?: number; clientHeight?: number;
+}) {
   const el = {
     nodeType: 1,
     parentNode: null as unknown,
@@ -93,7 +101,7 @@ function run(opts: { docScrollable?: boolean } = {}) {
   const fire = (kind: 'wheel' | keyof typeof mouse, e: Ev) => {
     install();
     try {
-      (kind === 'wheel' ? wheel : mouse[kind]).forEach((fn) => fn(e));
+      (kind === 'wheel' ? wheel : (mouse[kind] ?? [])).forEach((fn) => fn(e));
     } finally {
       restore();
     }

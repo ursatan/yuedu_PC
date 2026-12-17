@@ -1277,7 +1277,7 @@ const exploreComputedByKind = computed<Record<number, NonNullable<ExploreOut['co
   const kinds = exploreResult.value?.kinds ?? [];
   let ci = 0;
   for (let i = 0; i < kinds.length; i++) {
-    if (!kinds[i].url) continue;
+    if (!kinds[i]!.url) continue;
     const hit = list[ci++];
     if (hit) out[i] = hit;
   }
@@ -2366,15 +2366,15 @@ defineExpose({ syncJsonToRaw });
           <!-- `#558` 自动取物料的链条：这一页到底是怎么来的（自动取错了靠这个才看得出来） -->
           <div v-if="materialInfo[tab]" class="we-probe-chain">
             <div class="we-probe-tip">
-              这一页的来路（{{ materialInfo[tab].kind }}<template v-if="materialInfo[tab].keyword"> · 搜索 key={{ materialInfo[tab].keyword }}</template>）：
+              这一页的来路（{{ materialInfo[tab]!.kind }}<template v-if="materialInfo[tab]!.keyword"> · 搜索 key={{ materialInfo[tab]!.keyword }}</template>）：
             </div>
-            <div v-for="(s, i) in materialInfo[tab].chain" :key="`ms${i}`" class="we-probe-val">
+            <div v-for="(s, i) in materialInfo[tab]!.chain" :key="`ms${i}`" class="we-probe-val">
               <span class="we-chain-step">{{ s.step }}</span> {{ s.detail }}
               <template v-if="s.rule"> · 规则 <code>{{ s.rule }}</code></template>
               <template v-if="s.value"> · 值 <code>{{ s.value }}</code></template>
               <template v-if="s.status"> · HTTP {{ s.status }}</template>
             </div>
-            <div v-for="(e, i) in materialInfo[tab].errors" :key="`me${i}`" class="we-probe-hint">⚠️ {{ e }}</div>
+            <div v-for="(e, i) in materialInfo[tab]!.errors" :key="`me${i}`" class="we-probe-hint">⚠️ {{ e }}</div>
           </div>
           <div class="we-probe-tip">
             物料 {{ probeContent.length }} 字符 · 静态取页拿的是「原始响应」（不执行 JS）；
@@ -2474,11 +2474,11 @@ defineExpose({ syncJsonToRaw });
             <!-- `#1049` 就近提示气泡：1.9s 自动渐隐，锚在本字段行（跟着行走，不会跑到滚动区顶上） -->
             <span
               v-if="fieldFlash[f.path]"
-              :key="fieldFlash[f.path].id"
+              :key="fieldFlash[f.path]!.id"
               class="we-flash"
-              :class="fieldFlash[f.path].tone"
+              :class="fieldFlash[f.path]!.tone"
               role="status"
-            >{{ fieldFlash[f.path].text }}</span>
+            >{{ fieldFlash[f.path]!.text }}</span>
           </div>
           <!-- ⚠️ 不再传 `:rows`：高度已统一为「初始 2 行 / 最多 9 行」（见 FieldDef 的注释） -->
           <!-- `#162`：`pos-key` 用字段的 `path`（**不能用下标**：切 tab 后字段集合不同会串） -->
@@ -2535,15 +2535,15 @@ defineExpose({ syncJsonToRaw });
             </button>
           </div>
           <!-- `#555` 连通测试结论（源 URL / 登录地址是纯网址时） -->
-          <div v-if="reachResults[f.path]" class="we-probe-out" :class="{ bad: !reachResults[f.path].ok }">
+          <div v-if="reachResults[f.path]" class="we-probe-out" :class="{ bad: !reachResults[f.path]!.ok }">
             <div class="we-probe-line">
-              {{ reachResults[f.path].ok ? '✅' : '❌' }} HTTP {{ reachResults[f.path].status || '—' }} ·
-              {{ reachResults[f.path].bytes }} 字节 · {{ reachResults[f.path].ms }}ms
+              {{ reachResults[f.path]!.ok ? '✅' : '❌' }} HTTP {{ reachResults[f.path]!.status || '—' }} ·
+              {{ reachResults[f.path]!.bytes }} 字节 · {{ reachResults[f.path]!.ms }}ms
             </div>
-            <div v-if="reachResults[f.path].title" class="we-probe-val">标题：{{ reachResults[f.path].title }}</div>
-            <div class="we-probe-val">最终地址：{{ reachResults[f.path].finalUrl }}</div>
-            <div v-if="reachResults[f.path].error" class="we-probe-hint">请求失败：{{ reachResults[f.path].error }}</div>
-            <div v-for="(h, i) in reachResults[f.path].hints" :key="`r${i}`" class="we-probe-hint">{{ h }}</div>
+            <div v-if="reachResults[f.path]!.title" class="we-probe-val">标题：{{ reachResults[f.path]!.title }}</div>
+            <div class="we-probe-val">最终地址：{{ reachResults[f.path]!.finalUrl }}</div>
+            <div v-if="reachResults[f.path]!.error" class="we-probe-hint">请求失败：{{ reachResults[f.path]!.error }}</div>
+            <div v-for="(h, i) in reachResults[f.path]!.hints" :key="`r${i}`" class="we-probe-hint">{{ h }}</div>
           </div>
           <!-- `#555` 搜索试跑结论（关键词 / 每页状态 / 翻页是否真的生效） -->
           <div v-if="f.path === 'searchUrl' && searchResult" class="we-probe-out" :class="{ bad: !searchResult.ok }">
@@ -2707,15 +2707,15 @@ defineExpose({ syncJsonToRaw });
             </div>
           </div>
           <!-- `#551`：试跑结论（值 / 命中数 / 耗时 / 候选） -->
-          <div v-if="probeResults[f.path]" class="we-probe-out" :class="{ bad: !probeResults[f.path].ok }">
-            <div class="we-probe-line">{{ probeLine(probeResults[f.path]) }}</div>
+          <div v-if="probeResults[f.path]" class="we-probe-out" :class="{ bad: !probeResults[f.path]!.ok }">
+            <div class="we-probe-line">{{ probeLine(probeResults[f.path]!) }}</div>
             <!-- `#555` 作用域模式：逐项给值（行内字段的真实语义） -->
-            <template v-if="probeResults[f.path].itemCount != null">
+            <template v-if="probeResults[f.path]!.itemCount != null">
               <div v-if="probeNotes[f.path]" class="we-probe-hint">{{ probeNotes[f.path] }}</div>
               <div class="we-probe-val">
-                列表 {{ probeResults[f.path].itemCount }} 项（在 <code>{{ probeResults[f.path].scopeRule }}</code> 内求值）
+                列表 {{ probeResults[f.path]!.itemCount }} 项（在 <code>{{ probeResults[f.path]!.scopeRule }}</code> 内求值）
               </div>
-              <div v-for="(v, i) in probeResults[f.path].values" :key="`pv${i}`" class="we-probe-val">
+              <div v-for="(v, i) in probeResults[f.path]!.values" :key="`pv${i}`" class="we-probe-val">
                 第 {{ i + 1 }} 项：{{ v || '（空）' }}
               </div>
             </template>
@@ -2724,21 +2724,21 @@ defineExpose({ syncJsonToRaw });
               用户 2026-10-21 的原始症状：拿「元素文本」当结果显示 ⇒ 一屏「书名已完结仙侠作者：…」糊在一起，
               完全没法照着写行内规则。元素 HTML 才是能对照的东西。
             -->
-            <template v-else-if="probeResults[f.path].samples?.length">
+            <template v-else-if="probeResults[f.path]!.samples?.length">
               <div class="we-probe-val">
-                命中 {{ probeResults[f.path].hitCount ?? probeResults[f.path].samples?.length ?? 0 }} 项 · 下面是前
-                {{ probeResults[f.path].samples?.length ?? 0 }} 个元素的 HTML（可滚动）
+                命中 {{ probeResults[f.path]!.hitCount ?? probeResults[f.path]!.samples?.length ?? 0 }} 项 · 下面是前
+                {{ probeResults[f.path]!.samples?.length ?? 0 }} 个元素的 HTML（可滚动）
               </div>
-              <div v-for="(s, i) in probeResults[f.path].samples" :key="`ps${i}`">
+              <div v-for="(s, i) in probeResults[f.path]!.samples" :key="`ps${i}`">
                 <div class="we-probe-sample-idx">#{{ i + 1 }}</div>
                 <div class="we-probe-sample">{{ s }}</div>
               </div>
             </template>
-            <div v-else-if="probeResults[f.path].ok && probeResults[f.path].value" class="we-probe-val">解出：{{ probeResults[f.path].value.slice(0, 300) }}</div>
-            <div v-for="(h, i) in probeResults[f.path].hints ?? []" :key="`h${i}`" class="we-probe-hint">{{ h }}</div>
-            <div v-if="probeResults[f.path].candidates?.length" class="we-probe-cands">
+            <div v-else-if="probeResults[f.path]!.ok && probeResults[f.path]!.value" class="we-probe-val">解出：{{ probeResults[f.path]!.value!.slice(0, 300) }}</div>
+            <div v-for="(h, i) in probeResults[f.path]!.hints ?? []" :key="`h${i}`" class="we-probe-hint">{{ h }}</div>
+            <div v-if="probeResults[f.path]!.candidates?.length" class="we-probe-cands">
               <div class="we-probe-tip">0 命中 —— 下面是这份物料里能命中的写法：</div>
-              <div v-for="(c, i) in probeResults[f.path].candidates" :key="i" class="we-probe-cand">
+              <div v-for="(c, i) in probeResults[f.path]!.candidates" :key="i" class="we-probe-cand">
                 <code>{{ c.selector }}</code>
                 <span class="we-probe-hit">命中 {{ c.hitCount }}</span>
                 <span class="we-probe-why">{{ c.why }}</span>

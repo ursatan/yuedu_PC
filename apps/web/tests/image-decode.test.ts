@@ -9,14 +9,14 @@ import {
 } from '../src/utils/image-decode';
 
 /** 造一段「像 JPEG」的明文（≥12 字节，且首三字节是 ff d8 ff） */
-function fakeJpeg(len = 48): Uint8Array {
+function fakeJpeg(len = 48): Uint8Array<ArrayBuffer> {
   const b = new Uint8Array(len);
   b[0] = 0xff; b[1] = 0xd8; b[2] = 0xff; b[3] = 0xe0;
   for (let i = 4; i < len; i += 1) b[i] = (i * 7) & 0xff;
   return b;
 }
 
-async function encryptCbc(key: string, iv: string, plain: Uint8Array): Promise<Uint8Array> {
+async function encryptCbc(key: string, iv: string, plain: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   const ck = await crypto.subtle.importKey('raw', new TextEncoder().encode(key), { name: 'AES-CBC' }, false, ['encrypt']);
   return new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: new TextEncoder().encode(iv) }, ck, plain));
 }

@@ -26,6 +26,7 @@ import {
   hasExploreSwitch,
   searchSwitchEnabled,
   searchUsable,
+  type GateSource,
 } from '../src/utils/source-gate';
 
 /** 造一个源（默认：启用 + 能搜 + 能发现 + 两个开关都开） */
@@ -46,7 +47,8 @@ function src(over: {
 test('能力门：`hasSearch`/`hasExplore` 缺省视为「有」（老响应不带该字段时不能把入口全掐掉）', () => {
   // 老 bundle 的响应没有这两个字段 ⇒ 必须按「有」处理，否则一次前端优先发布会让
   // 全部源的搜索/发现入口一起消失（`#293` 同口径）
-  const noCaps = { kind: 'legado', state: { enabled: true, searchEnabled: true, exploreEnabled: true } };
+  // 老响应形状（缺 `hasSearch`/`hasExplore` 两个可选字段）⇒ 标成 `GateSource` 才能喂给能力门
+  const noCaps: GateSource = { kind: 'legado', state: { enabled: true, searchEnabled: true, exploreEnabled: true } };
   assert.equal(canSearch(noCaps), true);
   assert.equal(canExplore(noCaps), true);
   // 对偶：字段显式为 false 时必须判否 —— 证明上面不是「恒真」

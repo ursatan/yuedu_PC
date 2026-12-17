@@ -40,7 +40,7 @@ test('★ coverTitleColumns：越过 0.8*H（且剩 >2 字）就换列', () => {
   const cols = coverTitleColumns(20, 100, 10);
   assert.ok(cols.length > 1, `20 字/高100 应有多列，实得 ${cols.length}`);
   // 第一列不该超过 0.8*H + 一行（换列发生在越线那一刻）
-  assert.ok(cols[0].length <= 9, `首列字数应≤9，实得 ${cols[0].length}`);
+  assert.ok(cols[0]!.length <= 9, `首列字数应≤9，实得 ${cols[0]!.length}`);
   //所有字都要被分配出去，一个都不能丢
   assert.equal(cols.reduce((n, c) => n + c.length, 0), 20, '总字数必须守恒');
 });
@@ -117,19 +117,19 @@ test('★ coverTitleLayout：底部对齐（渲染坐标系）—— 各列渲�
   const l = coverTitleLayout('一二三四五六七八九十十一十二', W, H, 7);
   if (l.columns.length < 2) return; // 字数太少只有一列，本条不适用
   const bottoms = l.columns.map((c) => c.y + c.chars.length * l.renderLineHeight);
-  const b0 = bottoms[0];
+  const b0 = bottoms[0]!;
   for (const [i, b] of bottoms.entries()) {
     assert.ok(Math.abs(b - b0) < 1e-6,
       `第 ${i} 列渲染列底 ${b.toFixed(2)} 应与第 0 列 ${b0.toFixed(2)} 对齐`);
   }
   // 渲染列底 = 0.2H + 最长列字数×渲染步进（y 公式直接保证）
-  const tallest = l.columns[0].chars.length;
+  const tallest = l.columns[0]!.chars.length;
   const expect = H * 0.2 + tallest * l.renderLineHeight;
-  assert.ok(Math.abs(bottoms[0] - expect) < 1e-6,
-    `渲染列底应为 ${expect.toFixed(2)}（0.2H+最长列字数×步进），实得 ${bottoms[0].toFixed(2)}`);
+  assert.ok(Math.abs(bottoms[0]! - expect) < 1e-6,
+    `渲染列底应为 ${expect.toFixed(2)}（0.2H+最长列字数×步进），实得 ${bottoms[0]!.toFixed(2)}`);
   // em 底（字形实际下沿的近似）= 列盒底 − 半行距，必须 ≤ 0.9H（分列容量按渲染步进算的结果）
   const half = (l.renderLineHeight - l.textHeight) / 2;
-  const emBottom = bottoms[0] - half;
+  const emBottom = bottoms[0]! - half;
   assert.ok(emBottom <= H * 0.9 + 1e-6,
     `最长列 em 底 ${emBottom.toFixed(1)} 越过 0.9H=${(H * 0.9).toFixed(1)}`);
 });

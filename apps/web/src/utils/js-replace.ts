@@ -146,7 +146,7 @@ export function expandJavaReplacement(
     let refNum = next.charCodeAt(0) - 48;
     let j = i + 2;
     while (j < replacement.length) {
-      const d = replacement[j];
+      const d = replacement[j]!; // 循环条件已保证 `j < replacement.length`
       if (d < '0' || d > '9') break;
       const grown = refNum * 10 + (d.charCodeAt(0) - 48);
       if (grown > groupCount) break; // 再吃一位就不是合法组号了 ⇒ 停下（剩下的数字当字面量）

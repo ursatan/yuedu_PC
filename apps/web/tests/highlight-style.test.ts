@@ -190,11 +190,11 @@ test('⑥ 预设 7 条（`#258` 起与上游 `HighlightStyles.presets` 数量一
     assert.equal(isHighlightStyleEmpty(p.style), false, `预设「${p.label}」是空的 ⇒ 点了没反应`);
   }
   // ★ 上游第 7 条 = `emphasis = Deco(0xFFE53935)`（着重号），`#258` 起真的做进去了
-  const last = HIGHLIGHT_PRESETS[6];
+  const last = HIGHLIGHT_PRESETS[6]!;
   assert.ok(last.style.emphasis, '第 7 条必须是着重号（上游 presets[6]）');
   // ★ 上游第 3 条 = `fillShape = HALF` —— `#256` 时因为没实现 HALF 才临时用 marker，
   //   `#258` 起必须**归位**（否则用户点「绿底」看到的是马克笔、不是下半）
-  assert.equal(HIGHLIGHT_PRESETS[2].style.fillShape, 'half', '上游 presets[2] 是 HALF');
+  assert.equal(HIGHLIGHT_PRESETS[2]!.style.fillShape, 'half', '上游 presets[2] 是 HALF');
   assert.ok(!HIGHLIGHT_PRESETS.some((p) => p.style.fillShape === 'marker'), '不该再有临时顶替的 marker');
 });
 

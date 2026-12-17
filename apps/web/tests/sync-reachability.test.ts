@@ -60,7 +60,7 @@ function fresh(): { count: () => number; un: () => void } {
   return { count: () => box.n, un };
 }
 
-test('★ 初始在线；连续失败 3 次才显示离线', () => {
+test('★ 初始在线；连续失败 3 次才显示离线', serial, () => {
   const { count, un } = fresh();
   try {
     assert.equal(isServerOffline(), false, '起始应为在线');
@@ -75,9 +75,9 @@ test('★ 初始在线；连续失败 3 次才显示离线', () => {
     // 期间只该在真正翻面时通知一次（不翻面就别 notify，否则界面照样闪）
     assert.equal(count(), 1, `整个过程只应通知 1 次，实得 ${count()}`);
   } finally { un(); }
-}, serial);
+});
 
-test('★ 成功立刻恢复（不必等第 3 次）—— 误报代价全在「显示离线」这一侧', () => {
+test('★ 成功立刻恢复（不必等第 3 次）—— 误报代价全在「显示离线」这一侧', serial, () => {
   const { un } = fresh();
   try {
     reportServerReachable(false);
@@ -87,9 +87,9 @@ test('★ 成功立刻恢复（不必等第 3 次）—— 误报代价全在「
     reportServerReachable(true);
     assert.equal(isServerOffline(), false, '一次成功就应翻回在线');
   } finally { un(); }
-}, serial);
+});
 
-test('★ 中间成功会清零计数（失败-成功-失败 不该累计成离线）', () => {
+test('★ 中间成功会清零计数（失败-成功-失败 不该累计成离线）', serial, () => {
   const { un } = fresh();
   try {
     reportServerReachable(false);
@@ -99,9 +99,9 @@ test('★ 中间成功会清零计数（失败-成功-失败 不该累计成离�
     reportServerReachable(false);
     assert.equal(isServerOffline(), false, '清零后再失败 2 次仍不该离线（总共 4 次失败但分成两段）');
   } finally { un(); }
-}, serial);
+});
 
-test('★ `#462` 短停摆不许翻面；持续够久照样翻（时间判据那一半）', async () => {
+test('★ `#462` 短停摆不许翻面；持续够久照样翻（时间判据那一半）', serial, async () => {
   const { un } = fresh(); // fresh 里把时长门槛设为 0 了，这里换成 60ms 以便真跑
   try {
     configureOfflineDebounce({ afterFailures: 3, minSpanMs: 60 });
@@ -116,9 +116,9 @@ test('★ `#462` 短停摆不许翻面；持续够久照样翻（时间判据那
     reportServerReachable(false); // 已过 60ms ⇒ 判据满足
     assert.equal(isServerOffline(), true, '持续够久后必须翻面 —— 真掉线不能因为这条时间判据而被漏掉');
   } finally { un(); }
-}, serial);
+});
 
-test('#1009 心跳超时 = 降级（部分资源慢），不是离线；只有 down 才走去抖', () => {
+test('#1009 心跳超时 = 降级（部分资源慢），不是离线；只有 down 才走去抖', serial, () => {
   const { un } = fresh();
   try {
     // 慢封面占满连接 ⇒ 心跳超时：保持在线，只标「慢」
@@ -139,17 +139,17 @@ test('#1009 心跳超时 = 降级（部分资源慢），不是离线；只有 d
   } finally {
     un();
   }
-}, serial);
+});
 
-test('★ 手动探活跳过去抖（用户主动点的要立刻如实反映）', () => {
+test('★ 手动探活跳过去抖（用户主动点的要立刻如实反映）', serial, () => {
   const { un } = fresh();
   try {
     reportServerReachableNow(false);
     assert.equal(isServerOffline(), true, '手动失败 ⇒ 立刻离线（不等 3 次）');
   } finally { un(); }
-}, serial);
+});
 
-test('★ 手动探活会清零自动计数（手动 1 次不该替心跳凑够 3 次）', () => {
+test('★ 手动探活会清零自动计数（手动 1 次不该替心跳凑够 3 次）', serial, () => {
   const { un } = fresh();
   try {
     reportServerReachable(false);
@@ -161,9 +161,9 @@ test('★ 手动探活会清零自动计数（手动 1 次不该替心跳凑够 
     assert.equal(isServerOffline(), false,
       '★ 手动探活后心跳只失败 1 次 ⇒ 不该离线（计数若没清零，这里会是 true）');
   } finally { un(); }
-}, serial);
+});
 
-test('★ 已离线时继续失败不重复通知（避免界面反复重绘）', () => {
+test('★ 已离线时继续失败不重复通知（避免界面反复重绘）', serial, () => {
   const { count, un } = fresh();
   try {
     reportServerReachable(false);
@@ -174,13 +174,13 @@ test('★ 已离线时继续失败不重复通知（避免界面反复重绘）'
     reportServerReachable(false);
     assert.equal(count(), 1, `已经在离线了，不该再通知，实得 ${count()}`);
   } finally { un(); }
-}, serial);
+});
 
-test('★ 已经在线时连续报成功也不通知（没有意义的变化不要惊动界面）', () => {
+test('★ 已经在线时连续报成功也不通知（没有意义的变化不要惊动界面）', serial, () => {
   const { count, un } = fresh();
   try {
     reportServerReachable(true);
     reportServerReachable(true);
     assert.equal(count(), 0, `状态没变就不该通知，实得 ${count()}`);
   } finally { un(); }
-}, serial);
+});

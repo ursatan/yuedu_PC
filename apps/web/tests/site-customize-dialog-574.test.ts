@@ -21,7 +21,7 @@ test('#574 站点定制弹窗：左 HTML 只读 + 中 CSS + 右 JS（CodeField�
   // 三栏网格（顺序 = HTML / CSS / JS）
   const cols = DLG.match(/<div class="sc-cols">([\s\S]*?)<\/div>\s*<\/div>/);
   assert.ok(cols, '必须有三栏容器 .sc-cols');
-  const body = cols[1];
+  const body = cols[1]!;
   assert.match(body, /<strong>HTML 源码<\/strong>[\s\S]*?<strong>CSS<\/strong>[\s\S]*?<strong>JS<\/strong>/, '三栏顺序必须是 HTML → CSS → JS');
   assert.match(DLG, /<pre[^>]*class="sc-src"[^>]*data-sc-src/, 'HTML 栏必须是只读 <pre>（不许可编辑）');
   assert.equal((DLG.match(/<CodeField/g) ?? []).length, 2, 'CSS / JS 各用一个 CodeField');

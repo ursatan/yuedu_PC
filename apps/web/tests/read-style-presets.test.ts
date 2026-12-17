@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { redirectPresetColors } from '../src/utils/read-style-presets';
-import type { ReadStyleOverride } from '../src/contract';
+import type { ReadStyleOverride } from '@yuedu/core/contract';
 
 const PRESET = {
   bgStr: '#DDC090', bgStrNight: '#3C3F43', bgStrEInk: '#FFFFFF',

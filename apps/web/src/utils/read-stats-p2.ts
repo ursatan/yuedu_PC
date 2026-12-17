@@ -64,7 +64,8 @@ export interface DayPoint {
 
 /** `YYYY-MM-DD` 加减天数 */
 export function addDayKey(key: string, delta: number): string {
-  const [y, m, d] = key.split('-').map(Number);
+  // 日键口径恒为 `YYYY-MM-DD`（见文件头），故三段齐全
+  const [y, m, d] = key.split('-').map(Number) as [number, number, number];
   return new Date(Date.UTC(y, m - 1, d) + delta * 86_400_000).toISOString().slice(0, 10);
 }
 
@@ -78,7 +79,8 @@ export function localDayKey(now = new Date()): string {
 
 /** 日期键 → 周一为 0 的星期序号（纯日历运算，不受运行时时区影响） */
 export function weekdayIndexOf(key: string): number {
-  const [y, m, d] = key.split('-').map(Number);
+  // 同上：日键口径恒为 `YYYY-MM-DD`
+  const [y, m, d] = key.split('-').map(Number) as [number, number, number];
   const sundayFirst = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
   return (sundayFirst + 6) % 7;
 }
@@ -124,7 +126,8 @@ export function weekdayPeriodRows(days: UserReadStat[]): WeekdayPeriodRow[] {
     cells: { dawn: 0, morning: 0, afternoon: 0, night: 0 },
   }));
   for (const d of days) {
-    const row = rows[weekdayIndexOf(d.day)];
+    // `rows` 与 `WEEKDAY_LABELS` 等长（7 行），`weekdayIndexOf` 恒返回 0..6
+    const row = rows[weekdayIndexOf(d.day)]!;
     row.totalMs += d.effectiveMs;
     row.cells.dawn += d.dawnMs;
     row.cells.morning += d.morningMs;
@@ -212,7 +215,8 @@ export function authorRows(books: BookReadStat[], limit = 5): AuthorRow[] {
  */
 export function gapBuckets(sessions: ReadSession[]): BucketRow[] {
   const sorted = [...sessions].sort((a, b) => a.startAt - b.startAt);
-  const rows: BucketRow[] = [
+  // 五个桶固定为 5 元组，`rows[0]`…`rows[4]` 必存在
+  const rows: [BucketRow, BucketRow, BucketRow, BucketRow, BucketRow] = [
     { key: 'lt5m', label: '< 5 分钟', count: 0 },
     { key: '5m30m', label: '5–30 分钟', count: 0 },
     { key: '30m2h', label: '30 分钟–2 小时', count: 0 },
@@ -220,7 +224,7 @@ export function gapBuckets(sessions: ReadSession[]): BucketRow[] {
     { key: 'gt6h', label: '> 6 小时', count: 0 },
   ];
   for (let i = 1; i < sorted.length; i += 1) {
-    const gap = Math.max(0, sorted[i].startAt - sorted[i - 1].endAt);
+    const gap = Math.max(0, sorted[i]!.startAt - sorted[i - 1]!.endAt);
     if (gap < 5 * 60_000) rows[0].count += 1;
     else if (gap < 30 * 60_000) rows[1].count += 1;
     else if (gap < 2 * 3_600_000) rows[2].count += 1;
@@ -232,7 +236,8 @@ export function gapBuckets(sessions: ReadSession[]): BucketRow[] {
 
 /** 单次目视有效时长分布（只看 `mode='visual'` 且 >0 的会话） */
 export function lengthBuckets(sessions: ReadSession[]): BucketRow[] {
-  const rows: BucketRow[] = [
+  // 同上：五个桶固定为 5 元组
+  const rows: [BucketRow, BucketRow, BucketRow, BucketRow, BucketRow] = [
     { key: 'lt5m', label: '< 5 分钟', count: 0 },
     { key: '5m15m', label: '5–15 分钟', count: 0 },
     { key: '15m30m', label: '15–30 分钟', count: 0 },

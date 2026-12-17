@@ -44,7 +44,7 @@ function runBridge(baseURI: string) {
     },
     fetch: (u: string, init?: unknown) => {
       // eslint-disable-next-line no-new-func
-      (window as unknown as (i: string, init?: unknown) => string).fetch(u, init);
+      (window as unknown as { fetch: (i: string, init?: unknown) => string }).fetch(u, init);
       return fetched[fetched.length - 1];
     },
   };

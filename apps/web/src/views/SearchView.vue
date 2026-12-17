@@ -191,7 +191,8 @@ function openRef(ref0: SourceHitRef, kind: string) {
   reader.openDetail(ref0.sourceId, it);
 }
 function openMerged(hit: MergedHit, ref0?: SourceHitRef) {
-  openRef(ref0 ?? hit.sources[0], hit.kind);
+  // 合并卡恒由至少一个来源构造（`search-merge` 里 `sources: [ref]` 起步，只增不减）
+  openRef(ref0 ?? hit.sources[0]!, hit.kind);
 }
 function openRaw(it: RawSearchItem) {
   const kind = String(it.kind ?? '');
@@ -361,8 +362,8 @@ onBeforeUnmount(() => io?.disconnect());
                   <span class="r-idx">{{ i + 1 }}</span>
                   <span class="dot" :class="'st-' + panelStatus(s.id)"></span>
                   <span class="r-label">{{ s.name }}</span>
-                  <span v-if="ss.sourceStatus[s.id]?.count" class="r-n">{{ ss.sourceStatus[s.id].count }}</span>
-                  <span v-if="ss.sourceStatus[s.id]?.ms != null" class="r-ms">{{ ss.sourceStatus[s.id].ms }}ms</span>
+                  <span v-if="ss.sourceStatus[s.id]?.count" class="r-n">{{ ss.sourceStatus[s.id]!.count }}</span>
+                  <span v-if="ss.sourceStatus[s.id]?.ms != null" class="r-ms">{{ ss.sourceStatus[s.id]!.ms }}ms</span>
                   <span v-if="ss.pickedSourceId === s.id" class="r-on">● 已选</span>
                 </div>
                 <div v-if="!panelSources.length" class="sp-empty">无匹配源（调整筛选或关键词）</div>

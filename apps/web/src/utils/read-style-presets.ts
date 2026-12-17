@@ -38,7 +38,8 @@ const COLOR_GROUPS: ReadonlyArray<readonly [string, string, string]> = [
   ['bgImgPath', 'bgImgPathNight', 'bgImgPathEInk'],
 ];
 
-const SET_INDEX: Record<PresetColorSet, number> = { day: 0, night: 1, eink: 2 };
+/** 三槽下标：`0|1|2` 让 `keys[idx]` 在元组上取到 `string` 而非 `string | undefined` */
+const SET_INDEX: Record<PresetColorSet, 0 | 1 | 2> = { day: 0, night: 1, eink: 2 };
 
 /** 三个颜色组涉及的全部键（用来把「颜色键」从透传里剔掉） */
 const COLOR_KEYS: ReadonlySet<string> = new Set(COLOR_GROUPS.flat());

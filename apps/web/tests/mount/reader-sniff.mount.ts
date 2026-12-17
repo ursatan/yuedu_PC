@@ -112,7 +112,6 @@ describe('嗅探条 / 手动嗅探（搬到 useReaderSniff 的前置基线）', 
       r.rssArticle = true;
       r.chapter = {
         title: '第一集',
-        payload: { url: MANUAL_PAGE_URL },
         html: '<html><body><video src="/media/a.m3u8"></video></body></html>',
         htmlBaseUrl: MANUAL_PAGE_URL,
       };
@@ -138,7 +137,6 @@ describe('嗅探条 / 手动嗅探（搬到 useReaderSniff 的前置基线）', 
       r.rssArticle = true;
       r.chapter = {
         title: '第一集',
-        payload: { url: MANUAL_PAGE_URL },
         // 章节原文要「看起来像播放页」才有「嗅」徽标（canManualSniff 的第二条判据）；
         // 取回的原始页里没有候选 ⇒ 走「没嗅探到」分支
         html: '<html><body><video></video></body></html>',
@@ -159,7 +157,6 @@ describe('嗅探条 / 手动嗅探（搬到 useReaderSniff 的前置基线）', 
       r.detail = null; // 无目录 ⇒ openDirect 直链直放（有目录会走 openSession，见 openSniffPlayer 注释）
       r.chapter = {
         title: '第一集',
-        payload: { url: 'https://site.example/vodplay/abc-1-1.html' },
         media: { url: 'https://cdn.example/v.m3u8', format: 'm3u8' },
       };
     });

@@ -189,7 +189,8 @@ test('#207 ⑥ 卷标题行不入队（卷没有正文页）', async () => {
   const t = await settle(m, 'f', ['done', 'error']);
   assert.equal(t.total, 4, '两行卷标题不该计入');
   assert.equal(t.done, 4);
-  assert.ok(!f.cache.has(0) && !f.cache.has(3));
+  // `cache` 的键是 `<书键>:<章号>` 字符串；本条历史上按数字探（恒 false）—— 保持原语义，只放宽读取类型
+  assert.ok(!(f.cache as Set<unknown>).has(0) && !(f.cache as Set<unknown>).has(3));
 });
 
 test('#207 ⑦ 刷新恢复：running/queued 落成 paused，pending 保留', async () => {

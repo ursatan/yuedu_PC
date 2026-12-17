@@ -85,7 +85,7 @@ function runBridge() {
   };
 
   // eslint-disable-next-line no-new-func
-  const fn = new Function('window', 'document', 'MutationObserver', buildResourceBridge(ORIGIN, SID));
+  const fn = new Function('window', 'document', 'MutationObserver', buildResourceBridge(ORIGIN, SID, ''));
   const win = {} as Record<string, unknown>;
   fn(win, document, FakeMO);
 
@@ -122,7 +122,7 @@ function bridgeWithBody(body: FakeEl) {
     },
   };
   // eslint-disable-next-line no-new-func
-  const fn = new Function('window', 'document', 'MutationObserver', buildResourceBridge(ORIGIN, SID));
+  const fn = new Function('window', 'document', 'MutationObserver', buildResourceBridge(ORIGIN, SID, ''));
   fn({} as Record<string, unknown>, document, FakeMO);
   return {
     records,
@@ -299,8 +299,8 @@ test('资源桥 · observe 覆盖 childList+subtree+attributes（否则脚本插
 });
 
 test('资源桥 · 生成的脚本**不能有反引号**（会截断拼接它的模板串）', () => {
-  assert.doesNotMatch(buildResourceBridge(ORIGIN, SID), /`/);
-  assert.doesNotMatch(buildResourceBridge(ORIGIN, SID), /<\/script/i, '字面 script 闭合标签会提前切断 SFC');
+  assert.doesNotMatch(buildResourceBridge(ORIGIN, SID, ''), /`/);
+  assert.doesNotMatch(buildResourceBridge(ORIGIN, SID, ''), /<\/script/i, '字面 script 闭合标签会提前切断 SFC');
 });
 
 test('壳 · 资源桥**与 NET 桥分开注入**：无脚本的正文也要注入（盗链与有没有脚本无关）', () => {

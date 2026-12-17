@@ -64,7 +64,7 @@ function apply(patch: Partial<HighlightStyleView>): void {
 
 /** 点预设 = **整套替换**（上游 `buildPresets()` 的 `apply(preset)` 同样不合并） */
 function applyPreset(i: number): void {
-  draft.value = normalizeHighlightStyle({ ...HIGHLIGHT_PRESETS[i].style });
+  draft.value = normalizeHighlightStyle({ ...HIGHLIGHT_PRESETS[i]!.style });
   emit('change', { ...draft.value });
 }
 
@@ -111,7 +111,7 @@ function setUnderlineNum(key: 'width' | 'distance', e: Event): void {
 function hexToRgb(hex: string): [number, number, number] {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
   if (!m) return [255, 193, 7];
-  const n = parseInt(m[1], 16);
+  const n = parseInt(m[1]!, 16); // 正则命中即保证第 1 组存在
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 

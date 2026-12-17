@@ -70,7 +70,8 @@ async function move(r: HighlightRule, dir: -1 | 1): Promise<void> {
   const i = list.findIndex((x) => x.id === r.id);
   const j = i + dir;
   if (i < 0 || j < 0 || j >= list.length) return;
-  const other = list[j];
+  // 上面已校验 `0 <= j < list.length`
+  const other = list[j]!;
   await store.save({ ...r, order: other.order });
   await store.save({ ...other, order: r.order });
 }
@@ -109,7 +110,7 @@ async function commitImport(): Promise<void> {
   // order 重编：把最终顺序写回（未被改内容的也要拿新 order）
   const after = mergeImportedHighlightRules(store.rules, []);
   for (let i = 0; i < after.length; i += 1) {
-    const cur = store.rules.find((x) => x.uuid.toLowerCase() === after[i].uuid.toLowerCase());
+    const cur = store.rules.find((x) => x.uuid.toLowerCase() === after[i]!.uuid.toLowerCase());
     if (cur && cur.order !== i) await store.save({ ...cur, order: i });
   }
   importOpen.value = false;

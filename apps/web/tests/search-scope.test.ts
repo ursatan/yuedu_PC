@@ -42,8 +42,8 @@ test('filterCandidates：三级筛选链 engine → type → group', () => {
 
 test('engineOptionsOf：全部（N）+ 各引擎计数，停用/关搜索不计入', () => {
   const opts = engineOptionsOf(searchableSources(POOL));
-  assert.equal(opts[0].value, 'all');
-  assert.equal(opts[0].count, 5);
+  assert.equal(opts[0]!.value, 'all');
+  assert.equal(opts[0]!.count, 5);
   const legado = opts.find((o) => o.value === 'legado');
   assert.equal(legado?.count, 4);
   const maccms = opts.find((o) => o.value === 'maccms');
@@ -73,7 +73,7 @@ test('groupOptionsOf：分组计数 = 该类型下命中源数（不是组内全
   // 类型过滤后分组跟着变：audio 下没有任何分组 ⇒ 只剩未分组哨兵（c）
   const audioOpts = groupOptionsOf(pool, 'legado', 'audio');
   assert.deepEqual(audioOpts.map((o) => o.name), [SOURCE_GROUP_UNGROUPED]);
-  assert.equal(audioOpts[0].count, 1);
+  assert.equal(audioOpts[0]!.count, 1);
 });
 
 test('itemKindLabel：UnifiedItem kind → 中文标签（结果卡类型标记）', () => {

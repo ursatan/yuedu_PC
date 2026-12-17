@@ -10,13 +10,10 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHttpTtsEngine } from '../src/utils/http-tts-engine';
+import type { SpeechEngine } from '../src/stores/read-aloud';
 
-interface CallbackSet {
-  onStart: () => void;
-  onBoundary: (n: number) => void;
-  onEnd: () => void;
-  onError: (m: string) => void;
-}
+/** `speak()` 的完整入参（回调 + 引擎配置）；下面只用到回调，`rate`/`voiceId` 引擎不读 */
+type CallbackSet = Parameters<SpeechEngine['speak']>[1];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -104,6 +101,8 @@ function speakOnce(engine: ReturnType<typeof createHttpTtsEngine>, text: string)
   const ended = new Promise<void>((r) => { done = r; });
   const error = new Promise<string>((r) => { fail = r; });
   const cb: CallbackSet = {
+    rate: 1,
+    voiceId: null,
     onStart: () => {},
     onBoundary: () => {},
     onEnd: () => done(),
