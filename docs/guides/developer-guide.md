@@ -1,0 +1,839 @@
+# 悦读（yuedu_PC）开发者文档 v0.2
+
+> **适用基线**：`c5be11f`（tree `ce7e79b`，R15 合并后的公开快照）。所有路径、行号、测试数字均在该提交上核对；核不准的只写文件名。
+> **读者**：第一次接触本仓库、需要把 Web / 服务端 / 桌面端跑起来并改代码的开发者。
+> **口径**：本文把「公开快照」与「内部仓库」分开写。快照裁剪造成的「脚本缺失 / docs 很少」不作为缺陷。
+> **配套**：架构决策见 [`../adr/README.md`](../adr/README.md)；书源写法见 [`source-authoring.md`](./source-authoring.md)。
+
+---
+
+## 目录
+
+1. [项目一句话与阅读顺序](#1-项目一句话与阅读顺序)
+2. [仓库结构与包职责](#2-仓库结构与包职责)
+3. [环境要求与开发启动](#3-环境要求与开发启动)
+4. [构建与发布](#4-构建与发布)
+5. [测试与门禁](#5-测试与门禁)
+6. [服务端架构](#6-服务端架构)
+7. [代理安全边界](#7-代理安全边界)
+8. [源执行链路与引擎柜](#8-源执行链路与引擎柜)
+9. [前端结构](#9-前端结构)
+10. [后续迭代（服务端 16 条有效项）](#10-后续迭代服务端-16-条有效项)
+11. [贡献约定](#11-贡献约定)
+12. [未验证清单](#12-未验证清单)
+- [附录 A 命令速查](#附录-a-命令速查)
+- [附录 B 环境变量](#附录-b-环境变量)
+- [附录 C 路由簇](#附录-c-路由簇)
+
+---
+
+## 1. 项目一句话与阅读顺序
+
+悦读是一个**本地优先**的阅读平台：Electron 提供主窗口，Fastify 服务端负责源解析、缓存、备份与进度同步；仓库把 Legado 书源、AppleCMS（maccms）、RSS、TVBox 等源规则解析成统一门面，但**不携带任何源规则**。
+
+建议阅读顺序：
+
+1. §2 结构 → §3 启动，先把服务端与 Web 跑起来；
+2. §5 测试与门禁，知道改哪里该跑哪条命令；
+3. §6 服务端架构 → §7 代理安全边界（改 `/api/proxy` 前必读）；
+4. §8 源执行链路，理解一次 `run` 怎么落到引擎；
+5. §10 后续迭代，避免重复评估已完成/已撤回的项。
+
+---
+
+## 2. 仓库结构与包职责
+
+### 2.1 顶层布局
+
+```text
+yuedu_PC/
+├─ apps/
+│  ├─ server/        Fastify 5 服务端
+│  ├─ web/           Vue 3 + Vite 前端
+│  └─ desktop/       Electron 主进程 + 构建/打包脚本
+├─ packages/
+│  ├─ core/          契约、选择器、网络门禁、沙箱、存储、TTS、导出、诊断
+│  ├─ engine-legado/ Legado 书源引擎
+│  ├─ engine-maccms/ AppleCMS 影视引擎
+│  ├─ engine-rss/    RSS 订阅源引擎
+│  ├─ engine-tvbox/  TVBox / CatVod / drpy 引擎
+│  ├─ facade/        EngineHub、导入器、加密、zip、WebDAV 客户端
+│  ├─ sidecar-jvm/   jar 源的可选 JVM 侧车
+│  └─ sidecar-py/    Python 源的可选 CPython 侧车
+├─ scripts/          文档体检 / 发布自检 / Release 正文（公开快照仅 3 个）
+├─ data/             运行期数据目录（不入库）
+└─ pnpm-workspace.yaml / tsconfig.base.json / package.json
+```
+
+工作区定义见 `pnpm-workspace.yaml:1-5`：`packages/*` 与 `apps/*` 都是 workspace 包；`pnpm install` 报「all 12 workspace projects」（11 个包 + 根）。
+
+依赖方向：
+
+```text
+apps/web ──HTTP──> apps/server ──> packages/facade ──> packages/core
+                                   apps/server ──> packages/engine-* ──> packages/core
+apps/desktop ──spawn──> apps/server（bundle 或 tsx）
+```
+
+`packages/facade` 当前依赖 `@yuedu/core` 与 `@yuedu/engine-tvbox`（导入分诊纯函数）；`hub.ts` 不 import 任何引擎实现。该边界由 [ADR-0003](../adr/ADR-0003-forbid-facade-to-engine.md) 冻结。
+
+### 2.2 各包职责与入口
+
+| 包/应用 | 包名 | 入口 | 职责与关键文件 |
+|---|---|---|---|
+| `packages/core` | `@yuedu/core` | `packages/core/src/index.ts` | 契约（`src/contract/`）、选择器（`src/selector/`）、网络门禁（`src/net/`）、JS/DOM 沙箱（`src/sandbox/`）、KV / 用户数据 / 源库（`src/store.ts`、`src/user-store/`、`src/source-store/`）、TTS（`src/tts/`）、导出（`src/export/`）、诊断（`src/diag/`）。子路径通过 `packages/core/package.json` 的 `exports` 白名单导出。 |
+| `packages/engine-legado` | `@yuedu/engine-legado` | `packages/engine-legado/src/index.ts` | Legado `bookSource` 兼容实现；`engine.ts` 动作分发，`model/` 是规则模型，`schema/book-source.schema.json` 是 117 字段真值。 |
+| `packages/engine-maccms` | `@yuedu/engine-maccms` | `packages/engine-maccms/src/index.ts` | AppleCMS 的 `list/detail/play` 接口与 XML/JSON 归一。 |
+| `packages/engine-rss` | `@yuedu/engine-rss` | `packages/engine-rss/src/index.ts` | RSS/Atom 解析、列表/正文规则、登录与环境变量。 |
+| `packages/engine-tvbox` | `@yuedu/engine-tvbox` | `packages/engine-tvbox/src/index.ts` | TVBox 配置展开、CatVod/drpy/jar/py 源适配。 |
+| `packages/facade` | `@yuedu/facade` | `packages/facade/src/index.ts` | `EngineHub`（`hub.ts`）：源注册、编译、`run/verify`；`importer.ts`；`secret-vault.ts`；`zip-writer.ts`；`webdav.ts`。 |
+| `packages/sidecar-jvm` | `@yuedu/sidecar-jvm` | `packages/sidecar-jvm/src/index.ts` | 惰性启动 JVM、编译 `assets/SpiderRunner.java`、DEX/JAR 处理。 |
+| `packages/sidecar-py` | `@yuedu/sidecar-py` | `packages/sidecar-py/src/index.ts` | 启动 CPython 子进程，按行协议执行 `assets/runner.py`。 |
+| `apps/server` | `@yuedu/server` | `apps/server/src/index.ts` | 进程入口；`app.ts` 装配 Fastify 与路由；`routes/` 路由簇；`__tests__/` 与包内 `*.test.ts`。 |
+| `apps/web` | `@yuedu/web` | `apps/web/src/main.ts` | Vue 3 + Pinia + Element Plus；`src/api.ts` 是 `/api` 薄封装；`vite.config.ts` 开发代理。 |
+| `apps/desktop` | `@yuedu/desktop` | `apps/desktop/main.js` | Electron 主进程；`build-server.mjs` 打服务端 bundle；`prepare-dist.mjs` 准备打包资源。 |
+
+### 2.3 阅读器的三个 composable（R13 拆分后）
+
+开发者文档的目录结构必须反映这三处，**不能再写「全在 ReaderOverlay」**：
+
+| 职责 | 文件 |
+|---|---|
+| 页内导航（`navBack` / `navGo` / `navForward` / `navReload`） | `apps/web/src/composables/useReaderFrameNav.ts`（`navBack` 在 `:112`） |
+| HTML 壳与报文桥 | `apps/web/src/composables/useReaderHtmlShell.ts`（入口 `:88`） |
+| 工具栏显隐 / 常显配置 | `apps/web/src/composables/useReaderToolbar.ts`（入口 `:39`） |
+
+`ReaderOverlay.vue` 仍是最大的单文件：**7,385 总行 / 7,125 非空**（`wc -l` 与 `grep -c "[^[:space:]]"`）。它现在主要负责模板、样式与状态编排，导航/壳/工具栏逻辑已下沉到上述三个 composable。
+
+相关：字典 `useReaderDict.ts`、嗅探 `useReaderSniff.ts`、自动翻页统计 `useReaderAutoPage*.ts` 簇、键盘 `useReaderKeyboard.ts`、分页 `useReaderPaging.ts`。
+
+### 2.4 `data/` 与 `docs/`
+
+- `data/` 是默认运行期数据目录（`YUEDU_DATA_DIR` 可覆盖），源库 `data/yuedu.db`、缓存、日志、Cookie 都在这里；`.gitignore` 已忽略 `data/*.json`、`data/yuedu.db*`、`data/blobs/`、`data/seed/` 等。
+- 仓库与发布包**不包含源**；启动时源库为空是预期状态（启动日志会打印「源库为空（…）：安装即空库是预期状态」）。
+- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（5 篇 + 索引）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数。
+
+### 2.5 公开快照裁剪说明（不是缺陷）
+
+| 现象 | 公开快照 | 内部仓库 | 结论 |
+|---|---|---|---|
+| 根 `package.json` 脚本 | 4 个（`typecheck` / `test` / `test:all` / `check:docs`） | 17 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
+| `scripts/` | 3 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
+| `docs/` | 10 篇（README + 三册 + 2 个索引 + 5 篇 ADR） | 768 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
+| `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
+
+唯一保留的漂移项：`start-server.bat` 4 处写死本机绝对路径（`:24/:43/:152/:220`），保留为 P2。修法是 `%~dp0` 推导仓库根，属独立小改，不在文档轮处理。
+
+---
+
+## 3. 环境要求与开发启动
+
+| 项 | 要求 | 本轮实测 |
+|---|---|---|
+| Node.js | `>=22.18.0`（根 `package.json` 的 `engines`） | v22.23.4 |
+| pnpm | `11.24.0`（`packageManager` 字段） | 11.24.0 |
+| 操作系统 | 服务端/Web 跨平台；桌面打包面向 Windows | Linux（本轮只验证服务端/Web/单测/构建） |
+| Python | 可选，仅 TVBox py 源需要 | 未验证 |
+| JDK | 可选，仅 jar 源需要；无 JDK 时 jar 源报「缺少适配层」但不影响启动 | 未安装（1 条用例跳过） |
+| Chrome/Chromium | 可选，反爬「有头过盾」与远程浏览器需要 | 未验证 |
+
+### 3.1 安装
+
+```bash
+pnpm i
+# 无法下载 Electron 二进制时（CI/离线）：
+pnpm install --ignore-scripts --prefer-offline --child-concurrency=1
+```
+
+代价：Electron 可执行文件不会下载，`pnpm --filter @yuedu/desktop start` / `dist` 不可用；Node 单测仍可跑。
+
+### 3.2 启服务端（默认 3000）
+
+```bash
+pnpm --filter @yuedu/server dev     # 文件变更自动重启
+pnpm --filter @yuedu/server start   # 直接跑一次
+```
+
+服务端只监听 `127.0.0.1`（`apps/server/src/index.ts:21`），端口由 `PORT` 控制（默认 3000，`apps/server/src/app.ts:342`）。
+
+```bash
+curl -s http://127.0.0.1:3000/api/health
+curl -s http://127.0.0.1:3000/api/diag | head
+```
+
+### 3.3 启 Web（5173，代理到 3000）
+
+```bash
+pnpm --filter @yuedu/web dev
+```
+
+- Vite 固定 `5173`（`strictPort: true`），`/api` 代理到 `http://127.0.0.1:3000`；可用 `YUEDU_API_PROXY` 改目标（`apps/web/vite.config.ts`）。
+- 前端所有请求都走相对路径 `/api`（`apps/web/src/api.ts`），生产由服务端托管 `apps/web/dist`，因此同源。
+
+### 3.4 启桌面端
+
+```bash
+node apps/desktop/build-server.mjs     # 前置：先构建服务端 bundle
+pnpm --filter @yuedu/desktop start
+```
+
+- 桌面端默认端口 3100，`--server-only` 形态默认 3000（`apps/desktop/main.js:56-78`）。
+- `main.js` 优先 spawn `server-bundle.mjs`；找不到时回落 `pnpm --filter @yuedu/server start`（`apps/desktop/main.js:1878-1889`）。
+- 打包态数据目录走 `app.getPath('userData')`；开发态默认仓库 `data/`。
+
+### 3.5 数据目录与端口速查
+
+| 形态 | 数据目录 | 端口 |
+|---|---|---|
+| 源码跑 server | `$YUEDU_DATA_DIR`，否则 `<repo>/data` | `PORT`，默认 3000 |
+| 源码跑 desktop | 桌面偏好 / 仓库 `data` | 默认 3100 |
+| 打包 `YueDu.exe` | `%APPDATA%\<productName>` | 3100 |
+| 打包 `YueDu.exe --server-only` | 同上 | 3000 |
+
+---
+
+## 4. 构建与发布
+
+### 4.1 本地构建三步（README 口径）
+
+```bash
+pnpm i
+node apps/desktop/build-server.mjs     # 生成 apps/desktop/server-bundle.mjs 等
+pnpm --filter @yuedu/web build         # 生成 apps/web/dist
+```
+
+`build-server.mjs` 实际产出（`apps/desktop/build-server.mjs:9-11`）：
+
+- `apps/desktop/server-bundle.mjs`（服务端单文件 ESM，体积由构建日志打印）
+- `apps/desktop/dom-worker.mjs`（DOM 后端常驻 worker）
+- `apps/desktop/batch-child.mjs`（批处理子进程）
+- 复制 `css-tree` 的 `patch.json` 与 jsdom 的 `xhr-sync-worker.js`
+
+### 4.2 桌面绿色包
+
+```bash
+pnpm --filter @yuedu/desktop dist
+# = node prepare-dist.mjs && electron-builder --win
+```
+
+- `prepare-dist.mjs` 会**重新构建** Web 前端，拷贝 `apps/web/dist`、sidecar 资产，按模式处理源目录。
+- 发布模式：`YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`，不拷源并清理上次残留。
+- electron-builder 配置在 `apps/desktop/package.json` 的 `build`：唯一 target 是 `zip`，`asarUnpack` 包含 bundle/worker/web-dist/sidecar 资产。
+
+### 4.3 GitHub Release 流程
+
+`.github/workflows/release.yml`：
+
+1. 触发：push tag `v*`，或手动 `workflow_dispatch`（可 `dry_run`）。
+2. `pnpm install --frozen-lockfile`。
+3. 校验 tag 与 `apps/desktop/package.json` 的 `version` 一致。
+4. `node apps/desktop/build-server.mjs`。
+5. `YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`。
+6. `node scripts/check-release-clean.mjs apps/desktop/web-dist apps/desktop`。
+7. `electron-builder --win --config.directories.output=release-ci`。
+8. `node scripts/release-notes.mjs` 生成 `release-body.md`。
+9. `softprops/action-gh-release` 发布 zip。
+
+版本号规则：`1.0.<YYMMDD><两位序号>`，三处一致（`apps/desktop/package.json`、关于页、zip 名）。当前 Web 包版本 `1.0.26121501`。
+
+> 待实机验证：本轮是 Linux，没有执行 electron-builder 打包与 Windows 绿色包验证；发布工作流在 CI 的 `windows-latest` 上成立。
+
+### 4.4 发布前自检
+
+```bash
+node scripts/check-release-clean.mjs
+```
+
+判定口径是「JSON 能解析出 `bookSourceName`」或存在 `book-482/`、`cms/` 目录，不是全文 grep（`scripts/check-release-clean.mjs:11-27`）。公开快照实测：`已解析 2 个 JSON；硬证据 0 处；提示 0 处`，退出码 0。
+
+---
+
+## 5. 测试与门禁
+
+### 5.1 全仓命令
+
+```bash
+pnpm -r typecheck
+pnpm -r test
+pnpm --filter @yuedu/web test:mount
+pnpm check:docs
+node scripts/check-release-clean.mjs
+```
+
+### 5.2 本轮实测（`c5be11f`，Linux，Node v22.23.4）
+
+| 包 | 总 | 通过 | 失败 | 跳过 |
+|---|---|---|---|---|
+| desktop | 119 | 118 | 0 | 1 |
+| core | 1516 | 1516 | 0 | 0 |
+| web | 877 | 877 | 0 | 0 |
+| engine-legado | 358 | 357 | 0 | 1 |
+| engine-maccms | 62 | 62 | 0 | 0 |
+| engine-rss | 153 | 153 | 0 | 0 |
+| engine-tvbox | 241 | 240 | 0 | 1 |
+| sidecar-jvm | 16 | 15 | 0 | 1 |
+| sidecar-py | 4 | 4 | 0 | 0 |
+| facade | 177 | 177 | 0 | 0 |
+| server | 606 | 605 | 0 | 1 |
+| **合计** | **4129** | **4124** | **0** | **5** |
+
+- `pnpm -r typecheck`：**10/10** 通过（只有 10 个包带该脚本；desktop 没有）。
+- `pnpm --filter @yuedu/web test:mount`：**148/148**，25 个 `.mount.ts`。
+- `pnpm -r test` 退出码 0。
+
+**5 条跳过都不是失败**，原因均与环境/语料有关：
+
+| 包 | 跳过用例 | 原因 |
+|---|---|---|
+| desktop | 集成：三产物实际构建成功且补丁后无外部文件引用 | 需要先构建产物 |
+| engine-legado | Phase A: 0 个真实书源 detect + compile 矩阵 | 本机 `data/yuedu.db` 为空 |
+| engine-tvbox | 真实规则文件：能捕获 `var rule` 与模板赋值 | 缺 `data/TVBox/**/007影视.js` 语料 |
+| sidecar-jvm | S1 端到端：编译 Demo jar → 常驻 JVM | JDK 未安装 |
+| server | Windows：`dispose()` 之后临时数据目录立刻可删（EBUSY 回归） | Windows 专属；POSIX 允许删已打开文件 |
+
+> 与 R15 基线（4,127 通过 / 2 跳过 / 604 server）的差异：本轮实际是 **4,124 通过 / 5 跳过**，总数仍是 4,129、server 总数仍是 606。多出的 3 条跳过是 Linux + 空语料 + 无 JDK 的环境差异，不是回归。
+
+### 5.3 单包 / 单文件
+
+```bash
+pnpm --filter @yuedu/server test
+pnpm --filter @yuedu/server exec tsx --test src/__tests__/app-smoke.test.ts
+pnpm --filter @yuedu/core exec tsx --test src/selector/css.test.ts
+```
+
+服务端测试脚本是 `tsx --test --test-concurrency=1 "src/**/*.test.ts"`（`apps/server/package.json`）。`--test-concurrency=1` 是刻意串行：用例会起临时 SQLite、worker、临时目录，并发会互相抢句柄。
+
+### 5.4 inject 测试（服务端集成）
+
+`apps/server/src/__tests__/app-smoke.test.ts` 是服务端「行为不变」的基线：
+
+- `before()` 里先设置 `YUEDU_DATA_DIR` 到 `os.tmpdir()`，再 `await import('../app')` 并 `createApp()`；
+- 用 `app.inject()` 打真实路由，不监听端口；
+- 覆盖 `/api/health`、`/api/engines`、`/api/sources`、`/api/diag`、TVBox、直播、缓存、备份、用户数据、系统自检、404、SPA 兜底、CORS；
+- 还锁「只读端点两次响应逐字节一致 + 数据目录文件指纹不变」。
+
+写新 inject 用例时：
+
+1. 在 `createApp()` **之前**设置 `YUEDU_DATA_DIR`、`YUEDU_STALL_WATCH=0`、`YUEDU_LOG_SINK=0`、`YUEDU_BATCH_PROCESS=0`、`YUEDU_DOCTOR_PATROL=0`；
+2. 不要打上游网络；
+3. 收尾 `app.close()` + `dispose()`；临时目录删不掉时吞掉（Windows EBUSY）。
+
+### 5.5 挂载测试（前端）
+
+```bash
+pnpm --filter @yuedu/web test:mount
+```
+
+- 独立 `vitest.config.ts`，只收 `apps/web/tests/mount/**/*.mount.ts`；
+- 默认 node 环境，文件头带 `@vitest-environment jsdom` 的才进 jsdom；
+- 与 `apps/web/tests/**/*.test.ts`（node:test + tsx）互不吞并。
+
+### 5.6 性能脚本
+
+不是单测，手动跑、输出 JSON 快照：
+
+```bash
+pnpm --filter @yuedu/web exec tsx tests/perf/chapter-paging.ts
+pnpm --filter @yuedu/web exec tsx tests/perf/infinite-scroll.ts
+pnpm --filter @yuedu/web exec tsx tests/perf/page-curl.ts
+```
+
+工具在 `apps/web/tests/perf/_harness.ts`：只采样、不改生产代码；取不到的指标必须写「不可观测」+ 原因；CV > 15% 只做趋势参考，不当门槛。
+
+### 5.7 平台敏感用例
+
+R15 已把 5 条平台敏感断言改成显式 `path.win32` / `path.posix` 构造（desktop 文件关联、桌面形态端口/数据目录、绿色快捷方式、server sidecar 资产 2 条）。本轮 Linux 上这 5 条**全部通过**，但 `.github/workflows/ci.yml` 的 ubuntu + windows 双 job 尚未有首次真实 CI 运行记录，**首次 CI 绿才算最终证明**。
+
+仍需注意：
+
+- 任何需要真实 Chromium/有头浏览器的用例（验证码、远程浏览器、过盾）在无桌面会话的 CI 上不可用；
+- `node:sqlite` 会打印 `ExperimentalWarning`，属预期（Node 22）；
+- 跨平台贡献时，`pnpm -r test` 的跳过清单要按环境解释，不能把「跳过」当「通过」。
+
+### 5.8 文档门禁
+
+`pnpm check:docs` 扫描 `docs/**/*.md`，按目录分桶：`docs/live` 默认 7,500 非空白字符、报告类 30,000；`docs/rounds` 与 `docs/archive` 不设上限（这两个目录属内部报告与历史归档，不随公开快照发布）；`docs/guides` 与 `docs/adr` 归 `other`，只统计不判超标。计数口径是**非空白字符**（`\s` 全去掉，中文一字算 1），不是字节数。
+
+---
+
+## 6. 服务端架构
+
+### 6.1 进程入口：`apps/server/src/index.ts`
+
+`index.ts` 只做进程级的事：
+
+1. `const { app, port, crashLogDir, onListened, dispose } = createApp();`
+2. `app.listen({ port, host: '127.0.0.1' })`（`:23`）；
+3. listen 成功后打印构建时间（脚本 mtime）与监听地址，调用 `onListened()`；
+4. 监听 `SIGINT` / `SIGTERM` / `exit`，统一调 `dispose()`；
+5. `unhandledRejection` / `uncaughtException` 只记录（console + `recordCrash`），**不退出进程**。
+
+注意：它**没有**在退出时 `await app.close()`；Fastify 的连接关闭依赖进程退出与 `dispose()` 的存储收尾。不要随手把 `await` 加到 `exit` 回调里（`exit` 里微任务跑不完）。
+
+### 6.2 `createApp()`：纯装配、不监听
+
+`apps/server/src/app.ts:280` 定义 `createApp(): AppHandle`，返回 `{ app, port, crashLogDir, onListened(), dispose() }`。
+
+关键事实：
+
+- **无参数**。数据目录、端口、各种开关都在装配时从 `process.env` 读取（`DATA_DIR` 见 `app.ts:303`，`PORT` 见 `:342`）。因此测试必须在 `import` / `createApp` **之前**设置 env。
+- Fastify 实例：`Fastify({ logger: false, bodyLimit: 256 * 1024 * 1024 })`（`app.ts:1150-1151`）。没有内置请求日志；可观测性靠 `/api/diag`、`server.log`、`stall-report.log`。
+- 全局 hook：CORS 白名单；全请求卡死埋点（`onRequest` 开始 `trackStart`，`onSend` / `onResponse` 结束）。
+
+### 6.3 路由装配：簇 + 注册顺序契约
+
+`routes/index.ts` 把路由簇的 import、依赖字面量、注册映射集中起来，但**调用点仍留在 `app.ts` 的原行位置**，因为 `app.printRoutes()` 的节点顺序等于注册顺序，而 inject 行为快照包含整棵路由树。
+
+| 簇 | 注册入口 | 文件 |
+|---|---|---|
+| 系统/诊断/资产/书架 | `registerSystemClusters` | `routes/system/{assets,diag,shelf,ops}.ts` |
+| 源库（10 段） | `createSourceClusters().{list,rule,import,edit,order,remove,variable,health,exportRoute,share}` | `routes/sources/{crud,import,health,export}.ts` |
+| TVBox（9 段） | `createTvboxClusters().{…}` | `routes/tvbox/*.ts` |
+| 直播/EPG | `registerLiveCluster` | `routes/live.ts` |
+| 源医生 | `registerDoctorCluster` | `routes/doctor*.ts`、`routes/doctor/*.ts` |
+| 媒体/图片代理 | `createProxyClusters().{get,post}` | `routes/proxy/{guard,get,post,doc-patch,range-hls,upstream}.ts` |
+| 浏览器共享/六类缓存 | `registerBrowserCacheCluster` | `routes/system/browser-cache.ts` |
+| 音频 | `createAudioClusters().{cache,jobs,admin}` | `routes/audio/*.ts` |
+| TTS | `registerTtsCluster` | `tts-routes.ts` + `tts-service.ts` |
+| 运行/聚合 | `createRunRoutes().{registerRun,registerRunStream,registerAggregate}` | `routes/run.ts` |
+| 登录/Cookie | `createLoginRoutes` | `routes/login.ts` |
+| 备份/WebDAV/分享 | `createBackupRoutes` / `createWebdavRoutes` / `createShareRoutes` | `routes/storage/*.ts` |
+| 用户数据 | `createUserDataRoutes().{…}` | `routes/user-data.ts` + `routes/user/*.ts` |
+| 浏览器远程/验证 | `createRemoteBrowserRoutes` / `createVerifyRoutes` | `routes/browser/*.ts` |
+| 媒体解析/音频离线 | `resolveMediaPage` / `createAudioOffline` | `media-resolve.ts`、`routes/audio/offline.ts` |
+
+仍在 `app.ts` 里的内联路由：`/api/internal/renderer`、`/api/health`、`/api/engines`、`/api/site-customize`、静态资源与 SPA 兜底、`/api/*` 404 兜底等。
+
+**运行时路由规模（本轮 `printRoutes({commonPrefix:false})` 实测）**：
+
+- `printRoutes` 共 **212 行**，其中 **211 行**是带方法的路由叶子（无 `HEAD` 路由）；
+- `/api/*` 路径节点 **109** 个；
+- 方法分布：GET 90、POST 108、PUT 7、DELETE 5、PATCH 1。
+
+> `app-smoke.test.ts` 头注释写「不追求 262 条逐条」，262 是历史数字；当前实际是 **211** 个路由叶子，文档以运行时 `printRoutes` 为准。
+
+### 6.4 依赖注入
+
+服务端有两层 DI：
+
+1. **资源层**：`apps/server/src/app-deps.ts` 的 `createDeps({ dataDir, renderBridgePort })`，构造「给定数据目录就能独立起来」的落盘存储与进程设施：`sourceSubsStore` / `tvboxSubsStore` / `tvboxActiveStore` / `tvboxAssets` / `tvboxPackages`、`liveStore` / `liveEpg` / `epgSourcesStore`、`cacheStore` / `audioCache` / `audioJobHistory`、`browserCfg`、`blobStore` / `userStoreReady` / `userStoreSlot`、`siteCustomizeStore` / `ttsStore`、`webRenderer`（`createLayeredRenderer`）。
+2. **路由层**：每个 `registerXxx(app, deps)` 接收一个**显式对象字面量**；`routes/index.ts` 用 `Parameters<typeof registerXxx>` 推导 deps 类型，避免两处漂移。
+
+`createDeps` 有副作用：建目录、装日志卸载、起卡死看门狗、后台初始化缓存、异步打开用户库。它的语句顺序是拆分前 `app.ts` 的逐行顺序，**不许为了好看重排**（头注 `app-deps.ts:23-26`）。
+
+仍留在 `app.ts` 的三类：`EngineHub` 与四个引擎的构造（依赖 `app.ts` 的过盾/验证码/webView 闭包）、源库 `SourceDb` + 迁移 + `SourceDbLayer`、路由簇注册（注册顺序 = `printRoutes` 契约）。
+
+### 6.5 生命周期与 `dispose()`
+
+`apps/server/src/app-dispose.ts` 把退出收尾做成一张表 `DISPOSE_STEPS`（`:62-70`），顺序是契约：
+
+| # | 步骤 | 失败是否吞 | 理由 |
+|---|---|---|---|
+| 1 | `flushKv` | 是（打日志） | 300ms 防抖窗口内的源变量/登录信息不能丢 |
+| 2 | `flushSources` | 是 | 源覆盖层同一纪律 |
+| 3 | `closeSessions` | 是 | 关远程浏览器 |
+| 4 | `closeUserStore` | 否 | `closeSync`，`exit` 里微任务跑不完 |
+| 5 | `closeSourceStore` | 否 | 源库与用户库是同一个 `yuedu.db` 的**两个句柄** |
+| 6 | `closeBlobs` | 否 | blob 索引落盘 |
+| 7 | `clearPidFile` | 否 | **必须在关库之后**；PID 先消失会让另一个实例抢库 |
+
+`onListened()` 做三件事：写 PID 文件 → 启动离线巡检 → DOM 后端预热。
+
+### 6.6 数据与存储
+
+默认数据目录：`<repo>/data`（`YUEDU_DATA_DIR` 可覆盖，`app.ts:303`）。主要文件/目录：
+
+| 路径 | 内容 |
+|---|---|
+| `yuedu.db` | 源库 `sources` / `sources_trash` / `source_meta` + 用户数据表 |
+| `kv.json` | 源变量、登录信息等 KV（值经 vault 加密） |
+| `cookies.json` | 源 Cookie（`sealJsonFile` 加密） |
+| `login-info.json` | 源账号/密码（`hub.setSourceLoginInfo`） |
+| `session-ua.json` | 过闸后的源 UA |
+| `source-health.json` | 源体检五态/质量分/deadUntil |
+| `cache/` + `cache-config.json` | 六类缓存中服务端四类 + 配额 |
+| `audio-cache/` + `audio-job-history.json` | 音频缓存与任务历史 |
+| `blobs/` + `blobs-index.json` | 二进制（封面等） |
+| `browser-profiles/` | 每源持久 Chromium profile |
+| `spiders/` | 在线 JS 蜘蛛内容寻址缓存 |
+| `TVBox/`、`tvbox-assets/`、`tvbox-packages/` | TVBox 本地包/资产/订阅 |
+| `tts-engines.json`、`tts-cookies.json` | TTS 引擎配置（可能含 API Key）与 Cookie |
+| `server.pid`、`server.log`、`stall-report.log`、`logs/crash-*.log` | 运维与排障 |
+
+设计要点：
+
+- **源库唯一**：运行时只读 `yuedu.db` 的 `sources` / `sources_trash`；旧的「1 源 1 文件」目录只在首次启动做一次性迁移。
+- **两个 SQLite 句柄**：`SourceDb.open`（源库）与 `openUserStore`（用户数据）都开在同一个文件上。好处是备份/迁移只搬一个文件；代价是收尾必须两个都同步关，否则 Windows EBUSY。
+- **用户存储可降级**：`node:sqlite` 不可用时回落 JSON 实现，响应头 `x-yuedu-user-store-degraded: 1` 暴露。
+- **Cookie 加密**：`cookies.json` 用 vault 密钥 `sealJsonFile`；密钥文件 `vault.key` 与 Cookie 分离，密钥重建会让旧 Cookie 解不开并按空登录态启动。
+
+### 6.7 缓存
+
+`apps/server/src/cache-store.ts` 定义六类：
+
+| key | 名称 | 存储位置 | 默认上限 |
+|---|---|---|---|
+| `cover` | 封面 | 服务端磁盘 | 300 条 / 50MB / 30min |
+| `toc` | 目录 | 浏览器 IndexedDB | 200 条 / 20MB / 不过期 |
+| `content` | 正文 | 浏览器 IndexedDB | 200 条 / 50MB / 不过期 |
+| `manga` | 漫画 | 服务端磁盘 | 1000 条 / 150MB / 7 天 |
+| `image` | 图片 | 服务端磁盘 | 500 条 / 100MB / 7 天 |
+| `localbook` | 本地书解析结果 | 服务端磁盘 | 50 条 / 30MB / 24 小时 |
+
+- 元数据 `index.json`：防抖写盘 + 原子替换；缓存字节一个键一个 `<sha1>.bin`。
+- 服务端四类有分项上限 + 总上限 `totalMaxBytes`（默认 200MB，`cache-store.ts:139`）；浏览器两类只提供配额配置，不做自动驱逐（避免删掉用户手动离线缓存）。
+- 音频缓存独立：`audio-cache/` + `index.json`，默认 2GB，超限只淘汰 `stream`。
+- 失败负缓存：`createFailureGate`（`proxy-guard.ts`），URL 15 分钟、host 60s 内 3 次失败短路 5 分钟。
+- 封面独立通道：`cover-lane.ts`，与普通网络请求分开排队，避免封面洪峰拖慢 API。
+
+### 6.8 备份与恢复
+
+两条线：
+
+1. **用户快照**：`GET /api/user/snapshot`、`POST /api/user/snapshot/import`，由 `user-snapshot.ts` 组装，WebDAV 也用它。
+2. **整库/文件备份**：`routes/storage/backup.ts`
+   - `GET /api/backup/options`、`GET /api/backup/modes`
+   - `POST /api/backup/inspect`（预检 + token）
+   - `POST /api/backup/apply`（恢复，破坏性操作必须 `confirm=1`）
+   - `POST /api/backup/export`（导出）
+   - `GET /api/webdav/backups`、`POST /api/webdav/backup`、`POST /api/webdav/restore`
+
+`backup-build.ts` 的格式：
+
+```text
+yuedu-snapshot.json      主快照（JSON 明文，按勾选项裁剪）
+live-sources.json        勾了直播源才有
+cookies.json             勾了持久 Cookie 才有；AES(JSON) 的 Base64
+runtimeSourceCache.json  勾了源变量才有；同上
+```
+
+- 勾选项与上游 Legado 12 项对齐，未支持项列在 `UNSUPPORTED_BACKUP_OPTIONS`。
+- 快照里写 `included: BackupOptionId[]`，恢复端只处理 included 字段；否则「没勾」和「勾了但为空」无法区分。
+- AES 实现在 `backup-aes.ts`，属敏感区，改动需专项评审。
+
+### 6.9 TTS
+
+模块：
+
+- `tts-store.ts`：`data/tts-engines.json`，全局开关、默认引擎、双音色；写入先临时文件再 rename（`:54` 的 `writeFileSync` 目前**没有 chmod / 加密**，见 §10 的 P1-7）。
+- `tts-service.ts`：一次合成链路 `全局开关 → 选引擎 → 引擎开关 → core.buildTtsRequest → 宿主 HttpClient → 音频类型判定 → Buffer`；每环失败给稳定 `code` + HTTP status。
+- `tts-js.ts`：`@js:` 求值沙箱（网络访问被沙箱封死）。
+- `tts-cookies.ts`：引擎级 Cookie 罐。
+- `edge-tts.ts`：Edge TTS 语音列表与合成。
+- `tts-routes.ts`：`GET/PUT /api/tts/config`、`PUT/DELETE /api/tts/engines`、`POST /api/tts/segment`、`POST /api/tts/speak`、`POST /api/tts/edge/voices`。
+
+默认关闭：首次 `GET /api/tts/config` 返回 `{enabled:false, engines:[]}`；`speak` 在全局关/引擎关/没选引擎时分别回 `TTS_DISABLED` / `TTS_ENGINE_DISABLED` / `TTS_ENGINE_NOT_FOUND`。
+
+安全边界：正文会发往用户配置的第三方地址，这是 HTTP TTS 的固有语义；`tts-engines.json` 可能含 API Key，**不进备份 ZIP**。
+
+### 6.10 可观测性
+
+- `/api/health`：进程事实（pid/uptime/serverTime），`no-store`，不碰源库。
+- `/api/diag`：网络护栏、流量、阻塞计数、内存/峰值、DOM 后端、KV 写队列、封面通道、前台优先级、源库 PRAGMA 等。
+- `/api/system/errors`：崩溃日志文件与最近记录。
+- `/api/system/identity`：app/mode/port/pid/dataDir/sourceDb。
+- 日志：`server.log`（log-sink worker 异步落盘）、`stall-report.log`（主线程停摆）、`logs/crash-*.log`（未捕获异常）。
+- 卡死取证：`trackStart` 在每个 `/api/run`、`/api/proxy` 与每个请求上登记，看门狗快照能点名「卡死时在飞的是哪个请求」。
+
+没有 Fastify 内置 logger、没有 OpenTelemetry/Prometheus 指标端点；这是当前可观测性的主要缺口之一。
+
+---
+
+## 7. 代理安全边界
+
+`/api/proxy` 是风险最高的一簇。R14 已在 `c5be11f` 合入两个 P0 修复；本节写清**判据、接线与残余面**，改这一簇前必读。
+
+### 7.1 三个模块与唯一判据
+
+| 文件 | 职责 | 关键出口 |
+|---|---|---|
+| `apps/server/src/proxy-private-guard.ts` | 私网/回环地址分类 + DNS 复核 + `dnsIp` 联合判定 | `proxyTargetVerdict` / `crossOriginPrivateTarget` |
+| `apps/server/src/proxy-credential-scope.ts` | 源凭据类请求头只在同站注入 | `scopeProxyCredentialHeaders` / `isCredentialHeaderName` |
+| `apps/server/src/site-same.ts` + `site-same.cases.json` | 「同站」唯一口径；server 与 web 各跑同一张 18 条用例表 | `sameSite(a, siteUrl)` |
+
+`site-same.ts` 与 `apps/web/src/utils/source-site.ts` 是**逐字同语义的镜像**；任何一侧改语义，另一侧的用例表会立刻红。语义：去掉 `www.` 后比较 `URL.host`（含端口），互为子域也算同站；空值/不可解析一律当异站。
+
+### 7.2 判定链（GET 半边）
+
+```text
+/api/proxy?u=...&sid=...&dnsIp=...
+  ├─ guardProxyUrl(u)                     # 只判「拼接坏链 / 非法 URL」→ 400
+  ├─ blockCrossOriginPrivateTarget()      # 带 Origin + 目标私网 → 403（DNS 复核 + dnsIp）
+  ├─ sourceProxyHeaders(sid)              # 源 header 静态键 + 登录头 + Cookie
+  ├─ scopeProxyCredentialHeaders()        # 非同站丢弃凭据类键；Referer/UA 保留
+  ├─ refererChain()                       # 两段阶梯，显式 r= > header Referer > 源站 > 资源 origin
+  └─ proxyHttp()                          # 上游请求（重定向仍跟随，见残余面）
+```
+
+**关键细节**：
+
+- `Origin: null` 的 CORS 例外（`ACAO: null` + `ACAC: true`）只对**非私网**目标发；私网目标不发这组头（纵深防御）。
+- `?dnsIp=` 是实际连接地址，必须与 URL 主机**一起判**；否则 `u=http://public.example/&dnsIp=127.0.0.1` 可绕过字符串判定。
+- 凭据类键的判据是「键名含 `cookie` / `authorization` / `token` / `login`（大小写不敏感）」，用包含而不是白名单（源 header 键名千奇百怪）。
+- 非凭据类（`Referer` / `User-Agent` / `Accept-Language`）必须照常带；丢了会让异站图床整批 403。
+- `pan=1` 的网盘 Cookie 按平台取，不经过 `sourceProxyHeaders`，不受同站判据影响。
+- 丢弃时打 `[proxy-cred]` 限流 warn（每 host 60s 最多 5 条），格式固定，便于 grep。
+
+### 7.3 方案 A 的现状与排期
+
+**现状（`c5be11f`）**：`sourceProxyHeaders` 把「声明式 `header` 规则的静态键 + 登录头 + Cookie」合并成一个对象，随后统一过同站判据。因此声明式 header 里键名含 `cookie` / `token` / `login` / `authorization` 的项，**跨站取图时也会被丢弃**。
+
+**已拍板方案 A**（用户 2026-12-17 决定，R18-A 落地）：**声明式 `header` 的凭据键跨站保留**（源作者显式写给目标站点），登录头与 Cookie 仍严格同站。
+
+在 R18-A 落地前：
+
+- 不要把「声明式 token 跨站可用」写进源；会 403 并留下 `[proxy-cred]` 日志；
+- 不要把 token 塞进 URL 查询串绕过（会进日志与 Referer）；
+- 需要跨站凭据的图床，等 R18-A 或用同站图床。
+
+### 7.4 已知残余面
+
+- **重定向型 SSRF 未拦**：公网 host 302 到私网，`proxyHttp` 跟随重定向；网络门禁在 `packages/core/src/net/`，本轮封闭。
+- `/api/proxy` 仍接受任意 `u`，安全边界靠「私网判定 + 凭据同站」两层，不是 allowlist。
+- 全站无入站鉴权（`/api/*` 无 token/session），边界依赖「只绑 127.0.0.1 + CORS 白名单」；`/api/system/restart`、`/api/system/shutdown` 本机进程可调。
+- `bodyLimit` 全局 256MB，没有按路由细分。
+
+### 7.5 回归用例
+
+| 文件 | 覆盖 |
+|---|---|
+| `apps/server/src/proxy-private-guard.test.ts` | 20+ 例：IPv4/IPv6 私网段、`*.localtest.me`、`dnsIp`、`0.0.0.0`、CGNAT |
+| `apps/server/src/proxy-credential-scope.test.ts` | 同站保留 / 异站丢弃 / 非凭据保留 / 限流日志 |
+| `apps/server/src/site-same.test.ts` + `apps/web/tests/site-same-cases.test.ts` | 同一张 18 条表两侧对跑 |
+| `apps/server/src/proxy-ssrf.test.ts` | 跨源私网 403、无 Origin 放行 |
+
+改判据时四条一起跑；只改一侧会红。
+
+---
+
+## 8. 源执行链路与引擎柜
+
+### 8.1 一次 `POST /api/run` 的路径
+
+```text
+routes/run.ts
+  → parseAction / 参数归一（sourceId、action、keyword、page、id、extra）
+  → hub.run(sourceId, action, payload)
+    → 取源（SourceDbLayer）→ 编译（engine.compile）→ 能力检查
+    → 引擎动作（search/detail/toc/content/...）
+      → http（core/net：护栏、UA、Cookie、charset、重定向）
+      → 解析（core/selector：Default / CSS / XPath / JSONPath）
+      → JS（core/sandbox：vm 或 worker）
+    → 归一成 UnifiedItem / UnifiedDetail / UnifiedContent
+  → 响应（或 SSE 流）
+```
+
+`EngineHub` 的职责边界：
+
+- **注册**：`register(engine)`，按 `kind` 建 Map；`/api/engines` 暴露 `kind/name/capabilities`。
+- **编译**：调用引擎的 `compile(raw)`，缓存编译结果与警告。
+- **分发**：`run` 只做能力校验与错误归一，不做源特有逻辑。
+- **不 import 引擎实现**（[ADR-0003](../adr/ADR-0003-forbid-facade-to-engine.md)）。
+
+### 8.2 四个引擎的能力矩阵
+
+| 能力 | legado | maccms | rss | tvbox |
+|---|---|---|---|---|
+| home | ✅ | ✅ | ✅ | ✅ |
+| category | ✅ | ✅ | ✅ | ✅ |
+| search | ✅ | ✅ | ✅ | ✅ |
+| detail | ✅ | ✅ | ✅ | ✅ |
+| content | ✅ | ❌ | ✅ | ❌ |
+| play | ✅ | ✅ | ❌ | ✅ |
+| login | ✅ | ❌ | ✅ | ❌ |
+
+证据：各 `engine.ts` 的 `readonly capabilities`；`packages/engine-tvbox/src/engine.ts:155` 是实际值（文件头 `:6` 的「空数组」是注释漂移）。
+
+### 8.3 统一契约
+
+- `SourceKind`：`legado | maccms | rss | tvbox`（`packages/core/src/contract/source-kind.ts`）。
+- `UnifiedItem` / `UnifiedDetail` / `UnifiedContent` / `UnifiedChapter`：门面输出（`contract/types.ts`）。
+- `EngineError`：12 个 `EngineErrorCode` + `stage` + `trace` + `retryable`（`contract/error.ts:12-24`）。
+- 引擎动作的超时、重试、并发由 `core/net` 与路由层控制；引擎内部不自行 sleep。
+
+### 8.4 错误分层（改代码前先定位）
+
+| 层 | 形状 | 消费者 |
+|---|---|---|
+| 引擎 | `EngineError(code, stage)` | `/api/run`、日志、诊断 |
+| 诊断 | 11 个 `DIAGNOSE_CODES` | 前端「失败原因 + 下一步」 |
+| 体检 | `FailReason` 四类 | 源健康分布 |
+| HTTP | 4xx/5xx + `{error:{code,message}}`；旧端点有 200+`{error}` | 前端 `api.ts` |
+
+新增错误按 [ADR-0005](../adr/ADR-0005-error-codes-new-code-only.md)：选已有面、扩码先扩联合类型、新路由禁止 200+`{error}`。
+
+### 8.5 沙箱与网络门禁（敏感区）
+
+- `packages/core/src/sandbox/`：vm 上下文、worker 池、DOM worker、`java` 桥 Proxy。**未实现方法返回空串**是刻意行为（兼容旧源），也让「静默失败」成为最常见坑（L131）。
+- `packages/core/src/net/`：出站护栏（私网/协议/端口/体积/超时）、DNS 固定、重定向策略、字符集。
+- 两处改动必须专项评审：会同时影响四个引擎与 `/api/proxy`；任何「顺手放宽」都会变成 SSRF 或资源耗尽面。
+
+### 8.6 源健康与巡检
+
+- `/api/sources/health`（GET / POST）与 `/api/doctor/*` 是两条入口，共享 `source-health.json` 的五态与 `deadUntil`。
+- 「源医生」巡检按 7 天默认周期跑，报告只报「比上一轮新增/恢复」，避免重复刷老问题。
+- 单源体检与全量巡检共用 `diag/source-assert.ts` 的 `FailReason`，不要另造分类。
+
+---
+
+## 9. 前端结构
+
+### 9.1 目录
+
+```text
+apps/web/src/
+├─ main.ts / App.vue / router.ts
+├─ api.ts                # 唯一 /api 薄封装
+├─ layouts/MainLayout.vue
+├─ views/                # Home / Search / Shelf / Discover / Settings / SourceManager / Workshop / Downloads / Stats / Video / Live …
+├─ components/           # ReaderOverlay / ReadStylePanel / ReadAloudBar / PlayerOverlay / SourceDetailOverlay …
+├─ composables/          # useReaderFrameNav / useReaderHtmlShell / useReaderToolbar / useReaderPaging / …
+├─ stores/               # reader / read-aloud / audio / search / downloads / source …
+├─ utils/                # source-site / reader-toolbar / format …
+└─ styles/theme.css
+```
+
+规模（本轮实测）：`apps/web/src` 共 **81 个 `.vue`**、**145 个 `.ts`**。
+
+### 9.2 数据流
+
+```text
+组件 → store（Pinia）→ api.ts → /api/* → 服务端
+           ↑
+      composable（页面内状态/副作用）
+```
+
+- `api.ts` 统一加 `/api` 前缀、超时、错误归一；不要在组件里直接 `fetch`。
+- store 只做状态与派生；网络与副作用放 composable 或 api 层。
+- `stores/reader.ts` 已冻结新增导出（[ADR-0004](../adr/ADR-0004-freeze-reader-store-exports.md)）；新功能用独立 store / composable。
+
+### 9.3 阅读器
+
+`ReaderOverlay.vue`（7,385 行 / 7,125 非空）+ 三个 composable：
+
+| 关注点 | 位置 |
+|---|---|
+| 页内导航 | `composables/useReaderFrameNav.ts`（`navBack:112`） |
+| HTML 壳 / 报文桥 | `composables/useReaderHtmlShell.ts`（入口 `:88`） |
+| 工具栏 / 常显配置 | `composables/useReaderToolbar.ts`（入口 `:39`） |
+| 分页 / 滚动 | `composables/useReaderPaging.ts` |
+| 键盘 | `composables/useReaderKeyboard.ts` |
+| 听书 | `stores/read-aloud.ts` + `components/ReadAloudBar.vue` |
+
+改阅读器时优先改 composable；`ReaderOverlay.vue` 里的模板与样式改动要跑 mount 测试（148 例）。
+
+### 9.4 响应式与可访问性现状（量化）
+
+| 指标 | 数值 | 口径 |
+|---|---|---|
+| `@media` | 15 个 `.vue` / 22 块（含 `theme.css` 为 16 / 24） | 只统计 `apps/web/src/**/*.vue` |
+| 断点 | 1280/1100/1024/900/860/760 等，**无统一三档** | 逐文件 `@media` |
+| `MainLayout.vue` / `SearchView.vue` | **无任何断点** | `grep -n '@media'` 无输出 |
+| `<button>` | 776 | `grep -o '<button\\b'` |
+| `aria-label` | 15 | `grep -o 'aria-label'` |
+| `div/span/li` + `@click` | 140 | 正则 `<(div|span|li)\\b[^>]*?@click`（跨行） |
+| `font-size` ≤ 11px | 293 | 声明值按 px 计，`rem/em`×16；范围 `*.vue`+`*.css` |
+| `transition:` | 78 | `(?<![-\w])transition\s*:`，只统计 `*.vue` |
+| `@keyframes` | 26 | 只统计 `*.vue` |
+| `prefers-reduced-motion` | 6 | 只统计 `*.vue` |
+
+结论：**没有统一三档断点**，布局壳与搜索页甚至没有断点；可点击的 `div/span/li` 多于真实按钮，键盘可达性不足；阅读器顶栏收起时 `inert` 使键盘无法进入（触屏可点 `ReaderOverlay.vue:4217` 的 `revealHead()`）。这些是已记录的技术债，不在本轮修。
+
+### 9.5 前端测试
+
+- `apps/web/tests/**/*.test.ts`：node:test + tsx，跑纯逻辑 / store / api；
+- `apps/web/tests/mount/**/*.mount.ts`：jsdom + `@vue/test-utils`，跑组件挂载；
+- 性能脚本 `apps/web/tests/perf/*` 手动跑，不进 CI。
+
+---
+
+## 10. 后续迭代（服务端 16 条有效项）
+
+评估报告原列 18 条。剔除 2 条受公开快照影响的误报后，**16 条有效**；另保留 1 条 P2（`start-server.bat`）。状态以 `c5be11f` 为准。
+
+| ID | 问题 | 影响 / 证据 | 建议修法 | 状态 |
+|---|---|---|---|---|
+| P0-1 | 回环代理 + `Origin: null` 可被跨源打内网 | `/api/proxy` 可读本机服务 | R14 已加私网判定 + DNS 复核 + `dnsIp` 联判 | **已修（R14）** |
+| P0-2 | 源凭据跨站外发 | 源 Cookie/登录头可能发给图床 | R14 已加同站凭据裁剪 | **已修（R14）**，方案 A 见 R18-A |
+| P1-1 | `app.ts` 过大、DI 隐式 | 曾 1.2 万行；现拆出 `app-deps.ts` / `app-dispose.ts` / `routes/index.ts` | 继续按路由簇外移，保持注册顺序契约 | **部分** |
+| P1-2 | `/api/*` 无入站鉴权 | 只靠 127.0.0.1 + CORS；本机进程可调 restart/shutdown | 本机 token 或 Unix socket；先评估桌面端调用点 | 未做 |
+| P1-3 | 错误形状不统一 | 4 套面并存；少数 200+`{error}` | 只约束新代码（[ADR-0005](../adr/ADR-0005-error-codes-new-code-only.md)） | 规则已定，存量未动 |
+| P1-4 | 文档/脚本漂移 | 5 脚本 + 17 根脚本 + 768 docs 只在内部；`start-server.bat` 4 处写死本机绝对路径 | 快照不修；仅修 bat 路径 | **降级**为 P2-bat |
+| P1-5 | 静态资源同步读 | `readFileSync`（license/静态托管）阻塞事件循环 | 启动时预读或 `createReadStream` | 未做 |
+| P1-6 | 无可用 CI | `.github/workflows/ci.yml` 已写但无首次运行记录 | 先让 ubuntu job 绿，再加 windows | 未完成 |
+| P1-7 | TTS Key 明文 | `tts-engines.json` 的 `writeFileSync` 无 chmod/加密（`tts-store.ts:54`） | 复用 vault 的 `sealJsonFile`；与备份排除联动 | 未做 |
+| P1-8 | 测试默认超时偏紧 | 慢机 / 首次 jsdom 初始化易抖动 | 统一 `--test-timeout` 或按套件覆盖 | 未做 |
+| P2-1 | 全局 `bodyLimit` 256MB | 单路由可吃满内存 | 按路由细分（备份/导入单独放宽） | 未做 |
+| P2-2 | 无 OpenAPI / schema | 211 条路由靠读代码 | 生成只读 JSON Schema/OpenAPI，不引入运行时依赖 | 未做 |
+| P2-3 | 可观测性只有 diag | 无指标端点 / 请求日志 | 轻量 `/api/metrics` + 慢请求采样 | 未做 |
+| P2-4 | 双 SQLite 连接同一文件 | 收尾顺序敏感；Windows EBUSY 风险 | 合并为单连接或明确所有权 | 未做 |
+| P2-5 | 路由快照靠 inject | 211 叶子变化无显式基线 | 单独的路由树快照测试（排除顺序噪声） | 未做 |
+| P2-6 | dispose 仍有缺口 | `index.ts` 退出不 `await app.close()` | 在非 `exit` 路径补 close，`exit` 保持同步 | 未做 |
+| P2-7 | env 无校验 | 端口/目录/超时拼错时静默回落 | 启动时集中校验并 fail-fast（保留兼容默认） | 未做 |
+| P2-bat | `start-server.bat` 写死路径 | 4 处本机绝对路径（`:24/:43/:152/:220`） | `%~dp0` 推导仓库根 | 保留 P2 |
+
+> 已撤回：P2-8「docs 体检超标」——公开快照只有 1 篇，`check:docs` 通过；内部 768 篇超标 0。这是快照裁剪，不是缺陷。
+
+---
+
+## 11. 贡献约定
+
+1. **小步提交、按主题拆分**：一个提交只做一件事；文档改动与代码改动分开。
+2. **不 push main、不 force-push、不 amend/rebase**；分支命名 `agent/<主题>-<日期>`。
+3. **不 `git add -A`**：逐文件 `git add`，避免把 `data/`、截图、临时脚本带进去。
+4. **敏感区改动前专项评审**：`packages/core/src/sandbox`、`packages/core/src/net`、`secret-vault.ts`、`backup-aes.ts`、`source-share-passphrase.ts`、`proxy-guard.ts`、`apps/desktop/main.js`、发布流程。
+5. **`data/` 不入库**：源库与抓取语料涉及版权合规，见 `NOTICE.md`。
+6. **文档口径**：非空白字符计数；`docs/guides` 每册 ≤30,000，ADR ≤7,500；超了拆册并在索引串联。
+7. **行号引用**：以当前 base 为准；核不准就删行号只留文件名，不猜。
+8. **测试**：改服务端跑 `pnpm --filter @yuedu/server test`；改前端跑 `test` + `test:mount`；跨包改动跑 `pnpm -r typecheck`。
+
+---
+
+## 12. 未验证清单
+
+1. **Windows 桌面端 GUI**：托盘、桌面浮窗、文件关联、绿色包启动、系统语音，本轮无 Windows 环境。
+2. **electron-builder 打包**：未执行 `dist`，发布工作流未在 CI 实跑。
+3. **JVM / Python 侧车**：JDK 未安装；jar / py 源端到端未验证。
+4. **真实 Chromium 能力**：验证码、有头过盾、远程浏览器未在无桌面会话环境验证。
+5. **真实源语料**：`data/yuedu.db` 为空，Legado 0 源矩阵、TVBox 真实规则文件用例跳过。
+6. **移动端 / 窄屏**：只做了静态断言，未做真机触屏与 360~768px 验证。
+7. **ADR-0001 的三批 strict 错误量**：未实测，第二批范围待定。
+8. **方案 A（R18-A）**：未落地，图床跨站凭据行为待复测。
+
+---
+
+## 附录 A 命令速查
+
+```bash
+pnpm i                                   # 安装
+pnpm -r typecheck                         # 10 包类型检查
+pnpm -r test                              # 4,129 例（4,124 通过 / 5 跳过）
+pnpm --filter @yuedu/web test:mount       # 148 例挂载
+pnpm check:docs                           # 文档体检
+node scripts/check-release-clean.mjs      # 发布自检
+pnpm --filter @yuedu/server dev           # 服务端 3000
+pnpm --filter @yuedu/web dev              # 前端 5173
+node apps/desktop/build-server.mjs        # 服务端 bundle
+pnpm --filter @yuedu/web build            # 前端产物
+```
+
+## 附录 B 环境变量
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `YUEDU_DATA_DIR` | 数据目录 | `<repo>/data` |
+| `PORT` | 服务端端口 | 3000（桌面 3100） |
+| `YUEDU_LOG_SINK` | 异步日志落盘 | 开 |
+| `YUEDU_STALL_WATCH` | 主线程停摆看门狗 | 开 |
+| `YUEDU_JS_VM` | `0` 回退 worker 全局求值 | vm |
+| `YUEDU_JS_CONTENT_TIMEOUT_MS` | 正文纯计算超时 | 20000 |
+| `YUEDU_NET_MAX_BODY_MB` | 文本响应体积上限 | 内置 |
+| `YUEDU_TOC_CONC` / `YUEDU_TOC_CONC_MAX` | 目录并发模式 / 上限 | 内置 |
+| `YUEDU_DOCTOR_PATROL` | 源医生巡检 | 开 |
+| `YUEDU_BATCH_PROCESS` | 批处理子进程 | 开 |
+
+> 完整清单以 `apps/server/src/app.ts`、`app-deps.ts` 的 `process.env` 读取点为准；新增 env 必须同时更新本节与 §5.4 的测试隔离清单。
+
+---
+
+*本文为 v0.2，基线 `c5be11f`。测试与路由数字均为本轮实测；未实测项已列入 §12。*
