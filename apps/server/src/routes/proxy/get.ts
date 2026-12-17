@@ -22,7 +22,7 @@ import {
 import { UA_RETRY_STATUS, isRateLimited, proxyStatusAction, shouldRetryUpstream5xx } from '../../proxy-status';
 import { REFERER_RETRY_STATUS } from '../../proxy-referer';
 import { isImageProxyRequest, proxyHeaderTimeoutMs } from '../../proxy-timeout';
-import { acquireCoverLane, applyPanCookieHeaders, applyProxyCorsException, blockCrossOriginPrivateTarget, createCoverFailureRecorder, guardProxyRequest } from './guard';
+import { acquireCoverLane, applyPanCookieHeaders, applyProxyCorsException, blockCrossOriginPrivateRedirects, blockCrossOriginPrivateTarget, createCoverFailureRecorder, guardProxyRequest } from './guard';
 import type { ServerCacheCategory } from '../../cache-store';
 import { hlsPlaylistCacheControl, isHlsPlaylist, looksLikeHlsBody } from '../../hls';
 import { decodeProxyTextBody, maybeDecodeImageBytes, maybePatchHtmlDocument, normalizeProxyTextCharset, serveInlineDataImage } from './doc-patch';
@@ -30,6 +30,7 @@ import { sendPassthrough4xx } from './upstream';
 import { parseProxyRangeHeader, rewritePlaylistBody, sendMediaStream, sendPartialBody } from './range-hls';
 import { originOf, refererChain } from '../../proxy-referer';
 import { scopeProxyCredentialHeaders } from '../../proxy-credential-scope';
+import type { SourceProxyHeaders } from '../../proxy-source-headers';
 import { trackStart } from '../../stall-watch';
 import type { createCacheStore } from '../../cache-store';
 import type { createFailureGate } from '../../proxy-guard';
@@ -42,8 +43,8 @@ export interface ProxyRoutesDeps {
   proxyFailureGate: ReturnType<typeof createFailureGate>;
   /** 带网络护栏的 HTTP 客户端（唯一实现） */
   proxyHttp: ReturnType<typeof createHttpClient>;
-  /** 源级请求头（Cookie / Referer / UA 的唯一推导处） */
-  sourceProxyHeaders(sid?: string): Promise<Record<string, string>>;
+  /** 源级请求头（Cookie / Referer / UA 的唯一推导处）+ `#R18-P0-2` provenance（`declared`） */
+  sourceProxyHeaders(sid?: string): Promise<SourceProxyHeaders>;
   /** 源是否允许不安全 TLS（`#428`） */
   sourceAllowsInsecureTls(sid?: string): boolean;
   /** 图片魔数探测（`#249` 的 MIME 兜底） */
@@ -135,8 +136,17 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
    * 非同站 ⇒ 丢 `Cookie` / `Authorization` / `*token*` / `*login*`，`Referer` / `UA` 照常；
    * 丢弃时打一条每 host 60s 最多 5 条的 `[proxy-cred]` warn（唯一新增观测面）。
    * `pan=1` 的网盘 Cookie 走下面的 `applyPanCookieHeaders`（按平台取），不受本判据影响。
+   *
+   * `#R18-P0-2` **provenance 分层**：`srcHeaders.declared` = 作者在源静态 `header` 规则里显式声明的
+   * 凭据类键（纯 JSON 字面量，带不了用户登录态）⇒ 这些键**跨站保留**；登录头与 jar Cookie 跨站照旧丢。
    */
-  const scoped = scopeProxyCredentialHeaders({ headers: srcHeaders, targetUrl: raw, siteUrl: srcSite, ...(sid ? { sid } : {}) });
+  const scoped = scopeProxyCredentialHeaders({
+    headers: srcHeaders.headers,
+    declared: srcHeaders.declared,
+    targetUrl: raw,
+    siteUrl: srcSite,
+    ...(sid ? { sid } : {}),
+  });
   const headers: Record<string, string> = {
     'User-Agent': PROXY_UA_MOBILE,
     Accept: '*/*',
@@ -396,6 +406,15 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
     reply.header('x-yuedu-upstream-url', raw.slice(0, 2048));
     return reply.code(502).send({ error: 'PROXY_FAIL', reason, upstreamUrl: raw });
   }
+  /**
+   * `#R18-P0-1` **跳转链逐跳复核**（缺陷与选型见 `guard.ts` 的 `blockCrossOriginPrivateRedirects` 头注）。
+   *
+   * 位置纪律：必须在拿到**最终**响应之后、任何回字节的动作之前 —— 上面的 Referer / UA / 5xx
+   * 三次补发都可能换一条重定向链，只有最后这次 `res` 的 `redirects` 才是真正走完的那条；
+   * 也必须在状态码映射之前（上游 3xx 已由 core 跟完，这里看到的是落地响应）。
+   * 不带 `Origin` 时该函数立刻返回 `false`（自调 / 同源路径行为不变）。
+   */
+  if (await blockCrossOriginPrivateRedirects(req, reply, res)) return;
   try {
     /**
      * **上游状态码映射**（`#378`）：4xx 透传真实状态码、5xx→502。

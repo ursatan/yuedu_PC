@@ -14,6 +14,7 @@ import type { createAudioJobHistory } from '../../audio-job-history';
 import { audioBookKey, audioChapterKey, audioExtOf, isStreamOnlyAudio, type createAudioCache } from '../../audio-cache';
 import { REFERER_RETRY_STATUS, originOf, refererChain } from '../../proxy-referer';
 import { UA_RETRY_STATUS, isRateLimited } from '../../proxy-status';
+import type { SourceProxyHeaders } from '../../proxy-source-headers';
 
 export interface AudioOfflineDeps {
   hub: EngineHub;
@@ -22,7 +23,7 @@ export interface AudioOfflineDeps {
   /** 带网络护栏的 HTTP 客户端（与 `/api/proxy` 同一份，见 app.ts 头注） */
   proxyHttp: ReturnType<typeof createHttpClient>;
   /** 源级请求头（Cookie / Referer / UA 的唯一推导处） */
-  sourceProxyHeaders(sid?: string): Promise<Record<string, string>>;
+  sourceProxyHeaders(sid?: string): Promise<SourceProxyHeaders>;
   /** 源是否允许不安全 TLS */
   sourceAllowsInsecureTls(sid?: string): boolean;
   PROXY_UA_MOBILE: string;
@@ -220,7 +221,7 @@ export function createAudioOffline(deps: AudioOfflineDeps): AudioOffline {
     const url = rawUrls.find((u) => /^https?:\/\//i.test(u) && !isStreamOnlyAudio(u, format));
     if (!url) return { ok: false, cached: false, reason: 'NO_MEDIA_URL' };
 
-    const srcHeaders = await sourceProxyHeaders(sid);
+    const srcHeaders = (await sourceProxyHeaders(sid)).headers;
     const mediaHeaders = media?.headers ?? {};
     const headers: Record<string, string> = {
       'User-Agent': PROXY_UA_MOBILE,

@@ -104,11 +104,17 @@ let handle: AppHandle;
 let dataDir = '';
 let siteServer: http.Server;
 let thirdServer: http.Server;
+let jarSiteServer: http.Server;
 let siteOrigin = '';
 let thirdOrigin = '';
 let siteSid = '';
+/** `#R18-P0-2` 第二个源：静态 header 里**没有**凭据键，登录态只来自 jar Cookie */
+let jarSid = '';
+/** 源 B 的「站」collector（同站判定基准；jar Cookie 在这一侧必须注入） */
+let jarSiteOrigin = '';
 const seenSite: Seen[] = [];
 const seenThird: Seen[] = [];
+const seenJarSite: Seen[] = [];
 
 function collector(store: Seen[]): http.Server {
   return http.createServer((req, res) => {
@@ -145,6 +151,8 @@ before(async () => {
   thirdServer = collector(seenThird);
   siteOrigin = await listen(siteServer);
   thirdOrigin = await listen(thirdServer);
+  jarSiteServer = collector(seenJarSite);
+  jarSiteOrigin = await listen(jarSiteServer);
 
   /**
    * 源 A：站地址 = 本机 collector 的 origin（`http://127.0.0.1:<port>`）。
@@ -174,11 +182,41 @@ before(async () => {
   const body = res.json() as { id?: string };
   siteSid = String(body.id ?? '');
   assert.ok(siteSid, `源导入失败：${res.statusCode} ${res.body}`);
+
+  /**
+   * 源 B（`#R18-P0-2`）：静态 header 只有 Referer/UA（= 作者没声明凭据），
+   * 登录态**只**通过 jar Cookie 注入 ⇒ 跨站必须丢（这是「非同站图床绝不带源站登录 Cookie」的正例）。
+   */
+  const resB = await handle.app.inject({
+    method: 'POST',
+    url: '/api/sources',
+    payload: {
+      bookSourceName: 'R18 jar 源',
+      bookSourceUrl: jarSiteOrigin,
+      bookSourceType: 0,
+      enabled: true,
+      header: JSON.stringify({ Referer: `${jarSiteOrigin}/list`, 'User-Agent': 'R18-Jar-UA' }),
+      searchUrl: `${jarSiteOrigin}/search?kw={{key}}`,
+      ruleSearch: { bookList: '//div', name: '//a/text()', bookUrl: '//a/@href' },
+      ruleBookInfo: {},
+      ruleToc: {},
+      ruleContent: {},
+    },
+  });
+  jarSid = String((resB.json() as { id?: string }).id ?? '');
+  assert.ok(jarSid, `源 B 导入失败：${resB.statusCode} ${resB.body}`);
+  const cookieRes = await handle.app.inject({
+    method: 'POST',
+    url: `/api/sources/${jarSid}/cookies`,
+    payload: { cookie: 'USER_SID=R18-JAR-SECRET' },
+  });
+  assert.equal(cookieRes.statusCode, 200, `jar Cookie 写入失败：${cookieRes.statusCode} ${cookieRes.body}`);
 });
 
 after(async () => {
   await new Promise<void>((r) => siteServer.close(() => r()));
   await new Promise<void>((r) => thirdServer.close(() => r()));
+  await new Promise<void>((r) => jarSiteServer.close(() => r()));
   await handle?.app.close();
   handle?.dispose();
   try {
@@ -201,13 +239,52 @@ test('#R14-P0-2 ① sid + 同站图（本机源站）⇒ 带 Cookie（现状保�
   assert.equal(got?.referer, `${siteOrigin}/list`, '源 header 的 Referer 照常');
 });
 
-test('#R14-P0-2 ② sid + 第三方 host ⇒ 不带 Cookie / X-Token，但仍带 Referer 与 UA', async () => {
+/**
+ * `#R18-P0-2` **口径变更（用户拍板，方案 A）**：R14 时这里断言「异站丢 Cookie / X-Token」，
+ * 现在两者都是**作者在静态 header 里显式声明的常量**（`parseStaticSourceHeader` 只收纯 JSON
+ * 字面量，带不了用户登录态）⇒ **跨站保留**。jar / 登录头那两档仍丢（见下一条 ③）。
+ */
+test('#R18-P0-2 ② 作者在静态 header 声明的凭据键（declared）+ 第三方 host ⇒ 保留；Referer/UA 照常', async () => {
   const code = await proxyGet(`${thirdOrigin}/x.jpg`);
-  assert.equal(code, 200, '丢凭据不改请求成败，只是不带凭据');
+  assert.equal(code, 200);
   const got = seenThird.at(-1);
-  assert.equal(got?.cookie, '', '异站绝不许带源 Cookie');
+  assert.equal(got?.cookie, 'SID=R14-COOKIE', '作者声明的 Cookie 常量跨站保留（方案 A）');
   assert.equal(got?.referer, `${siteOrigin}/list`, 'Referer 必须照常（防盗链）');
   assert.equal(got?.ua, 'R14-Source-UA', '源自定义 UA 照常');
+});
+
+test('#R18-P0-2 ③ jar Cookie（用户登录态）+ 第三方 host ⇒ 丢弃并 warn；同站/默认路径仍注入', async () => {
+  const lines: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (msg?: unknown) => {
+    lines.push(String(msg));
+  };
+  let code = 0;
+  try {
+    const res = await handle.app.inject({
+      method: 'GET',
+      url: `/api/proxy?u=${encodeURIComponent(`${thirdOrigin}/jar.jpg`)}&sid=${encodeURIComponent(jarSid)}`,
+    });
+    code = res.statusCode;
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.equal(code, 200, '丢凭据不改请求成败，只是不带凭据');
+  const got = seenThird.at(-1);
+  assert.equal(got?.cookie, '', '非同站图床绝不携带源站登录 Cookie');
+  assert.equal(got?.referer, `${jarSiteOrigin}/list`, 'Referer 照常（源 B 的静态 header）');
+  assert.equal(got?.ua, 'R18-Jar-UA', '源自定义 UA 照常');
+  const cred = lines.filter((l) => l.startsWith('[proxy-cred]'));
+  assert.equal(cred.length, 1, `跨站丢弃 jar Cookie 必须留一条 [proxy-cred]：${JSON.stringify(lines)}`);
+  assert.match(cred[0]!, /dropped=Cookie reason=not-same-site srcSite=127\.0\.0\.1/);
+
+  // 同站（源 B 的站地址）⇒ jar Cookie 照常注入
+  const sameRes = await handle.app.inject({
+    method: 'GET',
+    url: `/api/proxy?u=${encodeURIComponent(`${jarSiteOrigin}/x.jpg`)}&sid=${encodeURIComponent(jarSid)}`,
+  });
+  assert.equal(sameRes.statusCode, 200);
+  assert.equal(seenJarSite.at(-1)?.cookie, 'USER_SID=R18-JAR-SECRET', '同站必须带 jar Cookie（登录态照旧）');
 });
 
 test('#R14-P0-2 ④ pan=1 分支不受影响：作用域过滤之后仍注入网盘 Cookie', () => {

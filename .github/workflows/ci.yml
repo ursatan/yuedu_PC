@@ -48,6 +48,11 @@ jobs:
       - name: pnpm -r test
         run: pnpm -r test
 
+      # `#R18` 闸门缺口：类型检查与用例都不会碰打包链路（Vite 的入口/别名/资源解析、
+      # `apps/web` 的构建期常量替换都只在 build 时暴露）⇒ 单独跑一次生产构建。
+      - name: pnpm --filter @yuedu/web build
+        run: pnpm --filter @yuedu/web build
+
       - name: pnpm --filter @yuedu/web test:mount
         run: pnpm --filter @yuedu/web test:mount
 
@@ -66,6 +71,9 @@ jobs:
     name: 质量闸门（windows-latest）
     runs-on: windows-latest
     timeout-minutes: 30
+    # ⚠️ 这个 job **不跑** `pnpm --filter @yuedu/web build`：构建产物与平台无关，
+    #    ubuntu job 已覆盖打包链路；Windows 侧的价值在「路径/文件关联语义」
+    #    （`path.win32` vs `path.posix`），加一步 build 只会把时长翻倍而不增信息量。
     steps:
       - uses: actions/checkout@v4
 

@@ -56,11 +56,20 @@ function makeEv(opts: {
 }
 
 test('① java.startBrowser 必须**立即返回**，不得等待渲染（Legado startActivity 语义）', async () => {
+  /**
+   * 「很慢」的渲染器耗时。**判据是相对的**：`startBrowser` 必须在它的一半内返回。
+   *
+   * 为什么不用绝对毫秒：R16/R18 两次抖动实测是 1000ms / 1009ms（本机空闲时单跑 3/3 绿）——
+   * 绝对阈值量到的是「机器当下有多忙」，不是「有没有在等渲染」。旧实现会 `await` 整轮渲染
+   * （≈ `RENDER_MS`），与机器快慢无关 ⇒ 必然越过 `RENDER_MS / 2`。
+   * ⚠️ 阈值只为抓「真的在等」，不是性能基准。
+   */
+  const RENDER_MS = 3_000;
   const opened: Array<[string, string | undefined]> = [];
   const { ev, renderCalls } = makeEv({
     onBrowserOpen: (u, kind) => opened.push([u, kind]),
     // 故意给一个「很慢」的渲染器：旧实现会 await 它，从而吞掉 JS 预算
-    renderer: () => new Promise((r) => setTimeout(() => r('<html>rendered</html>'), 2_000)),
+    renderer: () => new Promise((r) => setTimeout(() => r('<html>rendered</html>'), RENDER_MS)),
   });
 
   const t0 = Date.now();
@@ -76,7 +85,10 @@ test('① java.startBrowser 必须**立即返回**，不得等待渲染（Legado
     `必须登记「要打开浏览器」及其**目的**（#393）：${JSON.stringify(opened)}`,
   );
   assert.equal(renderCalls(), 0, 'startBrowser 不得触发渲染（那是 startBrowserAwait 的语义）');
-  assert.ok(ms < 1_000, `必须立即返回，实际 ${ms}ms`);
+  assert.ok(
+    ms < RENDER_MS / 2,
+    `必须立即返回，实际 ${ms}ms（上限 ${RENDER_MS / 2}ms = 被等渲染耗时的一半；阈值只为抓「真的在等」，不是性能基准）`,
+  );
 });
 
 test('①b java.startBrowserAwait 仍必须**等待并返回 StrResponse**（两种语义不能混）', async () => {

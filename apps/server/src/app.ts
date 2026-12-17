@@ -143,6 +143,8 @@ import { resolveWebDist, staticCacheControl } from './web-dist';
 import { resolveMediaPage } from './media-resolve';
 // `#968`/`#967` 失败负缓存与主机短断路（`createFailureGate` 实例仍由本文件持有并注入 routes/proxy.ts）
 import { createFailureGate } from './proxy-guard';
+// `#R18-P0-2` 源侧请求头的 provenance：`declared` = 作者静态 header 里显式声明的凭据类键
+import { mergeSourceProxyHeaders, type SourceProxyHeaders } from './proxy-source-headers';
 // `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
 import { recordCrash } from './crash-log';
 import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
@@ -3333,11 +3335,15 @@ function sniffImageType(b: Uint8Array): string | null {
  *   ② 登录头（`source.putLoginHeader` 持久化的 JSON）——**覆盖** ① 的同名项
  *   ③ 源 Cookie（`Cookie` 头）
  * `Referer` 若最后由调用方显式给（`?r=`）则以它为准（前端知道更精确的来源页）。
+ *
+ * `#R18-P0-2` 起额外返回 `declared`（**确实来自 ①** 的凭据类键名，原大小写）：
+ * `/api/proxy` 用它把「作者写死的常量」与「用户登录态」分开 —— 只有后者跨站要丢
+ * （判定见 `proxy-source-headers.ts` 头注）。其余调用方只取 `headers`，行为逐字不变。
  */
-async function sourceProxyHeaders(sid?: string): Promise<Record<string, string>> {
-  const out: Record<string, string> = {};
-  if (!sid || !hub.sources.has(sid)) return out;
+async function sourceProxyHeaders(sid?: string): Promise<SourceProxyHeaders> {
+  if (!sid || !hub.sources.has(sid)) return { headers: {}, declared: [] };
   const rawHeader = (hub.sources.get(sid)?.raw as Record<string, unknown> | undefined)?.['header'];
+  let staticHeaders: Record<string, string> | null = null;
   if (typeof rawHeader === 'string' && rawHeader.trim()) {
     const t = rawHeader.trim();
     if (isScriptSourceHeader(t)) {
@@ -3348,25 +3354,26 @@ async function sourceProxyHeaders(sid?: string): Promise<Record<string, string>>
     } else {
       // `#467`：与两引擎同一份静态解析（core 唯一实现）；解析不出就少带头，不发错头
       const parsed = parseStaticSourceHeader(t);
-      if (parsed) Object.assign(out, parsed);
+      if (parsed) staticHeaders = parsed;
     }
   }
+  let loginHeaders: Record<string, unknown> | null = null;
   try {
     const lh = await hub.loadSourceLoginHeader(sid);
     if (lh) {
-      const o = JSON.parse(lh) as Record<string, unknown>;
-      for (const [k, v] of Object.entries(o ?? {})) if (v != null) out[k] = String(v);
+      const o = JSON.parse(lh) as Record<string, unknown> | null;
+      if (o && typeof o === 'object') loginHeaders = o;
     }
   } catch {
     /* 登录头解析失败忽略 */
   }
+  let jarCookie = '';
   try {
-    const ck = hub.getSourceCookies(sid);
-    if (ck && !Object.keys(out).some((k) => k.toLowerCase() === 'cookie')) out['Cookie'] = ck;
+    jarCookie = hub.getSourceCookies(sid) ?? '';
   } catch {
     /* ignore */
   }
-  return out;
+  return mergeSourceProxyHeaders({ staticHeaders, loginHeaders, jarCookie });
 }
 
 /**
@@ -3383,7 +3390,7 @@ async function verificationFingerprint(sid: string): Promise<{ ua?: string; acce
   const saved = sessionUaBySource.get(sid);
   if (saved) return { ua: saved };
   try {
-    const h = await sourceProxyHeaders(sid);
+    const h = (await sourceProxyHeaders(sid)).headers;
     const pick = (name: string): string => {
       const k = Object.keys(h).find((x) => x.toLowerCase() === name);
       return k ? String(h[k] ?? '').trim() : '';
@@ -3551,7 +3558,7 @@ proxyClusters.post();
 app.get<{ Querystring: { u?: string; r?: string; sid?: string } }>('/api/media-resolve', async (req, reply) => {
   const raw = (req.query.u ?? '').trim();
   if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ ok: false, url: '', kind: 'none', reason: 'BAD_URL' });
-  const srcHeaders = await sourceProxyHeaders(req.query.sid);
+  const srcHeaders = (await sourceProxyHeaders(req.query.sid)).headers;
   const headers: Record<string, string> = {
     // 桌面 UA：解析云页面按「桌面浏览器打开」渲染，直链提取不受 UA 分流影响（`#367` 的手机 UA 语义是给网盘类的）
     'User-Agent': PROXY_UA_DESKTOP,

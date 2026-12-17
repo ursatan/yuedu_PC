@@ -79,6 +79,70 @@ export async function blockCrossOriginPrivateTarget(
 }
 
 /**
+ * `#R18-P0-1` **跟随 302 之后必须逐跳复核私网目标**（`/api/proxy` 的第三个 P0）。
+ *
+ * ## 缺陷
+ * `blockCrossOriginPrivateTarget` 只判**初始 URL**一次；真正的跳转由 core
+ * `packages/core/src/net/index.ts` 的 `MAX_REDIRECT_HOPS = 20` 自实现循环完成，中间没有第二次
+ * 私网判定 ⇒ 公网 URL `302 Location: http://127.0.0.1:<port>/api/user/snapshot` 就能绕过 R14 的
+ * 拦截，带 `Origin` 的跨源调用可以借此读走本机 API（`proxy-private-guard.ts` 头注末段当时把它
+ * 记为「已知残余面」，本条就是补上它）。
+ *
+ * ## 为什么选「拿到响应后复核 `redirects`」而不是 `redirect:'manual'` 自己跟
+ * core 已经把每一跳的 `{status,url,location,target}` 记进 `HttpResponse.redirects`（`#699`），
+ * 且流式分支同样带上它 ⇒ **判据留在服务端一处**、core 只读不改（任务书 §6 禁区）；
+ * 换成 `manual` 则要在服务端重新实现 core 那套「303 改 GET / 307·308 保方法保体 / 跨源摘
+ * Cookie / 中间跳 Set-Cookie 合并」，等于把 `#699` 的语义复制一份，3xx 行为最容易在这里漂移。
+ * 两种做法的差别只有一点：`manual` 能在**发出**那一跳之前拦住，本做法是在**收到响应头之后**
+ * 拦住 —— 即「读不到」成立，「连不上」不成立（盲打型 SSRF 仍会发出，但响应体一律不进客户端）。
+ *
+ * ## 口径
+ * · 只在**带 `Origin`** 的请求上复核（与初始判定同一闸门：`app.ts` 段评自调 `127.0.0.1` 无 Origin，
+ *   一刀切会把「本章说 / 段评详情」打死）；
+ * · 任一跳的 `target`（实际去请求的绝对地址）落私网 ⇒ **403**，响应体沿用 R14 的形状
+ *   `{ error: '目标地址不允许跨源代理', url: <命中的那一跳> }`，并取消上游流（否则连接挂住）；
+ * · 全部公网 ⇒ 放行，`redirects` 与最终响应逐字不动。
+ *
+ * 判定仍是 `proxy-private-guard.ts` 的 `crossOriginPrivateTarget`（唯一实现，含 DNS 复核）。
+ * `check` 只是测试注入点（默认就是它），生产路径没有第二个判据。
+ */
+export type RedirectPrivateCheck = (target: string) => Promise<{ blocked: boolean }>;
+
+/** 复核 `redirects` 需要的最小响应形状（`HttpResponse` 的子集，测试可给替身） */
+export interface RedirectChainCarrier {
+  redirects?: ReadonlyArray<{ target: string }>;
+  stream?: { cancel(): Promise<void> };
+}
+
+export async function blockCrossOriginPrivateRedirects(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  res: RedirectChainCarrier,
+  opts: { check?: RedirectPrivateCheck } = {},
+): Promise<boolean> {
+  if (!isCrossOriginRequest(req.headers as Record<string, unknown>)) return false;
+  const hops = res.redirects ?? [];
+  if (!hops.length) return false;
+  const check = opts.check ?? (async (target: string) => ({ blocked: (await crossOriginPrivateTarget(target)).blocked }));
+  for (const hop of hops) {
+    const target = String(hop?.target ?? '');
+    if (!target) continue;
+    const verdict = await check(target);
+    if (!verdict.blocked) continue;
+    if (res.stream) {
+      try {
+        await res.stream.cancel();
+      } catch {
+        /* 已断开 ⇒ 忽略 */
+      }
+    }
+    reply.code(403).send({ error: '目标地址不允许跨源代理', url: target });
+    return true;
+  }
+  return false;
+}
+
+/**
  * `#968` **先守卫再请求**：`www.sudugu.orghttp://…` 这类拼接坏链根本不该发请求。
  * `#967` **负缓存/主机短路**：已经确认取不到的 URL/host 立刻失败，不再等满图片预算。
  * `#1009` 封面短路回 **504 + no-store**（前端 `<img>` 立即走默认封面，不再排队等满超时）。

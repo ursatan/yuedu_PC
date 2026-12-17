@@ -58,7 +58,7 @@ app.post<{ Body: { url?: string; sourceId?: string; cs?: string } }>('/api/docto
   if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: 'BAD_URL（只支持 http/https）' });
   const sid = req.body?.sourceId;
   const t0 = Date.now();
-  const srcHeaders = await sourceProxyHeaders(sid);
+  const srcHeaders = (await sourceProxyHeaders(sid)).headers;
   try {
     const res = await proxyHttp.request(url, {
       headers: { 'User-Agent': PROXY_UA_MOBILE, Accept: 'text/html,application/xhtml+xml,*/*', ...srcHeaders },
@@ -217,7 +217,7 @@ app.post<{
     const optHeaders = (ev.options['headers'] ?? {}) as Record<string, string>;
     const reqBody = ev.body;
     resolved.push({ page: p, url: ev.url, method, ...(reqBody !== undefined ? { body: reqBody } : {}), ...(optCharset ? { charset: optCharset } : {}) });
-    const srcHeaders = await sourceProxyHeaders(b.sourceId);
+    const srcHeaders = (await sourceProxyHeaders(b.sourceId)).headers;
     try {
       const res = await proxyHttp.request(ev.url, {
         method: method as 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD',

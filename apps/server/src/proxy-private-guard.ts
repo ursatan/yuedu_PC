@@ -26,8 +26,10 @@
  * ## 明确不在本判据里做的事
  * · **不改** `guardProxyUrl`（它仍负责「拼接坏链 / 非法 URL」的 400）；
  * · **不改** 上游请求的重试阶梯、超时、响应体、状态码（除新增的 403 分支）；
- * · **不防**「公网 host 302 到私网」的重定向型 SSRF（`proxyHttp` 跟随重定向，网络门禁在
- *   `packages/core/src/net/`，本轮封闭）。这是已知残余面，写在这里以免日后误以为已堵。
+ * · **不防**「公网 host 302 到私网」的重定向型 SSRF —— 判据仍只有这一份
+ *   （`crossOriginPrivateTarget`），但**接线多了一层**：`routes/proxy/guard.ts` 的
+ *   `blockCrossOriginPrivateRedirects` 在拿到响应后拿 `HttpResponse.redirects` **逐跳**再问一次
+ *   本判据（`#R18-P0-1`）。本文件不感知跳转链，也不复制第二份网段表。
  */
 import { lookup as dnsLookup } from 'node:dns/promises';
 

@@ -8,13 +8,14 @@
 import type { EngineHub } from '@yuedu/facade';
 import { decodeBytes, detectResponseCharset, isChallengePage, type createHttpClient } from '@yuedu/core';
 import type { createLayeredRenderer } from '../../renderer';
+import type { SourceProxyHeaders } from '../../proxy-source-headers';
 
 export interface DoctorRoutesDeps {
   hub: EngineHub;
   webRenderer: ReturnType<typeof createLayeredRenderer>;
   /** 有头浏览器过盾（唯一实现，见 app.ts 头注） */
   antibotPassPage(url: string, sourceId: string, opts?: { openVerification?: boolean; background?: boolean }): Promise<{ html: string; via?: string; cleared?: boolean }>;
-  sourceProxyHeaders(sid?: string): Promise<Record<string, string>>;
+  sourceProxyHeaders(sid?: string): Promise<SourceProxyHeaders>;
   sourceAllowsInsecureTls(sid?: string): boolean;
   proxyHttp: ReturnType<typeof createHttpClient>;
   PROXY_UA_MOBILE: string;
@@ -56,7 +57,7 @@ async function fetchProbePage(
 ): Promise<{ content?: string; baseUrl?: string; status?: number; error?: string }> {
   if (!/^https?:\/\//i.test(url)) return { error: 'BAD_URL（只支持 http/https）' };
   try {
-    const srcHeaders = await sourceProxyHeaders(sid);
+    const srcHeaders = (await sourceProxyHeaders(sid)).headers;
     const res = await proxyHttp.request(url, {
       ...(init?.method === 'POST' ? { method: 'POST' as const } : {}),
       ...(init?.body ? { body: init.body } : {}),

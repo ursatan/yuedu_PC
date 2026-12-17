@@ -25,15 +25,16 @@ import type { EngineHub } from '@yuedu/facade';
 import type { createHttpClient } from '@yuedu/core';
 import { originOf, refererChain } from '../../proxy-referer';
 import { scopeProxyCredentialHeaders } from '../../proxy-credential-scope';
+import type { SourceProxyHeaders } from '../../proxy-source-headers';
 import { trackStart } from '../../stall-watch';
-import { applyProxyCorsException, blockCrossOriginPrivateTarget } from './guard';
+import { applyProxyCorsException, blockCrossOriginPrivateRedirects, blockCrossOriginPrivateTarget } from './guard';
 
 export interface ProxyPostRoutesDeps {
   hub: EngineHub;
   /** 带网络护栏的 HTTP 客户端（唯一实现） */
   proxyHttp: ReturnType<typeof createHttpClient>;
-  /** 源级请求头（Cookie / Referer / UA 的唯一推导处） */
-  sourceProxyHeaders(sid?: string): Promise<Record<string, string>>;
+  /** 源级请求头（Cookie / Referer / UA 的唯一推导处）+ `#R18-P0-2` provenance（`declared`） */
+  sourceProxyHeaders(sid?: string): Promise<SourceProxyHeaders>;
   /** 源是否允许不安全 TLS（`#428`） */
   sourceAllowsInsecureTls(sid?: string): boolean;
   /** 响应里种的 Cookie 必须回收进源 CookieJar */
@@ -67,7 +68,14 @@ app.post<{ Querystring: { u?: string; sid?: string; r?: string; dnsIp?: string; 
   const srcSite = originOf((srcRaw?.['bookSourceUrl'] ?? srcRaw?.['sourceUrl']) as string | undefined);
   const srcHeaders = await sourceProxyHeaders(sid);
   // `#R14-P0-2` 与 GET 半边同一判据：非同站只丢凭据类键，Referer/UA 照常（见 proxy-credential-scope.ts）
-  const scoped = scopeProxyCredentialHeaders({ headers: srcHeaders, targetUrl: raw, siteUrl: srcSite, ...(sid ? { sid } : {}) });
+  // `#R18-P0-2` 作者静态 header 里声明的凭据类键（`declared`）跨站保留；登录头 / jar 跨站丢弃
+  const scoped = scopeProxyCredentialHeaders({
+    headers: srcHeaders.headers,
+    declared: srcHeaders.declared,
+    targetUrl: raw,
+    siteUrl: srcSite,
+    ...(sid ? { sid } : {}),
+  });
   const headers: Record<string, string> = { 'User-Agent': PROXY_UA_MOBILE, Accept: '*/*', ...scoped.headers };
   // Referer 统一由 refererChain 给（避免出现两个 Referer，与 GET 半边同一处理）
   const refKey = Object.keys(headers).find((k) => k.toLowerCase() === 'referer');
@@ -130,6 +138,9 @@ app.post<{ Querystring: { u?: string; sid?: string; r?: string; dnsIp?: string; 
       responseType: 'arraybuffer',
       priority: 'low',
     });
+    // `#R18-P0-1` 与 GET 半边同一判据：跳转链逐跳复核（本半边无流，无需取消上游连接）。
+    // 放在状态码分支之前：链上任何一跳落私网都回 403，与落地响应码无关。
+    if (await blockCrossOriginPrivateRedirects(req, reply, res)) return;
     // 5xx 只留给真正的中介故障（与 GET 半边同一判据：上游明确的拒绝原样透传状态码）
     if (res.status >= 500) return reply.code(502).send({ error: `UPSTREAM_${res.status}` });
     // 会话可能就种在这条响应里（bootstrap 之类）⇒ 必须回收，否则后续 API 必 401

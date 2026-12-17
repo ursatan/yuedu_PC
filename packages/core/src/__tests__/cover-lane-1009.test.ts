@@ -21,6 +21,17 @@ let base = '';
 let inFlight = 0;
 let peakInFlight = 0;
 
+/**
+ * 慢封面耗时（唯一「被等对象」）。**判据是相对的**：业务请求必须在它的一半内完成。
+ *
+ * 为什么不用绝对毫秒：`#1009`/R16 起两次抖动的实测值分别是 1009ms / 1000ms（本机空闲时
+ * 单跑 3/3 绿）—— 绝对阈值量到的是「机器当下有多忙」，不是「有没有被串行化」。
+ * 相对判据只抓一件事：**如果 cover lane 又接回业务闸门**，业务请求必然要等慢封面跑完
+ * （≈ `SLOW_MS`），与机器快慢无关 ⇒ 一定会越过 `SLOW_MS / 2`。
+ * ⚠️ 阈值只为抓「完全被串行化 / 真的在等」，不是性能基准。
+ */
+const SLOW_MS = 3_000;
+
 before(async () => {
   server = createServer((req, res) => {
     inFlight++;
@@ -33,7 +44,7 @@ before(async () => {
         res.writeHead(200, { 'content-type': 'image/jpeg' });
         res.end('slow-image');
         done();
-      }, 1200);
+      }, SLOW_MS);
       return;
     }
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -71,7 +82,11 @@ test('#1009 cover lane 不占业务并发：业务全局上限=1 时慢封面仍
   const normal = await http.request(`${base}/fast`);
   const normalMs = Date.now() - t0;
   assert.equal(normal.status, 200);
-  assert.ok(normalMs < 600, `业务请求不得排在慢封面后面（实际 ${normalMs}ms）`);
+  assert.ok(
+    normalMs < SLOW_MS / 2,
+    `业务请求不得排在慢封面后面（实际 ${normalMs}ms，上限 ${SLOW_MS / 2}ms = 慢封面耗时的一半；` +
+      '阈值只为抓「完全被串行化」，不是性能基准）',
+  );
   assert.ok(peakInFlight >= 3, `封面应与业务同时在飞（峰值 ${peakInFlight}，全局业务上限仅 1）`);
 
   await Promise.all(covers);
