@@ -1,0 +1,89 @@
+# 质量闸门（R15 · P0-1）：让「改坏了 CI 会红」这件事成立。
+#
+# 为什么只有这几条命令：本仓库是**公开快照**，根 package.json 只保留
+# typecheck / test / check:docs，内部脚本（check:release、pnpm yuedu、test:scripts 等）
+# 与 scripts/*.mts 都被 scripts/build-public-tree.mjs 裁掉了 ⇒ CI 不得调用它们。
+# 因此闸门 = 递归 typecheck + 递归 test + Web 挂载用例 +（ubuntu）性能基线。
+#
+# 两个 job 都跑：文件关联 / 形态默认目录 / 侧车资产这类规则在 Windows 与 POSIX
+# 上语义不同（`path.win32` vs `path.posix`），只跑 ubuntu 会漏掉 Windows 侧回归。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 同一 ref 只保留最新一次：连推时不必等旧任务跑完
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    name: 质量闸门（ubuntu-latest）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # 版本读 package.json 的 packageManager（pnpm@11.24.0），这里不写死小版本
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      # --ignore-scripts：不下载 Electron 二进制（桌面端打包不在闸门范围内）
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: pnpm -r typecheck
+        run: pnpm -r typecheck
+
+      - name: pnpm -r test
+        run: pnpm -r test
+
+      - name: pnpm --filter @yuedu/web test:mount
+        run: pnpm --filter @yuedu/web test:mount
+
+      - name: 性能基线（pageTableRebuilds 必须 = 16）
+        shell: bash
+        run: |
+          out="$(pnpm --filter @yuedu/web perf)"
+          printf '%s\n' "$out"
+          # signatureOnce 是波动指标（CV 上百 %）：只打印，不设阈值
+          if ! printf '%s\n' "$out" | grep -Eq 'pageTableRebuilds *= *16'; then
+            echo "::error::pageTableRebuilds 不等于 16（确定性指标，见 R15 §3）"
+            exit 1
+          fi
+
+  windows:
+    name: 质量闸门（windows-latest）
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: pnpm -r typecheck
+        run: pnpm -r typecheck
+
+      - name: pnpm -r test
+        run: pnpm -r test
+
+      - name: pnpm --filter @yuedu/web test:mount
+        run: pnpm --filter @yuedu/web test:mount

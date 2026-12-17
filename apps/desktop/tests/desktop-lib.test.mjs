@@ -24,6 +24,17 @@ const {
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '..', '..', '..');
 
+/**
+ * 平台判定：下面三条用例锁的是 **Windows 形态**的路径/注册表规则。
+ *
+ * 生产代码用的是宿主平台的 `path`（在 Windows 上就是 `path.win32`），
+ * 所以「期望值」也必须按同一条语义构造 —— 直接拿 `D:\…` 串去和 POSIX 上
+ * `path.join` 出来的结果比，红的是测试本身而不是产品。
+ * 两分支都保留真实断言：Windows 分支跑原始 `D:\` 形态，POSIX 分支跑同一判据的
+ * POSIX 形态（Windows 形态由 CI 的 windows-latest job 覆盖）。
+ */
+const IS_WIN = process.platform === 'win32';
+
 /* ---------------- 后缀 ---------------- */
 
 test('isBookFile：认 txt/epub/umd/pdf/mobi/azw3（不分大小写），不认引擎没实现的格式', () => {
@@ -155,15 +166,27 @@ test('planFileAssoc：★★ 绝不劫持 .txt/.epub 的默认打开程序', () 
   assert.ok(!PLAN.install.some((o) => /Classes\\\.txt$/i.test(o.key) && (o.name === null || o.name === undefined)));
 });
 
-test('planFileAssoc：install 覆盖四类键（Applications / SupportedTypes / OpenWithProgids / ProgID）', () => {
-  const keys = PLAN.install.map((o) => o.key);
-  assert.ok(keys.some((k) => k === 'HKCU\\Software\\Classes\\Applications\\YueDu-portable.exe'));
+test('planFileAssoc：install 覆盖四类键（Applications / SupportedTypes / OpenWithProgids / ProgID）', (t) => {
+  /**
+   * `Applications\<exe 文件名>`：取的是**文件名**，不是整条路径。
+   * 期望值按平台形态显式构造（`path.win32` / `path.posix` 的 basename 规则不同），
+   * 并单独锁死「文件名 = YueDu-portable.exe」这条判据 —— 防止期望值退化成
+   * 「把生产代码的计算结果抄一遍」。
+   */
+  const exePath = IS_WIN ? 'D:\\soft\\YueDu-portable.exe' : path.posix.join('/opt', 'soft', 'YueDu-portable.exe');
+  const exeName = IS_WIN ? path.win32.basename(exePath) : path.posix.basename(exePath);
+  assert.equal(exeName, 'YueDu-portable.exe', 'Applications 键的末段只能是文件名');
+  const plan = IS_WIN ? PLAN : planFileAssoc({ exePath, appName: '阅读 YueDu' });
+  const keys = plan.install.map((o) => o.key);
+  assert.ok(keys.some((k) => k === `HKCU\\Software\\Classes\\Applications\\${exeName}`));
+  assert.ok(!keys.some((k) => k === `HKCU\\Software\\Classes\\Applications\\${exePath}`), '键名里不许出现整条路径');
   assert.ok(keys.some((k) => k.endsWith('\\SupportedTypes')));
   assert.ok(keys.some((k) => k === 'HKCU\\Software\\Classes\\.txt\\OpenWithProgids'));
   assert.ok(keys.some((k) => k === 'HKCU\\Software\\Classes\\.epub\\OpenWithProgids'));
   assert.ok(keys.some((k) => k === 'HKCU\\Software\\Classes\\.pdf\\OpenWithProgids'));
   assert.ok(keys.some((k) => k === 'HKCU\\Software\\Classes\\YueDu.txt\\shell\\open\\command'));
-  assert.deepEqual(PLAN.progIds, ['YueDu.txt', 'YueDu.epub', 'YueDu.umd', 'YueDu.pdf', 'YueDu.mobi', 'YueDu.azw3']);
+  assert.deepEqual(plan.progIds, ['YueDu.txt', 'YueDu.epub', 'YueDu.umd', 'YueDu.pdf', 'YueDu.mobi', 'YueDu.azw3']);
+  if (!IS_WIN) t.diagnostic('POSIX：`D:\\soft\\…` 形态由 windows-latest job 覆盖（basename 分隔符跟随宿主）');
 });
 
 test('planFileAssoc：打开命令带引号（路径有空格才不会把参数切碎）', () => {
@@ -295,11 +318,19 @@ test('isServerOnlyArgv：认 --server-only（含 =1/=true），普通启动与�
   assert.equal(isServerOnlyArgv(null), false);
 });
 
-test('形态默认端口与数据目录锁：服务端 3000 / PC 3100；锁文件跟数据目录走', () => {
+test('形态默认端口与数据目录锁：服务端 3000 / PC 3100；锁文件跟数据目录走', (t) => {
   assert.equal(defaultPortForMode(true), 3000, '独立服务端默认 3000，才能和 Web+server 对齐');
   assert.equal(defaultPortForMode(false), 3100, 'PC 客户端默认 3100，避免与 3000 抢端口');
   assert.equal(SHELL_LOCK_FILE, '.yuedu-shell.lock.json');
-  assert.equal(shellLockPath('F:\\yuedu_PC\\data'), 'F:\\yuedu_PC\\data\\.yuedu-shell.lock.json');
+  /**
+   * 锁文件 = 数据目录 + 固定文件名。`path.join` 的分隔符跟随宿主平台，
+   * 所以期望值按平台形态显式构造：Windows 分支仍是原来的 `F:\yuedu_PC\data\.…`，
+   * POSIX 分支用同一判据的 POSIX 形态（Windows 形态由 windows-latest job 覆盖）。
+   */
+  const dataDir = IS_WIN ? 'F:\\yuedu_PC\\data' : path.posix.join('/var', 'lib', 'yuedu');
+  const lockPath = IS_WIN ? path.win32.join(dataDir, SHELL_LOCK_FILE) : path.posix.join(dataDir, SHELL_LOCK_FILE);
+  assert.equal(shellLockPath(dataDir), lockPath);
+  if (!IS_WIN) t.diagnostic('POSIX：`F:\\yuedu_PC\\data` 形态由 windows-latest job 覆盖（join 分隔符跟随宿主）');
   // 两种形态的默认端口不同 ⇒ 偏好里的 0（跟随形态默认）不会让两个壳抢同一端口
   assert.notEqual(defaultPortForMode(true), defaultPortForMode(false));
   const n0 = normalizePrefs({ serverPort: 0 });
@@ -310,27 +341,32 @@ test('形态默认端口与数据目录锁：服务端 3000 / PC 3100；锁文�
 /* ---------------- 绿色 zip 的两个入口（2026-11-25：只发布 zip） ---------------- */
 
 test('planGreenShortcuts：两个入口，服务端带 --server-only，图标与工作目录都落得对', () => {
-  const exe = 'D:\\悦读\\YueDu.exe';
-  const plan = planGreenShortcuts({
-    exePath: exe,
-    desktopDir: 'C:\\Users\\u\\Desktop',
-    iconPath: 'D:\\悦读\\resources\\icon-server.ico',
-  });
+  /**
+   * 生产代码用 `path.join` / `path.dirname`：期望值必须用**同一形态**的 api 构造。
+   * 拿 `D:\悦读\YueDu.exe` 去喂 POSIX 的 dirname，只会得到 `.`（整串被当成一个文件名），
+   * 红的是测试的期望值而不是产品逻辑。Windows 分支保留原始 `D:\` 形态。
+   */
+  const api = IS_WIN ? path.win32 : path.posix;
+  const exe = IS_WIN ? 'D:\\悦读\\YueDu.exe' : path.posix.join('/opt', '悦读', 'YueDu.exe');
+  const desktopDir = IS_WIN ? 'C:\\Users\\u\\Desktop' : path.posix.join('/home', 'u', 'Desktop');
+  const iconPath = IS_WIN ? 'D:\\悦读\\resources\\icon-server.ico' : path.posix.join('/opt', '悦读', 'resources', 'icon-server.ico');
+  const plan = planGreenShortcuts({ exePath: exe, desktopDir, iconPath });
   assert.equal(plan.length, 2, '恰好两个入口：阅读 + 服务');
   assert.deepEqual(plan.map((p) => p.name), ['悦读', '悦读服务']);
   assert.equal(plan[0].args, '', '阅读入口不能带 --server-only（否则双击只出托盘）');
   assert.equal(plan[1].args, '--server-only', '服务入口靠参数区分，同一份 exe');
-  assert.equal(plan[0].path, path.join('C:\\Users\\u\\Desktop', '悦读.lnk'));
-  assert.equal(plan[1].path, path.join('C:\\Users\\u\\Desktop', '悦读服务.lnk'));
+  assert.equal(plan[0].path, api.join(desktopDir, '悦读.lnk'));
+  assert.equal(plan[1].path, api.join(desktopDir, '悦读服务.lnk'));
   for (const p of plan) {
     assert.equal(p.target, exe, '两个快捷方式都指向同一个 exe');
-    assert.equal(p.cwd, 'D:\\悦读', '工作目录 = exe 所在目录');
+    assert.equal(p.cwd, api.dirname(exe), '工作目录 = exe 所在目录');
   }
+  assert.equal(plan[0].cwd, IS_WIN ? 'D:\\悦读' : path.posix.join('/opt', '悦读'));
   assert.equal(plan[0].icon, exe, '阅读入口用 exe 自身图标');
-  assert.equal(plan[1].icon, 'D:\\悦读\\resources\\icon-server.ico', '服务入口用独立图标，两个才分得开');
+  assert.equal(plan[1].icon, iconPath, '服务入口用独立图标，两个才分得开');
   // 图标缺失时回落 exe 自身，不能生成一条指向空文件的 .lnk
-  assert.equal(planGreenShortcuts({ exePath: exe, desktopDir: 'C:\\d' })[1].icon, exe);
-  assert.throws(() => planGreenShortcuts({ desktopDir: 'C:\\d' }), /exePath/);
+  assert.equal(planGreenShortcuts({ exePath: exe, desktopDir: IS_WIN ? 'C:\\d' : '/d' })[1].icon, exe);
+  assert.throws(() => planGreenShortcuts({ desktopDir: IS_WIN ? 'C:\\d' : '/d' }), /exePath/);
   assert.throws(() => planGreenShortcuts({ exePath: exe }), /desktopDir/);
 });
 

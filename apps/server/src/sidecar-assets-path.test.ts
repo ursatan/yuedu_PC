@@ -6,6 +6,7 @@
  */
 
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import { isUsableSidecarDir, resolveSidecarAssets } from './sidecar-assets-path';
@@ -68,3 +69,72 @@ test('全都没有：missing=true 且 tried 记录找过的路径（便于告诉
   assert.equal(r.missing, true);
   assert.ok(r.tried.length >= 2, `tried 应记录多个候选，实际 ${r.tried.length}`);
 });
+
+/* ===========================================================================================
+ * R15：**路径形态语义**表驱动
+ *
+ * 判据是「候选按**自身形态**显式拼接」，不是「跑在什么系统上」：
+ *  ① Windows 形态（`F:/…`、`\\server\share`）按 `path.win32` 拼；
+ *  ② POSIX 形态（`/…`）按 `path.posix` 拼；
+ *  ③ 任何形态都不得被 POSIX 的 `resolve()` 兜底成 `<cwd>/F:/…`。
+ *
+ * 用例同时覆盖「发布形态命中」与「发布形态缺失 ⇒ 回落开发形态」两条路径 ——
+ * 两侧用的是同一套形态规则，只修一条会留下另一半。
+ * =========================================================================================== */
+
+const PATH_SEMANTICS = [
+  {
+    name: 'Windows 形态（盘符路径）',
+    api: path.win32,
+    repoRoot: 'F:/repo',
+    resourcesPath: 'F:/App/resources',
+    execPath: 'F:/App/YueDu.exe',
+    packed: path.win32.join('F:/App/resources', 'app.asar.unpacked', 'sidecar-assets'),
+    dev: path.win32.join('F:/repo', 'packages', 'sidecar-jvm', 'assets'),
+  },
+  {
+    name: 'POSIX 形态（/ 绝对路径）',
+    api: path.posix,
+    repoRoot: '/repo',
+    resourcesPath: '/App/resources',
+    execPath: '/App/YueDu.exe',
+    packed: path.posix.join('/App/resources', 'app.asar.unpacked', 'sidecar-assets'),
+    dev: path.posix.join('/repo', 'packages', 'sidecar-jvm', 'assets'),
+  },
+] as const;
+
+for (const c of PATH_SEMANTICS) {
+  test(`★ 表驱动·${c.name}：候选按自身形态拼接，不落 cwd 前缀`, () => {
+    const norm = (p: string) => p.replace(/\\/g, '/');
+    const usableIn = (dir: string) => [c.api.join(dir, 'SpiderRunner.java'), c.api.join(dir, 'stubs')].map(norm);
+
+    // 发布形态命中：resources/app.asar.unpacked/sidecar-assets
+    const packed = resolveSidecarAssets({
+      repoRoot: c.repoRoot,
+      env: {},
+      resourcesPath: c.resourcesPath,
+      execPath: c.execPath,
+      exists: (p) => usableIn(c.packed).includes(norm(p)),
+    });
+    assert.equal(packed.missing, false);
+    assert.equal(packed.dir, c.packed, '发布形态候选必须就是 resources/app.asar.unpacked/sidecar-assets');
+    for (const t of packed.tried) {
+      assert.ok(c.api.isAbsolute(t), `${c.name} 的候选必须是绝对路径：${t}`);
+      assert.ok(
+        !norm(t).startsWith(`${norm(process.cwd())}/`),
+        `${c.name} 的候选不得被拼到 cwd 下（resolve() 兜底的老毛病）：${t}`,
+      );
+    }
+
+    // 发布形态不存在 ⇒ 回落开发形态（同一套形态规则）
+    const dev = resolveSidecarAssets({
+      repoRoot: c.repoRoot,
+      env: {},
+      resourcesPath: c.resourcesPath,
+      execPath: c.execPath,
+      exists: (p) => usableIn(c.dev).includes(norm(p)),
+    });
+    assert.equal(dev.missing, false);
+    assert.equal(dev.dir, c.dev, '开发形态必须回落到仓库 packages/sidecar-jvm/assets');
+  });
+}

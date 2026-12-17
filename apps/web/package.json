@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
     "test": "tsx --test \"tests/**/*.test.ts\"",
-    "test:mount": "vitest run"
+    "test:mount": "vitest run",
+    "perf": "tsx tests/perf/chapter-paging.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",
