@@ -1,10 +1,10 @@
-# 书源编写指南 v0.2
+# 书源编写指南 v0.3
 
-> **适用基线**：`c5be11f`（R15 合并后的公开快照，tree `ce7e79b`）。文中所有 `文件:行号` 均在该提交上核对；核对不到行号的只保留文件名。
+> **适用基线**：`11e063a`（R27 合并后的公开快照，tree `7af2c95`）。文中所有 `文件:行号` 均在该提交上核对；核对不到行号的只保留文件名。
 > **读者**：会一点 HTML/CSS 选择器、能看懂 JSON 的源作者。不需要 Kotlin，也不需要读过 Legado 源码。
 > **前提**：本仓库不携带任何源。文中域名 `example.com`、选择器、接口路径全部是**语法示例**，不能直接当可用源。
 > **口径**：「引擎会读」= 仓库里存在被引擎实际求值的代码路径；「字段保留但不求值」会单独标出，不写进能力表。
-> **版本**：v0.2 相对 v0.1 的变化 —— 行号重锚到 `c5be11f`；新增「跨域图床取图与凭据」；RSS 判据与 `singleUrl` 差异写死；量化数字按新口径重算；公开快照裁剪改为说明。
+> **版本**：v0.3 相对 v0.2 的变化 —— 修 §8 第 7 / 12 / 16 行（`createSign` / `sourceRegex` / 列表 `nextUrl` 已落地）；新增 §2.4 两种翻页判据、§4.8 沙箱四条、§4.9 `createSign` 用法、§5.7 正文 `sourceRegex`；数字按 R27 实测重锚，每个数字后跟取数命令。
 
 ---
 
@@ -43,7 +43,7 @@
 2. 哪些写法看起来能用、实际不生效？
 3. 出错时怎么在「检修工坊」定位到具体字段？
 
-> **快照裁剪说明**：你在公开快照里工作，`scripts/` 只有 3 个文件、根 `package.json` 只有 4 个脚本（`typecheck` / `test` / `test:all` / `check:docs`）、`docs/` 只有 1 篇。内部仓库的 17 个根脚本、`pnpm yuedu`、`scripts/source-tdd.mts`、768 篇 docs **不在公开快照里**，这是发布裁剪，不是仓库缺陷（见 §11.1）。
+> **快照裁剪说明**：你在公开快照里工作，`scripts/` 只有 6 个文件、根 `package.json` 只有 5 个脚本（`typecheck` / `test` / `test:all` / `check:docs` / `docs:check`）、`docs/` 只有 12 篇。内部仓库的 17 个根脚本、`pnpm yuedu`、`scripts/source-tdd.mts`、802 篇 docs **不在公开快照里**，这是发布裁剪，不是仓库缺陷（见 §11.1）。
 
 ---
 
@@ -111,9 +111,25 @@ GET /search?q=遮天&page=1
 ### 2.4 列表分页的真实判据
 
 - 页码从 1 开始。
-- `hasMore` 的判据是「本页解析出至少 1 条」，`pageCount` / `total` 恒为 0（`engine.ts:3115`）。
-- 源不需要（也无法）告诉引擎总页数；某一页返回空，翻页自然停止。
-- Legado 的搜索/发现**只支持页码式翻页**（`{{page}}`、`<1,2,3>`）。`ruleSearch` / `ruleExplore` **没有** `nextUrl` 字段，引擎也不消费请求里的 `nextUrl`。下一页是页面链接的站点，只能改写成页码可推出的 URL。
+- `hasMore` 的判据是「本页解析出至少 1 条」**或**「解出了 `nextUrl`」；`pageCount` / `total` 恒为 0（`engine.ts:3145`）。
+- 源不需要（也无法）告诉引擎总页数；某一页返回空、且没有 `nextUrl`，翻页自然停止。
+- **两种翻页并存**（R27 起）：
+  - 页码型：`{{page}}` / `<1,2,3>`。请求里不带 `nextUrl` 时按 `page + 1` 重放模板（`engine.ts:2884-2890`）。
+  - 链接型：`ruleSearch.nextUrl` / `ruleExplore.nextUrl` 解出的 URL 写入 `page.nextUrl`（`engine.ts:3102-3146`）；调用方翻页时把它回传，引擎**直接请求该 URL**，不再按页码重放。未配置 / 求值为空 / 字面量 `null` / 求值抛错 ⇒ **不产出该字段**（不拿空串冒充「有下一页」）。
+- 链接型写法（页面给「下一页」链接的站）：
+
+```json
+{
+  "ruleSearch": {
+    "bookList": "class.list@tag.li",
+    "name": "tag.a@text",
+    "bookUrl": "tag.a@href",
+    "nextUrl": "class.pager@tag.a.next@href"
+  }
+}
+```
+
+目录与正文的翻页仍是**规则**（`nextTocUrl` / `nextContentUrl`，见 §5.6），不是页码模板。
 
 ---
 
@@ -252,6 +268,15 @@ RSS 是 Legado `RssSource` 的 45 个字段（`packages/engine-rss/src/model/rss
 - 有纯计算超时（默认 10s，正文可到 20s）与整次行动预算。
 - 可用 `let` / `const`，本仓不是 Rhino。
 
+**沙箱四条硬约束**（R26 落地，见 `docs/adr/ADR-0006-worker-pool-crash-and-queue-timeout.md`）：
+
+| 情形 | 你会看到什么 | 证据 |
+|---|---|---|
+| JS 死循环 | 预算到点 `terminate` 该 worker，本次求值以 `JS_TIMEOUT` 结束；宿主进程照常响应（探针 800ms 预算实测 814ms 切断） | `sandbox/worker-pool.ts:4540` |
+| worker 崩溃（OOM / 意外退出） | 当前批 `failAll`（明确失败，不是挂住），随后摘死槽 → 补位 → 继续派发；池容量下一拍恢复 | `worker-pool.ts:4625-4633` |
+| 排队超时 | 入队即记 `deadline`；池全忙/全崩时也按 `timeoutMs` 以 `JS_TIMEOUT` 结束，不会无限等 | `worker-pool.ts:4384`、`:4721` |
+| 日志 | `java.log` / 超时日志 / `EngineError.rule` 共用一份脱敏：凭据串变 `token=***`，源地址与中文正文不受影响 | `sandbox/redact.ts:2-8` |
+
 ### 4.9 `java.*` 的可用面
 
 源脚本能调的 `java.*` 是 **L1 同步桥 ∪ worker 沙箱 ∪ 规则桥 ∪ 引擎注入** 的并集（`packages/core/src/diag/java-surface.ts:25-70`）。高频且已确认可用：
@@ -262,15 +287,20 @@ RSS 是 Legado `RssSource` 的 45 个字段（`packages/engine-rss/src/model/rss
 | 浏览器 | `webView` / `startBrowser` / `startBrowserAwait` / `getVerificationCode`（需渲染层） |
 | 编码 | `base64Encode/Decode` / `hexEncode/Decode` / `md5Encode` / `md5Encode16` / `sha1Encode` / `digestHex` / `HMacHex` |
 | 对称加密 | `createSymmetricCrypto`（`js.ts:2490`）与 `aes*` / `des*` / `tripleDES*` 包装 |
-| 非对称 | `createAsymmetricCrypto`（仅 RSA） |
+| 非对称 | `createAsymmetricCrypto`（仅 RSA）/ `createSign`（签名，R27；`JAVA_WORKER_METHODS` 共 **31** 个方法） |
 | 文本 | `htmlFormat` / `t2s` / `s2t` / `timeFormat` / `timeFormatUTC` / `strToBytes` / `bytesToStr` |
 | 文件 | `getFile` / `readFile` / `readTxtFile` / `cacheFile` / `unzipFile` / `unrarFile` / `un7zFile`（受目录白名单限制） |
 | 变量 | `source.get/put` / `getVariable/setVariable` / `getLoginInfoMap` / `putLoginHeader` |
 
-两条必须记住的边界：
+三条必须记住的边界：
 
 1. **桥没实现的方法不抛错**：worker 的 `java` 是 Proxy，未实现方法返回空串（`packages/core/src/sandbox/worker-pool.ts:387`）。「脚本没报错但值恒空」首先怀疑方法没实现。
 2. **渲染能力由宿主注入**：真正执行 `webView` 的是宿主的 `webRenderer`（`contract/engine.ts:368-376`）。没有渲染层时，`webView` 不会变出内容。
+3. **`java.createSign` 可用（R27）**：签名 `createSign(charset, content, privateKey, publicKey?, type?)` —— `type` 缺省 `SHA256withRSA`（`RSA` 等价 SHA1withRSA），私钥收 PEM 或 base64 DER，返回 **base64** 签名；传了 `publicKey` 会先验签、验不过返回 `''`；**未知 `type` / `charset` 抛可读错误**（不返回空串）。宿主与 worker 两面同补（`selector/js.ts:4329`、`sandbox/worker-pool.ts:3460`）。
+
+```json
+{ "ruleSearch": { "name": "@js:java.createSign('UTF-8', key + ts + body, privateKey)" } }
+```
 
 ---
 
@@ -356,6 +386,12 @@ URL 里第一个「逗号后紧跟 `{`」的位置会把 URL 与选项切开（`
 - 真正执行渲染的是宿主注入的 `webRenderer`；**没有渲染层时 `webView` 不会变出内容**。
 - `java.webView(html, url, js)` 需要真浏览器（CDP）；`java.startBrowserAwait` 必须由桌面端/本机浏览器完成（`contract/engine.ts:369-389`、`engine.ts:943-976`）。
 - POST + webView：Legado 是先 POST 再把 HTML 交给 WebView；本仓服务端会退化为直接渲染 URL（`engine.ts:3737`）。
+
+**正文 `sourceRegex`（R27）**：`ruleContent.sourceRegex` **只在 webView 分支**生效 —— 渲染完成后用该正则从 HTML 里取第一个匹配的绝对 URL 当正文（音视频 / 图片直链的常见写法）；非 webView 的正文页不消费它（字段保留但不求值）；正则非法直接抛 `RULE_PARSE@request`，不会静默给空正文（`engine-legado/src/engine.ts:3824-3832`、`packages/core/src/net/render.ts:244`）。
+
+```json
+{ "ruleContent": { "content": "class.video@tag.source@src", "sourceRegex": "\\.(m3u8|mp4)(\\?|$)" } }
+```
 
 ---
 
@@ -510,7 +546,7 @@ RSS 的 webView 类字段（`startHtml` / `shouldOverrideUrlLoading` / `injectJs
 
 ## 8. 常见误传 20 条
 
-下表每一条都曾在外部资料或旧文档里被当作「可用能力」。**它们只能作为反例**，写进源里会「不报错但值为空」或静默无效。
+下表每一条都曾在外部资料或旧文档里被当作「可用能力」（或反过来被当作「不可能」）。**未标「已实现」的行只能作为反例**，写进源里会「不报错但值为空」或静默无效；标「R27 已实现」的 3 行（第 7 / 12 / 16 行）是**旧结论已被推翻**的记录，按「本仓实际」一列写。
 
 | # | 误传写法 | 本仓实际 | 正确做法 |
 |---|---|---|---|
@@ -520,16 +556,16 @@ RSS 的 webView 类字段（`startHtml` / `shouldOverrideUrlLoading` / `injectJs
 | 4 | `ruleToc.updateJs` | `TocRule` 只有 `preUpdateJs` / `formatJs` | 请求前刷新用 `preUpdateJs`，逐章改标题用 `formatJs` |
 | 5 | `ruleExplore.exploreList` / `title` | 发现分类在 `exploreUrl`，规则组没有这两个键 | 把分类写进 `exploreUrl` |
 | 6 | 顶层 `bookInfoUrl` | 不存在；详情 URL 走 `ruleBookInfo.tocUrl` | 用 `tocUrl` 或详情页上的目录规则 |
-| 7 | `java.createSign('SHA256withRSA')` | java 桥没有该方法（`diag/java-surface.ts:25-59`） | 只能做 RSA 加解密（`selector/js.ts:4417` 起），签名需外部完成 |
+| 7 | 「`java.createSign('SHA256withRSA')` 桥里没有，签名只能外部做」 | **R27 已实现**：默认 `SHA256withRSA`，未知 type / charset 抛可读错误（`selector/js.ts:4329`、`sandbox/worker-pool.ts:3460`；`JAVA_WORKER_METHODS` 31 个方法含它） | 直接调 `java.createSign('UTF-8', 串, 私钥)`，见 §4.9 第 3 条 |
 | 8 | `java.utf8ToGbk` / `java.gbkToUtf8` | 桥对象没有实现，调用返回空串 | 用源级 `charset`（§5.5） |
 | 9 | `java.ajax(url, timeout)` | 只接受一个参数（`selector/js.ts:2275`） | 超时用引擎整体超时，不在调用点传 |
 | 10 | `java.encodeURI(str, enc)` | 第二参数被忽略（`js.ts:2223`） | 用源级 `charset` 让引擎编码请求 |
 | 11 | `java.base64Decode(str, charset)` | 第二参数被忽略（`js.ts:2170`） | 先解码再自行转码，或让站点返回 UTF-8 |
-| 12 | `ruleContent.sourceRegex` | 字段保留，引擎不求值 | 用 `webJs` / `callBackJs` 或改抓直链 |
+| 12 | `ruleContent.sourceRegex` 「字段保留，引擎不求值」 | **R27 起只在 webView 分支求值**：渲染后按正则取第一个匹配的绝对 URL；非 webView 正文页不求值；非法正则抛 `RULE_PARSE@request`（`engine-legado/src/engine.ts:3824-3832`） | 要直链就写 `"sourceRegex": "\\.(m3u8\|mp4)"` 并给正文 URL 开 `{"webView":true}`；纯 HTTP 页用 `webJs` / `callBackJs` |
 | 13 | `ruleContent.payAction` | 字段保留，引擎不求值 | 付费章在外部处理 |
 | 14 | `ruleReview` 段评 | 模型保留，引擎未求值（`model/book-source.ts:102-104`） | 规则源段评走服务端另一条路，不要指望规则组 |
 | 15 | `checkKeyWord` 过滤搜索 | 只在 schema / 探针出现，搜索主流程不读 | 在 `bookList`/`name` 规则里自行过滤 |
-| 16 | `ruleSearch.nextUrl` 翻页 | 没有该字段，引擎不消费请求 `nextUrl` | 用 `{{page}}` / `<1,2,3>`；目录/正文才用 `nextTocUrl` / `nextContentUrl` |
+| 16 | 「`ruleSearch.nextUrl` 翻页不存在，请求里的 `nextUrl` 也不被消费」 | **R27 起两条都接线**：`ruleSearch` / `ruleExplore` 的 `nextUrl` 写入 `page.nextUrl`（`engine-legado/src/engine.ts:3102-3146`），回传时直接请求该 URL（`:2884-2890`）；未配置 / 空 / `null` / 抛错 ⇒ 不产出该字段 | 链接型写 `"nextUrl": "class.pager@tag.a.next@href"`（见 §2.4）；纯页码站仍用 `{{page}}` / `<1,2,3>`；目录/正文用 `nextTocUrl` / `nextContentUrl` |
 | 17 | RSS 规则里用 `ajaxAwait` / `webViewAwait` | 只在 Web 端阅读器壳注入，RSS 求值环境没有 | 用 `java.ajax` 或 `java.webView`（需渲染层） |
 | 18 | `concurrentRate` 会限频 | 字段保留；引擎没有读它做节流，诊断却建议设置（`diag/diagnose.ts:126`） | 降并发在调用侧做；不要指望源字段 |
 | 19 | 「Rhino 环境，必须用 `var`」 | 本仓是 `node:vm`，`let` / `const` 正常（`contract/engine.ts:230-234`） | 按现代 JS 写，顶层函数仍会被提升 |
@@ -784,9 +820,9 @@ L131 的判据是「源里调了但桥没实现」的 Java 方法名单（`diag/
 
 | 现象 | 公开快照 | 内部仓库 |
 |---|---|---|
-| 根 `package.json` 脚本少 | 4 个（`typecheck` / `test` / `test:all` / `check:docs`） | 17 个，含 `check:release` / `check:web-core` / `yuedu` |
-| `scripts/` 只有 3 个 | `docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` 等） |
-| `docs/` 只有 1 篇 | `docs/README.md` | 768 篇，`check:docs` 超标 0 |
+| 根 `package.json` 脚本少 | 5 个（`typecheck` / `test` / `test:all` / `check:docs` / `docs:check`） | 17 个，含 `check:release` / `check:web-core` / `yuedu` |
+| `scripts/` 只有 6 个 | `docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` 等） |
+| `docs/` 只有 12 篇 | `docs/README.md` + `guides/` 4 篇 + `adr/` 8 篇（6 篇 ADR + 索引） | 802 篇，`check:docs` 超标 0 |
 
 README 里的 `pnpm yuedu`、`pnpm check:web-core`、`scripts/source-tdd.mts` 指向内部工具；公开快照下按「三步构建」执行即可。唯一仍需修的漂移是 `start-server.bat` 4 处写死本机绝对路径（`:24/:43/:152/:220`），保留为 P2。
 
@@ -802,4 +838,4 @@ README 里的 `pnpm yuedu`、`pnpm check:web-core`、`scripts/source-tdd.mts` �
 
 ---
 
-*本指南为 v0.2。未标注证据的句子均为写作性说明，不构成能力承诺；能力以 `c5be11f` 的代码为准。*
+*本指南为 v0.3。未标注证据的句子均为写作性说明，不构成能力承诺；能力以 `11e063a` 的代码为准。*

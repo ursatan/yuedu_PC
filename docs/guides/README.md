@@ -21,7 +21,7 @@
 3. **补齐 R14 安全面**：`proxy-private-guard.ts`、`proxy-credential-scope.ts`、`site-same.ts` + `site-same.cases.json`；书源指南新增 §7「跨域图床取图与凭据」（含方案 A 未落地前的现状），开发者文档新增 §7「代理安全边界」。
 4. **UI 更正**：`@media` 为 **15 文件 / 22 块**，结论改为「无统一三档断点 + `MainLayout`/`SearchView` 无断点」；P0-2 保留键盘不可达，删除「触屏无出口」。
 5. **误传清单化**：`@textNode`、`@attr(x)`、`@元素名`、`updateJs`、`exploreList`、`bookInfoUrl`、`java.createSign`、`java.utf8ToGbk`、`ajax(url,timeout)`、`encodeURI(str,enc)` 等 20 条只出现在书源指南 §8 反例表。
-6. **截图**：用户手册的图注改为内联图片，文件在 `docs/guides/images/`（原分辨率 PNG，总计约 9MB，未缩放未转码）。
+6. **截图**：用户手册的图注改为内联图片，文件在 `docs/guides/images/`（47 张原分辨率 PNG，合计 9,430,399 B，未缩放未转码）。
 7. **快照裁剪说明**：5 个内部脚本、根 17 个 scripts、内部 768 篇 docs（公开树只随附读者文档）、`pnpm yuedu` / `scripts/source-tdd.mts` 仅内部存在；唯一保留漂移是 `start-server.bat` 4 处写死本机绝对路径（P2）。
 
 ## 维护约定

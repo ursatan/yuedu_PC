@@ -57,6 +57,7 @@ yuedu_PC/
 │  ├─ engine-maccms/ AppleCMS 影视引擎
 │  ├─ engine-rss/    RSS 订阅源引擎
 │  ├─ engine-tvbox/  TVBox / CatVod / drpy 引擎
+│  ├─ tvbox-config/  TVBox 配置层（只依赖 core；facade 与 engine-tvbox 共用）
 │  ├─ facade/        EngineHub、导入器、加密、zip、WebDAV 客户端
 │  ├─ sidecar-jvm/   jar 源的可选 JVM 侧车
 │  └─ sidecar-py/    Python 源的可选 CPython 侧车
@@ -65,7 +66,7 @@ yuedu_PC/
 └─ pnpm-workspace.yaml / tsconfig.base.json / package.json
 ```
 
-工作区定义见 `pnpm-workspace.yaml:1-5`：`packages/*` 与 `apps/*` 都是 workspace 包；`pnpm install` 报「all 12 workspace projects」（11 个包 + 根）。
+工作区定义见 `pnpm-workspace.yaml:1-5`：`packages/*` 与 `apps/*` 都是 workspace 包；`pnpm install` 报「all 13 workspace projects」（12 个包 + 根）。
 
 依赖方向：
 
@@ -77,6 +78,16 @@ apps/desktop ──spawn──> apps/server（bundle 或 tsx）
 
 `packages/facade` 当前只依赖 `@yuedu/core` 与 `@yuedu/tvbox-config`（导入分诊与 TVBox 配置展开的纯函数；R22 起**不再依赖** `@yuedu/engine-tvbox`）；`hub.ts` 不 import 任何引擎实现。该边界由 [ADR-0003](../adr/ADR-0003-forbid-facade-to-engine.md) 冻结。
 
+两条实测（改依赖前先跑，命中即越界）：
+
+```bash
+git grep -n "@yuedu/engine-" -- packages/facade    # 0 命中（R22 起）
+node -p "Object.keys(require('./packages/facade/package.json').dependencies).join(',')"
+# @yuedu/core,@yuedu/tvbox-config
+```
+
+`tvbox-config` 是**配置层而不是引擎**：外壳解开 / 模型归一 / 分诊 / CMS 投影 / 仓库形态，**只依赖 `core`**（无网络、无状态、无引擎实例）；`engine-tvbox` 原样 re-export 这些名字，对外 API 零变化（`packages/engine-tvbox/src/index.ts:12-40`）。取数动作（`home`/`category`/`search`/`detail`/`play`）仍在 `engine-tvbox`。
+
 ### 2.2 各包职责与入口
 
 | 包/应用 | 包名 | 入口 | 职责与关键文件 |
@@ -86,6 +97,7 @@ apps/desktop ──spawn──> apps/server（bundle 或 tsx）
 | `packages/engine-maccms` | `@yuedu/engine-maccms` | `packages/engine-maccms/src/index.ts` | AppleCMS 的 `list/detail/play` 接口与 XML/JSON 归一。 |
 | `packages/engine-rss` | `@yuedu/engine-rss` | `packages/engine-rss/src/index.ts` | RSS/Atom 解析、列表/正文规则、登录与环境变量。 |
 | `packages/engine-tvbox` | `@yuedu/engine-tvbox` | `packages/engine-tvbox/src/index.ts` | TVBox 配置展开、CatVod/drpy/jar/py 源适配。 |
+| `packages/tvbox-config` | `@yuedu/tvbox-config` | `packages/tvbox-config/src/index.ts` | TVBox **配置层**（不是引擎）：外壳解开、模型归一、分诊、Guard 映射、CMS 投影、相对路径、仓库形态。依赖只有 `@yuedu/core`；`engine-tvbox` 对它原样 re-export。 |
 | `packages/facade` | `@yuedu/facade` | `packages/facade/src/index.ts` | `EngineHub`（`hub.ts`）：源注册、编译、`run/verify`；`importer.ts`；`secret-vault.ts`；`zip-writer.ts`；`webdav.ts`。 |
 | `packages/sidecar-jvm` | `@yuedu/sidecar-jvm` | `packages/sidecar-jvm/src/index.ts` | 惰性启动 JVM、编译 `assets/SpiderRunner.java`、DEX/JAR 处理。 |
 | `packages/sidecar-py` | `@yuedu/sidecar-py` | `packages/sidecar-py/src/index.ts` | 启动 CPython 子进程，按行协议执行 `assets/runner.py`。 |
@@ -111,15 +123,15 @@ apps/desktop ──spawn──> apps/server（bundle 或 tsx）
 
 - `data/` 是默认运行期数据目录（`YUEDU_DATA_DIR` 可覆盖），源库 `data/yuedu.db`、缓存、日志、Cookie 都在这里；`.gitignore` 已忽略 `data/*.json`、`data/yuedu.db*`、`data/blobs/`、`data/seed/` 等。
 - 仓库与发布包**不包含源**；启动时源库为空是预期状态（启动日志会打印「源库为空（…）：安装即空库是预期状态」）。
-- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（5 篇 + 索引）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数。
+- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（6 篇 + 索引），共 **12** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「12 个 .md；超标 0 个」）。
 
 ### 2.5 公开快照裁剪说明（不是缺陷）
 
 | 现象 | 公开快照 | 内部仓库 | 结论 |
 |---|---|---|---|
-| 根 `package.json` 脚本 | 4 个（`typecheck` / `test` / `test:all` / `check:docs`） | 17 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
-| `scripts/` | 3 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 10 篇（README + 三册 + 2 个索引 + 5 篇 ADR） | 768 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
+| 根 `package.json` 脚本 | 5 个（`typecheck` / `test` / `test:all` / `check:docs` / `docs:check`） | 17 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
+| `scripts/` | 6 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
+| `docs/` | 12 篇（README + 三册 + 2 个索引 + 6 篇 ADR；连根目录 3 篇共 15 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 唯一保留的漂移项：`start-server.bat` 4 处写死本机绝对路径（`:24/:43/:152/:220`），保留为 P2。修法是 `%~dp0` 推导仓库根，属独立小改，不在文档轮处理。
@@ -265,6 +277,8 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 
 未构建（没有 `dist/index.html`）时打 `dist 不存在，先 pnpm --filter @yuedu/web build` 并 `exit 2` —— 它和「超标 `exit 1`」是两种失败，别混。
 
+**R27 复算**（`11e063a`；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **1,893.38 kB / gzip 636.29 kB**，占门槛 **74.0% / 79.5%**（R24 表里的 1,938,818 B / 651,556 B 就是这两个数）；入口 chunk `assets/index-*.js` **814,750 B（795.65 kB）**（`ls -l apps/web/dist/assets/index-*.js`），`manualChunks` 分出 vendor 块 **6** 个（`ls apps/web/dist/assets/ | grep -c '^vendor-.*\.js$'`）。与 R24 逐个一致 —— 首屏没有继续长，是因为门槛挂在每次 `build` 里，不是没人看。
+
 **R24 实测**（base `5ccdf20` + 本轮，Linux / Node v22.23.4，`vite build` 后 `--json` 原值）：
 
 | 首屏文件 | raw | gzip | 占 raw |
@@ -305,38 +319,29 @@ pnpm check:docs
 node scripts/check-release-clean.mjs
 ```
 
-### 5.2 本轮实测（`c5be11f`，Linux，Node v22.23.4）
+### 5.2 本轮实测（`11e063a`，Windows，Node v22.23.4，`pnpm -r --workspace-concurrency=1 --no-bail test`）
 
 | 包 | 总 | 通过 | 失败 | 跳过 |
 |---|---|---|---|---|
 | desktop | 119 | 118 | 0 | 1 |
-| core | 1516 | 1516 | 0 | 0 |
-| web | 877 | 877 | 0 | 0 |
-| engine-legado | 358 | 357 | 0 | 1 |
+| core | 1548 | 1548 | 0 | 0 |
+| web | 895 | 895 | 0 | 0 |
+| engine-legado | 366 | 366 | 0 | 0 |
 | engine-maccms | 62 | 62 | 0 | 0 |
-| engine-rss | 153 | 153 | 0 | 0 |
-| engine-tvbox | 241 | 240 | 0 | 1 |
-| sidecar-jvm | 16 | 15 | 0 | 1 |
+| engine-rss | 161 | 161 | 0 | 0 |
+| engine-tvbox | 182 | 181 | 0 | 1 |
+| tvbox-config | 59 | 59 | 0 | 0 |
+| sidecar-jvm | 16 | 16 | 0 | 0 |
 | sidecar-py | 4 | 4 | 0 | 0 |
-| facade | 177 | 177 | 0 | 0 |
-| server | 606 | 605 | 0 | 1 |
-| **合计** | **4129** | **4124** | **0** | **5** |
+| facade | 190 | 190 | 0 | 0 |
+| server | 643 | 643 | 0 | 0 |
+| **合计** | **4245** | **4243** | **0** | **2** |
 
-- `pnpm -r typecheck`：**10/10** 通过（只有 10 个包带该脚本；desktop 没有）。
-- `pnpm --filter @yuedu/web test:mount`：**148/148**，25 个 `.mount.ts`。
-- `pnpm -r test` 退出码 0。
+- `pnpm -r typecheck`：**11/11** 通过（11 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
+- `pnpm --filter @yuedu/web test:mount`：**152/152**，27 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
+- `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
-**5 条跳过都不是失败**，原因均与环境/语料有关：
-
-| 包 | 跳过用例 | 原因 |
-|---|---|---|
-| desktop | 集成：三产物实际构建成功且补丁后无外部文件引用 | 需要先构建产物 |
-| engine-legado | Phase A: 0 个真实书源 detect + compile 矩阵 | 本机 `data/yuedu.db` 为空 |
-| engine-tvbox | 真实规则文件：能捕获 `var rule` 与模板赋值 | 缺 `data/TVBox/**/007影视.js` 语料 |
-| sidecar-jvm | S1 端到端：编译 Demo jar → 常驻 JVM | JDK 未安装 |
-| server | Windows：`dispose()` 之后临时数据目录立刻可删（EBUSY 回归） | Windows 专属；POSIX 允许删已打开文件 |
-
-> 与 R15 基线（4,127 通过 / 2 跳过 / 604 server）的差异：本轮实际是 **4,124 通过 / 5 跳过**，总数仍是 4,129、server 总数仍是 606。多出的 3 条跳过是 Linux + 空语料 + 无 JDK 的环境差异，不是回归。
+**2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
 
 ### 5.3 单包 / 单文件
 
@@ -709,9 +714,29 @@ routes/run.ts
 
 ### 8.5 沙箱与网络门禁（敏感区）
 
-- `packages/core/src/sandbox/`：vm 上下文、worker 池、DOM worker、`java` 桥 Proxy。**未实现方法返回空串**是刻意行为（兼容旧源），也让「静默失败」成为最常见坑（L131）。
+- `packages/core/src/sandbox/`：vm 上下文、worker 池（`worker-pool.ts` **4,741 行**，取数 `wc -l packages/core/src/sandbox/worker-pool.ts`）、DOM worker、`java` 桥 Proxy。**未实现方法返回空串**是刻意行为（兼容旧源），也让「静默失败」成为最常见坑（L131）。
 - `packages/core/src/net/`：出站护栏（私网/协议/端口/体积/超时）、DNS 固定、重定向策略、字符集。
 - 两处改动必须专项评审：会同时影响四个引擎与 `/api/proxy`；任何「顺手放宽」都会变成 SSRF 或资源耗尽面。
+
+#### 沙箱能做什么 / 不能做什么
+
+策略以 [ADR-0006](../adr/ADR-0006-worker-pool-crash-and-queue-timeout.md)（`Accepted`，R26 落地）为准；实现只在 `packages/core/src/sandbox/worker-pool.ts`，改这四条前先读 ADR 的「与决策的偏差」。
+
+**能**：
+
+| 能力 | 行为 | 证据 |
+|---|---|---|
+| 超时切断 | 预算到点 `terminate` 该 worker，本次求值以 `JS_TIMEOUT` 结束，主线程继续响应（探针 800ms 预算实测 814ms 切断） | `worker-pool.ts:4540` |
+| 崩溃补位 | 当前批 `failAll` → 摘死槽 → `refill` → `flush`；池容量下一拍恢复，`__yueduPoolState` 暴露 `{size, alive, refillFailures}` | `worker-pool.ts:4625-4633`、`:4739` |
+| 排队 deadline | 入队即记 `deadline`，池全忙/全崩时也按 `timeoutMs` 以 `JS_TIMEOUT` 结束（不再无限等） | `worker-pool.ts:4384`、`:4721` |
+| 日志脱敏 | `java.log` / 超时日志 / `EngineError.rule` 共用 `sandbox/redact.ts`，凭据串输出 `token=***`，源地址与中文正文不受影响 | `sandbox/redact.ts:2-8` |
+
+**不能**（vm 模式的注入白名单，`worker-pool.ts:3806-3811`）：
+
+- `process` / `require` / `Buffer` / `module` / `global` **一律不注入** —— worker 线程里的 `require` 是 Node 注入的，给了就等于 RCE。
+- `console` 同样不在注入表里：脚本要打日志用 `java.log`（走脱敏），不要在规则里写 `console.log`。
+- 注入的是「无害 Web 面」：`URL` / `URLSearchParams` / `TextEncoder` / `TextDecoder` / `atob` / `btoa` / `structuredClone` / `performance` / `crypto` / `AbortController` / `fetch` / 计时器（`worker-pool.ts:2492-2511`）。
+- 隔离**不是**「进了 vm 就绝对安全」：contextified 对象只暴露显式注入的键，且每次求值按「内置键清单 + 值快照」复位（`worker-pool.ts:2400-2490`）。
 
 ### 8.6 源健康与巡检
 
@@ -765,7 +790,7 @@ apps/web/src/
 | 键盘 | `composables/useReaderKeyboard.ts` |
 | 听书 | `stores/read-aloud.ts` + `components/ReadAloudBar.vue` |
 
-改阅读器时优先改 composable；`ReaderOverlay.vue` 里的模板与样式改动要跑 mount 测试（148 例）。
+改阅读器时优先改 composable；`ReaderOverlay.vue` 里的模板与样式改动要跑 mount 测试（**152** 例）。
 
 ### 9.4 响应式与可访问性现状（量化）
 
@@ -851,9 +876,9 @@ apps/web/src/
 
 ```bash
 pnpm i                                   # 安装
-pnpm -r typecheck                         # 10 包类型检查
-pnpm -r test                              # 4,129 例（4,124 通过 / 5 跳过）
-pnpm --filter @yuedu/web test:mount       # 148 例挂载
+pnpm -r typecheck                         # 11 包类型检查
+pnpm -r test                              # 4,245 例（4,243 通过 / 2 跳过）
+pnpm --filter @yuedu/web test:mount       # 152 例挂载
 pnpm check:docs                           # 文档体检
 node scripts/check-release-clean.mjs      # 发布自检
 pnpm --filter @yuedu/server dev           # 服务端 3000
