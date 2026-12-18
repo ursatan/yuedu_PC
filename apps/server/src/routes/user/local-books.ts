@@ -17,6 +17,8 @@ import {
   localBookFileName, localBookPath, resolveLocalBookFile, safeLocalBookName,
 } from '../../local-book-file';
 import { qNum } from './shared';
+// R23 SRV-08：本地书导入 256MB（全局默认 16MB；与桌面端 MAX_BOOK_BYTES 同值）
+import { BODY_LIMIT_LOCAL_BOOK } from '../../body-limits';
 import type { UserDataRoutesDeps } from './shared';
 
 export function registerLocalBooksRoutes(app: FastifyInstance, deps: UserDataRoutesDeps): void {
@@ -165,7 +167,11 @@ async function persistLocalBook(
  * 行为：解析 → **写文件**（同名直接覆盖 = 更新）→ upsert 书 → **全量替换该书的目录**。
  * 抛错一律是「这个文件确实解析不了」，文案直接给用户看。
  */
-app.post<{ Querystring: { bookUrl?: string } }>('/api/local-books/import', async (req, reply) => {
+app.post<{ Querystring: { bookUrl?: string } }>(
+  '/api/local-books/import',
+  // R23 SRV-08：本地书原始字节单独一档 256MB（全局默认 16MB）；与桌面端 MAX_BOOK_BYTES 同值
+  { bodyLimit: BODY_LIMIT_LOCAL_BOOK },
+  async (req, reply) => {
   const store = await userStoreOr503(reply);
   if (!store) return;
   const rawName = String((req.headers['x-file-name'] ?? '') as string);
@@ -229,7 +235,10 @@ app.post<{ Querystring: { bookUrl?: string } }>('/api/local-books/import', async
  * ## 上限
  * `maxBooks` 默认 300（见 `archive.ts`）；超出部分**报数**（`skipped`），不静默丢弃。
  */
-app.post('/api/local-books/import-archive', async (req, reply) => {
+app.post(
+  '/api/local-books/import-archive',
+  { bodyLimit: BODY_LIMIT_LOCAL_BOOK },
+  async (req, reply) => {
   const store = await userStoreOr503(reply);
   if (!store) return;
   const rawName = String((req.headers['x-file-name'] ?? '') as string);

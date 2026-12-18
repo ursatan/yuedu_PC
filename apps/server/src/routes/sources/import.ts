@@ -17,6 +17,8 @@ import type {
   SourceImportStartAck, SourceImportJobProgress, SourceImportLivePlaylist,
 } from '@yuedu/core/contract';
 import { hydrateOnlineJsRows } from '../../tvbox-online-js';
+// R23 SRV-08：导入链路 64MB（全局默认 16MB）
+import { BODY_LIMIT_BULK } from '../../body-limits';
 import { parseLivePlaylist } from '../../live-playlist';
 import { runImportInChunks } from '../../import-job';
 import type { SourceDbLayer } from '../../source-db';
@@ -90,6 +92,8 @@ function pruneImportJobs(): void {
 /** 导入预览：识别格式 / 解析条数 / 新增·重复·错误统计（**不写任何状态**） */
 app.post<{ Body: { text?: string; url?: string; format?: string; defaultGroup?: string; sourceName?: string } }>(
   '/api/sources/import-preview',
+  // R23 SRV-08：源合集可达 20~30MB ⇒ 本路由单独抬到 64MB（全局默认 16MB）
+  { bodyLimit: BODY_LIMIT_BULK },
   async (req, reply) => {
     const got = await resolveImportInput(req.body);
     if (!got.ok) {
@@ -151,6 +155,8 @@ function prunePreviewJobs(): void {
 
 app.post<{ Body: ImportInput }>(
   '/api/sources/import-preview-job',
+  // R23 SRV-08：同上，导入链路一律 64MB
+  { bodyLimit: BODY_LIMIT_BULK },
   async (req) => {
     const id = `pv${++previewJobSeq}`;
     const rec: PreviewJobRecord = {
@@ -228,7 +234,7 @@ app.post<{
      */
     async?: boolean;
   };
-}>('/api/sources/import', async (req, reply) => {
+}>('/api/sources/import', { bodyLimit: BODY_LIMIT_BULK }, async (req, reply) => {
   const got = await resolveImportInput(req.body);
   if (!got.ok) return reply.code(400).send({ error: got.error });
   const format = (req.body?.format ?? 'auto') as ImportFormatHint;

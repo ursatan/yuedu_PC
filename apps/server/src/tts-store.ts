@@ -33,6 +33,42 @@ export interface TtsStore {
   setSettings(patch: unknown): { ok: true; config: TtsConfigFile } | { ok: false; error: string };
 }
 
+/**
+ * R23 `SRV-03` **凭据文件权限**（POSIX `0600`）。
+ *
+ * 为什么：文件里可能有 `Authorization: Bearer <KEY>`（第三方 TTS 的 `SECRET_TOKEN`）。
+ * 默认 `writeFileSync` 落盘是 `0644` ⇒ 同机其他用户可读。
+ * Windows 上 `chmod` 基本是无效操作（Node 只映射只读位），所以**失败只 warn 不抛** ——
+ * 收紧权限是加固，不是功能前置条件。
+ */
+const FILE_MODE = 0o600;
+
+function tightenFileMode(file: string): void {
+  try {
+    fs.chmodSync(file, FILE_MODE);
+  } catch (e) {
+    console.warn(`[tts] 收紧引擎配置权限失败（不影响功能）：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/**
+ * 旧文件自愈：`R23` 之前落盘的文件是 `0644`。
+ *
+ * 首次读该文件时若权限**宽于** `0600`，就地收紧一次并留一行日志（只记权限与路径，
+ * 绝不记内容 —— 内容里有 Key）。只比「多出来的位」：比 `0600` 更窄的（如 `0400`）不动，
+ * 否则会把只读文件改成可写。
+ */
+function healWideMode(file: string): void {
+  try {
+    const mode = fs.statSync(file).mode & 0o777;
+    if ((mode & ~FILE_MODE & 0o777) === 0) return;
+    fs.chmodSync(file, FILE_MODE);
+    console.warn(`[tts] 引擎配置权限过宽（${mode.toString(8)} → ${FILE_MODE.toString(8)}），已就地收紧：${file}`);
+  } catch {
+    // 文件不存在 / 无权限：读路径自己会按「什么都没配」处理，这里不额外吵
+  }
+}
+
 function readJson(file: string): TtsConfigFile {
   try {
     return normalizeTtsConfigFile(JSON.parse(fs.readFileSync(file, 'utf-8')) as unknown);
@@ -45,7 +81,11 @@ function readJson(file: string): TtsConfigFile {
 export function createTtsStore(file: string): TtsStore {
   let cache: TtsConfigFile | null = null;
   const load = (): TtsConfigFile => {
-    if (!cache) cache = readJson(file);
+    if (!cache) {
+      // R23 SRV-03：首次读之前先自愈旧文件的宽权限（内容一个字节都不动）
+      healWideMode(file);
+      cache = readJson(file);
+    }
     return cache;
   };
   const persist = (next: TtsConfigFile): void => {
@@ -53,6 +93,8 @@ export function createTtsStore(file: string): TtsStore {
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
     fs.renameSync(tmp, file);
+    // R23 SRV-03：`rename` 会把临时文件的 `0644` 一起带过来 ⇒ 落盘后必须显式收紧
+    tightenFileMode(file);
     cache = next;
   };
 

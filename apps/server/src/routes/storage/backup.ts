@@ -25,6 +25,8 @@ import type {
 } from '@yuedu/core/contract';
 import type { UserDataStore } from '@yuedu/core';
 import { readZip } from '@yuedu/facade';
+// R23 SRV-08：备份链路 64MB（全局默认 16MB）
+import { BODY_LIMIT_BULK } from '../../body-limits';
 import type { ImportLiveRow, ImportRow } from '@yuedu/facade';
 import type { EngineHub } from '@yuedu/facade';
 import {
@@ -303,7 +305,11 @@ app.get('/api/backup/modes', async (): Promise<BackupModesPayload> => ({
  * 头 `x-backup-password`：Legado 的敏感条目 / 本仓完整备份的加密条目需要。
  * 查询 `options`：逗号分隔；缺省用各模式默认勾选。完整备份的默认勾选由包内实际内容推断。
  */
-app.post<{ Querystring: { options?: string } }>('/api/backup/inspect', async (req, reply) => {
+app.post<{ Querystring: { options?: string } }>(
+  '/api/backup/inspect',
+  // R23 SRV-08：备份 ZIP 体积大 ⇒ 备份链路单独抬到 64MB（全局默认 16MB）
+  { bodyLimit: BODY_LIMIT_BULK },
+  async (req, reply) => {
   const store = await userStoreOr503(reply);
   if (!store) return;
   const bytes = req.body as Buffer | undefined;
@@ -364,7 +370,10 @@ function fullOptionAvailable(id: string, archive: ReturnType<typeof readFullArch
 }
 
 /** 确认恢复：`{ token, options?, password? }` */
-app.post<{ Body: { token?: string; options?: string[]; password?: string } }>('/api/backup/apply', async (req, reply) => {
+app.post<{ Body: { token?: string; options?: string[]; password?: string } }>(
+  '/api/backup/apply',
+  { bodyLimit: BODY_LIMIT_BULK },
+  async (req, reply) => {
   const store = await userStoreOr503(reply);
   if (!store) return;
   const token = String(req.body?.token ?? '');
@@ -395,7 +404,10 @@ app.post<{ Body: { token?: string; options?: string[]; password?: string } }>('/
 /**
  * 导出 zip：`{ mode, options, password? }`。响应是 zip 字节，文件名在 `content-disposition`。
  */
-app.post<{ Body: { mode?: string; options?: string[]; password?: string } }>('/api/backup/export', async (req, reply) => {
+app.post<{ Body: { mode?: string; options?: string[]; password?: string } }>(
+  '/api/backup/export',
+  { bodyLimit: BODY_LIMIT_BULK },
+  async (req, reply) => {
   const store = await userStoreOr503(reply);
   if (!store) return;
   const mode = req.body?.mode === 'full' ? 'full' : 'legado';

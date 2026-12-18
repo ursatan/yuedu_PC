@@ -12,10 +12,11 @@
  */
 import path from 'node:path';
 import fs from 'node:fs';
+import type { Stats } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { domainToUnicode, fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { EngineHub, createVaultStore, sealJsonFile, openJsonFile } from '@yuedu/facade';
 import { createDoctorPatrol, type PatrolCollectRow } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
 // `#756` C：交互优先级闸（前台在飞计数 + 图片解密让路 + `/api/diag.priority` 计数）
@@ -40,6 +41,8 @@ import { loadTvboxCookies } from './tvbox-cookies';
 import { cleanupPanWorkspaces } from './tvbox-pan-cleanup';
 import { findRepoRoot } from './repo-root';
 import { resolveDataDir } from './data-dir';
+// R23 SRV-08：请求体上限分档（全局 16MB / 导入与备份 64MB）
+import { BODY_LIMIT_DEFAULT } from './body-limits';
 import { BROWSER_UA, describeFetchError, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
 // `#1087` 在线 JS 蜘蛛：导入期下载规则并注入 `_ruleText`（只 http(s)、≤2MB、不自动随远端更新）
 import { pruneSpiderCache } from './tvbox-online-js';
@@ -1151,8 +1154,9 @@ function markSourcesChanged(reason: string): void {
 // ---------------------------------------------------------------------------
 // Fastify
 // ---------------------------------------------------------------------------
-// bodyLimit 上调到 256MB：大源合集（20~30MB 粘贴/上传）不会再被 413 拒。
-const app = Fastify({ logger: false, bodyLimit: 256 * 1024 * 1024 });
+// R23 SRV-08：全局 bodyLimit 从 256MB 降到 16MB（普通端点不该能收几百 MB）；
+// 大源合集/备份走 64MB —— 见 `body-limits.ts` 与对应路由的 `bodyLimit` 选项。
+const app = Fastify({ logger: false, bodyLimit: BODY_LIMIT_DEFAULT });
 
 // CORS：**白名单，不是通配**。判据与理由见 `cors.ts`（那里能测；本文件有 app.listen 副作用、不可测）。
 // 一句话版：原先是 `*` 且 `/api` 无鉴权 ⇒ 本机任意网页能读走用户数据与源登录凭据；
@@ -1197,6 +1201,57 @@ app.addHook('onSend', async (req) => {
 app.addHook('onResponse', async (req) => {
   (req as unknown as StallEnd).__stallEnd?.();
 });
+
+/**
+ * R23 `SRV-05` **统一错误形状**（只收 3 类，业务形状一律不动）。
+ *
+ * 改前：非法 JSON 走 Fastify 默认体（`FST_ERR_CTP_INVALID_JSON_BODY` 这种内部码直接漏给前端）、
+ * 未知路由是默认 404、未捕获异常没有 request id —— 前端拿到三套互不相同的形状。
+ *
+ * 现在统一为：
+ * ```
+ * { error: { code, message, detail? }, requestId }
+ * ```
+ * · `code` 是**稳定**串（`BAD_JSON` / `NOT_FOUND` / `INTERNAL_ERROR` / `PAYLOAD_TOO_LARGE`）；
+ * · `requestId` 直接用 Fastify 自带的 `request.id`（默认自增，`logger:false` 也存在）；
+ * · **只覆盖**：① 非法 JSON 400、② 未知路由 404、③ 未捕获异常 500（外加 bodyLimit 413，
+ *   否则超限会漏出 Fastify 默认体）；
+ * · 业务路由自己 `reply.code(200).send({error:...})` / `reply.code(4xx).send({error:'CODE'})`
+ *   一个字节都不改（`setErrorHandler` 只在「抛出」时生效，正常 `send` 不经过它）。
+ *
+ * 注册位置在**所有路由之前**，但不新增任何中间件/路由，`printRoutes` 不变（golden 0 diff）。
+ */
+type ErrorEnvelope = { error: { code: string; message: string; detail?: unknown }; requestId: string };
+
+const errorEnvelope = (req: FastifyRequest, code: string, message: string, detail?: unknown): ErrorEnvelope => ({
+  error: { code, message, ...(detail === undefined ? {} : { detail }) },
+  requestId: String(req.id),
+});
+
+app.setErrorHandler<FastifyError>((err, req, reply) => {
+  const code = String((err as { code?: unknown }).code ?? '');
+  const status = Number((err as { statusCode?: unknown }).statusCode ?? 0);
+  // ① 非法 JSON / 解析失败
+  if (code === 'FST_ERR_CTP_INVALID_JSON_BODY' || code === 'FST_ERR_CTP_EMPTY_JSON_BODY') {
+    return reply.code(400).send(errorEnvelope(req, 'BAD_JSON', '请求体不是合法 JSON'));
+  }
+  // bodyLimit 超限（SRV-08 的 16MB / 64MB 分路由）同样不允许漏出 Fastify 默认体
+  if (code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+    return reply.code(413).send(errorEnvelope(req, 'PAYLOAD_TOO_LARGE', '请求体超过上限'));
+  }
+  // 其余 4xx（不支持的 content-type、路由自抛的 4xx）：沿用状态码，错误码沿用 Fastify 的稳定 code
+  if (status >= 400 && status < 500) {
+    return reply.code(status).send(errorEnvelope(req, code || 'BAD_REQUEST', err.message));
+  }
+  // ③ 未捕获异常：对外只给通用文案（不泄漏内部栈），细节进日志并用 requestId 关联
+  console.error(`[yuedu] 未捕获异常 requestId=${String(req.id)}：${err?.stack ?? err?.message ?? String(err)}`);
+  return reply.code(500).send(errorEnvelope(req, 'INTERNAL_ERROR', '服务端内部错误'));
+});
+
+/** ② 未知路由（非 `/api/*` 且非 SPA 兜底能接的方法，如 POST /whatever） */
+app.setNotFoundHandler((req, reply) =>
+  reply.code(404).send(errorEnvelope(req, 'NOT_FOUND', '路由不存在', { method: req.method, path: req.url })),
+);
 
 function publicSource(s: ReturnType<EngineHub['listSources']>[number]): SourceInfo {
   const raw = (s.raw ?? {}) as Record<string, unknown>;
@@ -3764,7 +3819,78 @@ const MIME: Record<string, string> = {
  * 必须注册在 `app.get('/*')` 之前：`/api/*` 比 `/*` 具体，Fastify 会优先它；
  * 但语义上仍写成「先挡 API、再兜 SPA」，顺序读代码时不至于以为 SPA 兜底能吃掉 API。
  */
-app.all('/api/*', async (req, reply) => reply.code(404).send({ error: 'NOT_FOUND', path: req.url }));
+app.all('/api/*', async (req, reply) =>
+  // R23 SRV-05：与 `setNotFoundHandler` 同一份 envelope（未知路由只有一种形状）
+  reply.code(404).send(errorEnvelope(req, 'NOT_FOUND', '路由不存在', { method: req.method, path: req.url })),
+);
+
+/**
+ * R23 `SRV-06` **静态资源：流式 + 协商缓存**。
+ *
+ * 改动前：`fs.readFileSync(file)` 整块读进内存再 `send` —— server-bundle 十几 MB、每次首访都把
+ * 主线程占满（`#477` 的 `[stall]` 嫌疑人之一），而且**没有 ETag / Last-Modified** ⇒ 每次都得整包重传。
+ *
+ * 现在的口径：
+ *  · `fs.createReadStream` + `reply.send(stream)`，只把文件描述符交给 socket；
+ *  · 强 ETag（`"<size 十六进制>-<mtimeMs 十六进制>"`）：同内容同 mtime ⇒ 同 tag，
+ *    内容一变 size/mtime 必变 ⇒ 不会把旧内容判成 304；`Last-Modified` 给不支持 ETag 的客户端；
+ *  · `If-None-Match` 命中（含 `*`、含 `W/` 弱化写法）⇒ 304；`If-None-Match` 存在但不命中时
+ *    **忽略** `If-Modified-Since`（RFC 9110 §13.1.3 的优先级），避免两者矛盾时误 304；
+ *  · `Cache-Control` 判据不动：仍由 `web-dist.ts` 的 `staticCacheControl` 决定
+ *    （`index.html`/无 hash ⇒ `no-cache`；`assets/<name>-<hash>` ⇒ `immutable`）。
+ *
+ * 顺序契约不变：`/api/*` 的 JSON 404 仍在这条路由之前注册。
+ */
+type StaticStat = Stats;
+
+function statOrNull(file: string): StaticStat | null {
+  try {
+    return fs.statSync(file);
+  } catch {
+    return null;
+  }
+}
+
+function staticEtagOf(st: StaticStat): string {
+  return `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+}
+
+/** 协商缓存判据：返回 true ⇒ 该回 304（只读头，不碰文件内容） */
+function staticNotModified(req: FastifyRequest, etag: string, mtimeMs: number): boolean {
+  const inm = req.headers['if-none-match'];
+  if (inm !== undefined) {
+    const raw = Array.isArray(inm) ? inm.join(',') : inm;
+    return raw.split(',').some((part) => {
+      const tag = part.trim();
+      return tag === '*' || tag.replace(/^W\//, '') === etag;
+    });
+  }
+  const ims = req.headers['if-modified-since'];
+  if (ims === undefined) return false;
+  const since = Date.parse(Array.isArray(ims) ? String(ims[0]) : ims);
+  // HTTP 日期精度只到秒：mtime 同样向下取整到秒再比，避免「同秒不同毫秒」被误判成更新
+  return Number.isFinite(since) && Math.floor(mtimeMs / 1000) * 1000 <= since;
+}
+
+function sendStaticFile(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  file: string,
+  rel: string,
+  st: StaticStat,
+): FastifyReply {
+  const etag = staticEtagOf(st);
+  reply
+    .header('etag', etag)
+    .header('last-modified', new Date(Math.floor(st.mtimeMs / 1000) * 1000).toUTCString())
+    .header('cache-control', staticCacheControl(rel));
+  if (staticNotModified(req, etag, st.mtimeMs)) return reply.code(304).send();
+  return reply
+    .type(MIME[path.extname(file)] ?? 'application/octet-stream')
+    // 显式给 content-length：流式 + 长度已知时才能让浏览器显示进度、也便于回归断言
+    .header('content-length', String(st.size))
+    .send(fs.createReadStream(file));
+}
 
 app.get('/*', async (req, reply) => {
   // 每次请求重新探测（构建完成后无需重启即可切到正式 UI）
@@ -3775,16 +3901,15 @@ app.get('/*', async (req, reply) => {
   const rel = (req.params as { '*': string })['*'] || 'index.html';
   const file = path.join(WEB_DIST, rel);
   // 注意用 resolve 后比较：Windows 下 rel 会带反斜杠，直接 startsWith(WEB_DIST) 在相对/混合分隔符时恒 false
-  if (!path.resolve(file).startsWith(WEB_DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
-    // SPA fallback
+  const st = statOrNull(file);
+  if (!st || !st.isFile() || !path.resolve(file).startsWith(WEB_DIST)) {
+    // SPA fallback：入口也走同一套 ETag/304（只是 Cache-Control 仍是 no-cache）
     const idx = path.join(WEB_DIST, 'index.html');
-    if (fs.existsSync(idx)) return reply.type('text/html').header('cache-control', 'no-cache').send(fs.readFileSync(idx));
+    const idxStat = statOrNull(idx);
+    if (idxStat?.isFile()) return sendStaticFile(req, reply, idx, 'index.html', idxStat);
     return reply.type('text/html').header('cache-control', 'no-cache').send(FALLBACK_HTML);
   }
-  return reply
-    .type(MIME[path.extname(file)] ?? 'application/octet-stream')
-    .header('cache-control', staticCacheControl(rel))
-    .send(fs.readFileSync(file));
+  return sendStaticFile(req, reply, file, rel, st);
 });
 
 const FALLBACK_HTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">

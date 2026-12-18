@@ -102,12 +102,19 @@ test('四段链路 · ③ 只读 API：/api/sources 回 JSON 业务体（不被�
   assert.equal(r.body.includes(INDEX_MARK), false, 'API 响应体里不能混进 index.html');
 });
 
-test('四段链路 · ④ 未知 API：JSON 404（NOT_FOUND 形状），不是 SPA HTML', async () => {
+test('四段链路 · ④ 未知 API：JSON 404（统一 envelope），不是 SPA HTML', async () => {
   const url = '/api/__not_a_route__';
   const r = await get(url);
   assert.equal(r.code, 404, `未知 /api/* 必须是 404，实际 ${r.code}`);
   assert.match(r.type, /application\/json/, `未知 /api/* 必须回 JSON，实际 ${r.type}`);
-  assert.deepEqual(JSON.parse(r.body), { error: 'NOT_FOUND', path: url }, '#1060 的错误体形状固定');
+  // R23 SRV-05：错误体由「`{error:'NOT_FOUND',path}`」改为统一 envelope（code/detail/requestId）
+  const body = JSON.parse(r.body) as {
+    error: { code: string; message: string; detail?: { method?: string; path?: string } };
+    requestId?: string;
+  };
+  assert.equal(body.error.code, 'NOT_FOUND', '错误码稳定为 NOT_FOUND');
+  assert.deepEqual(body.error.detail, { method: 'GET', path: url }, 'detail 里带方法与原始路径（原 path 字段的替代）');
+  assert.equal(typeof body.requestId, 'string', '必须带 requestId');
   assert.equal(r.body.includes(INDEX_MARK), false, '绝不能落到 SPA 兜底（否则前端 r.json() 报 Unexpected token <）');
 });
 
@@ -123,5 +130,8 @@ test('未知 API 的方法不限：POST /api/* 同样 JSON 404（不是 405、�
   const res = await handle.app.inject({ method: 'POST', url: '/api/__not_a_route__', payload: {} });
   assert.equal(res.statusCode, 404);
   assert.match(String(res.headers['content-type']), /application\/json/);
-  assert.deepEqual(JSON.parse(res.body), { error: 'NOT_FOUND', path: '/api/__not_a_route__' });
+  const body = JSON.parse(res.body) as { error: { code: string; detail?: { method?: string } }; requestId?: string };
+  assert.equal(body.error.code, 'NOT_FOUND');
+  assert.equal(body.error.detail?.method, 'POST', 'detail.method 必须如实回 POST');
+  assert.equal(typeof body.requestId, 'string');
 });

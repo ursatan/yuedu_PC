@@ -186,7 +186,11 @@ test('路由簇 · 系统自检：errors / shelf-update / patrol 配置 / 浏览
 test('#1060 未注册的 /api/* 必须回 JSON 404（不许落到 SPA 兜底变 200 + index.html）', async () => {
   const r = await get('/api/__not_a_route__');
   assert.equal(r.code, 404);
-  assert.deepEqual(r.body, { error: 'NOT_FOUND', path: '/api/__not_a_route__' });
+  // R23 SRV-05：统一 envelope（原 `{error:'NOT_FOUND',path}` ⇒ `{error:{code,detail},requestId}`）
+  const body = r.body as { error?: { code?: string; detail?: { path?: string } }; requestId?: string };
+  assert.equal(body.error?.code, 'NOT_FOUND');
+  assert.equal(body.error?.detail?.path, '/api/__not_a_route__');
+  assert.equal(typeof body.requestId, 'string');
 });
 
 test('SPA 兜底与 CORS 预检：GET / 回 HTML、OPTIONS 回 204 且非白名单来源不带头', async () => {
@@ -501,7 +505,11 @@ test('契约 · API 404：POST 与嵌套未知路径回同一份 JSON（不许�
     const res = await handle.app.inject({ method, url, ...(method === 'POST' ? { payload: {} } : {}) });
     assert.equal(res.statusCode, 404, `${method} ${url} 必须是 404`);
     assert.match(String(res.headers['content-type']), /application\/json/, `${method} ${url} 必须回 JSON`);
-    assert.deepEqual(JSON.parse(res.body), { error: 'NOT_FOUND', path: url }, `${method} ${url} 的错误体形状必须与 #1060 一致`);
+    // R23 SRV-05：所有未知路由共用同一 envelope（不再有 `{error:'NOT_FOUND',path}` 的旧形状）
+    const body = JSON.parse(res.body) as { error: { code: string; detail?: { method?: string; path?: string } }; requestId?: string };
+    assert.equal(body.error.code, 'NOT_FOUND', `${method} ${url} 错误码必须是 NOT_FOUND`);
+    assert.deepEqual(body.error.detail, { method, path: url }, `${method} ${url} detail 必须带方法与路径`);
+    assert.equal(typeof body.requestId, 'string', `${method} ${url} 必须带 requestId`);
   }
 });
 

@@ -111,16 +111,31 @@ test('normalizePrefs：布尔项按 DEFAULT_PREFS 的类型自动覆盖（新加
 
 /* ---------------- 上限常量不许与服务端漂移 ---------------- */
 
-test('★ MAX_BOOK_BYTES 必须等于服务端 Fastify 的 bodyLimit（同一判据不许写两遍还各写各的）', () => {
-  // 批3：Fastify 实例已搬到 apps/server/src/app.ts（index.ts 只剩启动）—— 断言位置随之改，判据不变
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'apps/server/src/app.ts'), 'utf8');
-  const m = /bodyLimit:\s*(\d+)\s*\*\s*1024\s*\*\s*1024/.exec(src);
-  assert.ok(m, '在 apps/server/src/app.ts 里没找到 `bodyLimit: N * 1024 * 1024` —— 若写法变了，请同步改这条测试');
-  const serverLimit = Number(m[1]) * 1024 * 1024;
+test('★ MAX_BOOK_BYTES 必须等于服务端「本地书导入」路由上限（同一判据不许写两遍还各写各的）', () => {
+  // R23 SRV-08：服务端全局 bodyLimit 已降到 16MB，本地书改由 `BODY_LIMIT_LOCAL_BOOK` 单独一档。
+  // 判据从「等于全局 bodyLimit」改成「等于 local-books 导入路由的上限」——锁的仍是同一条：
+  // 桌面端放行的文件，服务端必须收得下（否则「桌面放行 / 服务端 413」）；两边改脱钩必须在这里红。
+  const limitsSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/server/src/body-limits.ts'), 'utf8');
+  const m = /BODY_LIMIT_LOCAL_BOOK\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024/.exec(limitsSrc);
+  assert.ok(m, '在 apps/server/src/body-limits.ts 里没找到 `BODY_LIMIT_LOCAL_BOOK = N * 1024 * 1024` —— 若写法变了，请同步改这条测试');
+  const routeLimit = Number(m[1]) * 1024 * 1024;
   assert.equal(
-    MAX_BOOK_BYTES, serverLimit,
-    `桌面端上限 ${MAX_BOOK_BYTES} 与服务端 bodyLimit ${serverLimit} 不一致 ⇒ 会出现「本地拦下/服务端却收得下」或反之`,
+    MAX_BOOK_BYTES, routeLimit,
+    `桌面端上限 ${MAX_BOOK_BYTES} 与服务端本地书导入路由上限 ${routeLimit} 不一致 ⇒ 会出现「本地拦下/服务端却收得下」或反之`,
   );
+
+  // 接线锁：两条本地书导入路由必须**显式**使用该常量。
+  // 只比常量数值还不够 —— 若哪天删掉 route options，路由会静默落回全局 16MB，而数值断言仍然绿。
+  const routesSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/server/src/routes/user/local-books.ts'), 'utf8');
+  for (const routePath of ['/api/local-books/import', '/api/local-books/import-archive']) {
+    const at = routesSrc.indexOf(`'${routePath}'`);
+    assert.ok(at >= 0, `在 apps/server/src/routes/user/local-books.ts 里找不到路由 ${routePath}`);
+    const opts = routesSrc.slice(at, at + 400);
+    assert.ok(
+      opts.includes('bodyLimit: BODY_LIMIT_LOCAL_BOOK'),
+      `${routePath} 必须显式设 \`bodyLimit: BODY_LIMIT_LOCAL_BOOK\`（删掉就会落回全局 16MB，本地书被 413）`,
+    );
+  }
 });
 
 /* ---------------- argv ---------------- */
