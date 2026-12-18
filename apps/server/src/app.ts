@@ -666,7 +666,7 @@ hub = new EngineHub({
     ? { runTimeoutMs: Number(process.env.YUEDU_RUN_TIMEOUT_MS) }
     : {}),
   // M4：worker 池沙箱 —— ctx.sandbox 的 JS 在独立线程执行，硬超时自动 terminate
-  sandbox: createWorkerSandboxPool({ size: 4, defaultTimeoutMs: 10_000 }),
+  sandbox: createWorkerSandboxPool({ size: 4, defaultTimeoutMs: 10_000, memoryLimitMb: 256 }),
   webRenderer,
   /**
    * `#676` `java.webView(html, url, js)` → 真浏览器三段 CDP

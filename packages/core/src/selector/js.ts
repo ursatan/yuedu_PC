@@ -6478,6 +6478,7 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
             }
           : {}),
         ...(vmW ? { vm: true } : {}),
+        ...(opts.sourceLabel ? { sourceLabel: opts.sourceLabel } : {}),
         rpc,
         ...(HTTP_API_RE.test(code)
           ? { timeoutMs: httpTimeoutMs + 5_000 }

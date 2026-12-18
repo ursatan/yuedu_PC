@@ -57,7 +57,8 @@ test('C-5 worker ① 连调 5 次同一未实现成员 ⇒ diag 仅 1 条', asyn
   const hits = memberWarns(warns);
   assert.equal(hits.length, 1, `诊断应恰好 1 条，实得：${JSON.stringify(warns)}`);
   assert.match(hits[0]!, /member=java\.utf8ToGbk/);
-  assert.match(hits[0]!, /source=测试源\(https:\/\/t\.com\)/, '诊断必须带源身份（按源去重的前提）');
+  // R26 §4：worker 的 source 改为与 L1 逐字一致（规范化 `sourceLabel`，不再是原始 URL 形态）
+  assert.match(hits[0]!, /source=测试源\(https___t\.com\)/, '诊断必须带源身份（按源去重的前提）');
   assert.deepEqual(out, ['', '', '', '', ''], '返回值仍须是空串');
 });
 

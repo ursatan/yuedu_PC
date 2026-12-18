@@ -1,8 +1,9 @@
 # ADR-0006：worker 池的崩溃补位与排队超时
 
-- **状态**：Proposed（提案，待评审；本轮不自行置为 Accepted）
+- **状态**：Accepted（R26 已落地，2026-12-18）
 - **日期**：2026-12-18
-- **适用**：`packages/core/src/sandbox/worker-pool.ts`（后续若需透传源标签，另涉 `packages/core/src/selector/js.ts`）
+- **适用**：`packages/core/src/sandbox/worker-pool.ts`（R26 另涉 `packages/core/src/sandbox/redact.ts`、`packages/core/src/selector/js.ts`、
+  `apps/server/src/app.ts` 与 `apps/server/src/batch-child.ts` 的内存上限各一行）
 
 ## 背景
 
@@ -50,3 +51,27 @@ R25 只读评审（`docs/ref/sandbox-audit-2026-12-18.md`）在 base `8c03861` �
 ## 修订记录
 
 - 2026-12-18：首版（Proposed）。证据基于 base `8c03861` 与 R25 探针（`scripts/probe-sandbox-r25.mts`）。
+- 2026-12-18：**R26 落地**（base `4c869c3`），状态改 `Accepted`。收口结果见下一节。
+
+## R26 收口结果（2026-12-18）
+
+| 决策 | 落点 | 实测（改前 → 改后） |
+|---|---|---|
+| 1 崩溃即补位 | `onError/onExit` → `onCrash`：`failAll`（保留）→ 摘死槽 `terminate` → `refill` → `flush`；补位失败计入 `__yueduPoolState.refillFailures` 并打 warn | 内存炸弹后 `poolRecovered` **false → true**；崩溃后新作业 `no-settle-3s → 39ms` |
+| 2 队列级截止 | `QueuedJob.deadline`（入队即计时）+ `flush` 派发前清扫 + 宿主定时器 `armQueueDeadline`（池全忙时也能按时 settle） | `timeoutMs=1000` 的排队作业：`no-settle-3s → 1001ms reject(JS_TIMEOUT)`；派发后超时仍走原 `terminate` |
+| 3 可观测 | 崩溃/补位失败走 `[sandbox-js]` warn + `recordBlock`（沿用 `sandbox-eval`，未新增事件名）；唤起细节只带 `reason` 级别信息 | 池状态字段 `{size, alive, refillFailures}` 可读 |
+| 4 不改 | `terminate` 仍是死循环唯一中断手段；返回值、`L131` 静态表、路由判据零改动 | 死循环 **808ms/800ms** 切断、心跳 79 ticks、其后 `6*7` 正常 |
+
+**同轮新增（不在本 ADR 原决策内，评审后补）**
+
+- 日志脱敏（`sandbox/redact.ts` 单一实现，宿主直调、worker 由 `redact.toString()` 注入）：三处日志的凭据串由「原样打印」变为掩码，普通文本（源地址、中文正文）不受影响。
+- `sourceLabel` 透传：worker 的 C-5 源身份与 L1 **逐字一致**（缺字段时仍回退字段快照）。
+- 主进程池 `memoryLimitMb: 256`（用户授权）：炸弹从「跑完且 RSS Δ≈318MB」变为「worker 被 V8 杀掉、RSS Δ≈4MB」。
+
+**与原决策的偏差**
+
+- 决策 1 原写「用 `WeakSet<Worker>` 区分主动回收与意外崩溃」。实现改用**「已 settle 就不再补位」**这一等价判据：
+  超时路径先置 `settled` 再 `terminate`，`exit` 回调进来时 `failAll` 返回 false，不会重复补位；主动回收路径在 `onMessage`
+  里已 `cleanup()` 摘掉 `exit/error` 监听。少一个容器，语义相同。
+- 决策 3 原写「新增 `sandbox-pool` 事件」，实现沿用现有 `sandbox-eval` 采样环 + 一条 warn，避免把诊断面扩成两套。
+

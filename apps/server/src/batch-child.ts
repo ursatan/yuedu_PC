@@ -111,6 +111,7 @@ function adaptiveConcurrency(): number {
 
 /**
  * worker 池单 worker 内存上限（B2 才设）。
+ * 默认 256MB（`YUEDU_BATCH_WORKER_MEM_MB` 可覆盖，下限 64），与主进程池 `apps/server/src/app.ts` 的 `memoryLimitMb: 256` 同一口径（R26 §5）。
  * `resourceLimits.maxOldGenerationSizeMb` 到顶时 worker 会被 V8 干掉 → 池自动补位
  * （`worker-pool` 的错误处理会 refill），本进程不受影响。
  */

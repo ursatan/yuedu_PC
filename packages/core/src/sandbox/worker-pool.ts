@@ -33,6 +33,7 @@ import { OK_HEADERS_SOURCE } from '../selector/ok-headers';
 import { shutterLiterals } from '../selector/java-shutter';
 import { recordBlock } from '../diag/block-stats';
 import { javaMemberDiagLog } from '../selector/java-member-diag'; // `C-5` worker 侧观测（与 L1 同一个去重/限流单例）
+import { redact } from './redact'; // R26 §3：日志脱敏（宿主直接调；worker 侧注入同一份函数源码）
 // `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）
 import { probeEnter, probeLeave } from '../diag/freeze-probe';
 
@@ -55,6 +56,7 @@ const { gzipSync, gunzipSync, inflateSync, deflateSync } = require('node:zlib');
 // （#624 收尾实测：YUEDU_JS_VM=0 下测试 780）。求值全局侧的污染由 runEval finally
 // 的原生复位兜底；这里是第二道防线（宿主基础设施不依赖可被脚本改写的全局）。
 var __yueduHostProxy = Proxy;
+var __yueduRedact = ${redact.toString()}; // R26 §3：与宿主 sandbox/redact.ts 同一份函数源码
 
 // —— URL 构造（Legado AnalyzeUrl 等价）——与宿主 L1 共用同一份源码 ——
 ${URL_PREP_SOURCE}
@@ -3002,9 +3004,10 @@ async function runEval(msg, retried) {
    * —— 第二步不带 mContent，必须能读到第一步设的内容（否则目录恒 0 章，见 #108）。
    */
   const ruleState = { content: __ruleContentPreset };
-  // C-5 worker 观测：源身份取宿主下发的字段快照（worker 没有 sourceLabel）；去重/限流仍回宿主同一个单例。
+  // C-5 worker 观测：源身份优先取宿主下发的 sourceLabel（R26 §4：与 L1 的 sourceId 逐字一致），
+  // 缺失时回退字段快照；去重/限流仍回宿主同一个单例。
   var __yueduF = bindings && bindings.__yueduSourceFields;
-  var __yueduDiagSrc = __yueduF ? String(__yueduF.bookSourceName || '(无名)') + '(' + String(__yueduF.bookSourceUrl || __yueduF.key || '') + ')' : '';
+  var __yueduDiagSrc = msg.sourceLabel ? String(msg.sourceLabel) : (__yueduF ? String(__yueduF.bookSourceName || '(无名)') + '(' + String(__yueduF.bookSourceUrl || __yueduF.key || '') + ')' : '');
   var __yueduDiagSeen = Object.create(null);
   var __YUEDU_JAVA_PROBE = { then: 1, toJSON: 1, inspect: 1, constructor: 1, prototype: 1, valueOf: 1, toString: 1, length: 1, name: 1, call: 1, apply: 1, bind: 1, nodeType: 1, hasOwnProperty: 1, asymmetricMatch: 1, $$typeof: 1 };
   // ⚠️ 用模块加载期捕获的 __yueduHostProxy 而不是裸 Proxy：java 桩是宿主基础设施，
@@ -3012,7 +3015,7 @@ async function runEval(msg, retried) {
   // （失败 = 整个 worker 报废，测试 780 在 YUEDU_JS_VM=0 下当场抓获）。
   const java = new __yueduHostProxy(
     {
-      log: (...a) => console.log('[sandbox-js]', ...a),
+      log: (...a) => console.log('[sandbox-js]', ...a.map((x) => __yueduRedact(String(x)))),
       // java.toast / java.longToast → 宿主（引擎侧收集后回传前端）
       // 用**同步** rpc 而不是 rpcNoWait：把消息交到宿主是让调用方拿到 toast 的前提，
       // 而 rpcNoWait 是「发完就走」，宿主处理发生在下一个事件循环 tick ——
@@ -4053,6 +4056,8 @@ interface PooledWorker {
   evals: number;
 }
 
+/** R26 §1③：崩溃槽作业的**固定错误码**（不进 `EngineErrorCode` 公共枚举；消费方仍按 `__yueduWorkerInfra` 判定通道故障） */
+export const WORKER_CRASH_CODE = 'WORKER_CRASH';
 /** 单块 SAB 的容量。刻意保持 4MB：它是**每块**（每 worker 一块）的常驻内存，池 4 个 = 16MB。 */
 const SAB_SIZE = 4 * 1024 * 1024;
 /** 头部 i32 个数（byte 0..31）；数据从 byte 32 起。与 `WORKER_SRC` 里的 `SAB_HEAD_I32` 必须一致。 */
@@ -4183,7 +4188,7 @@ export interface WorkerSandboxOptions {
   /**
    * `#753` B2：单 worker 的 V8 老生代上限（MB，0/未传 = 不设）。
    * 到顶时 worker 会被 V8 强制终止，`refill()` 自动补位 —— 用于把**批处理子进程**的
-   * worker 池关进笼子，防止某个源 JS 泄漏把整机内存吃穿（主进程默认不设，行为不变）。
+   * worker 池关进笼子，防止某个源 JS 泄漏把整机内存吃穿（主进程池同样传 256，见 `apps/server/src/app.ts`；R26 §5）。
    */
   memoryLimitMb?: number;
 }
@@ -4208,9 +4213,13 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     return pw;
   }
 
+  /** R26 §1③：补位失败计数（失败必须可观测，不许空转） */
+  let refillFailures = 0;
   function refill(): void {
-    // 超时/错误后补位，保持池容量
-    while (pool.length < size) pool.push(spawn());
+    // 超时/错误后补位，保持池容量；创建失败必须可观测（不许空转）
+    while (pool.length < size) {
+      try { pool.push(spawn()); } catch (e) { refillFailures += 1; console.warn(`[sandbox-js] worker 补位失败（pool=${pool.length}/${size}，累计 ${refillFailures} 次）：${String((e as Error)?.message ?? e)}`); return; }
+    }
   }
 
   /**
@@ -4280,12 +4289,15 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     libGlobalNames?: boolean;
     vm?: boolean;
     timeoutMs: number;
+    deadline: number; // R26 §2①：Date.now()+timeoutMs（0 = 不计时，保持原语义）
+    sourceLabel?: string; // R26 §4：C-5 源身份（与 L1 的 sourceId() 同一串，原样下发）
     rpc?: (method: string, args: unknown) => Promise<unknown>;
     resolve: (v: unknown) => void;
     reject: (e: unknown) => void;
   }
   const queue: QueuedJob[] = [];
   let flushArmed = false;
+  let queueTimer: ReturnType<typeof setTimeout> | undefined;
   /** 单批上限（够大以摊薄往返，够小以免一个慢作业拖住整批太久） */
   const BATCH_MAX = Math.max(1, Number(process.env['YUEDU_SANDBOX_BATCH'] ?? 32) || 32);
 
@@ -4299,8 +4311,25 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     });
   }
 
+  /** R26 §2①：队列级 deadline 的宿主定时器 —— 池全忙/全崩时没人触发 `flush`，排队作业仍要按时 settle。 */
+  function armQueueDeadline(): void {
+    if (queueTimer) clearTimeout(queueTimer);
+    queueTimer = undefined;
+    let next = 0;
+    for (const j of queue) if (j.deadline > 0 && (!next || j.deadline < next)) next = j.deadline;
+    if (!next) return;
+    queueTimer = setTimeout(() => { queueTimer = undefined; flush(); }, Math.max(0, next - Date.now()));
+    queueTimer.unref?.();
+  }
+
   function flush(): void {
     refill();
+    // R26 §2②：排队中已过期 ⇒ 直接以 JS_TIMEOUT 结束（不派发、不占 worker；与派发后的错误同码同形）
+    for (let i = queue.length - 1; i >= 0; i -= 1) {
+      const j = queue[i]!;
+      if (j.deadline > 0 && j.deadline <= Date.now()) { queue.splice(i, 1); j.reject(new EngineError('JS_TIMEOUT', 'parse', { engine: 'sandbox', sourceId: '-', rule: redact(j.code.slice(0, 60)), input: { timeoutMs: j.timeoutMs, note: '排队超时（未派发，宿主 RPC 等待不计）' }, trace: [], retryable: false })); }
+    }
+    armQueueDeadline();
     if (queue.length === 0) return;
     /**
      * `#628` **把批次均分给空闲 worker**（原实现让第一个 worker 吃掉整批 ⇒ 池退化成单线程）。
@@ -4374,7 +4403,7 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
     ): { evalMs: number; hostMs: number; rpcLagMs: number; rpc: number } => {
       const wallMs = Date.now() - dispatchedAt;
       const computeMs = Math.max(0, wallMs - hostMs);
-      const snippet = (jobs[0]?.code ?? '').replace(/\s+/g, ' ').slice(0, 90);
+      const snippet = redact((jobs[0]?.code ?? '').replace(/\s+/g, ' ').slice(0, 90));
       const detail = `jobs=${jobs.length} ${outcome} rpc=${rpcCalls} rpcLag=${Math.round(rpcLagMs)} code=${snippet}`;
       // 只记「慢求值/失败」：普通求值不写采样环，避免把 400 条容量挤掉（日志行为不变）
       if (outcome !== 'ok' || computeMs >= 100) recordBlock('sandbox-eval', computeMs, detail);
@@ -4418,13 +4447,14 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       }
       return err;
     };
-    const failAll = (err: unknown) => {
-      if (settled) return;
+    const failAll = (err: unknown): boolean => {
+      if (settled) return false;
       settled = true;
       cleanup();
       noteEval('fail');
       const tagged = markInfra(err);
       for (const j of jobs) j.reject(tagged);
+      return true;
     };
     const onBudgetExhausted = () => {
       if (settled) return;
@@ -4437,7 +4467,7 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
           new EngineError('JS_TIMEOUT', 'parse', {
             engine: 'sandbox',
             sourceId: '-',
-            rule: j.code.slice(0, 60),
+            rule: redact(j.code.slice(0, 60)),
             input: {
               timeoutMs,
               note: '纯计算超时（宿主 RPC 等待时间已扣除）',
@@ -4534,8 +4564,18 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       }
       release(pw, jobs.length);
     };
-    const onError = (e: Error) => failAll(e);
-    const onExit = () => failAll(new Error('sandbox worker 意外退出'));
+    /**
+     * R26 §1①：崩溃 ⇒ 摘死槽 → 补位 → 推进队列。改前只 `failAll`：死槽 `busy=true` 占位、`refill()` 认不出缺口。
+     * `failAll` 保留（作业照样以 `WORKER_CRASH_CODE` 明确失败）；超时路径已 settle 的直接返回（补位交给下一次 flush）。
+     */
+    const onCrash = (err: unknown) => {
+      if (!failAll(Object.assign(err instanceof Error ? err : new Error(String(err)), { code: WORKER_CRASH_CODE }))) return;
+      terminate(pw);
+      refill();
+      flush();
+    };
+    const onError = (e: Error) => onCrash(e);
+    const onExit = () => onCrash(new Error('sandbox worker 意外退出'));
     const worker = pw.worker;
 
     worker.on('message', onMessage);
@@ -4560,6 +4600,7 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
             // `#636`：同上白名单 —— 这条不发，worker 永远收不到（本轮实测踩过）
             ...(j.libGlobalNames ? { libGlobalNames: true } : {}),
             ...(j.vm ? { vm: true } : {}),
+            ...(j.sourceLabel ? { sourceLabel: j.sourceLabel } : {}),
           })),
         });
       } finally {
@@ -4612,6 +4653,8 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
        */
       libGlobalNames?: boolean;
       vm?: boolean;
+      /** R26 §4：C-5 的源身份（透传给 worker，与 L1 逐字一致；缺失时 worker 回退 `__yueduSourceFields`） */
+      sourceLabel?: string;
     }): Promise<T> {
       const timeoutMs = evalOpts.timeoutMs ?? defaultTimeoutMs;
       return new Promise<T>((resolve, reject) => {
@@ -4621,12 +4664,14 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
           hoistFns: evalOpts.hoistFns ?? [],
           hoistVars: evalOpts.hoistVars ?? [],
           timeoutMs,
+          deadline: timeoutMs > 0 ? Date.now() + timeoutMs : 0,
           ...(evalOpts.lib !== undefined ? { lib: evalOpts.lib } : {}),
           ...(evalOpts.libFns ? { libFns: evalOpts.libFns } : {}),
           ...(evalOpts.libVars ? { libVars: evalOpts.libVars } : {}),
           ...(evalOpts.chain ? { chain: true } : {}),
           ...(evalOpts.libGlobalNames ? { libGlobalNames: true } : {}),
           ...(evalOpts.vm ? { vm: true } : {}),
+          ...(evalOpts.sourceLabel ? { sourceLabel: evalOpts.sourceLabel } : {}),
           ...(evalOpts.rpc ? { rpc: evalOpts.rpc } : {}),
           resolve: resolve as (v: unknown) => void,
           reject,
@@ -4637,5 +4682,6 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
   };
   // 品牌标记：createHybridJsEvaluator 据此区分「真 worker 池」与测试桩
   Object.defineProperty(poolApi, '__yueduWorkerPool', { value: true });
+  Object.defineProperty(poolApi, '__yueduPoolState', { value: () => ({ size, alive: pool.length, refillFailures }) });
   return poolApi as JsSandboxPool & { __yueduWorkerPool: true };
 }
