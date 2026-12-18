@@ -2880,7 +2880,14 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       const keyword = req.keyword ?? '';
       const page = req.page ?? 1;
 
-      const { resp, scriptUrl } = await this.fetchRuleUrl(ctx, env, rule, tpl, { keyword, page });
+      /**
+       * `C-11` **列表 URL 型翻页**：调用方回传上一页的 `page.nextUrl` ⇒ **直接请求它**，
+       * 不再按 `page + 1` 重放模板（与 RSS `#306` 跨页通道同一语义）。
+       * 未回传（纯页码型源）⇒ 走原模板，行为与改前逐字相同。
+       */
+      const reqNextUrl = typeof req.nextUrl === 'string' ? req.nextUrl.trim() : '';
+
+      const { resp, scriptUrl } = await this.fetchRuleUrl(ctx, env, rule, reqNextUrl || tpl, { keyword, page });
       const { content } = parseResponse(resp);
       // Legado 给脚本的 baseUrl 是 `analyzeUrl.url`（**未编码**原始串，见 scriptUrl 注释）
       ctx.variables.set('baseUrl', scriptUrl ?? resp.url);
@@ -3092,6 +3099,25 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       dlog(ctx, `◇书籍总数:${items.length}`);
 
       /**
+       * `C-11` **下一页链接型翻页**（`ruleSearch.nextUrl` / `ruleExplore.nextUrl`）。
+       *
+       * 只做接线：规则解出的 URL 写进契约里**已存在**的 `page.nextUrl`（`contract/types.ts`），
+       * 由调用方翻页时原样回传。判据（写死）：未配置 / 求值为空 / 字面量 `null` / 求值抛错
+       * ⇒ **不产出该字段** —— 不用 `''` 或 `null` 冒充「有下一页」。
+       * 相对地址按**当前页**绝对化（与 `nextTocUrl` / `nextContentUrl` 同一口径）。
+       */
+      let pageNextUrl = '';
+      const nextUrlRule = typeof info.nextUrl === 'string' ? info.nextUrl.trim() : '';
+      if (nextUrlRule && nextUrlRule !== 'null') {
+        try {
+          const got = (await new AnalyzeRule(env).setContent(content, scriptUrl ?? resp.url).getString(nextUrlRule, true)).trim();
+          if (got && got !== 'null') pageNextUrl = got;
+        } catch {
+          /* 规则解析失败按「没有下一页」处理：不阻断本页结果（与未配置同形） */
+        }
+      }
+
+      /**
        * `#672` **「0 张卡片」必须留痕**（用户实测 花都动漫 / 爱看吧：网站能正常访问、列表 0 条、无任何错误）。
        *
        * 这两条的真因都是**站点改版**，与引擎无关：
@@ -3112,7 +3138,13 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       }
       const result: UnifiedListResult = {
         items,
-        page: { page, pageCount: 0, total: 0, hasMore: items.length > 0 },
+        page: {
+          page,
+          pageCount: 0,
+          total: 0,
+          hasMore: items.length > 0 || Boolean(pageNextUrl),
+          ...(pageNextUrl ? { nextUrl: pageNextUrl } : {}),
+        },
         ...(items.length ? {} : { hint: emptyHintOf(resp.body) }),
       };
       await persistSourceState(ctx);
@@ -3337,7 +3369,7 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
     env: AnalyzeEnv,
     rule: CompiledBookSource,
     rawUrl: string,
-    interp: { keyword?: string; page?: number; content?: unknown; probe?: boolean; timeoutFloorMs?: number } = {},
+    interp: { keyword?: string; page?: number; content?: unknown; probe?: boolean; timeoutFloorMs?: number; sourceRegex?: string } = {},
   ) {
     const keyword = interp.keyword ?? '';
     const page = interp.page ?? 1;
@@ -3789,8 +3821,15 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
         // 一个函数调用出结果，不必先塞二进制再走下面的 hex 转换。
         resp = { status: 200, headers: {}, body: dataUriBody.toString('hex'), url };
       } else if (!bodyAsHex && wantWebView && ctx.webRenderer) {
+        // `B-1` ContentRule.sourceRegex：只在 webView 分支透传给渲染器（已有参数路径，见 core/net/render.ts）
+        const sourceRegex = typeof interp.sourceRegex === 'string' ? interp.sourceRegex.trim() : '';
+        if (sourceRegex) {
+          try { new RegExp(sourceRegex); } catch (e) {
+            throw new EngineError('RULE_PARSE', 'request', { engine: this.kind, sourceId: ctx.sourceId, rule: `ruleContent.sourceRegex 不是合法正则：${sourceRegex}`, cause: errText(e), trace: ctx.trace.tail(20) });
+          }
+        }
         // `#658` 用 let：撞盾时宿主过闸通道（renderChallenge）可能换一份更好的 HTML 进来
-        let html = await ctx.webRenderer(url, webJs ? { js: webJs } : undefined);
+        let html = await ctx.webRenderer(url, webJs || sourceRegex ? { ...(webJs ? { js: webJs } : {}), ...(sourceRegex ? { sourceRegex } : {}) } : undefined);
         /**
          * `#643` **渲染层拿到的是过闸/验证页时必须留痕**（aff `www.asianfanfics.com` 实测）。
          *
@@ -5948,7 +5987,10 @@ export class LegadoEngine implements RuleEngine<CompiledBookSource, unknown> {
       }
 
       // 正文页（chapterUrl 支持 ,{options} 尾巴与 js 构造，统一走请求构造器）
-      const { resp, scriptUrl } = await this.fetchRuleUrl(ctx, env, rule, chapterUrl, {});
+      // `B-1`：`ruleContent.sourceRegex` 只在 webView 分支被消费（见 fetchRuleUrl）
+      const { resp, scriptUrl } = await this.fetchRuleUrl(ctx, env, rule, chapterUrl, {
+        ...(typeof c.sourceRegex === 'string' && c.sourceRegex.trim() ? { sourceRegex: c.sourceRegex.trim() } : {}),
+      });
       /**
        * `#334` 正文页状态码闸门：拿到 4xx/5xx 直接抛 NETWORK，**不再把错误页当正文**。
        *

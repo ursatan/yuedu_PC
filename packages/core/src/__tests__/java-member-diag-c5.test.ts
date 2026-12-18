@@ -46,7 +46,7 @@ test('C-5 ② 连续调 5 次：诊断仍 1 条（源 + 成员名去重）', () 
   const ev = createJsEvaluator({ variables: createVariableStore(), sourceLabel: '源A(https___a.com)' });
   const { out, warns } = captureWarn(() => {
     const got: unknown[] = [];
-    for (let i = 0; i < 5; i += 1) got.push(ev(`java.createSign('x')`, {}));
+    for (let i = 0; i < 5; i += 1) got.push(ev(`java.gbkToUtf8('x')`, {}));
     return got;
   });
   assert.deepEqual(out, ['', '', '', '', ''], '5 次调用的返回值都必须仍是空串');

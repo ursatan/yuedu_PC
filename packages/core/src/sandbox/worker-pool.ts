@@ -46,7 +46,7 @@ import { probeEnter, probeLeave } from '../diag/freeze-probe';
  */
 const WORKER_SRC = String.raw`
 const { parentPort } = require('node:worker_threads');
-const { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, createPrivateKey, createPublicKey, privateDecrypt, publicDecrypt, privateEncrypt, publicEncrypt } = require('node:crypto');
+const { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, createPrivateKey, createPublicKey, privateDecrypt, publicDecrypt, privateEncrypt, publicEncrypt, createSign, verify } = require('node:crypto');
 const { gzipSync, gunzipSync, inflateSync, deflateSync } = require('node:zlib');
 
 // 宿主基础设施用的**原生 Proxy**（模块加载期捕获，此后永不被源脚本污染）。
@@ -294,6 +294,40 @@ function wrapPkcs1Public(pkcs1) {
   var bits = Buffer.concat([Buffer.from([0x03]), derLen(pkcs1.length + 1), Buffer.from([0x00]), pkcs1]);
   var inner = Buffer.concat([RSA_ALG_ID, bits]);
   return Buffer.concat([Buffer.from([0x30]), derLen(inner.length), inner]);
+}
+// B-12 createSign 的 charset -> Buffer 编码（与宿主 selector/js.ts 的 signCharsetOf 同一判据）
+function signCharset(cs) {
+  var k = String(cs == null ? '' : cs).trim().toLowerCase().replace(/[_-]/g, '');
+  if (!k || k === 'utf8') return 'utf-8';
+  if (k === 'utf16le' || k === 'unicode') return 'utf16le';
+  if (k === 'latin1' || k === 'iso88591') return 'latin1';
+  if (k === 'ascii') return 'ascii';
+  if (k === 'base64') return 'base64';
+  if (k === 'hex') return 'hex';
+  throw new Error('createSign: 不支持的 charset「' + String(cs) + '」（可用 UTF-8 / UTF-16LE / ISO-8859-1 / ASCII）');
+}
+// B-12 createSign 的密钥解析（PEM 或 base64 DER；PKCS1 自动包一层，与 createAsymmetricCrypto 同口径）
+function readSignKey(v, priv) {
+  if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
+    var der0 = Buffer.isBuffer(v) ? v : Buffer.from(v);
+    if (priv) {
+      try { return createPrivateKey({ key: der0, format: 'der', type: 'pkcs8' }); }
+      catch (e) { return createPrivateKey({ key: wrapPkcs1Private(der0), format: 'der', type: 'pkcs8' }); }
+    }
+    try { return createPublicKey({ key: der0, format: 'der', type: 'spki' }); }
+    catch (e) { return createPublicKey({ key: wrapPkcs1Public(der0), format: 'der', type: 'spki' }); }
+  }
+  var text = String(v == null ? '' : v).trim();
+  if (/-----BEGIN [A-Z ]+-----/.test(text)) {
+    return priv ? createPrivateKey({ key: text }) : createPublicKey({ key: text });
+  }
+  var der = Buffer.from(text.replace(/\s+/g, ''), 'base64');
+  if (priv) {
+    try { return createPrivateKey({ key: der, format: 'der', type: 'pkcs8' }); }
+    catch (e) { return createPrivateKey({ key: wrapPkcs1Private(der), format: 'der', type: 'pkcs8' }); }
+  }
+  try { return createPublicKey({ key: der, format: 'der', type: 'spki' }); }
+  catch (e) { return createPublicKey({ key: wrapPkcs1Public(der), format: 'der', type: 'spki' }); }
 }
 
 // —— 与宿主 L1（core/selector/js.ts）同名的工具函数：两处需同步维护 ——
@@ -3416,6 +3450,26 @@ async function runEval(msg, retried) {
           },
         };
         return self;
+      },
+      /**
+       * B-12 createSign(charset, content, privateKey, publicKey?, type?)
+       * 与 L1（selector/js.ts 同批）逐条同面：SHA256withRSA 缺省、RSA=SHA1withRSA、
+       * 返回 base64 签名、传 publicKey 先验签；未知类型/charset 抛可读错误。
+       * 本段在 String.raw 模板内 —— 注释禁反引号。
+       */
+      createSign: (charset, content, privateKey, publicKey, type) => {
+        var javaType = String(type == null ? '' : type).trim() || 'SHA256withRSA';
+        var algMap = { RSA: 'RSA-SHA1', SHA1WITHRSA: 'RSA-SHA1', SHA224WITHRSA: 'RSA-SHA224', SHA256WITHRSA: 'RSA-SHA256', SHA384WITHRSA: 'RSA-SHA384', SHA512WITHRSA: 'RSA-SHA512', MD5WITHRSA: 'RSA-MD5' };
+        var alg = algMap[javaType.replace(/[\s_-]/g, '').toUpperCase()];
+        if (!alg) throw new Error('createSign: 不支持的签名类型「' + javaType + '」（可用：SHA256withRSA / SHA1withRSA / SHA224withRSA / SHA384withRSA / SHA512withRSA / MD5withRSA / RSA）');
+        var data = Buffer.from(String(content == null ? '' : content), signCharset(charset));
+        var signer = createSign(alg);
+        signer.update(data);
+        var sig = signer.sign(readSignKey(privateKey, true));
+        if (publicKey != null && String(publicKey).trim() !== '') {
+          if (!verify(alg, data, readSignKey(publicKey, false), sig)) return '';
+        }
+        return sig.toString('base64');
       },
       androidId: () => '0000000000000000',
       timeFormat: (t, fmt) => timeFmt(Number(t), typeof fmt === 'string' ? fmt : 'yyyy/MM/dd HH:mm'),

@@ -35,7 +35,7 @@ import { unescapeHtml4, formatText } from './html-format';
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
 let OpenCC: any = null;
 try { OpenCC = require('opencc-js'); } catch { /* 降级 */ }
-import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, privateDecrypt, publicDecrypt, privateEncrypt, publicEncrypt } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, privateDecrypt, publicDecrypt, privateEncrypt, publicEncrypt, createSign as nodeCreateSign, verify as nodeVerify } from 'node:crypto';
 import type { VariableStore, WebRendererHook } from '../contract/engine';
 import { recordBlock } from '../diag/block-stats';
 // `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）：标记快路同步段，定位停摆是否落在这里
@@ -1821,6 +1821,48 @@ function wrapDerPkcs1Public(pkcs1: Buffer): Buffer {
   const bits = Buffer.concat([Buffer.from([0x03]), derLen(pkcs1.length + 1), Buffer.from([0x00]), pkcs1]);
   const inner = Buffer.concat([RSA_ALG_ID, bits]);
   return Buffer.concat([Buffer.from([0x30]), derLen(inner.length), inner]);
+}
+
+/**
+ * `B-12` `java.createSign` 的 charset → Buffer 编码（Legado 源几乎只用 UTF-8）。
+ * 不认识的 charset **抛可读错误**：静默按 UTF-8 处理会让签名与站点对不上，表现为「登录失败」。
+ */
+function signCharsetOf(charset: unknown): BufferEncoding {
+  const k = String(charset ?? '').trim().toLowerCase().replace(/[_-]/g, '');
+  if (!k || k === 'utf8') return 'utf-8';
+  if (k === 'utf16le' || k === 'unicode') return 'utf16le';
+  if (k === 'latin1' || k === 'iso88591') return 'latin1';
+  if (k === 'ascii') return 'ascii';
+  if (k === 'base64') return 'base64';
+  if (k === 'hex') return 'hex';
+  throw new Error(`createSign: 不支持的 charset「${String(charset)}」（可用 UTF-8 / UTF-16LE / ISO-8859-1 / ASCII）`);
+}
+
+/**
+ * `B-12` `java.createSign` 的密钥解析：**PEM**（`BEGIN …`）或 **base64 DER**；
+ * DER 按 PKCS8（私）/ SPKI（公）解，失败再按 PKCS1 自动包一层（与 `createAsymmetricCrypto` 同口径）。
+ */
+function readSignKey(v: unknown, priv: boolean): ReturnType<typeof createPrivateKey> {
+  if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
+    const der = Buffer.isBuffer(v) ? v : Buffer.from(v);
+    if (priv) {
+      try { return createPrivateKey({ key: der, format: 'der', type: 'pkcs8' }); }
+      catch { return createPrivateKey({ key: wrapDerPkcs1Private(der), format: 'der', type: 'pkcs8' }); }
+    }
+    try { return createPublicKey({ key: der, format: 'der', type: 'spki' }); }
+    catch { return createPublicKey({ key: wrapDerPkcs1Public(der), format: 'der', type: 'spki' }); }
+  }
+  const text = String(v ?? '').trim();
+  if (/-----BEGIN [A-Z ]+-----/.test(text)) {
+    return priv ? createPrivateKey({ key: text }) : createPublicKey({ key: text });
+  }
+  const der = Buffer.from(text.replace(/\s+/g, ''), 'base64');
+  if (priv) {
+    try { return createPrivateKey({ key: der, format: 'der', type: 'pkcs8' }); }
+    catch { return createPrivateKey({ key: wrapDerPkcs1Private(der), format: 'der', type: 'pkcs8' }); }
+  }
+  try { return createPublicKey({ key: der, format: 'der', type: 'spki' }); }
+  catch { return createPublicKey({ key: wrapDerPkcs1Public(der), format: 'der', type: 'spki' }); }
 }
 
 /**
@@ -4273,6 +4315,40 @@ function attachExtendedJavaApi(
         Buffer.from((self.encrypt as (d: unknown, u?: unknown) => Uint8Array)(data, usePublicKey)).toString('hex'),
     };
     return self;
+  };
+  /**
+   * `B-12` **createSign**（上游 `JsExtensions.kt`：`createSign(charset, content, privateKey, publicKey?, type?)`）。
+   *
+   * 语义（逐条对齐上游）：
+   *  · `type` 是 Java `Signature` 算法名，缺省 `SHA256withRSA`；`RSA` 等价 SHA1withRSA；
+   *  · 私钥/公钥收 PEM 或 base64 DER（见 `readSignKey`）；
+   *  · 返回 **base64** 签名；传了 `publicKey` ⇒ 先验签，验不过返回 `''`（上游同形）；
+   *  · **未知 type / charset 抛可读错误**（不静默返回空串——那会把「规则写错」伪装成「签名失败」）。
+   * 只依赖 Node 内置 `crypto`；worker 侧同一面（`sandbox/worker-pool.ts`，两处需同步维护）。
+   */
+  base.createSign = (charset: unknown, content: unknown, privateKey: unknown, publicKey?: unknown, type?: unknown) => {
+    const javaType = String(type ?? '').trim() || 'SHA256withRSA';
+    const algMap: Record<string, string> = {
+      RSA: 'RSA-SHA1',
+      SHA1WITHRSA: 'RSA-SHA1',
+      SHA224WITHRSA: 'RSA-SHA224',
+      SHA256WITHRSA: 'RSA-SHA256',
+      SHA384WITHRSA: 'RSA-SHA384',
+      SHA512WITHRSA: 'RSA-SHA512',
+      MD5WITHRSA: 'RSA-MD5',
+    };
+    const alg = algMap[javaType.replace(/[\s_-]/g, '').toUpperCase()];
+    if (!alg) {
+      throw new Error(`createSign: 不支持的签名类型「${javaType}」（可用：SHA256withRSA / SHA1withRSA / SHA224withRSA / SHA384withRSA / SHA512withRSA / MD5withRSA / RSA）`);
+    }
+    const data = Buffer.from(String(content ?? ''), signCharsetOf(charset));
+    const signer = nodeCreateSign(alg);
+    signer.update(data);
+    const sig = signer.sign(readSignKey(privateKey, true));
+    if (publicKey != null && String(publicKey).trim() !== '') {
+      if (!nodeVerify(alg, data, readSignKey(publicKey, false), sig)) return '';
+    }
+    return sig.toString('base64');
   };
   base.toNumChapter = (s: unknown) => {
     const str = s == null ? null : String(s);

@@ -67,14 +67,14 @@ test('C-5 worker ② 两个不同成员 ⇒ 2 条 diag', async () => {
   const ev = makeEvaluator();
   const { warns } = await captureWarn(async () => {
     await Promise.resolve(ev(`java.utf8ToGbk('中文')`, { __yueduSourceFields: FIELDS }));
-    await Promise.resolve(ev(`java.createSign('x')`, { __yueduSourceFields: FIELDS }));
+    await Promise.resolve(ev(`java.gbkToUtf8('x')`, { __yueduSourceFields: FIELDS }));
     await new Promise((r) => setTimeout(r, 80));
   });
   assert.equal(ev.__yueduRouteStats.worker, 2, '两次都必须走 worker');
   const hits = memberWarns(warns);
   assert.equal(hits.length, 2, `两个成员各报 1 条，实得：${JSON.stringify(hits)}`);
   assert.match(hits[0]!, /member=java\.utf8ToGbk/);
-  assert.match(hits[1]!, /member=java\.createSign/);
+  assert.match(hits[1]!, /member=java\.gbkToUtf8/);
 });
 
 test('C-5 worker ③ 返回值与改前逐字相同（写死期望值）', async () => {

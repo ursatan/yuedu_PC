@@ -134,7 +134,9 @@ export interface SyncRenderOptions {
   budgetMs?: number;
   /** 硬超时（ms），默认 25000 */
   timeoutMs?: number;
-  /** 子资源 URL 正则（Legado sourceRegex）：在渲染后的 DOM 里找匹配的绝对 URL 返回 */
+  /** 子资源 URL 正则（Legado sourceRegex）：在渲染后的 DOM 里找匹配的绝对 URL 返回。
+   *  两个喂参方：`java.webViewGetSource`（L1 同步路径）与 `ruleContent.sourceRegex`
+   *  （引擎 webView 分支经宿主渲染器透传；本文件只消费参数，不新增语义）。 */
   sourceRegex?: string;
 }
 

@@ -19,8 +19,12 @@
 import { JAVA_RULE_BRIDGE_METHODS, javaStubMethodNames } from '../selector/js';
 
 /**
- * **worker 侧比 L1 多出来的**方法（30 个；`Object.keys(java)` 在真 worker 里的 L1 差集，2026-12-12 实测）。
- * 里面有对称/非对称加密、简繁转换、`head`、`getStrResponse`、`util`（`java.util.*`）等。
+ * **worker 侧注册面**（31 个；`Object.keys(java)` 在真 worker 里的 L1 差集 + `createSign`）。
+ * 里面有对称/非对称加密、签名、简繁转换、`head`、`getStrResponse`、`util`（`java.util.*`）等。
+ *
+ * ⚠️ `createSign`（B-12）是**两端同补**：它既在 L1 的 `makeJavaStub` 里，也在 worker 面里；
+ * 列在这里是为了让「注册表 ⇄ 真 worker 的 `Object.keys`」对拍（`java-methods-1033.test.ts`）
+ * 双向都不漏 —— 少列会误报 L131，多列会漏报。
  */
 export const JAVA_WORKER_METHODS: readonly string[] = [
   'aesBase64DecodeToString',
@@ -43,6 +47,7 @@ export const JAVA_WORKER_METHODS: readonly string[] = [
   'tripleDESEncodeArgsBase64Str',
   'htmlFormat',
   'createAsymmetricCrypto',
+  'createSign',
   't2s',
   's2t',
   'head',
