@@ -32,6 +32,7 @@ import { OK_HEADERS_SOURCE } from '../selector/ok-headers';
 // `#612` 上游 ClassShutter 黑名单（宿主与 worker 同一来源）
 import { shutterLiterals } from '../selector/java-shutter';
 import { recordBlock } from '../diag/block-stats';
+import { javaMemberDiagLog } from '../selector/java-member-diag'; // `C-5` worker 侧观测（与 L1 同一个去重/限流单例）
 // `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）
 import { probeEnter, probeLeave } from '../diag/freeze-probe';
 
@@ -3001,6 +3002,11 @@ async function runEval(msg, retried) {
    * —— 第二步不带 mContent，必须能读到第一步设的内容（否则目录恒 0 章，见 #108）。
    */
   const ruleState = { content: __ruleContentPreset };
+  // C-5 worker 观测：源身份取宿主下发的字段快照（worker 没有 sourceLabel）；去重/限流仍回宿主同一个单例。
+  var __yueduF = bindings && bindings.__yueduSourceFields;
+  var __yueduDiagSrc = __yueduF ? String(__yueduF.bookSourceName || '(无名)') + '(' + String(__yueduF.bookSourceUrl || __yueduF.key || '') + ')' : '';
+  var __yueduDiagSeen = Object.create(null);
+  var __YUEDU_JAVA_PROBE = { then: 1, toJSON: 1, inspect: 1, constructor: 1, prototype: 1, valueOf: 1, toString: 1, length: 1, name: 1, call: 1, apply: 1, bind: 1, nodeType: 1, hasOwnProperty: 1, asymmetricMatch: 1, $$typeof: 1 };
   // ⚠️ 用模块加载期捕获的 __yueduHostProxy 而不是裸 Proxy：java 桩是宿主基础设施，
   // 不能因为上一条求值污染了求值全局的 Proxy（var Proxy = "1,2,3"）就构造失败
   // （失败 = 整个 worker 报废，测试 780 在 YUEDU_JS_VM=0 下当场抓获）。
@@ -3590,7 +3596,11 @@ async function runEval(msg, retried) {
         UUID: { randomUUID: () => (globalThis.crypto && globalThis.crypto.randomUUID ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2)) },
       }, { get: (t, p) => (p in t ? t[p] : () => '') }),
     },
-    { get: (t, p) => (p in t ? t[p] : () => '') },
+    { get: (t, p) => {
+      if (p in t) return t[p];
+      if (typeof p === 'string' && !__YUEDU_JAVA_PROBE[p] && !__yueduDiagSeen[p]) { __yueduDiagSeen[p] = 1; rpcNoWait('javaMemberDiag', { source: __yueduDiagSrc, member: p }); }
+      return () => '';
+    } },
   );
   /**
    * 类CA（2026-10-26）：cookie 的**全部读写都回宿主源级 CookieStore**。
@@ -4462,6 +4472,12 @@ export function createWorkerSandboxPool(opts: WorkerSandboxOptions = {}): JsSand
       // worker 的 RPC 请求：按 `job` 路由回发起它的那个作业（批内顺序执行 ⇒ 一一对应）
       if (m.kind === 'rpc') {
         const callId = Number(m.callId);
+        // `C-5`：worker 的未实现 java.* 成员只报一次（去重/限流/日志格式与 L1 同一份实现）。
+        if (String(m.method) === 'javaMemberDiag') {
+          const a = (m.args ?? {}) as { source?: unknown; member?: unknown };
+          if (typeof a.member === 'string' && a.member) javaMemberDiagLog.note(String(a.source ?? ''), a.member);
+          return;
+        }
         const owner = jobs[Number(m.job ?? 0) || 0] ?? jobs[0];
         const handler = owner?.rpc;
         if (!handler) {

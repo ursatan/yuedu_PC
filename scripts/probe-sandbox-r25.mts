@@ -1,0 +1,309 @@
+#!/usr/bin/env node
+/**
+ * R25 sandbox 只读探针（`docs/ref/sandbox-audit-2026-12-18.md` 的可复算证据）。
+ *
+ * 口径：
+ *  · **只读**：只调用 `packages/core/src/sandbox/*` 的现有导出，不改任何 `packages/` 源码；
+ *  · **不联网**：10 个 fixture 全部自造（算术 / JSON / 正则 / 哈希 / base64 / 循环）；
+ *  · **可安全中断**：死循环与内存炸弹各自跑在**子进程**里，父进程硬超时后 `SIGKILL`，
+ *    CI 不会被拖死；
+ *  · `--json` 输出与 markdown 表同源（同一份 results 对象），可直接复算。
+ *
+ * 用法：
+ *   node --import tsx scripts/probe-sandbox-r25.mts
+ *   node --import tsx scripts/probe-sandbox-r25.mts --json
+ *   # 子进程内部入口（父进程使用，不要手调）
+ *   node --import tsx scripts/probe-sandbox-r25.mts --child=loop
+ */
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import { createWorkerSandboxPool } from '../packages/core/src/sandbox/worker-pool.ts';
+import { createHybridJsEvaluator, createJsEvaluator } from '../packages/core/src/selector/js.ts';
+import { createVariableStore } from '../packages/core/src/store.ts';
+import { javaMemberDiagLog } from '../packages/core/src/selector/java-member-diag.ts';
+
+const SELF = fileURLToPath(import.meta.url);
+
+/** 10 条自造 fixture：覆盖纯计算/字符串/JSON/正则/摘要/编码/时间，均不发网络请求。 */
+const FIXTURES: Array<[string, string]> = [
+  ['arith', '1+2*3'],
+  ['json', 'var o=JSON.parse(\'{"a":[1,2,3]}\'); o.a[1]'],
+  ['regex', '"a1b2".replace(/\\d/g, "#")'],
+  ['md5', 'java.md5Encode("abc")'],
+  ['base64', 'java.base64Encode("hello")'],
+  ['uri', 'java.encodeURI("中文 a")'],
+  ['loop-sum', 'var s=0; for (var i=0;i<10000;i++) s+=i; s'],
+  ['str-build', 'var s=""; for (var i=0;i<1000;i++) s+=String(i%10); s.length'],
+  ['time', 'java.timeFormat(1700000000000)'],
+  ['sort', 'var a=[5,3,1,4,2]; a.sort(function(x,y){return x-y}); a.join(",")'],
+];
+
+type Json = Record<string, unknown>;
+
+function pct(sorted: number[], p: number): number {
+  if (!sorted.length) return 0;
+  const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
+  return sorted[Math.max(0, idx)] as number;
+}
+
+async function caseNormal(): Promise<Json> {
+  const pool = createWorkerSandboxPool({ size: 4, defaultTimeoutMs: 5000 });
+  // 预热 1 次：把 worker 线程启动 / WORKER_SRC 编译成本排除在 P50/P95 之外（单独报）。
+  const warm0 = Date.now();
+  await pool.eval({ code: '1', vm: true });
+  const warmupMs = Date.now() - warm0;
+  const rows: Array<{ name: string; ms: number; value: string }> = [];
+  for (const [name, code] of FIXTURES) {
+    const t0 = Date.now();
+    const v = await pool.eval({ code, vm: true });
+    rows.push({ name, ms: Date.now() - t0, value: JSON.stringify(v) });
+  }
+  const times = rows.map((r) => r.ms).sort((a, b) => a - b);
+  const total = times.reduce((a, b) => a + b, 0);
+  // 隔离面（不计入 P50/P95）：规则代码在 vm / 非 vm 两种模式下能看见的宿主能力。
+  const surface = '[typeof process, typeof require, typeof Buffer, typeof console, typeof fetch].join(",")';
+  const surfaceVm = await pool.eval({ code: surface, vm: true });
+  const surfaceNonVm = await pool.eval({ code: surface, vm: false });
+  return {
+    case: 'normal',
+    poolSize: 4,
+    fixtures: rows,
+    warmupMs,
+    workerTasks: rows.length,
+    l1Tasks: 0,
+    p50Ms: pct(times, 50),
+    p95Ms: pct(times, 95),
+    avgMs: Math.round((total / times.length) * 100) / 100,
+    maxMs: times[times.length - 1] ?? 0,
+    /** `process,require,Buffer,console,fetch` 的 typeof（vm 默认 / YUEDU_JS_VM=0 回退档） */
+    surface: { vm: surfaceVm, nonVm: surfaceNonVm },
+  };
+}
+
+async function caseLoop(): Promise<Json> {
+  const pool = createWorkerSandboxPool({ size: 1, defaultTimeoutMs: 800 });
+  let ticks = 0;
+  const heartbeat = setInterval(() => { ticks += 1; }, 10);
+  heartbeat.unref?.();
+  const t0 = Date.now();
+  let cut = false;
+  let code = '';
+  let message = '';
+  try {
+    await pool.eval({ code: 'while(true){}', vm: true, timeoutMs: 800 });
+  } catch (e) {
+    cut = true;
+    code = String((e as { code?: string }).code ?? '');
+    message = String((e as Error).message ?? e);
+  }
+  const cutMs = Date.now() - t0;
+  clearInterval(heartbeat);
+  const alive0 = Date.now();
+  const after = await pool.eval({ code: '6*7', vm: true, timeoutMs: 1000 });
+  const afterMs = Date.now() - alive0;
+  return {
+    case: 'loop',
+    budgetMs: 800,
+    cut,
+    cutMs,
+    errorCode: code,
+    message,
+    heartbeatTicks: ticks,
+    mainResponsive: after === 42,
+    afterEvalMs: afterMs,
+  };
+}
+
+async function caseBomb(): Promise<Json> {
+  const pool = createWorkerSandboxPool({ size: 1, defaultTimeoutMs: 5000, memoryLimitMb: 48 });
+  const rss0 = process.memoryUsage().rss;
+  const t0 = Date.now();
+  const bomb = pool
+    .eval({
+      code: 'var a=[]; for (var i=0;i<1e6;i++){ a.push(new Array(10000).fill(i)); } a.length',
+      vm: true,
+      timeoutMs: 5000,
+    })
+    .then((v) => ({ kind: 'resolved', value: JSON.stringify(v) }))
+    .catch((e) => ({ kind: 'rejected', value: String((e as Error).message ?? e) }));
+  const bombOut = await Promise.race([
+    bomb,
+    new Promise<{ kind: string; value: string }>((r) => setTimeout(() => r({ kind: 'guard', value: 'no-settle-8s' }), 8000)),
+  ]);
+  const bombMs = Date.now() - t0;
+  // 崩溃后池是否还能接活：给 3s，超时即视为「任务静默丢失 / 槽位泄漏」。
+  const t1 = Date.now();
+  const after = await Promise.race([
+    pool
+      .eval({ code: '7*6', vm: true, timeoutMs: 1000 })
+      .then((v) => ({ kind: 'resolved', value: JSON.stringify(v) }))
+      .catch((e) => ({ kind: 'rejected', value: String((e as Error).message ?? e) })),
+    new Promise<{ kind: string; value: string }>((r) => setTimeout(() => r({ kind: 'guard', value: 'no-settle-3s' }), 3000)),
+  ]);
+  return {
+    case: 'bomb',
+    memoryLimitMb: 48,
+    bomb: bombOut,
+    bombMs,
+    after: after.kind === 'resolved' ? after : { kind: after.kind, value: after.value },
+    afterMs: Date.now() - t1,
+    poolRecovered: after.kind === 'resolved' && after.value === '42',
+    rssDeltaMb: Math.round(((process.memoryUsage().rss - rss0) / 1048576) * 10) / 10,
+  };
+}
+
+function captureWarn<T>(fn: () => Promise<T>): Promise<{ out: T; warns: string[] }> {
+  const warns: string[] = [];
+  const orig = console.warn;
+  console.warn = (...a: unknown[]) => { warns.push(a.map((x) => String(x)).join(' ')); };
+  return fn().finally(() => { console.warn = orig; }).then((out) => ({ out, warns }));
+}
+
+async function caseC5(): Promise<Json> {
+  const sourceLabel = '探针源(https___probe.local)';
+  const fields = { bookSourceName: '探针源', bookSourceUrl: 'https://probe.local' };
+  // —— L1 参照：同一源标签，5 次调用 ——
+  javaMemberDiagLog.reset();
+  const l1 = createJsEvaluator({ variables: createVariableStore(), sourceLabel });
+  const l1run = await captureWarn(async () => {
+    const got: unknown[] = [];
+    for (let i = 0; i < 5; i += 1) got.push(l1(`java.utf8ToGbk('中文')`, {}));
+    return got;
+  });
+  const l1diag = l1run.warns.filter((w) => w.includes('[java-member]'));
+  // —— worker 路径：pool + hybrid（source 字段快照是 worker 侧唯一的源身份来源）——
+  javaMemberDiagLog.reset();
+  const pool = createWorkerSandboxPool({ size: 1, defaultTimeoutMs: 5000 });
+  const ev = createHybridJsEvaluator({ variables: createVariableStore(), pool, sourceLabel });
+  const wrun = await captureWarn(async () => {
+    const got: unknown[] = [];
+    for (let i = 0; i < 5; i += 1) got.push(await Promise.resolve(ev(`java.utf8ToGbk('中文')`, { __yueduSourceFields: fields })));
+    await new Promise((r) => setTimeout(r, 80)); // 等 fire-and-forget 的 diag RPC 落日志
+    return got;
+  });
+  const wdiag = wrun.warns.filter((w) => w.includes('[java-member]'));
+  const stats = (ev as unknown as Record<string, unknown>)['__yueduRouteStats'] as Json;
+  return {
+    case: 'c5',
+    returns: wrun.out,
+    allEmpty: (wrun.out as unknown[]).every((v) => v === ''),
+    workerDiagCount: wdiag.length,
+    workerDiagLines: wdiag,
+    workerRoute: stats,
+    l1Reference: { returns: l1run.out, diagCount: l1diag.length, diagLines: l1diag },
+  };
+}
+
+const CHILD_CASES: Record<string, () => Promise<Json>> = {
+  normal: caseNormal,
+  loop: caseLoop,
+  bomb: caseBomb,
+  c5: caseC5,
+};
+
+/** 每个用例的父进程硬超时（ms）：子进程再慢也被 SIGKILL，CI 不卡死。 */
+const HARD_TIMEOUT: Record<string, number> = { normal: 60_000, loop: 20_000, bomb: 30_000, c5: 30_000 };
+
+function runChild(name: string): Promise<Json> {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const p = spawn(process.execPath, ['--import', 'tsx', SELF, `--child=${name}`], {
+      // Windows：`new URL('..').pathname` 会带前导 `/`（`/F:/yuedu_PC/`），spawn 的 cwd 非法 ⇒ ENOENT。
+      // 必须走 fileURLToPath 才能跨平台（R25 合并时实测）。
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, YUEDU_JS_VM: process.env['YUEDU_JS_VM'] ?? '1' },
+    });
+    let stdout = '';
+    let stderr = '';
+    p.stdout.on('data', (d) => { stdout += String(d); });
+    p.stderr.on('data', (d) => { stderr += String(d); });
+    const hard = HARD_TIMEOUT[name] ?? 30_000;
+    const timer = setTimeout(() => { p.kill('SIGKILL'); }, hard);
+    p.on('close', (code, signal) => {
+      clearTimeout(timer);
+      const line = stdout.split('\n').filter((l) => l.startsWith('__PROBE_JSON__')).pop();
+      let result: Json;
+      if (line) {
+        try { result = JSON.parse(line.slice('__PROBE_JSON__'.length)) as Json; }
+        catch (e) { result = { case: name, error: `JSON 解析失败：${String(e)}` }; }
+      } else {
+        result = { case: name, error: `子进程无结果（code=${code} signal=${signal}）`, stderr: stderr.slice(-2000) };
+      }
+      resolve({ ...result, childMs: Date.now() - t0, childExit: code, childSignal: signal });
+    });
+  });
+}
+
+function mdTable(results: Json[]): string {
+  const lines: string[] = [];
+  const normal = results.find((r) => r['case'] === 'normal');
+  const loop = results.find((r) => r['case'] === 'loop');
+  const bomb = results.find((r) => r['case'] === 'bomb');
+  const c5 = results.find((r) => r['case'] === 'c5');
+  lines.push('| 组 | 指标 | 值 |');
+  lines.push('|---|---|---|');
+  if (normal) {
+    lines.push(`| 正常任务 | fixtures / worker 任务 / L1 任务 | ${(normal['fixtures'] as unknown[]).length} / ${normal['workerTasks']} / ${normal['l1Tasks']} |`);
+    lines.push(`| 正常任务 | 预热（首建 worker） | ${normal['warmupMs']} ms |`);
+    lines.push(`| 正常任务 | P50 / P95 / max | ${normal['p50Ms']} / ${normal['p95Ms']} / ${normal['maxMs']} ms |`);
+    const sf = normal['surface'] as Json;
+    lines.push(`| 隔离面 | vm 模式 process/require/Buffer/console/fetch | ${sf['vm']} |`);
+    lines.push(`| 隔离面 | 非 vm（YUEDU_JS_VM=0） | ${sf['nonVm']} |`);
+    for (const f of normal['fixtures'] as Array<Json>) lines.push(`| 正常任务 | ${f['name']} | ${f['ms']} ms → ${f['value']} |`);
+  }
+  if (loop) {
+    lines.push(`| 死循环 | 是否被切断 | ${loop['cut']}（${loop['errorCode'] || '无错误码'}） |`);
+    lines.push(`| 死循环 | 切断耗时 / 预算 | ${loop['cutMs']} ms / ${loop['budgetMs']} ms |`);
+    lines.push(`| 死循环 | 主线程心跳 / 后续可响应 | ${loop['heartbeatTicks']} ticks / ${loop['mainResponsive']}（${loop['afterEvalMs']} ms） |`);
+  }
+  if (bomb) {
+    const b = bomb['bomb'] as Json;
+    const a = bomb['after'] as Json;
+    lines.push(`| 内存炸弹 | worker 结果 / 耗时 | ${b['kind']}：${b['value']} / ${bomb['bombMs']} ms |`);
+    lines.push(`| 内存炸弹 | 崩溃后再求值 | ${a['kind']}：${a['value']}（${bomb['afterMs']} ms） |`);
+    lines.push(`| 内存炸弹 | 池是否恢复 / RSS Δ | ${bomb['poolRecovered']} / ${bomb['rssDeltaMb']} MB |`);
+  }
+  if (c5) {
+    const l1 = c5['l1Reference'] as Json;
+    lines.push(`| C-5 | worker 5 次返回值 | ${JSON.stringify(c5['returns'])}（全空串=${c5['allEmpty']}） |`);
+    lines.push(`| C-5 | worker diag 条数 | ${c5['workerDiagCount']} |`);
+    lines.push(`| C-5 | L1 参照 diag 条数 | ${l1['diagCount']} |`);
+  }
+  return lines.join('\n');
+}
+
+async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  const childArg = argv.find((a) => a.startsWith('--child='));
+  if (childArg) {
+    const name = childArg.slice('--child='.length);
+    const fn = CHILD_CASES[name];
+    if (!fn) { console.log(`__PROBE_JSON__${JSON.stringify({ case: name, error: 'unknown case' })}`); process.exit(2); }
+    const r = await fn();
+    console.log(`__PROBE_JSON__${JSON.stringify(r)}`);
+    process.exit(0);
+  }
+  const json = argv.includes('--json');
+  const results: Json[] = [];
+  for (const name of ['normal', 'loop', 'bomb', 'c5']) results.push(await runChild(name));
+  const payload = {
+    generatedAt: new Date().toISOString(),
+    node: process.version,
+    platform: `${process.platform}/${process.arch}`,
+    env: { YUEDU_JS_VM: process.env['YUEDU_JS_VM'] ?? '1（默认）' },
+    cases: results,
+  };
+  if (json) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else {
+    console.log('# R25 sandbox 探针（只读 · 本地 · 不联网）\n');
+    console.log(`- 生成时间：${payload.generatedAt}`);
+    console.log(`- Node：${payload.node}（${payload.platform}）`);
+    console.log(`- YUEDU_JS_VM：${payload.env.YUEDU_JS_VM}\n`);
+    console.log(mdTable(results));
+  }
+}
+
+void main();
