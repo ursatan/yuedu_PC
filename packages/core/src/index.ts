@@ -10,6 +10,7 @@ export * from './contract/error';
 export * from './contract/engine';
 export * from './contract/user-data';
 export * from './contract/login-v2';
+export * from './contract/source-format'; // `R22`/`C-1` 源格式归属判据（RSS/feed 形态）唯一实现
 export * from './diag/block-stats';
 export * from './diag/freeze-probe'; // `#771` 冻结定向探针（默认关；YUEDU_FREEZE_PROBE=1 开）
 export * from './diag/l1-stats'; // `#749` D2：l1w 路由/丢绑定/超时/curl 回退计数（/api/diag）

@@ -16,10 +16,8 @@
  * 这里只做「结构 + 预算 + 递归」，网络由注入的 `fetchText` 提供；
  * server 负责 HTTP、缓存与错误文案。这样递归逻辑可以被单测直接喂假数据。
  */
-import { absolutizeSite } from './paths';
+import { absolutizeSite, unwrapConfigShell, type TvBoxSite } from '@yuedu/tvbox-config';
 import { detectRepoScope, listRepoEntries } from './repo';
-import { unwrapConfigShell } from './shell';
-import type { TvBoxSite } from './model';
 
 export interface RepoChild {
   name: string;

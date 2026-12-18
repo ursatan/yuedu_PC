@@ -19,7 +19,13 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 
-export type RepoScope = 'single' | 'multi';
+/**
+ * `R22`：仓库形态判据（单线路 / 多仓）随**配置层**迁到 `@yuedu/tvbox-config` ——
+ * facade 的导入分诊也要用这条判据，而 facade 不得依赖引擎包（`ARCH-04`）。
+ * 本文件原样 re-export，`@yuedu/engine-tvbox` 的公开 API 不变；
+ * 本文件只保留宿主侧 IO（多仓清单读取 / 本地包寻址）。
+ */
+export { detectRepoScope, type RepoScope } from '@yuedu/tvbox-config';
 
 export interface RepoEntry {
   url: string;
@@ -28,20 +34,6 @@ export interface RepoEntry {
 
 function asRecord(v: unknown): Record<string, unknown> | undefined {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
-}
-
-/**
- * 判定一份配置是「单线路」还是「多仓」。
- *
- * `undefined` = 既没有 `sites` 也没有 `urls`（不是配置，或外壳没解开）。
- * 两者都有的（少见）按**多仓**算——多仓必须先展开，否则会漏掉子配置。
- */
-export function detectRepoScope(raw: unknown): RepoScope | undefined {
-  const o = asRecord(raw);
-  if (!o) return undefined;
-  if (Array.isArray(o['urls'])) return 'multi';
-  if (Array.isArray(o['sites'])) return 'single';
-  return undefined;
 }
 
 /** 读出多仓清单（`{"urls":[{url,name}]}`）。空/非法条目丢弃。 */

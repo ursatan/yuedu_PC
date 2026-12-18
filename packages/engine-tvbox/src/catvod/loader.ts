@@ -16,7 +16,7 @@
  */
 import type { EngineContext } from '@yuedu/core';
 
-import type { TvBoxSite } from '../config/model';
+import type { TvBoxSite } from '@yuedu/tvbox-config';
 import { collectImports, type CatvodModuleInput } from './esm';
 
 export interface CatvodModuleRequest {

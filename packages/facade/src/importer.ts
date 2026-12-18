@@ -19,6 +19,13 @@
 
 import { isLegadoBookSource } from '@yuedu/core/contract';
 /**
+ * `C-1`（R22）：RSS / feed 形态判据的**唯一实现**在 `@yuedu/core` 的 `contract/source-format.ts`
+ * —— 本文件原先的 `looksRss` 副本（只认特征字段）已删除。预览与 `engine-rss` 引擎的
+ * `detectRssSource` 现在调的是同一份，不再有「预览说不是、引擎说是」的漂移面。
+ */
+import { looksRssSource } from '@yuedu/core';
+
+/**
  * P0（解耦加固）：预览/导入这几个**跨进程边界**的形状由契约层持有
  * （`apps/web/src/api.ts` 与 `apps/server` 的 `/api/sources/import*` 用的是同一份）。
  * 这里只做 `as` 重命名，本地与 `@yuedu/facade` 的旧名字全部照旧可用。
@@ -46,7 +53,7 @@ import {
   unwrapConfigShell,
   type TriageCount,
   type TvBoxSite,
-} from '@yuedu/engine-tvbox';
+} from '@yuedu/tvbox-config';
 
 export type ImportFormat = 'legado' | 'maccms' | 'rss' | 'tvbox' | 'live';
 export type ImportFormatHint = 'auto' | ImportFormat;
@@ -236,7 +243,7 @@ function str(v: unknown): string {
  * 单条是否像 Legado 书源。
  *
  * ★ 判据**不在这里** —— 唯一实现在 `@yuedu/core/contract` 的 `isLegadoBookSource`（`#312`）。
- *   此前本文件与 `@yuedu/engine-legado` 的 `detectBookSource` **各写一份且已漂移**：
+ *   此前本文件与 `engine-legado` 引擎的 `detectBookSource` **各写一份且已漂移**：
  *   本文件「有主键**或**有 bookSourceName 或有 ruleSearch/ruleBookInfo」，
  *   引擎侧「**必须**有主键**且**有搜索侧规则字段」⇒ 同一个源在导入层与引擎层结论可能相反，
  *   且两边都会误杀**纯发现源**（只有 `exploreUrl`）。
@@ -253,25 +260,6 @@ function looksMaccms(o: Record<string, unknown>): boolean {
   const cms = o['cms'];
   const api = o['apiUrl'] ?? o['api'] ?? (cms && typeof cms === 'object' ? (cms as Record<string, unknown>)['base'] : undefined);
   return typeof api === 'string' && api.trim().length > 0;
-}
-
-/**
- * 单条是否像 Legado RSS 订阅源（RssSource.kt 特征字段，BookSource 无这些字段；
- * 判别逻辑与 @yuedu/engine-rss 的 detectRssSource 一致——此处复制判别是因为
- * facade 不依赖引擎包，且只判「格式归属」不编译）。
- */
-function looksRss(o: Record<string, unknown>): boolean {
-  if (typeof o['bookSourceUrl'] === 'string') return false;
-  if (typeof o['sourceUrl'] !== 'string' || !o['sourceUrl']) return false;
-  return (
-    typeof o['ruleArticles'] === 'string'
-    || typeof o['sortUrl'] === 'string'
-    || typeof o['articleStyle'] === 'number'
-    || o['singleUrl'] === true
-    || typeof o['nextContentUrl'] === 'string'
-    || typeof o['startHtml'] === 'string'
-    || typeof o['shouldOverrideUrlLoading'] === 'string'
-  );
 }
 
 // （TVBox 配置导入已移除：本仓库没有 TVBox 引擎，相关源无法落地，故不再做 TVBox 识别/展开）
@@ -296,7 +284,7 @@ function voteImportFormat(raw: unknown): ImportFormat | null {
       if (isTvBoxSite(it)) tvbox++;
       else if (looksLegado(it)) legado++;
       else if (looksMaccms(it)) maccms++;
-      else if (looksRss(it)) rss++;
+      else if (looksRssSource(it)) rss++;
     }
     if (legado + maccms + rss + tvbox === 0) return null;
     if (tvbox > 0 && tvbox >= legado && tvbox >= maccms && tvbox >= rss) return 'tvbox';
@@ -308,7 +296,7 @@ function voteImportFormat(raw: unknown): ImportFormat | null {
     const o = raw as Record<string, unknown>;
     // ★ 同理：整份配置（含 sites/urls）与单条站点都要先于 maccms 判
     if (isTvBoxConfig(o) || isTvBoxSite(o)) return 'tvbox';
-    if (looksRss(o)) return 'rss';
+    if (looksRssSource(o)) return 'rss';
     if (looksMaccms(o)) return 'maccms';
     if (looksLegado(o)) return 'legado';
   }
@@ -339,7 +327,7 @@ export function formatLabel(f: ImportFormat): string {
 function looksLikeKind(o: Record<string, unknown>): ImportFormat | null {
   if (isTvBoxConfig(o) || isTvBoxSite(o)) return 'tvbox';
   if (looksLegado(o)) return 'legado';
-  if (looksRss(o)) return 'rss';
+  if (looksRssSource(o)) return 'rss';
   if (looksMaccms(o)) return 'maccms';
   return null;
 }
@@ -359,7 +347,9 @@ function primaryKeyOf(f: ImportFormat): string {
 function mismatchReason(o: Record<string, unknown>, want: ImportFormat, index: number): string {
   const actual = looksLikeKind(o);
   if (actual && actual !== want) {
-    return `第 ${index} 条是 ${formatLabel(actual)}（含 ${primaryKeyOf(actual)}），与所选格式「${formatLabel(want)}」不符：请选择「${formatLabel(actual)}」或「自动识别」`;
+    // ★ 末尾仍点名「按所选格式解析缺什么」：用户选错格式时既要看到「该选哪个」，
+    //   也要看到所选格式的主键要求（`C-1` 的硬验收：显式 `format:'legado'` 仍报缺 `bookSourceUrl`）。
+    return `第 ${index} 条是 ${formatLabel(actual)}（含 ${primaryKeyOf(actual)}），与所选格式「${formatLabel(want)}」不符：请选择「${formatLabel(actual)}」或「自动识别」（按「${formatLabel(want)}」解析缺 ${primaryKeyOf(want)}）`;
   }
   return `第 ${index} 条缺少 ${primaryKeyOf(want)}（${formatLabel(want)}必需）`;
 }

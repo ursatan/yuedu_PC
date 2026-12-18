@@ -17,18 +17,18 @@ apps/web ──HTTP──> apps/server ──> packages/facade ──> packages/
 
 现状有两处需要说清：
 
-1. `packages/facade/package.json` 的 `dependencies` 只有 `@yuedu/core` 与 `@yuedu/engine-tvbox`。后者是**已存在的例外**：导入器要用 TVBox 的 `isTvBoxConfig` / `triageSite` 等**纯函数**做格式分诊（`packages/facade/src/importer.ts`）。
+1. `packages/facade/package.json` 的 `dependencies` 是 `@yuedu/core` 与 `@yuedu/tvbox-config`。**例外已清零**（2026-12-18，R22）：导入器需要的 TVBox 配置判据（`isTvBoxConfig` / `normalizeConfig` / `triageSite` / `toCmsSource` …）已抽成独立**配置层** `@yuedu/tvbox-config`，facade 依赖的是「配置层」而不是「引擎」。
 2. `packages/facade/src/hub.ts` 的 import 列表里**没有**任何 `@yuedu/engine-*`；引擎实例是 `apps/server/src/app.ts:47-61` 引入、装配后交给 Hub 的。`app.ts` 同时从 `@yuedu/facade` 取 `EngineHub`（`:19`）。
 
 如果没有明确规则，最容易发生的退化是：某个引擎特有的归一逻辑「顺手」写进 `hub.ts`，于是门面开始依赖引擎 A 的实现细节，引擎 B/C 的等价逻辑被漏掉，最终 facade 变成第二个 `app.ts`。
 
 ## 决策
 
-1. **冻结现有例外**：`@yuedu/engine-tvbox` 是 facade 唯一的引擎依赖，用途限定为**无网络、无状态的配置分诊纯函数**；不得在 facade 内 `new` 引擎、不得调用引擎的 `run/detail/content`。
+1. **例外已清零，基线表为空**：`packages/facade/src/__tests__/arch-04-engine-imports.test.ts` 的 `BASELINE_ALLOWED` 必须为空（R22 起；「名单不许腐烂」机制与空表校验保留）。facade 对 TVBox 的需求只允许走 `@yuedu/tvbox-config`（无网络、无状态的配置层纯函数）；不得在 facade 内 `new` 引擎、不得调用引擎的 `run/detail/content`。
 2. **禁止新增** `@yuedu/engine-*` 到 `packages/facade/package.json`，也禁止在 `hub.ts` 里 `import` 引擎实现。
 3. 引擎装配、能力声明、动作分发所需的引擎实例，一律由 `apps/server` 注入；Hub 只依赖 `EngineRegistry` 这类**契约**（`packages/core/src/contract/engine.ts`）。
-4. 需要跨引擎共享的纯逻辑，下沉到 `packages/core`；TVBox 分诊若将来要脱离 engine-tvbox，迁到 core 或独立 `@yuedu/source-triage` 包，迁完即删例外。
-5. 评审判据：`packages/facade/src/hub.ts` 的 import 段不得出现 `@yuedu/engine-`；`packages/facade/package.json` 的 dependencies 变动必须在本 ADR 的「修订记录」里说明。
+4. 需要跨引擎共享的纯逻辑，下沉到 `packages/core`；TVBox 配置层若将来要脱离 engine-tvbox，迁到 core 或独立配置包（R22 已落地为 `@yuedu/tvbox-config`，见「修订记录」），迁完即删例外。
+5. 评审判据：`packages/facade/**`（**含测试文件**）不得出现 `@yuedu/engine-`（`git grep` 0 命中）；`packages/facade/package.json` 的 dependencies 变动必须在本 ADR 的「修订记录」里说明。
 
 ## 后果
 
@@ -47,11 +47,11 @@ apps/web ──HTTP──> apps/server ──> packages/facade ──> packages/
 **验收**
 
 ```bash
-# 1) hub 不得直接依赖引擎实现
-grep -n "@yuedu/engine-" packages/facade/src/hub.ts        # 期望无输出
-# 2) facade 的引擎依赖只允许 engine-tvbox
+# 1) 整个 facade（含测试）不得出现 engine-*：repo → 0 命中
+git grep -n "@yuedu/engine-" -- packages/facade      # 期望无输出
+# 2) facade 的 dependencies 不含 engine-*
 node -e "const p=require('./packages/facade/package.json');console.log(Object.keys(p.dependencies).filter(k=>k.includes('engine')))"
-# 期望 ["@yuedu/engine-tvbox"]
+# 期望 []
 ```
 
 新增例外必须同时更新本 ADR，并在 PR 描述里说明「为什么不能下沉到 core」。
@@ -65,3 +65,6 @@ node -e "const p=require('./packages/facade/package.json');console.log(Object.ke
 ## 修订记录
 
 - 2026-12-17：首版。现有例外 `@yuedu/engine-tvbox` 予以保留，未在本轮移除。
+- 2026-12-18（R22）：**例外清零**。TVBox **配置层**（`config/{model,triage,guard,cms,shell,paths}.ts`，以及 facade 也要用的仓库形态判据 `detectRepoScope`）抽成 `@yuedu/tvbox-config`（`packages/tvbox-config`，`private`，依赖只有 `@yuedu/core`）；`@yuedu/engine-tvbox` 原样 re-export 保住公开 API，`@yuedu/facade` 改依赖该配置包并删除 `BASELINE_ALLOWED` 的唯一例外。
+  - **包名与范围修订**：决策 4 原写的逃生路线是「迁 core 或独立 `@yuedu/source-triage` 包」；实际搬迁的是**整个配置层**（模型/分诊/Guard 映射/CMS 投影/外壳/路径），不止 triage ⇒ 包名定为 `@yuedu/tvbox-config`。
+  - **验收口径**：由「只看 `hub.ts` 的 import」收紧为 **repo 级** `git grep -n "@yuedu/engine-" -- packages/facade` ⇒ 0 命中；`BASELINE_ALLOWED` 断言必须为空。

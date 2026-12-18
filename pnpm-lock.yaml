@@ -225,15 +225,18 @@ importers:
       '@yuedu/core':
         specifier: workspace:*
         version: link:../core
+      '@yuedu/tvbox-config':
+        specifier: workspace:*
+        version: link:../tvbox-config
 
   packages/facade:
     dependencies:
       '@yuedu/core':
         specifier: workspace:*
         version: link:../core
-      '@yuedu/engine-tvbox':
+      '@yuedu/tvbox-config':
         specifier: workspace:*
-        version: link:../engine-tvbox
+        version: link:../tvbox-config
 
   packages/sidecar-jvm:
     dependencies:
@@ -242,6 +245,12 @@ importers:
         version: link:../core
 
   packages/sidecar-py:
+    dependencies:
+      '@yuedu/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/tvbox-config:
     dependencies:
       '@yuedu/core':
         specifier: workspace:*

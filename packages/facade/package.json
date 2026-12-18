@@ -10,6 +10,6 @@
   },
   "dependencies": {
     "@yuedu/core": "workspace:*",
-    "@yuedu/engine-tvbox": "workspace:*"
+    "@yuedu/tvbox-config": "workspace:*"
   }
 }

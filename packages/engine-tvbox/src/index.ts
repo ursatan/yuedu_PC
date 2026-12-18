@@ -12,7 +12,7 @@ export {
   type ShellKind,
   type ShellUnwrap,
   type PkUnwrap,
-} from './config/shell';
+} from '@yuedu/tvbox-config';
 
 export {
   isTvBoxConfig,
@@ -24,7 +24,7 @@ export {
   type TvBoxParse,
   type TvBoxHeaderRule,
   type TvBoxConfig,
-} from './config/model';
+} from '@yuedu/tvbox-config';
 
 export {
   triageSite,
@@ -33,7 +33,7 @@ export {
   type TriageCount,
   type TriageStatus,
   type TvBoxRuntime,
-} from './config/triage';
+} from '@yuedu/tvbox-config';
 
 export {
   TVBOX_STANDARD_JAR,
@@ -42,7 +42,7 @@ export {
   guardEquivalentOf,
   armUnsupportedReason,
   toStandardGuardSite,
-} from './config/guard';
+} from '@yuedu/tvbox-config';
 
 export {
   detectRepoScope,
@@ -57,7 +57,7 @@ export {
   type RepoEntry,
 } from './config/repo';
 
-export { toCmsSource, type CmsSourceLike } from './config/cms';
+export { toCmsSource, type CmsSourceLike } from '@yuedu/tvbox-config';
 
 export {
   isLazyScript,
@@ -81,7 +81,7 @@ export {
   type DrpyItem,
 } from './drpy/rule';
 
-export { absolutizeSite, looksLikeRelativePath } from './config/paths';
+export { absolutizeSite, looksLikeRelativePath } from '@yuedu/tvbox-config';
 export { classNameOf, repairCntvPlayUrl, type JarRuntime, type PyRuntime, type PyPrepared, type TvBoxEngineOptions } from './engine';
 export {
   loadCatvodGraph,

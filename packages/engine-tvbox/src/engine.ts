@@ -6,7 +6,7 @@
  * 不做网络）。`capabilities` 因此是**空数组**：本引擎眼下还不能取数。
  *
  * 这不是占位摆烂，而是刻意的诚实边界：
- *   · type 0/1（CMS）站点**不经过本引擎**——导入期就投影成 `maccms` 源（见 `config/cms.ts`），
+ *   · type 0/1（CMS）站点**不经过本引擎**——导入期就投影成 `maccms` 源（见 `@yuedu/tvbox-config` 的 `config/cms.ts`），
  *     那条路已经能跑，覆盖率的最大一块不需要在这里重复实现；
  *   · type 3/4 的 spider 要等 JS（阶段 C）与 JVM/CPython 侧车（阶段 D/E）接上，
  *     届时按下表逐项往 `capabilities` 里加，**没跑通的绝不提前声明**
@@ -33,8 +33,7 @@ import type {
   FilterGroup,
 } from '@yuedu/core';
 import { EngineError, curlSyncFetch } from '@yuedu/core';
-import { isTvBoxSite, normalizeSite, type TvBoxSite } from './config/model';
-import { triageSite, type Triage } from './config/triage';
+import { isTvBoxSite, normalizeSite, triageSite, type Triage, type TvBoxSite } from '@yuedu/tvbox-config';
 import { categoryList, expandTemplate, parseClass, parseDrpyRule } from './drpy/rule';
 import { parseDrpyDetail, planDrpyDetail } from './drpy/detail';
 import { isLazyScript, normalizeLazyOutput, runLazy } from './drpy/lazy';

@@ -4,23 +4,25 @@
  * ## 为什么要有这条
  * `@yuedu/facade` 的定位是「引擎无关的门面」：上层（server / web）只认 facade，
  * facade 通过 `@yuedu/core` 的 `EngineRegistry` 分发到具体引擎。一旦 facade 直接
- * `import '@yuedu/engine-*'`：
+ * import `@yuedu/` 下的 `engine-*` 包：
  *  · 依赖方向变成 facade → engine ⇒ 引擎包相互可见，R20 刚拆掉的环会重新长回来；
  *  · facade 的单测不再能「用 mock 引擎」隔离具体引擎；
  *  · `packages/facade/package.json` 的 dependencies 会被迫跟着改，构建顺序也被绑死。
  *
  * ## 判据
  * 扫 `packages/facade/src/**\/*.ts`（含测试文件）里的**静态依赖**：
- *  · `import … from '@yuedu/engine-*'`（含 `import type`、副作用 `import '@yuedu/engine-*'`）；
- *  · `export … from '@yuedu/engine-*'`（re-export 同样是静态依赖）；
- *  · `import('@yuedu/engine-*')` / `require(...)`（动态形态，仍是硬依赖）。
+ *  · `import … from '@yuedu/' + 'engine-*'`（含 `import type`、副作用 import）；
+ *  · `export … from` 同前缀的 re-export（同样是静态依赖）；
+ *  · 动态 `import()` / `require(...)`（仍是硬依赖）。
  * 命中即失败，并打印 `文件:行`。
  *
- * ## 基线例外（`BASELINE_ALLOWED`）
- * 任务书 §5-2 明确：**本轮不改 facade 实现**（改依赖属结构改造，另排轮）。
- * 因此当前已知命中登记在下面这张表里 —— 表**不是**免检牌：
+ * ## 基线例外（`BASELINE_ALLOWED`）—— R22 已清零
+ * R21 时 `importer.ts` 还从 `engine-tvbox` 包取 TVBox 配置判据，登记了 1 条例外。
+ * R22 把配置层抽成 `@yuedu/tvbox-config`（facade 依赖「配置层」而不是「引擎」）后，
+ * **例外已清零**：表必须为空（`ARCH-04 例外已清零` 用例断言 `length === 0`）。
+ * 机制保留 —— 表**不是**免检牌：
  *  · 任何**新**命中 ⇒ 立刻失败；
- *  · 表里登记的命中**消失** ⇒ 也失败（提示下一轮把该行删掉，名单不许腐烂）。
+ *  · 表里若再登记条目，必须仍然存在（消失也要失败：名单不许腐烂）。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,16 +34,12 @@ const FACADE_PKG = path.join(import.meta.dirname, '..', '..', 'package.json');
 const ENGINE_SPEC = /@yuedu\/engine-[a-z0-9-]+/;
 
 /**
- * 当前**已存在**的命中（R21 实测，`55666bc`）。
- * 新增条目必须先在这里登记说明理由，否则 CI 立刻红 —— 这正是这条测试的目的。
+ * 当前**已存在**的命中 —— **R22 起必须为空**。
+ * 新增条目必须先在这里登记说明理由，否则 CI 立刻红 —— 这正是这条测试的目的；
+ * 但按 `ADR-0003`（决策 4 修订），登记条目本身也要在下一轮清掉（`@yuedu/tvbox-config`
+ * 的既有先例），所以这里的正常状态就是 0 条。
  */
-const BASELINE_ALLOWED: ReadonlyArray<{ file: string; spec: string; why: string }> = [
-  {
-    file: 'importer.ts',
-    spec: '@yuedu/engine-tvbox',
-    why: 'TVBox 配置展开（expandTvBox/toCmsSource/triageSite）落在 engine-tvbox；改依赖属结构改造，另排轮',
-  },
-];
+const BASELINE_ALLOWED: ReadonlyArray<{ file: string; spec: string; why: string }> = [];
 
 interface Hit {
   /** 相对 `packages/facade/src` 的路径 */
@@ -109,7 +107,7 @@ function scanAll(): Hit[] {
 const isAllowed = (h: Hit): boolean =>
   BASELINE_ALLOWED.some((b) => b.file === h.file && b.spec === h.spec);
 
-test('ARCH-04 facade 不得静态 import @yuedu/engine-*（基线例外之外，命中即失败）', () => {
+test('ARCH-04 facade 不得静态 import engine-* 包（基线例外之外，命中即失败）', () => {
   const found = scanAll();
   // 清单先打出来（含基线），便于交付/复核
   for (const h of found) {
@@ -119,11 +117,16 @@ test('ARCH-04 facade 不得静态 import @yuedu/engine-*（基线例外之外，
   assert.deepEqual(
     fresh.map((h) => `${h.file}:${h.line} ${h.kind} ${h.spec}`),
     [],
-    'facade 出现了新的 @yuedu/engine-* 依赖（依赖方向应为 facade → @yuedu/core → engine）',
+    'facade 出现了新的 engine-* 依赖（依赖方向应为 facade → @yuedu/core → engine）',
   );
 });
 
-test('ARCH-04 基线例外不许腐烂（登记的命中必须仍然存在）', () => {
+test('ARCH-04 基线例外已清零（表必须为空，且登记过的命中不许腐烂）', () => {
+  assert.equal(
+    BASELINE_ALLOWED.length,
+    0,
+    'ARCH-04 例外已清零：facade 只允许依赖 @yuedu/core / @yuedu/tvbox-config，不得重新登记 engine-*',
+  );
   const found = scanAll();
   for (const b of BASELINE_ALLOWED) {
     const hit = found.find((h) => h.file === b.file && h.spec === b.spec);
@@ -133,8 +136,9 @@ test('ARCH-04 基线例外不许腐烂（登记的命中必须仍然存在）', 
 
 test('ARCH-04 扫描器自检：真能抓到 import / export / type / 副作用 / 动态形态', () => {
   /**
-   * ⚠️ 说明符用**字符串拼接**构造：本文件自己也在扫描范围内，直接写 `import('@yuedu/engine-…')`
-   * 会让扫描器抓到这条「样例」自己（自指假阳性）。
+   * ⚠️ 说明符用**字符串拼接**构造：本文件自己也在扫描范围内，直接写出完整的
+   * 「@yuedu/ + engine-…」说明符会让扫描器抓到这条「样例」自己（自指假阳性）；
+   * 顺带让 ADR-0003 的验收命令（git grep 引擎包前缀）保持 0 命中。
    */
   const E = '@yuedu/' + 'engine-';
   const src = [
@@ -150,11 +154,11 @@ test('ARCH-04 扫描器自检：真能抓到 import / export / type / 副作用 
   assert.deepEqual(
     hits.map((h) => `${h.line} ${h.kind} ${h.spec}`),
     [
-      '1 import @yuedu/engine-legado',
-      '2 import @yuedu/engine-maccms',
-      '3 export @yuedu/engine-rss',
-      '4 import @yuedu/engine-tvbox',
-      '5 dynamic @yuedu/engine-tvbox/lib/x',
+      `1 import ${E}legado`,
+      `2 import ${E}maccms`,
+      `3 export ${E}rss`,
+      `4 import ${E}tvbox`,
+      `5 dynamic ${E}tvbox/lib/x`,
     ],
     `扫描器漏报/误报：${JSON.stringify(hits, null, 1)}`,
   );
@@ -170,6 +174,6 @@ test('ARCH-04 packages/facade/package.json 的 dependencies 不含 engine-*', ()
   assert.deepEqual(
     deps.filter((d) => !allowedDeps.includes(d)),
     [],
-    'facade 的 dependencies 不得新增 engine-*（基线范围内的 engine-tvbox 登记在 BASELINE_ALLOWED）',
+    'facade 的 dependencies 不得出现 engine-*（R22 起基线为空：配置层走 @yuedu/tvbox-config）',
   );
 });

@@ -16,7 +16,7 @@
  * 12 个仓库挂 1 个是常态。失败的记进 `failed[]` 由上层汇总成一句 note，成功的照常合并。
  */
 
-import { normalizeConfig, type TvBoxConfig, type TvBoxHeaderRule, type TvBoxLive, type TvBoxParse, type TvBoxSite } from './model';
+import { normalizeConfig, type TvBoxConfig, type TvBoxHeaderRule, type TvBoxLive, type TvBoxParse, type TvBoxSite } from '@yuedu/tvbox-config';
 
 export interface RepoChildResult {
   /** 仓库在清单里显示的名字（`urls[].name`） */

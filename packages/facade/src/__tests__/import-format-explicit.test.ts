@@ -1,7 +1,7 @@
 /**
  * `C-1` 优先级锁定：**显式 `format` 永远优先**，feed 形态判据不得改写它。
  *
- * 判据落点在 `@yuedu/engine-rss`（`detectRssSource` 的 feed 形态分支）；本用例只锁
+ * 判据落点在 `engine-rss` 引擎（`detectRssSource` 的 feed 形态分支）；本用例只锁
  * 导入层不变式 —— 无论引擎新增多少「像 RSS」的形态判据：
  *  ① 显式 `format:'legado'` ⇒ 仍是 legado（不会被 feed 后缀改写成 rss）；
  *  ② 显式 `format:'rss'` ⇒ 仍是 rss（不会被内容特征改写成 legado）；
