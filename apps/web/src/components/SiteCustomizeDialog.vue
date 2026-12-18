@@ -22,12 +22,45 @@
  * ⚠️ 示例按钮填的是**保守通用选择器**（`[class*=ad]` 这类）：真实站点 class 名千奇百怪，
  *    用户按站点微调即可；示例只用来「一眼看到生效」，不是万能规则。
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, h, onMounted, ref, watch } from 'vue';
 import type { SiteCustomize } from '@yuedu/core/site-customize';
 import { hostOfUrl } from '@yuedu/core/site-customize';
 import { removeSiteCustomize, saveSiteCustomize } from '../site-customize';
 import { fetchWebSource } from '../utils/web-doc';
-import CodeField from '../CodeField.vue';
+/**
+ * R24 首屏预算：CodeMirror 编辑器（vendor-editor 487 kB）**懒加载**。
+ *
+ * 这条链是「入口 → ReaderOverlay → InAppBrowser → 本对话框 → CodeField」——
+ * 只把本对话框改成异步还不够（InAppBrowser 仍是静态引用），所以真正把 CodeMirror
+ * 移出首屏的是**这一层**。`CodeField` 只在 CSS / JS 两栏里用，且在对话框打开后才渲染，
+ * 属真延迟（不是把字节挪出测量口径）。
+ * 骨架 + `onError` 自动重试一次 + 可读错误（写进对话框底部的 `err`）。
+ */
+const CodeField = defineAsyncComponent({
+  loader: () => import('../CodeField.vue'),
+  delay: 0,
+  timeout: 20_000,
+  loadingComponent: {
+    render: () =>
+      h(
+        'div',
+        {
+          style:
+            'height:100%;min-height:120px;display:flex;align-items:center;justify-content:center;font-size:12px;opacity:.7;border:1px dashed var(--border,rgba(255,255,255,.14));border-radius:8px;',
+        },
+        '代码编辑器加载中…',
+      ),
+  },
+  onError(err2, retry, fail, attempts) {
+    if (attempts <= 1) {
+      retry();
+      return;
+    }
+    console.error('[site-customize] 代码编辑器加载失败：', err2);
+    err.value = '代码编辑器加载失败（网络中断或安装包不完整），请刷新页面后重试';
+    fail();
+  },
+});
 
 const props = defineProps<{
   /** 当前页面地址（决定默认域名） */

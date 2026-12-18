@@ -75,7 +75,7 @@ apps/web ──HTTP──> apps/server ──> packages/facade ──> packages/
 apps/desktop ──spawn──> apps/server（bundle 或 tsx）
 ```
 
-`packages/facade` 当前依赖 `@yuedu/core` 与 `@yuedu/engine-tvbox`（导入分诊纯函数）；`hub.ts` 不 import 任何引擎实现。该边界由 [ADR-0003](../adr/ADR-0003-forbid-facade-to-engine.md) 冻结。
+`packages/facade` 当前只依赖 `@yuedu/core` 与 `@yuedu/tvbox-config`（导入分诊与 TVBox 配置展开的纯函数；R22 起**不再依赖** `@yuedu/engine-tvbox`）；`hub.ts` 不 import 任何引擎实现。该边界由 [ADR-0003](../adr/ADR-0003-forbid-facade-to-engine.md) 冻结。
 
 ### 2.2 各包职责与入口
 
@@ -245,6 +245,51 @@ node scripts/check-release-clean.mjs
 ```
 
 判定口径是「JSON 能解析出 `bookSourceName`」或存在 `book-482/`、`cms/` 目录，不是全文 grep（`scripts/check-release-clean.mjs:11-27`）。公开快照实测：`已解析 2 个 JSON；硬证据 0 处；提示 0 处`，退出码 0。
+
+### 4.5 首屏预算
+
+R24 起，Web 构建挂了**首屏字节门槛**：`pnpm --filter @yuedu/web build` = `vite build && node scripts/check-bundle-budget.mjs`（cwd 是 `apps/web`），超标直接 `exit 1`，不允许「顺手加个依赖」把首屏悄悄推大。
+
+**口径**（`apps/web/scripts/check-bundle-budget.mjs` 里写死，不读环境变量）：
+
+- 首屏 closure = `dist/index.html` 的入口 `<script type="module" src>` + **全部** `<link rel="modulepreload">`（入口的静态依赖，浏览器会同步预载）；
+- **不计入** `rel="prefetch"` / `rel="preload"`（含 `as=style`）与动态 `import()` 出来的 chunk；
+- 门槛：raw ≤ **2,621,440 B**（2.5 MiB）、gzip ≤ **819,200 B**（800 kB）；gzip 用 `zlib.gzipSync(buf).length`。
+
+**复算**（只读现有 `dist`，不重新构建）：
+
+```bash
+pnpm --filter @yuedu/web budget            # 人读格式：达标一行；超标打明细表 + exit 1
+node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给后续轮次复算
+```
+
+未构建（没有 `dist/index.html`）时打 `dist 不存在，先 pnpm --filter @yuedu/web build` 并 `exit 2` —— 它和「超标 `exit 1`」是两种失败，别混。
+
+**R24 实测**（base `5ccdf20` + 本轮，Linux / Node v22.23.4，`vite build` 后 `--json` 原值）：
+
+| 首屏文件 | raw | gzip | 占 raw |
+|---|---:|---:|---:|
+| `assets/vendor-element-*.js` | 939,407 B | 301,981 B | 48.5% |
+| `assets/index-*.js`（入口） | 814,750 B | 276,681 B | 42.0% |
+| `assets/vendor-vue-*.js` | 112,810 B | 44,258 B | 5.8% |
+| `assets/vendor-core-*.js` | 71,851 B | 28,636 B | 3.7% |
+| **合计** | **1,938,818 B** | **651,556 B** | 100% |
+
+**达标**：raw 为门槛的 **74.0%**、gzip 为 **79.5%**（改前同口径 3,906,360 B / 1,280,649 B，降幅 −50.4% / −49.1%）。
+首屏 CSS 同步从 733,215 B 降到 539,060 B（`vendor-element-*.css` 364,058 + `index-*.css` 175,002，view 级 CSS 随懒加载移出）。
+
+三个原本盘踞首屏的供应商块，现在靠**真延迟**（不是摘模板凑数）离开 closure：
+
+| 块 | 原来为什么在首屏 | 现在靠什么离开 |
+|---|---|---|
+| `vendor-media` 737,393 B | `MainLayout` 静态引 `PlayerOverlay` → `MediaPlayer`（artplayer + hls.js）；`stores/audio.ts` 静态引 hls.js | `MainLayout` 改 `defineAsyncComponent` + `<PlayerOverlay v-if="player.open \|\| everOpened">`（打开过才常驻）；首帧后 `requestIdleCallback` 空闲预取；`stores/audio.ts` 改 `await import('hls.js')` |
+| `vendor-editor` 487,282 B | 入口 → `ReaderOverlay` → `InAppBrowser` → `SiteCustomizeDialog` → `CodeField`（CodeMirror） | `SiteCustomizeDialog` 里的 `CodeField` 改 `defineAsyncComponent` —— **只把对话框改异步不够**（`InAppBrowser` 仍静态引它），真正断开这条链的是编辑器那一层 |
+| `vendor-pdf` 445,590 B | 本来就是 `import()`（`PdfPages`） | 未变，仍不进首屏 |
+
+> 口径纪律：把组件从模板里 `v-if` 摘掉也能让 closure 变小，但用户点开还是白等。`tests/firstscreen-async.test.ts`
+> 就是防这个的 —— 它要求 `everOpened`、空闲预取、200 ms 提示与 `onError` 重试同时在位。
+
+**明细表怎么读**：按 raw 降序看「占 raw」——占比最大的那几行就是首屏该挪走的依赖；`vendor-*` 的名字直接对应 `apps/web/vite.config.ts` 的 `manualChunks` 分组，业务 chunk 则对应 `src/router/index.ts` 里没拆干净的路由。`--json` 的 `files[].file` 已去掉 `dist/` 前缀，便于跨轮次对比。
 
 ---
 

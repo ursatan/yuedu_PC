@@ -3,7 +3,7 @@
  * MainLayout —— 复用 OmniFlow 布局骨架（el-container 四态导航 + crumb 顶栏）
  * 保留 YueDu 自己的：品牌区（顶部）、服务状态（底部）、全局搜索顶栏、导航项（含 `#914` 直播）
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Search, Location } from '@element-plus/icons-vue';
 import { useSourcesStore } from '../stores/sources';
@@ -14,7 +14,19 @@ import NavIcon from '../components/NavIcon.vue';
 // 影视链浮窗（原 VDetailView / PlayerView 整页跳转的浮窗化 —— 见 stores/vod.ts 注释）
 import VDetailOverlay from '../components/VDetailOverlay.vue';
 import SchemeImportHost from '../components/SchemeImportHost.vue';
-import PlayerOverlay from '../components/PlayerOverlay.vue';
+/**
+ * R24 首屏预算：播放器浮窗改**懒加载**（artplayer + hls.js ≈ 719 kB 移出首屏）。
+ *
+ * 三条必须同时成立，否则只是「把字节移出测量口径」而不是真的不加载：
+ *  ① 渲染用 `v-if="p.open || everOpened"`（下面模板里），`everOpened` 一旦为 true **不再卸载** ——
+ *     播放器内部有 artplayer 实例/进度上报，卸载会打断播放；
+ *  ② 首帧之后 `requestIdleCallback` 空闲**预取**该 chunk（失败静默），所以正常用户点播放时
+ *     chunk 已在模块缓存里，加载态≈0；
+ *  ③ 真没命中时：纯转圈态**不超过 200ms**，之后给可读说明；`onError` 自动**重试一次**，
+ *     仍失败给可读错误 —— 不许「点了没反应」。
+ */
+import { usePlayerStore } from '../stores/player';
+import { toast } from '../toast';
 // `#1067` 书源体检 HUD：跨页面常显（任务持有在 `stores/health.ts`，这里只挂一次）
 import HealthHud from '../components/HealthHud.vue';
 import { useHealthStore } from '../stores/health';
@@ -26,6 +38,92 @@ const router = useRouter();
 const st = useSourcesStore();
 /** 服务可达性 + 待同步（阶段 1.5 / `#143`）——**唯一实现**在 stores/sync.ts，这里只是显示 */
 const sync = useSyncStore();
+
+/* ---------------- R24：播放器浮窗懒加载（见上方 import 处的三条约束） ---------------- */
+const player = usePlayerStore();
+/** 纯转圈态上限：超过它就补一句可读说明（不是「等更久」，是「别让用户猜」） */
+const PLAYER_BOOT_HINT_MS = 200;
+const playerChunk = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
+const playerSlow = ref(false);
+let playerHintTimer: ReturnType<typeof setTimeout> | null = null;
+/** 一旦打开过就**不再卸载**（播放器内部持有 artplayer 实例与进度上报） */
+const everOpened = ref(false);
+
+function clearPlayerHint(): void {
+  if (playerHintTimer) {
+    globalThis.clearTimeout(playerHintTimer);
+    playerHintTimer = null;
+  }
+}
+
+const PlayerOverlay = defineAsyncComponent({
+  loader: async () => {
+    clearPlayerHint();
+    playerChunk.value = 'loading';
+    playerSlow.value = false;
+    playerHintTimer = globalThis.setTimeout(() => {
+      if (playerChunk.value === 'loading') playerSlow.value = true;
+    }, PLAYER_BOOT_HINT_MS);
+    try {
+      const mod = await import('../components/PlayerOverlay.vue');
+      playerChunk.value = 'ready';
+      playerSlow.value = false;
+      clearPlayerHint();
+      return mod;
+    } catch (e) {
+      playerChunk.value = 'error';
+      clearPlayerHint();
+      throw e;
+    }
+  },
+  delay: 0,
+  timeout: 20_000,
+  onError(err, retry, fail, attempts) {
+    // 只自动重试一次：第二次仍失败就给可读错误，避免「点播放什么都不发生」
+    if (attempts <= 1) {
+      retry();
+      return;
+    }
+    console.error('[layout] 播放器组件加载失败：', err);
+    playerChunk.value = 'error';
+    playerSlow.value = false;
+    clearPlayerHint();
+    toast('播放器组件加载失败，请刷新页面后重试', 'error', 8000);
+    fail();
+  },
+});
+
+watch(
+  () => player.open,
+  (open) => {
+    if (open) everOpened.value = true;
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(clearPlayerHint);
+
+/**
+ * 首帧之后**空闲预取**播放器 chunk。
+ * 失败静默（不打扰未使用播放器的用户）—— 真打开时还有 loading / 错误态兜底。
+ * 预取成功后把状态标 `ready`：模块已在 ESM 缓存里，打开时不必再闪一下加载态。
+ */
+onMounted(() => {
+  const prefetch = (): void => {
+    void import('../components/PlayerOverlay.vue')
+      .then(() => {
+        if (playerChunk.value === 'idle') playerChunk.value = 'ready';
+      })
+      .catch(() => {
+        /* 失败静默：真正打开时再走 loader（含重试与可读错误） */
+      });
+  };
+  const ric = (globalThis as unknown as {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  }).requestIdleCallback;
+  if (typeof ric === 'function') ric(prefetch, { timeout: 3000 });
+  else globalThis.setTimeout(prefetch, 1200);
+});
 
 /* ---- 导航四态（对齐 OmniFlow） ---- */
 type NavMode = 'wide' | 'narrow' | 'icon' | 'hidden';
@@ -498,7 +596,14 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
          原先它住在 `ReaderOverlay` 里，而那边根节点是 `v-if="r.open"` ⇒
          在登录界面/发现页的内置浏览器里点「导入书源」什么都不会发生。 -->
     <SchemeImportHost />
-    <PlayerOverlay />
+    <!-- R24：播放器 chunk 未就绪时的可读反馈 —— 纯转圈态 ≤200ms，之后补一句说明；
+         加载失败给可读错误（不许「点了没反应」）。就绪后这一块立刻消失。 -->
+    <div v-if="player.open && playerChunk !== 'ready'" class="player-boot" aria-live="polite">
+      <template v-if="playerChunk === 'error'">播放器组件加载失败，请刷新页面后重试</template>
+      <template v-else>播放器加载中…<span v-if="playerSlow">（首次打开需下载播放组件）</span></template>
+    </div>
+    <!-- R24：`everOpened` 一旦为 true 就不再卸载（见上方「三条必须同时成立」的注释） -->
+    <PlayerOverlay v-if="player.open || everOpened" />
     <!-- `#1067` 体检进度/结果：居中底部常显，切页面不中断（任务在 store，服务端在子进程） -->
     <HealthHud />
     <!-- 全局浮窗：音频播放（跨路由常驻，见 stores/audio.ts） -->
@@ -507,6 +612,21 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 </template>
 
 <style scoped>
+/* R24：播放器 chunk 未就绪时的提示（轻量，不依赖 element-plus 的 MessageBox） */
+.player-boot {
+  position: fixed;
+  left: 50%;
+  bottom: 56px;
+  transform: translateX(-50%);
+  z-index: 3000;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--ui-text, #e6e6e6);
+  background: var(--ui-panel-bg, rgba(24, 24, 28, 0.92));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
 .omni-root { height: 100%; background: var(--ui-page-bg); } /* `#163`：有壁纸时透明，壁纸才看得见 */
 .omni-nav {
   position: relative;

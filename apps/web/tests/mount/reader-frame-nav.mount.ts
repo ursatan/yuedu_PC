@@ -145,9 +145,17 @@ describe('页内导航栈（搬到 useReaderFrameNav 的前置基线）', () => 
 
     // `customizeHtml`：跳转过 ⇒ 当前页的**原始 HTML**（不是补过壳的 srcdoc）
     await w.find('[data-tool-site]').trigger('click');
-    const dlg = w.findComponent(SiteCustomizeDialog);
+    // R24：站点定制编辑器改为 `defineAsyncComponent`（首屏预算）⇒ 要等 chunk 解析 + 当页 raw 就绪
+    // R24：站点定制编辑器改为 `defineAsyncComponent`（首屏预算）⇒ 等 chunk 解析出来再断言。
+    // ⚠️ async 包装层自己不声明 props ⇒ `findComponent` 拿到的是包装层，值在 attrs 上；
+    //    这也是「真延迟」的副作用：懒加载后组件实例的归属变了，断言方式要跟着走。
+    const dlg = await vi.waitFor(() => {
+      const d = w.findComponent(SiteCustomizeDialog);
+      expect(d.exists()).toBe(true);
+      expect(d.attributes('html') ?? '').toBe('<p id="raw-a">A 页原始 HTML</p>');
+      return d;
+    });
     expect(dlg.exists()).toBe(true);
-    expect((dlg.props() as { html: string }).html).toBe('<p id="raw-a">A 页原始 HTML</p>');
   });
 
   test('2) back/forward 只移动游标：地址与按钮可用性跟着变，栈内容不被改写', async () => {

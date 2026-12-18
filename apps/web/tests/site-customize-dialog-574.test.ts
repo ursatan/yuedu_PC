@@ -25,7 +25,8 @@ test('#574 站点定制弹窗：左 HTML 只读 + 中 CSS + 右 JS（CodeField�
   assert.match(body, /<strong>HTML 源码<\/strong>[\s\S]*?<strong>CSS<\/strong>[\s\S]*?<strong>JS<\/strong>/, '三栏顺序必须是 HTML → CSS → JS');
   assert.match(DLG, /<pre[^>]*class="sc-src"[^>]*data-sc-src/, 'HTML 栏必须是只读 <pre>（不许可编辑）');
   assert.equal((DLG.match(/<CodeField/g) ?? []).length, 2, 'CSS / JS 各用一个 CodeField');
-  assert.match(DLG, /import CodeField from '\.\.\/CodeField\.vue'/, '必须复用规则工坊的同一个编辑器组件');
+  // R24 首屏预算：CodeField 改 `defineAsyncComponent` 懒加载 —— **仍是同一个组件**，只是延后到对话框打开时
+  assert.match(DLG, /loader: \(\) => import\('\.\.\/CodeField\.vue'\)/, '必须复用规则工坊的同一个编辑器组件（R24 起懒加载）');
   // 源码来源：父组件给了就用（阅读器手里已有原始 HTML），没给才走 /api/proxy 取原页
   assert.match(DLG, /import \{ fetchWebSource \} from '\.\.\/utils\/web-doc'/, '跨域页源码必须走唯一的取页出口');
   assert.match(DLG, /html\?: string/, '必须接收父组件传入的当前页原始 HTML');

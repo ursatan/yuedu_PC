@@ -18,7 +18,17 @@
  */
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
-import Hls from 'hls.js';
+/**
+ * R24 首屏预算：hls.js（构建产物 618,946 B）**只留类型**，真正播 m3u8 时才 `await import()`。
+ *
+ * 为什么这样做不算「把首屏代码挪走」：音频书 HLS 播放是**点播之后**才走的分支，
+ * 首页/书架渲染完全不经过 `loadAndPlay()`；`stores/audio.ts` 在入口 chunk 里（它的状态要被
+ * `AudioPlayer` 常驻读），但 hls.js 的运行时代码没必要为「可能永远不播 m3u8」的用户付费。
+ *
+ * ⚠️ 导入失败**不许静默**：离线包缺 chunk / 网络抖动时，用户只看到「点了播放没声音」，
+ * 所以这里 toast + 抛一条带原因的错误，交给上层的 `p.err` 展示。
+ */
+import type HlsType from 'hls.js';
 import { runAction } from '../api';
 import { imgSrc } from '../utils/img';
 import {
@@ -126,7 +136,7 @@ export const useAudioStore = defineStore('audio', () => {
   el.preload = 'metadata';
   el.playsInline = true;
   /** m3u8 时挂载的 hls.js 实例（非 HLS 流 / 已停止时为 null） */
-  let hls: Hls | null = null;
+  let hls: HlsType | null = null;
   /**
    * **请求序号** —— 播放请求的并发闸门。
    *
@@ -757,6 +767,16 @@ export const useAudioStore = defineStore('audio', () => {
     detach();
     const isHls = format === 'm3u8' || /\.m3u8(\?|#|$)/i.test(u);
     if (isHls) {
+      // 懒加载 hls.js（见文件头注释）：失败必须说清楚 —— toast + 可读错误，不静默
+      let Hls: (typeof import('hls.js'))['default'];
+      try {
+        Hls = (await import('hls.js')).default;
+      } catch (e) {
+        const reason = (e as Error | undefined)?.message ?? String(e);
+        const msg = 'HLS 播放组件加载失败（网络中断或安装包不完整），请刷新页面后重试';
+        toast(msg, 'error', 8000);
+        throw new Error(`${msg}：${reason}`);
+      }
       if (!Hls.isSupported()) throw new Error('当前浏览器不支持 HLS(m3u8) 播放');
       // 源声明了防盗链头时，子请求（分片/密钥）也必须过代理 —— 浏览器设不了 Referer。
       // 未声明时**不代理**：分片数量多、体积大，能直连就直连（与 MediaPlayer 同一判断）。

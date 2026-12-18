@@ -139,7 +139,47 @@ import {
 import ReaderTipBar from './ReaderTipBar.vue';
 import PdfPages from './PdfPages.vue';
 // `#568`/`#569` P3 站点定制 + 阅读模式
-import SiteCustomizeDialog from './SiteCustomizeDialog.vue';
+/**
+ * R24 首屏预算：站点定制编辑器改**懒加载**。
+ *
+ * 模板里调用点本来就是 `v-if="siteDlgOpen"`（真延迟：不点就永远不请求 chunk），
+ * 所以换成 `defineAsyncComponent` 不改变任何可见行为，只是把 CodeMirror（vendor-editor 487 kB）
+ * 移出首屏 closure。
+ *  · 骨架：加载期给一块**轻量占位**（纯 inline style，不依赖 element-plus / CodeMirror）；
+ *  · 失败：`onError` **自动重试一次**，仍失败给可读 toast —— 不许「点了没反应」。
+ */
+const SiteCustomizeDialog = defineAsyncComponent({
+  loader: () => import('./SiteCustomizeDialog.vue'),
+  delay: 0,
+  timeout: 20_000,
+  loadingComponent: {
+    render: () =>
+      h(
+        'div',
+        {
+          style:
+            'position:fixed;inset:0;z-index:2600;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);',
+        },
+        h(
+          'div',
+          {
+            style:
+              'padding:18px 22px;border-radius:10px;background:var(--ui-panel-bg,#1b1b1f);color:var(--ui-text,#e6e6e6);font-size:13px;box-shadow:0 8px 30px rgba(0,0,0,.45);',
+          },
+          '站点定制编辑器加载中…',
+        ),
+      ),
+  },
+  onError(err, retry, fail, attempts) {
+    if (attempts <= 1) {
+      retry();
+      return;
+    }
+    console.error('[reader] 站点定制编辑器加载失败：', err);
+    toast('站点定制编辑器加载失败，请刷新页面后重试', 'error', 8000);
+    fail();
+  },
+});
 import { extractReaderContent, canExtractBookHtml } from '../utils/reader-mode';
 import { fetchSiteCustomize, onSiteCustomizeChange } from '../site-customize';
 import { hostOfUrl, readerModeAppliesTo, type SiteCustomize } from '@yuedu/core/site-customize';
@@ -238,7 +278,7 @@ const player = usePlayerStore();
 const rr = useReplaceRulesStore();
 // `#262` 高亮规则：渲染期匹配（按 pattern 自动高亮）+ 管理对话框
 const hr = useHighlightRulesStore();
-import { computed, nextTick, ref, shallowRef, watch } from 'vue';
+import { computed, defineAsyncComponent, h, nextTick, ref, shallowRef, watch } from 'vue';
 // `#849` 「仿真」档 = 真卷曲：几何/光栅器在 utils/page-curl（降级链也在那里）
 import PageCurl from '../utils/page-curl/PageCurl.vue';
 // B18 小窗模式：桌面端走主进程单窗变形（PC 侧两态收敛由桌面那一路做）；
