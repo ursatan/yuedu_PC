@@ -1,0 +1,3 @@
+ docs/ref/elementplus-ondemand-2026-12-18.md | 166 ++++++++++++++++++++++++++++
+ scripts/probe-sandbox-r25.mts               |  40 +++++--
+ 2 files changed, 198 insertions(+), 8 deletions(-)

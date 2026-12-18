@@ -1,0 +1,54 @@
+R29 交付清单（MANIFEST）
+======================
+
+base         : 2e557da848f472d300c1fffcbafc9aae033624cd（tree 5c623e0 · 1,445 文件）
+branch       : agent/eval-r29-20261218
+delivery sha : 69aca18af11bd85212af2c235b52080022fdb94d
+remote main  : 2e557da848f472d300c1fffcbafc9aae033624cd  （ls-remote 实测，2026-12-19）
+
+-- 提交（每项独立 commit）--
+69aca18 2026-12-19 docs(ref): ElementPlus 按需引入评估（R29 Task1 · 只读）
+4c43be6 2026-12-19 fix(scripts): 探针隔离面改到 vm realm 内并与注入表交叉核对（R29 Task2）
+
+第 3 个 commit = 交付文档（REPORT.md / MANIFEST.txt / diffstat.txt / commits.txt，见 0003 补丁）
+
+-- 变更文件（2e557da..HEAD，不含交付文档）--
+ docs/ref/elementplus-ondemand-2026-12-18.md | 166 ++++++++++++++++++++++++++++
+ scripts/probe-sandbox-r25.mts               |  40 +++++--
+ 2 files changed, 198 insertions(+), 8 deletions(-)
+
+-- 实物校验 --
+scripts/probe-sandbox-r25.mts                     15917 B  sha256=5a57aa371cb00b66
+docs/ref/elementplus-ondemand-2026-12-18.md       15003 B  sha256=4f9bb168f22d0bad
+REPORT.md                                         16037 B  sha256=df2b3a8109394fe6
+MANIFEST.txt                                       1196 B  sha256=1fb7dac92a2ef7f8
+diffstat.txt                                        191 B  sha256=8be53ddaaae3d751
+commits.txt                                         196 B  sha256=77dc0b7489ec816a
+
+-- 补丁序列 --
+0001-fix-scripts-vm-realm-R29-Task2.patch              7312 B
+0002-docs-ref-ElementPlus-R29-Task1.patch             16942 B
+
+-- 行尾 --
+i/lf    w/lf    attr/                 	docs/ref/elementplus-ondemand-2026-12-18.md
+i/lf    w/lf    attr/                 	scripts/probe-sandbox-r25.mts
+结论：全部 LF（工作树 / 索引 / 补丁同）；无 .gitattributes、core.autocrlf 未设 ⇒ git am 不需要 --keep-cr
+
+-- 硬约束自检 --
+apps/** change   : 0 个文件
+packages/** change: 0 个文件
+pnpm-lock.yaml   : 0 处改动
+根 package.json  : 0 处改动
+新增依赖         : 0
+
+-- 门禁 --
+typecheck        : 11/11
+test（串行）     : 4,245 例 / 4,240 pass / 0 fail / 5 skip（5 skip 均为环境条件：无 data 源库/语料、无 JDK、非 Windows、三产物未构建）
+test（并行 ×5）   : 每轮 4,245 例；fail 1/1/0/2/0，全部 #105 分片（sab-chunked-rpc.test.ts:62）
+test:mount       : 152/152（28.7s）
+web build        : exit 0；首屏 1,893.38 kB / gzip 636.29 kB（与基线逐字相同）
+docs-size        : 13 篇 / 超标 0
+cycle-check core : SCC 0（376 文件 / 899 边）
+probe            : exit 0；注入表 16 项；realm=object/undefined/undefined/undefined/function；差异 0
+docs:check       : 无法执行（scripts/check-docs-numbers.mjs 不在 2e557da，见 REPORT §3）
+inject 快照      : 无法复算（脚本不在公开快照）；替代证据 = apps/packages 零改动

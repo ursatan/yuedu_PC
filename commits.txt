@@ -1,0 +1,3 @@
+69aca18 2026-12-19 docs(ref): ElementPlus 按需引入评估（R29 Task1 · 只读）
+4c43be6 2026-12-19 fix(scripts): 探针隔离面改到 vm realm 内并与注入表交叉核对（R29 Task2）
+# 第 3 个 commit = 本交付文档包（REPORT/MANIFEST/diffstat/commits），见 0003 补丁
