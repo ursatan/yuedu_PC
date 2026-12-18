@@ -47,11 +47,17 @@ import { createCatvodModuleLoader } from './tvbox-catvod-modules';
 import { createTvboxPyRuntime } from './tvbox-py-runtime';
 import { resolvePySidecarAssets, resolveSidecarAssets } from './sidecar-assets-path';
 import { findRepoRoot } from './repo-root';
+import { resolveDataDir } from './data-dir';
 import { TvBoxEngine } from '@yuedu/engine-tvbox';
 import { DemoEngine } from './demo-engine';
 import type { BatchJobMessage, BatchLoginPayload, BatchPatrolRow } from './batch-protocol';
 
-const DATA_DIR = process.env['YUEDU_DATA_DIR'] ?? path.join(process.cwd(), 'data');
+/**
+ * 数据目录：唯一解析器见 `data-dir.ts`（缺省 `<repo 根>/data`）。
+ * 子进程的 cwd 是 `path.dirname(entry)`（`apps/desktop` 或 `apps/server/src`），
+ * 不能按 cwd 拼 `data` —— 必须先用 `findRepoRoot` 定位仓库根。
+ */
+const DATA_DIR = resolveDataDir(findRepoRoot(process.cwd()));
 const SOURCE_DB_FILE = process.env['YUEDU_SOURCE_DB'] ?? path.join(DATA_DIR, 'yuedu.db');
 const KV_FILE = process.env['YUEDU_KV_FILE'] ?? path.join(DATA_DIR, 'kv.json');
 const COOKIES_FILE = process.env['YUEDU_COOKIES_FILE'] ?? path.join(DATA_DIR, 'cookies.json');

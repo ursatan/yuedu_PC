@@ -24,6 +24,8 @@ import type { ChildProcess } from 'node:child_process';
 
 import { findChromium } from '@yuedu/core';
 import { CdpClient, profileDirForKey, sessionKeyOf, spawnBrowser } from './browser-session';
+import { resolveDataDir } from './data-dir';
+import { findRepoRoot } from './repo-root';
 
 const VIEW_W = 1280;
 const VIEW_H = 800;
@@ -75,10 +77,19 @@ interface Session {
   pendingOpen?: string;
 }
 
-/** 数据目录（由 `setRemoteDataDir` 注入；缺省落到仓库根 `data`） */
-let DATA_DIR_FOR_DOWNLOADS = process.env.YUEDU_DATA_DIR || join(process.cwd(), 'data');
+/**
+ * 数据目录（由 `setRemoteDataDir` 注入；缺省 `<repo 根>/data` —— 唯一解析器见 `data-dir.ts`）
+ *
+ * ⚠️ R21 Task 6 前这里是 `process.cwd()/data`：cwd 在 `apps/server` 时下载落到了
+ * `apps/server/data/`，与服务端主进程的 `<repo>/data` 不是同一处。
+ */
+let DATA_DIR_FOR_DOWNLOADS = resolveDataDir(findRepoRoot(process.cwd()));
 export function setRemoteDataDir(dir: string): void {
   if (dir) DATA_DIR_FOR_DOWNLOADS = dir;
+}
+/** 只读：当前生效的数据目录（单测断言用；`setRemoteDataDir` 会改它） */
+export function remoteDataDir(): string {
+  return DATA_DIR_FOR_DOWNLOADS;
 }
 
 const sessions = new Map<string, Session>();

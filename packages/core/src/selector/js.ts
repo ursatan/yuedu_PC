@@ -17,6 +17,7 @@
 import { ENV } from '../env';
 import { createCryptoJs } from './cryptojs';
 import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, wireOkhttpTransport, needsJavaBridgeL1, setJavaBridgeSourceLabel, nsProxy, expandJavaCollection } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
+import { javaMemberDiagLog } from './java-member-diag'; // C-5 未实现 java.* 成员的运行期诊断（只观测）
 // #526 worker 侧 android.graphics 的宿主执行端（唯一一份像素实现，worker 只持句柄）
 import { AndroidBitmap, makeAndroidGraphicsNs } from './android-graphics';
 // `#613`/`#615` java 文件面（getFile/readFile/getTxtInFolder/unzipFile/getZip*Content）
@@ -1822,12 +1823,27 @@ function wrapDerPkcs1Public(pkcs1: Buffer): Buffer {
   return Buffer.concat([Buffer.from([0x30]), derLen(inner.length), inner]);
 }
 
+/**
+ * `C-5` java Proxy 上**不**触发「未实现成员」诊断的属性：JS/宿主探测协议属性。
+ * （`typeof`/序列化/`in` 之外的隐式读取不是源脚本在调 API，报出来只会是噪音）
+ */
+const JAVA_PROBE_KEYS = new Set([
+  'then', 'toJSON', 'inspect', 'constructor', 'prototype',
+  'valueOf', 'toString', 'length', 'name', 'call', 'apply', 'bind',
+  'nodeType', 'hasOwnProperty', 'asymmetricMatch', '$$typeof',
+]);
+
 function makeJavaStub(
   variables: VariableStore,
   hooks: {
     evalRule?: (rule: string, value: unknown) => string;
     contextValue?: () => unknown;
     javaExtra?: Record<string, unknown>;
+    /**
+     * `C-5` 当前求值的**源身份**（引擎侧 `源名(sourceId)`）——
+     * 未实现 `java.*` 成员的诊断按「源 + 成员名」去重时用它。取不到返回空串。
+     */
+    sourceId?: () => string;
     /** java.getCookie(tag, key?) 读取（注入 cookie 桩，Legado JsExtensions.kt:449-462） */
     getCookie?: (tag: string, key?: string) => string;
     /** 同步渲染钩子（宿主可注入；缺省用本机 Chromium `--dump-dom`）——java.webView 系列 */
@@ -2528,6 +2544,14 @@ function makeJavaStub(
       // AnalyzeRule 规则桥（java.getElements/getStringList/setContent——Legado bindings["java"]=this）
       const extra = hooks.javaExtra;
       if (extra && prop in extra) return extra[prop];
+      /**
+       * `C-5` 未实现的 `java.*` **不再完全静默**：首次访问回传一条诊断（按「源 + 成员名」
+       * 去重、每源限流；见 `selector/java-member-diag.ts`）。
+       * ⚠️ 只加观测：下一行仍返回 `() => ''`（返回值与改前**逐字一致**），不改变任何分支走向。
+       */
+      if (typeof prop === 'string' && !JAVA_PROBE_KEYS.has(prop)) {
+        javaMemberDiagLog.note(hooks.sourceId?.() ?? '', prop);
+      }
       // 未实现的 java.* API 返回空串（对齐 cookie/cache 桩）——炸规则会整源失败，空串可走后续兜底规则
       return () => '';
     },
@@ -3492,6 +3516,8 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
   };
   const java = makeJavaStub(opts.variables, {
     evalRule: opts.evalRule,
+    // `C-5`：未实现 `java.*` 成员的诊断要带「是哪个源」——与 #196 的 java-bridge 留痕同一份标签
+    sourceId: () => opts.sourceLabel ?? '',
     ...(opts.onBrowserOpen ? { onBrowserOpen: opts.onBrowserOpen } : {}),
     ...(opts.onUpLoginData ? { onUpLoginData: opts.onUpLoginData } : {}),
     ...(opts.onToast ? { onToast: opts.onToast } : {}),

@@ -39,6 +39,7 @@ import { buildParseUrl, loadTvboxParse } from './tvbox-parse';
 import { loadTvboxCookies } from './tvbox-cookies';
 import { cleanupPanWorkspaces } from './tvbox-pan-cleanup';
 import { findRepoRoot } from './repo-root';
+import { resolveDataDir } from './data-dir';
 import { BROWSER_UA, describeFetchError, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
 // `#1087` 在线 JS 蜘蛛：导入期下载规则并注入 `_ruleText`（只 http(s)、≤2MB、不自动随远端更新）
 import { pruneSpiderCache } from './tvbox-online-js';
@@ -302,7 +303,8 @@ function legacySourceDirs(): string[] {
   return out;
 }
 /** 运行期数据目录（cookies / 用户源覆盖层 / kv）：可用 YUEDU_DATA_DIR 覆盖 */
-const DATA_DIR = process.env.YUEDU_DATA_DIR ?? path.join(REPO_ROOT, 'data');
+const DATA_DIR = resolveDataDir(REPO_ROOT);
+process.env['YUEDU_DATA_DIR'] ||= DATA_DIR;
 /**
  * 桌面端 WebView 桥端口（`#453`）：环境变量给初值，运行期还会被 `/api/system/render-bridge` 改写
  * ⇒ 必须留在本文件用 `let`，渲染器通过 getter 读它（见下面 `createDeps` 的 `renderBridgePort`）。

@@ -47,6 +47,9 @@ const TOP_KEYS: Readonly<Record<string, readonly string[]>> = {
 
 const TOP_ALLOWED: ReadonlySet<string> = new Set(Object.values(TOP_KEYS).flat());
 
+/** `B-4` 一条 L100 最多列几个键名（其余折成「等 N 个」） */
+const L100_MAX_NAMES = 5;
+
 /** 规则组 → 合法子键（Legado 3.25 实体字段，逐文件核对：SearchRule/BookInfoRule/TocRule/ContentRule） */
 const GROUP_KEYS: Readonly<Record<string, readonly string[]>> = {
   ruleSearch: ['bookList', 'name', 'author', 'kind', 'wordCount', 'lastChapter', 'updateTime', 'intro', 'coverUrl', 'bookUrl', 'checkKeyWord'],
@@ -101,13 +104,22 @@ export function validateSourceShape(raw: Record<string, unknown>, kind: SourceKi
   const out: LintFinding[] = [];
 
   // —— L100 未知顶层键（warn：本仓仍能读，导出给 Legado 会被静默丢弃）——
-  for (const k of Object.keys(raw)) {
-    if (TOP_ALLOWED.has(k)) continue;
+  /**
+   * `B-4` **一条** warning 列出全部未知键（≤5 个 + 「等 N 个」），不再一键一条：
+   * 源包从别处抄来的杂项键常常一次十几个，逐键一条会把体检面板刷满，
+   * 用户反而看不到真正要修的那几条。**只提示、不阻断**（severity=warn，导入路径不读 lint 结果）。
+   *
+   * 已知键表仍然只有上面 `TOP_KEYS` 这一份（schema 为唯一来源，不在这里手写第二份）。
+   */
+  const unknownTop = Object.keys(raw).filter((k) => !TOP_ALLOWED.has(k));
+  if (unknownTop.length) {
+    const shown = unknownTop.slice(0, L100_MAX_NAMES).join('、');
+    const label = unknownTop.length > L100_MAX_NAMES ? `${shown} 等 ${unknownTop.length} 个` : shown;
     out.push({
       ruleId: 'L100',
       severity: 'warn',
-      field: k,
-      message: '未知顶层字段（Legado 导入会静默丢弃；若是本仓扩展位请确认拼写）',
+      field: unknownTop[0]!,
+      message: `未知顶层字段：${label}（Legado 导入会静默丢弃；若是本仓扩展位请确认拼写）`,
     });
   }
 
