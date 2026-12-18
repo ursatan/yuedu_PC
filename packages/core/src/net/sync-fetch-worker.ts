@@ -36,8 +36,10 @@
  */
 import { Worker } from 'node:worker_threads';
 import { createRequire } from 'node:module';
-import type { SyncHttpRequest, SyncHttpResponse } from '../selector/js';
-import { curlSyncFetch } from '../selector/js';
+// R20 拆环：形状与 curl 传输实现已下沉到叶子模块（`contract/sync-http` / `selector/curl-transport`），
+// 不再从 `selector/js.ts` 取值 —— 否则本文件与 `js.ts` 互指，构成包内静态环。
+import type { SyncHttpRequest, SyncHttpResponse } from '../contract/sync-http';
+import { curlSyncFetch } from '../selector/curl-transport';
 // `#476`：`Atomics.wait` 主线程同步阻塞的埋点（见本文件 wait 处注释）
 import { recordBlock } from '../diag/block-stats';
 // `#773`：这条 `Atomics.wait` 此前**没有 marker**（`recordBlock` 在 wait 返回后才记）⇒

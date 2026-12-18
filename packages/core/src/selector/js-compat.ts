@@ -47,6 +47,8 @@
  * 编译通过（109/111 源）时**零改写**。`YUEDU_JS_RHINO_COMPAT=0` 可整体关闭。
  */
 
+import { ENV } from '../env';
+
 /** 已检查且**无需改写**的文本（只存引用，不复制；111 个内联 jsLib 里 109 个落这里） */
 const okSeen = new Set<string>();
 /** 已改写的结果：src → 改写文本（语料里只有 2 个源，量级极小） */
@@ -93,7 +95,7 @@ function isParamName(src: string, name: string): boolean {
  */
 export function relaxLetParamShadow(src: string, label = 'jsLib'): string {
   if (!src || !HAS_BLOCK_DECL.test(src)) return src;
-  if (process.env['YUEDU_JS_RHINO_COMPAT'] === '0') return src;
+  if (process.env[ENV.JS_RHINO_COMPAT] === '0') return src;
   if (okSeen.has(src)) return src;
   const rewritten = rewrites.get(src);
   if (rewritten !== undefined) return rewritten;
@@ -278,7 +280,7 @@ const blockFnMemo = new Map<string, string>();
  */
 export function relaxBlockFunctionScope(code: string, label = '规则脚本'): string {
   if (!code || !HAS_FN_DECL.test(code)) return code;
-  if (process.env['YUEDU_JS_RHINO_COMPAT'] === '0') return code;
+  if (process.env[ENV.JS_RHINO_COMPAT] === '0') return code;
   const cached = blockFnMemo.get(code);
   if (cached !== undefined) return cached;
 

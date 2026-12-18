@@ -14,7 +14,7 @@
  * 若脚本显式 `return X`，则以 X 为准。
  */
 
-import { execFileSync } from 'node:child_process';
+import { ENV } from '../env';
 import { createCryptoJs } from './cryptojs';
 import { makeJavaPackages, makeJavaImporterCtor, wireStrResponseFactory, wireOkhttpTransport, needsJavaBridgeL1, setJavaBridgeSourceLabel, nsProxy, expandJavaCollection } from './java-bridge'; // #77 Java 类桥（#158：判定收进 needsJavaBridgeL1）
 // #526 worker 侧 android.graphics 的宿主执行端（唯一一份像素实现，worker 只持句柄）
@@ -22,23 +22,23 @@ import { AndroidBitmap, makeAndroidGraphicsNs } from './android-graphics';
 // `#613`/`#615` java 文件面（getFile/readFile/getTxtInFolder/unzipFile/getZip*Content）
 import { makeJavaFileApi } from './java-file';
 // #160：缺省同步 HTTP 改为 worker 版（不依赖子进程），curl 保留为兜底。见 net/sync-fetch-worker.ts
+// R20 拆环：请求/响应形状与 curl 传输实现已下沉到叶子模块，本文件只 re-export（对外导出不变）
+import type { SyncHttpRequest, SyncHttpResponse } from '../contract/sync-http';
 import { defaultSyncFetch } from '../net/sync-fetch-worker';
 import { recordTruncatedFetch } from '../net/truncated-log';
 import { explainJsError } from './js-error';
 import { createFastExprRunner, type FastExprResult } from './fast-expr'; // #633 纯表达式快速求值
 // `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）：标记快路同步段，定位停摆是否落在这里
-import { isFreezeProbeEnabled, probeEnter, probeLeave } from '../diag/freeze-probe';
 // `#522` `org.jsoup.parser.Parser.unescapeEntities` 的权威实体解码（commons-text 表，与 Legado 同源）
 import { unescapeHtml4, formatText } from './html-format';
 // opencc-js：简繁转换（pnpm hoist 到根 node_modules，运行时 require 即可——装不上时降级为原文）
 let OpenCC: any = null;
 try { OpenCC = require('opencc-js'); } catch { /* 降级 */ }
 import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, privateDecrypt, publicDecrypt, privateEncrypt, publicEncrypt } from 'node:crypto';
-import { readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type { VariableStore, WebRendererHook } from '../contract/engine';
 import { recordBlock } from '../diag/block-stats';
+// `#771` 冻结探针（默认关；`YUEDU_FREEZE_PROBE=1` 开）：标记快路同步段，定位停摆是否落在这里
+import { probeEnter, probeLeave } from '../diag/freeze-probe';
 // `#749` D2：L1 路由 / l1w-drop / 单段硬超时 / curl 回退的计数（`/api/diag` 的数据来源）
 import { noteL1Eligible, noteL1RoutedWorker, noteL1RoutedL1, noteL1Drops, noteL1Timeout } from '../diag/l1-stats';
 import { handleDomCall } from './dom-rpc';
@@ -60,7 +60,6 @@ import { dnsIpDispatcherFor, parseDnsIpList, urlHostnameOf } from '../net/dns-ip
 import { getVarValue } from './rule-analyzer';
 import { withFormEncodedBody } from '../net/form-body';
 import { DEFAULT_UA as UA_DEFAULT } from '../net/user-agent';
-import { encodeUrlForCurl } from '../net/url-resolve';
 // `#614`：`java.queryTTF(url)` 要把 `,{…}` 尾巴剥掉（那是给引擎的选项，不是 URL 一部分）
 import { urlBodyOf } from '../source-match';
 // `#614` 字体反爬：TTF 解析 + 轮廓串反查（上游 `analyzeRule/QueryTTF.java` 的移植）
@@ -818,61 +817,9 @@ function l1DeadlineCheck(phase: string, url?: string): void {
   throw new L1EvalTimeoutError(l1LimitMs, elapsed, l1ReqCount, l1LastUrl);
 }
 
-/** 同步 HTTP 请求（`syncFetch` 注入点的形状） */
-export interface SyncHttpRequest {
-  /** `#529`：jsoup `Connection.Method` 全集（传输层原样交 `fetch`，见 `syncHttp` 同处注释） */
-  method: 'GET' | 'POST' | 'HEAD' | 'DELETE' | 'PUT' | 'PATCH' | 'OPTIONS';
-  url: string;
-  body?: string;
-  headers: Record<string, string>;
-  /** 期望超时（毫秒）——传输实现自行换算 */
-  timeoutMs: number;
-  /**
-   * `#614` 需要**原始字节**（`java.queryTTF(url)` 取字体）。
-   * 给了就在响应里回 `bytes`；不给走原来的文本解码（默认路径，行为完全不变）。
-   */
-  binary?: boolean;
-  /**
-   * **不跟随重定向**（`#387c`）。
-   *
-   * 上游 `JsExtensions.kt:591/618/645`：`java.get` / `java.head` / `java.post` 三个 API 全部
-   * `.followRedirects(false)` —— 注释原话「js实现重定向拦截」：**由源脚本自己处理 3xx**。
-   * 语料里的用法就是 `if (/^30/.test(java.get(u,{}).statusCode())) { …跟随 Location… }`
-   * （📂m.miduxs、📂97k.cc 等 3 源 / 12 处 `statusCode()`）。
-   *
-   * ⚠️ 只作用于这三个 API —— `java.ajax` / 规则请求走上游 `AnalyzeUrl`（`HttpHelper.kt:68`
-   * `.followRedirects(true)`），**必须继续跟随**。
-   */
-  noRedirect?: boolean;
-  /**
-   * `#742` 源选项 `dnsIp`（IP 直连）：传输层只把「域名→地址」换成给定 IP（多值逗号分隔），
-   * **Host 头与 TLS SNI 仍按 URL 域名**（对齐上游 `AnalyzeUrlNetworkOptions.buildScopedDns`）。
-   * 缺省/非法值 ⇒ 正常解析。
-   */
-  dnsIp?: string;
-}
-
-/** 同步 HTTP 响应。`setCookie` 单独成数组：多条 Set-Cookie 合并成一条会被 Expires 里的逗号破坏。 */
-export interface SyncHttpResponse {
-  status: number;
-  headers: Record<string, string>;
-  setCookie: string[];
-  body: string;
-  /**
-   * `#614` 响应体**原始字节**（只有请求带 `binary: true` 时才有）。
-   *
-   * 为什么必须单独开一路：`body` 是 utf-8 解码后的字符串，字体/图片这类二进制
-   * 经它一转就不可逆（非法字节变 U+FFFD）。这条通路只给「明确要字节」的调用方用
-   * （目前只有 `java.queryTTF(url)`），默认不取 ⇒ 不影响既有文本链路。
-   */
-  bytes?: Uint8Array;
-  /**
-   * 响应体是否被**体积护栏**截断（`#152`）。
-   * worker SAB 传输会透传；curl 回落拿不到这个信息（缺省 undefined）。
-   * 消费点：`syncHttp` 里登记进截断环，随引擎结果回传前端 ⇒ 「被截断」与「返回空」分得开。
-   */
-  truncated?: boolean;
-}
+/* ---- 同步 HTTP 的契约与 curl 传输（R20 拆环：实现下沉叶子模块，此处 re-export 保持导出面） ---- */
+export type { SyncHttpRequest, SyncHttpResponse } from '../contract/sync-http';
+export { classifySyncFetchFailure, curlSyncFetch } from './curl-transport';
 
 /**
  * `#742` 把 URL 选项的 `dnsIp` 变成 `fetch` 的 `dispatcher`（**只用于未注入 HttpClient 的回退路**）。
@@ -885,188 +832,6 @@ function dnsIpFetchInit(url: string, dnsIp: string): { dispatcher?: unknown } {
   return { dispatcher: dnsIpDispatcherFor(urlHostnameOf(url), first) };
 }
 
-/**
- * `curlSyncFetch` 失败的**分类** —— 纯函数，导出以便单测（不依赖本机能否 spawn 子进程）。
- *
- * ## 为什么要分类（2026-09-29 踩的坑，挂账 `#159`）
- *
- * 原来两类失败共用「静默 `body = ''`」，于是**环境问题伪装成站点问题**：
- * `execFileSync` 起不来 curl（`EBUSY`/`ENOENT`/`EACCES`）时，**所有** `java.ajax` 恒返回空串，
- * 表现成「站点返回空 / 规则报 RULE_PARSE」。我据此把 ⚡Linpx 的失败当成了引擎缺陷，
- * 实际是本环境 spawn 不可用（判据：`[ajax:L1] ← 0 len=0`，而 bash 里 `curl` 是好的）。
- *
- * | 分类 | 判据（Node 官方示例的写法） | 含义 | 处理 |
- * |---|---|---|---|
- * | `'spawn'` | **`err.code` 有值**（`EBUSY`/`ENOENT`/`EACCES`…） | 进程**根本没跑起来** ⇒ 环境问题，且是**全局性**的 | **留痕**（once/进程）+ 给出自查方向 |
- * | `'exit'` | `err.code` 无值（`err.status` 是退出码，如超时 28） | 进程跑了、网络失败 | 静默（语料里成千次，属预期） |
- *
- * 依据：Node 文档 `child_process.execFileSync()` 的官方示例 —— 它以 `err.code` **是否有值**
- * 区分「spawning child process failed」与「exited with non-zero exit code」两种情形。
- * 本机实测（2026-09-29）：spawn 失败时 `code='EBUSY'`、`status=null`、`stdout/stderr=undefined`，与示例一致。
- */
-export function classifySyncFetchFailure(e: unknown): 'spawn' | 'exit' {
-  const code = (e as { code?: unknown } | null | undefined)?.code;
-  return typeof code === 'string' && code !== '' ? 'spawn' : 'exit';
-}
-
-/** `'spawn'` 分类的留痕开关（每进程只说一次，避免批量时刷屏） */
-let curlSpawnWarned = false;
-
-/**
- * 同步传输实现：**curl 子进程**。
- *
- * ⚠️ **自 `#160`（2026-09-29）起它不再是缺省** —— 缺省是 `defaultSyncFetch`（worker 版，
- * 不依赖子进程，见 `net/sync-fetch-worker.ts`）；本函数保留两用：
- *  1. `YUEDU_SYNC_FETCH=curl` 时的显式选择（回退/对照）；
- *  2. 本机没有 `SharedArrayBuffer`/`Atomics.wait`/`worker_threads` 时的**自动兜底**。
- *
- * 为什么同步：`java.ajax` 在源脚本里是同步语义（`var s = java.ajax(u); JSON.parse(s)`），
- * 而 `HttpClient.request` 是 Promise —— 进程内没有「同步等待 Promise」的干净手段。
- * worker 版用的是 `Atomics.wait` + 共享内存（同一条约束下的另一条路）。
- *
- * 想换成别的 HTTP 栈（或测试打桩）→ 传 `JsEvalOptions.syncFetch`；
- * 需要走注入 HttpClient（代理/mock/统一超时）的脚本请走 worker 池
- * （`HybridEvalOptions.http`，宿主异步 fetch，worker 内同步 RPC 回宿主）。
- */
-export function curlSyncFetch(req: SyncHttpRequest): SyncHttpResponse {
-  const secs = Math.max(1, Math.round(req.timeoutMs / 1000));
-  // `#387c`：`noRedirect` 时不加 `-L`（curl 默认就不跟随）——与 worker 侧 `redirect:'manual'` 对齐
-  const args = ['-s', ...(req.noRedirect ? [] : ['-L']), '--max-time', String(secs), '-X', req.method];
-  /**
-   * `#742` `dnsIp` → curl 的 `--resolve`（等价语义：只改「域名→地址」，Host/SNI 与证书仍按域名）。
-   * 多值只取**第一个合法地址**：curl 这条是 `YUEDU_SYNC_FETCH=curl` / 无 SAB 的兜底通路，
-   * 主通路（worker SAB 与注入 HttpClient）都已实现按序切换。
-   */
-  if (req.dnsIp) {
-    const firstIp = parseDnsIpList(req.dnsIp).ips[0];
-    if (firstIp) {
-      const m = /^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\/([^/?#]+)/.exec(req.url);
-      const hostPort = m ? (m[1] ?? '').replace(/^\[|\]$/g, '') : '';
-      const defaultPort = /^https:/i.test(req.url) ? '443' : '80';
-      const hasPort = /:(\d+)$/.test(hostPort);
-      const [h, p] = hasPort ? hostPort.split(':') : [hostPort, defaultPort];
-      if (h) args.push('--resolve', `${h}:${p}:${firstIp}`);
-    }
-  }
-  const headerFile = join(tmpdir(), `yuedu-curl-h-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  /**
-   * `#614` 二进制模式：curl 的 stdout 会被当文本解码（非法字节变 U+FFFD，不可逆），
-   * 所以二进制响应**必须落文件再读**。
-   */
-  const outFile = req.binary
-    ? join(tmpdir(), `yuedu-curl-b-${Date.now()}-${Math.random().toString(36).slice(2)}`)
-    : '';
-  args.push('-D', headerFile);
-  if (outFile) args.push('-o', outFile);
-  for (const [k, v] of Object.entries(req.headers)) {
-    const val = v == null ? '' : String(v);
-    /**
-     * ⚠️ **curl 的 `-H 'Name:'` 语义是「删除该头」，不是「发空值头」**（2026-09-22 修，缺陷类AI）。
-     * 要真的发出一个空值头必须用**分号**形式 `-H 'Name;'`（curl 文档原文：
-     * "If you send the custom header with no-value then its header must be terminated with a semicolon"）。
-     *
-     * 为什么这条会毁掉一个源（实测 🏷七猫[官方]v3.1 正文 `验签失败 44010120`）：
-     * 该源把签名头写成 `{…, 'AUTHORIZATION':'', 'qm-params':''}` 并对**全部字段**算 sign ——
-     * 站点按「实际收到的字段集」重算 sign。curl 把两个空值头删掉后，服务端只看到 7 个字段
-     * → sign 不一致 → 拒绝。**同一次运行里引擎侧请求（走 undici fetch，空值头能正常发出）却全部正常**
-     * —— 于是症状表现为「只有 `java.ajax` 的请求失败」，极易误判成站点改版。
-     * 站点侧因果对照（同一签名、只改是否带这两个头）：
-     *   · 带 → 200 / 9500 字节（`data.content` 有值）；不带 → 115 字节 `{"code":"44010120","title":"验签失败"}`。
-     * 这与 #81（header 规则缺 source）/ 空值头必须保留 是同一族：**空值头是源作者的有意声明**。
-     */
-    args.push('-H', val === '' ? `${k};` : `${k}: ${val}`);
-  }
-  if (req.body !== undefined && req.body !== '') args.push('--data-binary', req.body);
-  /**
-   * ★ **URL 必须 percent-encode 再交给 curl**（`#606`，2026-10-24）。
-   *
-   * curl 不像 okHttp（上游 `Request.url(String)` → `HttpUrl.get()`）那样把非 ASCII 自动
-   * UTF-8 编码：原始中文 URL 给 curl ⇒ `http_code=000`（0 字节）；编码后 ⇒ 200。
-   * 语料里常见（`https://<host>/sy/js/G站漫画/jsLib.js`、`…/dy/js/剧迷/loginUrl.js`），
-   * 不编码的表现是「请求恒空」，极易误判成站点/规则问题。
-   * 判据在 `net/url-resolve.ts` 的 `encodeUrlForCurl`（与 engine-legado 的 jsLib 下载同一份）。
-   */
-  args.push(encodeUrlForCurl(req.url));
-  let body = '';
-  const t0 = Date.now();
-  try {
-    // 二进制走「落文件」，见 outFile 处注释（stdout 直接当 utf-8 会毁字节）
-    // `#773`：这条 `execFileSync(curl)` 是主线程同步阻塞，但此前只有 `recordBlock('curl')`
-    // （返回后才记）⇒ 冻结窗口里看不出「在等 curl」。补 marker + 慢调用日志（仅探针开启时）。
-    probeEnter('curl:sync');
-    try {
-      body = req.binary
-        ? (execFileSync('curl', args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, maxBuffer: 1024 * 1024 }) as unknown as string) ?? ''
-        : execFileSync('curl', args, { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024, windowsHide: true });
-    } finally {
-      probeLeave();
-      const ms = Date.now() - t0;
-      if (ms >= 500 && isFreezeProbeEnabled()) {
-        console.log(`[curl-sync] ${ms}ms max=${secs}s ${req.method} ${req.url.slice(0, 120)}`);
-      }
-    }
-  } catch (e) {
-    const kind = classifySyncFetchFailure(e);
-    if (kind === 'spawn' && !curlSpawnWarned) {
-      // ★ 环境级失败：**不能静默**（铁律 4）。它会让**所有** java.ajax 恒空，
-      //   而症状长得像「站点返回空/规则解析失败」⇒ 极易被误判成源侧或引擎缺陷。
-      curlSpawnWarned = true;
-      const er = e as { code?: string; message?: string };
-      console.warn(
-        `[syncfetch] ⚠️ 起不了 curl 子进程（code=${er.code ?? '?'}）：` +
-          `**本进程内所有 java.ajax 都会返回空串** ⇒ 表现为「站点返回空 / RULE_PARSE」，` +
-          `但真因是环境。自查：① shell 里 \`curl -sS -o /dev/null -w '%{http_code}' https://example.com\` 是否 200；` +
-          `② 本机是否禁止子进程（沙箱/杀软/受限环境）。` +
-          `绕开办法：让该源的规则脚本走 **worker 池**（worker 的 java.ajax 经 RPC 回宿主异步 fetch，不依赖 curl）。` +
-          `首例 URL=${req.url.slice(0, 120)}`,
-      );
-    }
-    if (process.env.YUEDU_DEBUG_SYNCFETCH) {
-      const er = e as { status?: number; code?: string; stderr?: unknown; message?: string };
-      console.error('[syncfetch] curl 失败', kind, req.method, req.url, 'status=', er.status, 'code=', er.code,
-        'msg=', er.message, 'stderr=', String(er.stderr ?? '').slice(0, 200));
-    }
-    body = '';
-  } finally {
-    // 埋点：这是「事件循环被同步阻塞」的头号来源，见 diag/block-stats.ts
-    recordBlock('curl', Date.now() - t0, `${req.method} ${req.url}`);
-  }
-  const headers: Record<string, string> = {};
-  const setCookie: string[] = [];
-  let status = 0;
-  try {
-    const raw = readFileSync(headerFile, 'utf-8');
-    for (const line of raw.split(/\r?\n/)) {
-      const m = /^HTTP\/\d[\d.]*\s+(\d{3})/.exec(line);
-      if (m) { status = Number(m[1]); continue; } // 重定向时以最后一个响应为准（-L 跟随后的）
-      const i = line.indexOf(':');
-      if (i <= 0) continue;
-      const k = line.slice(0, i).trim().toLowerCase();
-      const v = line.slice(i + 1).trim();
-      if (k === 'set-cookie') {
-        setCookie.push(v);
-        headers[k] = headers[k] ? `${headers[k]}\n${v}` : v; // 用 \n 保留多条（对齐 harvestCookies）
-        continue;
-      }
-      headers[k] = v;
-    }
-  } catch {
-    /* 头文件缺失则忽略 */
-  } finally {
-    try { rmSync(headerFile, { force: true }); } catch { /* ignore */ }
-  }
-  let bytes: Uint8Array | undefined;
-  if (outFile) {
-    try {
-      bytes = new Uint8Array(readFileSync(outFile));
-    } catch {
-      bytes = new Uint8Array(0); // 文件没生成（网络失败）⇒ 空字节，调用方按「没取到」处理
-    } finally {
-      try { rmSync(outFile, { force: true }); } catch { /* ignore */ }
-    }
-  }
-  return { status, headers, setCookie, body, ...(bytes ? { bytes } : {}) };
-}
 /**
  * 同步 HTTP。
  *
@@ -1135,7 +900,7 @@ function syncHttp(
   const reqHeaders = formPrepared.headers;
   // `YUEDU_DEBUG_DETAIL=1`：L1（curl）路径的同步 HTTP 留痕 —— 与 worker 路径的 `[ajax]` 对应，
   // 排查「init 里的 java.ajax 拿到站点错误页」时必须能同时看清两条路径发了什么（只打 header 键名）。
-  if (process.env['YUEDU_DEBUG_DETAIL']) {
+  if (process.env[ENV.DEBUG_DETAIL]) {
     // eslint-disable-next-line no-console
     console.log(
       `[ajax:L1] ${method} ${String(url).slice(0, 140)} | hdr=[${Object.keys(reqHeaders).join(',')}]` +
@@ -1162,7 +927,7 @@ function syncHttp(
   // `#1025` 同类留痕（只补**响应**侧）：此前只有 `[ajax-in]`/`[ajax:L1]` 能看见**发了什么**，
   // 看不到**收到什么** ⇒ 「接口返回空/返回 HTML」只能靠猜（岚揍云 36 条的手工复刻与引擎结果
   // 相反，就是卡在这里）。开关与 `YUEDU_DEBUG_DETAIL` 同一个，不新增噪音渠道。
-  if (process.env['YUEDU_DEBUG_DETAIL']) {
+  if (process.env[ENV.DEBUG_DETAIL]) {
     const b = String(res.body ?? '');
     // eslint-disable-next-line no-console
     console.log(`[ajax:L1:resp] ${res.status ?? '-'} len=${b.length} head=${JSON.stringify(b.slice(0, 120))}`);
@@ -1230,7 +995,7 @@ function syncHttp(
    * 实测（🏷七猫[官方]v3.1 正文）：请求 URL 看着完全正常（`id=203436&chapterId=630355&sign=…`），
    * 必须看到响应体才能判断是**签名被拒**还是**接口改了**。worker 侧对应 `[ajax]` 的那条 `logResp`。
    */
-  if (process.env['YUEDU_DEBUG_DETAIL']) {
+  if (process.env[ENV.DEBUG_DETAIL]) {
     // eslint-disable-next-line no-console
     console.log(
       `[ajax:L1] ← ${res.status} len=${String(res.body ?? '').length} | ${String(res.body ?? '').replace(/\s+/g, ' ').slice(0, 160)}`,
@@ -1540,7 +1305,7 @@ function syncHttpSpec(
   defaultHeaders?: (url?: string) => Record<string, string>,
   extra?: Parameters<typeof syncHttp>[5],
 ): string {
-  if (process.env['YUEDU_DEBUG_DETAIL']) {
+  if (process.env[ENV.DEBUG_DETAIL]) {
     // #110 取证：`java.ajax/all/get/post/head` 收到的**实参形态**（上一轮只看到最终请求 URL 被拼了
     // 前缀，看不到实参本身）。打印 `typeof / instanceof String / 构造器名 / 长度 / 头部` 以便判断
     // 是「源脚本自己拼的」还是「我们的包装对象字符串化异常」。
@@ -3816,7 +3581,7 @@ export function createJsEvaluator(opts: JsEvalOptions): JsEvaluator {
    * ⚠️ 未覆盖：**worker 侧**仍是「lib 与 code 同一 eval 作用域」（宿主把 lib 拼进 code）
    * ⇒ 带 `java.ajax` 的规则走 worker 时仍是旧语义 ⇒ 记 `#611` step3。
    */
-  const chainScope = process.env['YUEDU_JS_CHAINSCOPE'] !== '0';
+  const chainScope = process.env[ENV.JS_CHAINSCOPE] !== '0';
   const libScopeFactory: (() => Record<string, unknown>) | null = (() => {
     if (!opts.lib || !lib) return null;
     if (process.env['YUEDU_JS_LIBSCOPE'] === '0') return null;
@@ -5447,7 +5212,7 @@ export async function hostRpc(
      * 排查「init 里 java.ajax 拿到的是站点错误页」时，看不到 URL 就只能猜。
      * 只打印 **header 的键名**（不打值），避免把 token 写进日志。
      */
-    if (process.env['YUEDU_DEBUG_DETAIL']) {
+    if (process.env[ENV.DEBUG_DETAIL]) {
       // eslint-disable-next-line no-console
       console.log(
         `[ajax] ${httpMethod} ${String(a.url).slice(0, 140)} | hdr=[${Object.keys(reqHeaders).join(',')}]` +
@@ -5462,7 +5227,7 @@ export async function hostRpc(
        * （实测 ① 宜搜小说：请求 URL 看起来正常，但站点回 `非法身份` —— 必须看到响应才能定案）。
        */
       const logResp = (code: number, body: unknown): void => {
-        if (!process.env['YUEDU_DEBUG_DETAIL']) return;
+        if (!process.env[ENV.DEBUG_DETAIL]) return;
         // eslint-disable-next-line no-console
         console.log(`[ajax] ← ${code} len=${String(body ?? '').length} | ${String(body ?? '').replace(/\s+/g, ' ').slice(0, 120)}`);
       };
@@ -6200,7 +5965,7 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
    * 语义不变：两个开关仍按环境变量读一次（同一次运行内不会被改）；`sendLib` 仍然只在 chain
    * 模式下产出（legacy 分支本就把 lib 拼进 code，不单独下发）。
    */
-  const chainW = process.env['YUEDU_JS_CHAINSCOPE'] !== '0';
+  const chainW = process.env[ENV.JS_CHAINSCOPE] !== '0';
   /**
    * `#636` 第二层：lib 名字是否镜像到 realm 全局（默认关；只对远程 jsLib 表的源开，见选项注释）。
    * 环境变量 `YUEDU_JS_LIBGLOBAL=1` 可对**所有**源强制打开（对照实验/应急用）。
@@ -6252,7 +6017,7 @@ export function createHybridJsEvaluator(opts: HybridEvalOptions): JsEvaluator {
    *
    * 回退：`YUEDU_L1_WORKER` 未设或 `=0`（默认）⇒ 本段代码零行为变化。
    */
-  const l1WorkerW = process.env['YUEDU_L1_WORKER'] === '1';
+  const l1WorkerW = process.env[ENV.L1_WORKER] === '1';
   const L1W_JAVA_OK = new Set([
     'ajax', 'head', 'base64', 'base64Decode', 'base64Encode', 'md5', 'sha1',
     'timeFormat', 'log', 'toast', 'longToast', 'getCookie',

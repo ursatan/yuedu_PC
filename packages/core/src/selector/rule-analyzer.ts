@@ -14,6 +14,7 @@
 
 import type { RuleMode } from './types';
 import { relaxBlockFunctionScope } from './js-compat';
+import { ENV } from '../env';
 
 // <js>...</js> | @js:...   （大小写不敏感，对齐 AppPattern.JS_PATTERN）
 const JS_RE = /<js>([\w\W]*?)<\/js>|@js:([\w\W]*)/gi;
@@ -489,7 +490,7 @@ function spliceValue(v: unknown, opts: PlaceholderOpts | undefined, expr: string
   }
   // 非原始值：函数源码 / [object Object] 都不可能是合法 JS ⇒ JS 源码位直接不拼
   if (opts?.nonPrimitive === 'drop') {
-    if (process.env['YUEDU_DEBUG_DETAIL']) {
+    if (process.env[ENV.DEBUG_DETAIL]) {
       // eslint-disable-next-line no-console
       console.log(
         `[placeholder:drop] 非原始值不拼入：{{${expr.slice(0, 60)}}} ⇒ ${typeof v}` +

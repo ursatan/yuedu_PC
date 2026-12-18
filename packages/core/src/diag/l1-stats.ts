@@ -10,6 +10,8 @@
  * 开销：每个求值段几次自增 + 一个 Map；无环境变量开关（诊断数据本身必须一直在）。
  */
 
+import { ENV } from '../env';
+
 export type L1RouteReason =
   | 'java-bridge'
   | 'document'
@@ -101,7 +103,7 @@ export function noteCurlFallback(reason: string, action: 'curl' | 'blocked'): vo
 /** `/api/diag` 快照（深拷贝，调用方可以安全序列化） */
 export function l1StatsSnapshot(): L1StatsSnapshot {
   return {
-    workerEnabled: process.env['YUEDU_L1_WORKER'] === '1',
+    workerEnabled: process.env[ENV.L1_WORKER] === '1',
     routed: { ...state.routed },
     eligible: state.eligible,
     drops: { count: state.dropCount, bindings: Object.fromEntries(state.drops) },

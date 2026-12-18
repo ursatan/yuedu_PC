@@ -33,6 +33,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 import { fileCacheKey, readScriptFile } from './js-file';
+import { DEFAULT_DATA_DIR, ENV } from '../env';
 import type { ScriptFileLayer } from './js-file';
 import { readCentralDirectory, readEntryBy } from '../local-book/zip';
 
@@ -43,7 +44,7 @@ function md5Encode16Text(s: string): string {
 
 /** 安全目录（上游 `appCtx.externalCache`） */
 export function javaFileRoot(): string {
-  const dir = process.env['YUEDU_JAVA_FILE_DIR'] || path.join(process.env['YUEDU_DATA_DIR'] || 'data', 'java-files');
+  const dir = process.env['YUEDU_JAVA_FILE_DIR'] || path.join(process.env[ENV.DATA_DIR] || DEFAULT_DATA_DIR, 'java-files');
   return path.resolve(dir);
 }
 

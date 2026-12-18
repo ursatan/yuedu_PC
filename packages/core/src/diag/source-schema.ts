@@ -17,7 +17,7 @@
  * 两个模块共用 `LintFinding`，`lintSource` 统一汇总（同一入口，工坊与 CLI 不各写一套）。
  */
 
-import type { LintFinding, SourceKind } from './rule-lint';
+import type { LintFinding, SourceKind } from './lint-types';
 
 /** 顶层合法键（并集；按「用途」分组只是为了可读性，校验时不分源类型） */
 const TOP_KEYS: Readonly<Record<string, readonly string[]>> = {

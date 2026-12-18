@@ -20,42 +20,11 @@ import { needsJavaBridgeL1 } from '../selector/java-bridge';
 // `#1033` L131：已实现的 `java.*` 方法名从桥/worker 导出（口径 A：不手维护名单）
 import { javaImplementedMethodSet } from './java-surface';
 import { validateSourceShape } from './source-schema';
+// R20 拆环：类型下沉到无依赖叶子模块（本文件与 `source-schema.ts` 都要用，留在任一侧都会成环）
+import type { LintFinding, LintRule, SourceKind } from './lint-types';
 
-export type LintSeverity = 'error' | 'warn' | 'info';
-export type SourceKind = 'legado' | 'rss' | 'vod';
+export type { LintFix, LintFinding, LintRule, LintSeverity, SourceKind } from './lint-types';
 
-export interface LintFix {
-  /** 出问题的字段路径（如 `ruleToc.chapterList`） */
-  field: string;
-  /** 精确替换（只做**字节级**替换，不做语义重写） */
-  search: string;
-  replace: string;
-  /** 该字段里可能多处出现（如零宽字符）⇒ 应用时必须**全局替换**，否则只修第一处 */
-  all?: boolean;
-}
-
-export interface LintFinding {
-  ruleId: string;
-  severity: LintSeverity;
-  /** 字段路径（`jsLib` / `ruleToc.chapterList` / `searchUrl` …） */
-  field: string;
-  message: string;
-  /** 定位辅助：行号 / 片段（尽力而为） */
-  line?: number;
-  snippet?: string;
-  /** 可自动修的补丁（有则 `--fix-plan` 会收） */
-  fix?: LintFix;
-}
-
-export interface LintRule {
-  id: string;
-  title: string;
-  severity: LintSeverity;
-  /** 作用域：js（只对可编译 JS 片段）/ text（对字段文本）/ list（列表字段）/ source（整源） */
-  scope: 'js' | 'text' | 'list' | 'source';
-  /** 修法说明（人审用） */
-  hint: string;
-}
 
 /** 参与诊断的字段（与 `scripts/source-doctor.mts` 同一份口径） */
 export const LINT_FIELDS = [

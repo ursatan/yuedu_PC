@@ -14,22 +14,48 @@
  *   ⇒ `fs.readFileSync` 变 `fs10.readFileSync` ⇒ `\d?` 失配 ⇒ 构建以「命中 2/3」失败）。
  */
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
 const argTarget = process.argv[2];
 const minPatched = Number(process.argv[3] ?? 3) || 3;
 const bundlePath = argTarget ? path.resolve(here, argTarget) : path.join(here, 'server-bundle.mjs');
 let src = fs.readFileSync(bundlePath, 'utf-8');
 let patched = 0;
 
+/**
+ * 依赖定位一律走 `require.resolve`，**不**拼 pnpm 虚拟目录的带版本路径（`<包>@<版本>`，`ARCH-02`）：
+ * 版本号与 peer 后缀（如 `jsdom@30.0.1_@noble+hashes@2.4.0`）随时会变。
+ * pnpm 布局下 apps/desktop 看不见 css-tree（挂在 jsdom 的依赖树里），故以 jsdom 为解析起点。
+ */
+const bases = () => {
+  const list = [here, path.resolve(here, '../..'), path.resolve(here, '../../packages/core')];
+  try {
+    list.push(path.dirname(require.resolve('jsdom/package.json')));
+  } catch {
+    // jsdom 未装：交给各调用点的报错说明
+  }
+  return list;
+};
+
+/** 包目录（css-tree 的 exports 未导出 ./data/*，只能先定位 package.json 再拼相对路径） */
+function requirePackageDir(name) {
+  try {
+    return path.dirname(require.resolve(`${name}/package.json`, { paths: bases() }));
+  } catch {
+    throw new Error(`未找到 ${name}：请先执行 pnpm install（apps/desktop 与仓库根均解析不到该包）`);
+  }
+}
+
 // 1) default-stylesheet.css 内联
-let cssPath = path.resolve(here, '../../node_modules/jsdom/lib/jsdom/browser/default-stylesheet.css');
-if (!fs.existsSync(cssPath)) {
-  // 兼容 .pnpm 布局
-  const alt = path.resolve(here, '../../node_modules/.pnpm/jsdom@30.0.1/node_modules/jsdom/lib/jsdom/browser/default-stylesheet.css');
-  if (fs.existsSync(alt)) { cssPath = alt; } else { throw new Error('找不到 jsdom default-stylesheet.css'); }
+let cssPath;
+try {
+  cssPath = require.resolve('jsdom/lib/jsdom/browser/default-stylesheet.css', { paths: bases() });
+} catch {
+  throw new Error('找不到 jsdom 的 default-stylesheet.css：请先执行 pnpm install');
 }
 const css = fs.readFileSync(cssPath, 'utf-8');
 const cssRe = /fs\d*\.readFileSync\(\s*path\d*\.resolve\(__dirname,\s*"\.\.\/\.\.\/\.\.\/browser\/default-stylesheet\.css"\),\s*\{\s*encoding:\s*"utf-8"\s*\}\s*\)/;
@@ -49,12 +75,7 @@ if (patchRe.test(src)) {
 }
 
 // 3) css-tree version.js：createRequire 相对定位在 bundle 中错位 → 内联版本号
-let cssTreePkg = path.resolve(here, '../../node_modules/css-tree/package.json');
-if (!fs.existsSync(cssTreePkg)) {
-  const alt = path.resolve(here, '../../node_modules/.pnpm/css-tree@3.2.1/node_modules/css-tree/package.json');
-  if (fs.existsSync(alt)) cssTreePkg = alt;
-}
-const cssTreeVersion = JSON.parse(fs.readFileSync(cssTreePkg, 'utf-8')).version;
+const cssTreeVersion = JSON.parse(fs.readFileSync(path.join(requirePackageDir('css-tree'), 'package.json'), 'utf-8')).version;
 const verRe = /\(\{ version \} = require\d*\("\.\.\/package\.json"\)\);/;
 if (verRe.test(src)) {
   src = src.replace(verRe, `({ version } = { version: ${JSON.stringify(cssTreeVersion)} });`);
@@ -64,15 +85,13 @@ if (verRe.test(src)) {
 // 4) css-tree data.js 依赖的三份 mdn-data JSON：bundle 里 `require3("mdn-data/css/…")`
 //    在仓库内能顺着 node_modules 解析到，**打包态**（便携 exe 解包到 %TEMP%，旁边没有 node_modules）
 //    必崩 `Cannot find module 'mdn-data/css/at-rules.json'`（#764 实测）⇒ 与上面同理内联。
-let mdnDir = path.resolve(here, '../../node_modules/mdn-data');
-if (!fs.existsSync(mdnDir)) {
-  const pnpmRoot = path.resolve(here, '../../node_modules/.pnpm');
-  const hit = fs.existsSync(pnpmRoot) ? fs.readdirSync(pnpmRoot).find((n) => n.startsWith('mdn-data@')) : undefined;
-  if (hit) mdnDir = path.join(pnpmRoot, hit, 'node_modules/mdn-data');
-}
-if (!fs.existsSync(mdnDir)) throw new Error('找不到 mdn-data（css-tree 的 CSS 数据依赖）');
+const mdnDir = requirePackageDir('mdn-data');
 for (const name of ['at-rules', 'properties', 'syntaxes']) {
-  const json = JSON.stringify(JSON.parse(fs.readFileSync(path.join(mdnDir, 'css', `${name}.json`), 'utf-8')));
+  const jsonFile = path.join(mdnDir, 'css', `${name}.json`);
+  if (!fs.existsSync(jsonFile)) {
+    throw new Error(`已安装的 mdn-data 缺少 ${jsonFile}（css-tree 的 CSS 数据依赖版本不匹配）`);
+  }
+  const json = JSON.stringify(JSON.parse(fs.readFileSync(jsonFile, 'utf-8')));
   const re = new RegExp(`require\\d*\\("mdn-data/css/${name}\\.json"\\)`);
   if (re.test(src)) {
     src = src.replace(re, () => json);

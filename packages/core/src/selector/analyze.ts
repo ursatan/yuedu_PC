@@ -12,6 +12,7 @@ import type { AnalyzeEnv } from './types';
 import { SOURCE_FIELDS_KEY, BOOK_FIELDS_KEY, CHAPTER_FIELDS_KEY, RSS_FIELDS_KEY, DOCUMENT_THUNK, RULE_CONTENT_KEY, JSON_CTX_KEY } from './types';
 import { splitSourceRule, resolvePlaceholders, resolvePlaceholdersSync, splitClean, isRuleExpr, getVarValue } from './rule-analyzer';
 import { cssGetString, cssGetElements } from './css';
+import { ENV } from '../env';
 import { xpathGetString, xpathGetElements } from './xpath';
 import { jsonGetString, jsonGetList, jsonGetObject } from './jsonpath';
 import { regexGetString, regexGetElements, regexGetElement, compileKotlinRegex } from './regex';
@@ -107,7 +108,7 @@ function isJsonText(s: string): boolean {
 }
 
 function asNodes(v: unknown): Element[] {
-  if (process.env['YUEDU_DEBUG_DETAIL']) {
+  if (process.env[ENV.DEBUG_DETAIL]) {
     // #110 取证（覆盖**所有**分支）：打印每个进入 asNodes 的「非 DOM 值」+ 调用栈。
     // 上一版只插在 `<body>` 兜底分支却没命中 ⇒ 说明送进来的字符串**已经带 HTML 标签**，
     // 所以要看全部入口，找出「谁把一个 URL 变成了 `<html>…<body>URL</body></html>`」。
@@ -157,7 +158,7 @@ function asNodes(v: unknown): Element[] {
     if (v.trim().startsWith('<') || /<[a-zA-Z]/.test(v)) {
       return [parseHtml(v).root];
     }
-    if (process.env['YUEDU_DEBUG_DETAIL']) {
+    if (process.env[ENV.DEBUG_DETAIL]) {
       // #110 取证：把「非 HTML 的普通字符串」包成 `<body>` 再 parse，是引擎里**唯一**会把
       // 一个 URL 变成 `HTMLHtmlElement` 的路径。实测灯读文学（挂账 #110）的 `java.ajax` 实参
       // 就是这种元素（`<html><head></head><body>https://cdn…</body></html>`），随后被
@@ -1113,22 +1114,22 @@ export class AnalyzeRule {
     if (key == null) return null;
     const env = this.env as EnvWithSharedDom;
     if (env[DOM_TOUCHED]) {
-      if (process.env.YUEDU_DEBUG_DOM_CACHE) console.log('[dom-cache] 停用（本请求动过 DOM）');
+      if (process.env[ENV.DEBUG_DOM_CACHE]) console.log('[dom-cache] 停用（本请求动过 DOM）');
       return null;
     }
     const list = env[SHARED_DOM];
     if (!list?.length) {
-      if (process.env.YUEDU_DEBUG_DOM_CACHE) console.log(`[dom-cache] miss(空槽) len=${key.length}`);
+      if (process.env[ENV.DEBUG_DOM_CACHE]) console.log(`[dom-cache] miss(空槽) len=${key.length}`);
       return null;
     }
     const i = list.findIndex((e) => e.src === key);
     if (i < 0) {
-      if (process.env.YUEDU_DEBUG_DOM_CACHE) {
+      if (process.env[ENV.DEBUG_DOM_CACHE]) {
         console.log(`[dom-cache] miss(不匹配) len=${key.length} 槽内=${list.map((e) => e.src.length).join(',')}`);
       }
       return null;
     }
-    if (process.env.YUEDU_DEBUG_DOM_CACHE) console.log(`[dom-cache] HIT len=${key.length}`);
+    if (process.env[ENV.DEBUG_DOM_CACHE]) console.log(`[dom-cache] HIT len=${key.length}`);
     const [hit] = list.splice(i, 1);
     list.unshift(hit as SharedDomEntry); // LRU：命中提到最前
     return (hit as SharedDomEntry).nodes.slice();

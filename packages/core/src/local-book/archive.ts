@@ -24,7 +24,8 @@
  *    `maxBooks` 默认 300，超出**不静默丢弃**，而是在结果里标记 `truncated`。
  */
 
-import { importLocalBook, isSupportedLocalBook, type ImportLocalBookOptions, type LocalBookImport } from './index';
+// R20 拆环：直接依赖导入子模块，不回指 `index.ts`（否则 `index.ts ⇄ archive.ts` 成环）
+import { importLocalBook, isSupportedLocalBook, type ImportLocalBookOptions, type LocalBookImport } from './import-book';
 import { readCentralDirectory, readEntryBy } from './zip';
 
 /** 压缩包里一个条目的导入结果 */
