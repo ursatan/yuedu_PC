@@ -16,7 +16,9 @@
  *   node --import tsx scripts/probe-sandbox-r25.mts --child=loop
  */
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createContext, runInContext } from 'node:vm';
 
 import { createWorkerSandboxPool } from '../packages/core/src/sandbox/worker-pool.ts';
 import { createHybridJsEvaluator, createJsEvaluator } from '../packages/core/src/selector/js.ts';
@@ -24,6 +26,13 @@ import { createVariableStore } from '../packages/core/src/store.ts';
 import { javaMemberDiagLog } from '../packages/core/src/selector/java-member-diag.ts';
 
 const SELF = fileURLToPath(import.meta.url);
+
+/** R29：注入表唯一真源 = `__yueduWebGlobals()` 源码（不手抄，表改了探针自动跟）。 */
+function injectedNames(): string[] {
+  const src = readFileSync(new URL('../packages/core/src/sandbox/worker-pool.ts', import.meta.url), 'utf8');
+  const body = src.slice(src.indexOf('function __yueduWebGlobals()'), src.indexOf('function __yueduLibScopeFor'));
+  return [...body.matchAll(/^\s+([A-Za-z_$][\w$]*): /gm)].map((m) => m[1] as string);
+}
 
 /** 10 条自造 fixture：覆盖纯计算/字符串/JSON/正则/摘要/编码/时间，均不发网络请求。 */
 const FIXTURES: Array<[string, string]> = [
@@ -61,10 +70,18 @@ async function caseNormal(): Promise<Json> {
   }
   const times = rows.map((r) => r.ms).sort((a, b) => a - b);
   const total = times.reduce((a, b) => a + b, 0);
-  // 隔离面（不计入 P50/P95）：规则代码在 vm / 非 vm 两种模式下能看见的宿主能力。
-  const surface = '[typeof process, typeof require, typeof Buffer, typeof console, typeof fetch].join(",")';
-  const surfaceVm = await pool.eval({ code: surface, vm: true });
-  const surfaceNonVm = await pool.eval({ code: surface, vm: false });
+  /**
+   * 隔离面（R29 校准）：**在 vm realm 内**求值并与注入表交叉核对。`pool.eval({vm:true})` 本就走
+   * `runInContext` ⇒ R25 那两格一直是 realm 值；`console` 由 Node 注入每个 vm context（空 context
+   * 基线实测 `object`）、不在表内 ⇒ 判据取「注入表 ∪ vm 基线」，表外且基线没有才 `exit 1`。
+   */
+  const NAMES = ['console', 'process', 'require', 'Buffer', 'fetch'];
+  const tj = (ns: string[]) => `[${ns.map((n) => `typeof ${n}`).join(',')}].join(',')`;
+  const realm = String(await pool.eval({ code: tj(NAMES), vm: true })).split(',');
+  const base = String(runInContext(tj(NAMES), createContext({}))).split(',');
+  const table = injectedNames();
+  const diff = NAMES.filter((n, i) => (realm[i] !== 'undefined') !== (table.includes(n) || base[i] !== 'undefined'))
+    .map((n) => `${n}: realm=${realm[NAMES.indexOf(n)]} vm基线=${base[NAMES.indexOf(n)]} 表=${table.includes(n) ? '有' : '无'}`);
   return {
     case: 'normal',
     poolSize: 4,
@@ -76,8 +93,8 @@ async function caseNormal(): Promise<Json> {
     p95Ms: pct(times, 95),
     avgMs: Math.round((total / times.length) * 100) / 100,
     maxMs: times[times.length - 1] ?? 0,
-    /** `process,require,Buffer,console,fetch` 的 typeof（vm 默认 / YUEDU_JS_VM=0 回退档） */
-    surface: { vm: surfaceVm, nonVm: surfaceNonVm },
+    /** 注入表 N 项 + realm 实测五项 + 差异（空数组 = 一致） */
+    surface: { table, realm, base, diff, nonVm: String(await pool.eval({ code: tj(NAMES), vm: false })).split(',') },
   };
 }
 
@@ -249,8 +266,9 @@ function mdTable(results: Json[]): string {
     lines.push(`| 正常任务 | 预热（首建 worker） | ${normal['warmupMs']} ms |`);
     lines.push(`| 正常任务 | P50 / P95 / max | ${normal['p50Ms']} / ${normal['p95Ms']} / ${normal['maxMs']} ms |`);
     const sf = normal['surface'] as Json;
-    lines.push(`| 隔离面 | vm 模式 process/require/Buffer/console/fetch | ${sf['vm']} |`);
-    lines.push(`| 隔离面 | 非 vm（YUEDU_JS_VM=0） | ${sf['nonVm']} |`);
+    lines.push(`| 隔离面 | vm realm 实测 console/process/require/Buffer/fetch | ${(sf['realm'] as string[]).join('/')} |`);
+    lines.push(`| 隔离面 | 注入表 ${(sf['table'] as string[]).length} 项（差异 ${(sf['diff'] as string[]).length} 处） | ${(sf['table'] as string[]).join(',')} |`);
+    lines.push(`| 隔离面 | 非 vm（YUEDU_JS_VM=0） | ${(sf['nonVm'] as string[]).join('/')} |`);
     for (const f of normal['fixtures'] as Array<Json>) lines.push(`| 正常任务 | ${f['name']} | ${f['ms']} ms → ${f['value']} |`);
   }
   if (loop) {
@@ -298,12 +316,18 @@ async function main(): Promise<void> {
   if (json) {
     console.log(JSON.stringify(payload, null, 2));
   } else {
+    const sf = (results.find((r) => r['case'] === 'normal')?.['surface'] ?? {}) as Json;
     console.log('# R25 sandbox 探针（只读 · 本地 · 不联网）\n');
     console.log(`- 生成时间：${payload.generatedAt}`);
     console.log(`- Node：${payload.node}（${payload.platform}）`);
     console.log(`- YUEDU_JS_VM：${payload.env.YUEDU_JS_VM}\n`);
     console.log(mdTable(results));
+    console.log(`\n注入表 ${(sf['table'] as string[] | undefined)?.length ?? 0} 项（无 console）`);
+    console.log(`realm 实测 console/process/require/Buffer/fetch = ${(sf['realm'] as string[] | undefined)?.join('/') ?? '?'}`);
   }
+  /** R29：realm 与注入表不一致 ⇒ 真 bug，整跑 exit 1（不是文案问题）。 */
+  const diffs = results.flatMap((r) => ((r['surface'] as Json | undefined)?.['diff'] as string[] | undefined) ?? []);
+  if (diffs.length) { for (const d of diffs) console.error(`[probe] 隔离面差异：${d}`); process.exit(1); }
 }
 
 void main();
