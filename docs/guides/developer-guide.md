@@ -129,8 +129,8 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 
 | 现象 | 公开快照 | 内部仓库 | 结论 |
 |---|---|---|---|
-| 根 `package.json` 脚本 | 5 个（`typecheck` / `test` / `test:all` / `check:docs` / `docs:check`） | 17 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
-| `scripts/` | 6 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
+| 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
+| `scripts/` | 8 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
 | `docs/` | 12 篇（README + 三册 + 2 个索引 + 6 篇 ADR；连根目录 3 篇共 15 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
@@ -769,6 +769,8 @@ apps/web/src/
 ```
 
 规模（本轮实测）：`apps/web/src` 共 **81 个 `.vue`**、**145 个 `.ts`**。
+
+Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，锚点 `el-registry`）：这 81 个 `.vue` 里出现 **14** 种 `el-*` 标签、共 **51** 处；`main.ts` 逐个 `app.use()` 注册 14 个，样式入口 15 条 `style/css`（+ `base`）。新增标签时必须同时补注册表与样式入口，漏了不会报错，只会渲染成空标签 —— 所以这条判据由脚本反查。
 
 ### 9.2 数据流
 

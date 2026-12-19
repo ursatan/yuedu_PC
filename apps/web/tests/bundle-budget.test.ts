@@ -114,19 +114,35 @@ test('③ 没被 index.html 引用的动态 chunk 不计入首屏', (t) => {
 });
 
 test('④ 门槛边界：刚好等于门槛 ok，+1 字节超标 exit 1', (t) => {
-  const boundary = (size: number) =>
+  /**
+   * R31：closure 边界改用**多块拼到门槛**的形态 —— R31 新增了 per-chunk 上限
+   * （`index-*.js ≤ 830,000`、`vendor-element-*.js ≤ 220,000`），把 2.5 MB 全塞进
+   * 一个 `index-*.js` 的旧 fixture 会被单块门槛先拦下，测不到 closure 边界。
+   * 各块都取到「刚好等于单块上限」，剩下一块（vendor-vue 无单块上限）补齐到 closure 门槛。
+   */
+  const CHUNK_INDEX = 830_000;
+  const CHUNK_ELEMENT = 220_000;
+  const boundary = (extra: number) =>
     makeDist(
-      `<html><head><script type="module" src="/assets/index-kkk.js"></script></head><body></body></html>`,
-      { 'index-kkk.js': size },
+      `<html><head>` +
+        `<link rel="modulepreload" href="/assets/vendor-element-kkk.js">` +
+        `<link rel="modulepreload" href="/assets/vendor-vue-kkk.js">` +
+        `<script type="module" src="/assets/index-kkk.js"></script>` +
+        `</head><body></body></html>`,
+      {
+        'index-kkk.js': CHUNK_INDEX,
+        'vendor-element-kkk.js': CHUNK_ELEMENT,
+        'vendor-vue-kkk.js': RAW_LIMIT - CHUNK_INDEX - CHUNK_ELEMENT + extra,
+      },
     );
 
-  const atLimit = boundary(RAW_LIMIT);
+  const atLimit = boundary(0);
   t.after(atLimit.cleanup);
   const ok = run(atLimit.dist, '--json');
   assert.equal(ok.status, 0, `raw 恰好 ${RAW_LIMIT} B 应达标：${ok.stderr}`);
   assert.equal(jsonOf(ok.stdout).ok, true);
 
-  const overLimit = boundary(RAW_LIMIT + 1);
+  const overLimit = boundary(1);
   t.after(overLimit.cleanup);
   const over = run(overLimit.dist, '--json');
   assert.equal(over.status, 1, 'raw 超 1 字节必须 exit 1');
