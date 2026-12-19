@@ -77,6 +77,20 @@ export class RateGate {
         return;
       }
       const waitMs = Math.max(10, 1000 - (now - this.windowStart));
+      /**
+       * ⚠️ 入队等待前**必须再 arm 一次**（R31 修丢唤醒）。
+       *
+       * 旧实现只在「放行」分支 arm，于是有一条真实的丢唤醒路径：
+       *   ① 定时器在窗口边界**早 1ms** 醒来（setTimeout 抖动 + `Date.now()` 整数毫秒）；
+       *   ② 被唤醒的等待者重算 `now - windowStart = 999 < 1000` ⇒ 窗口还没滚，重新入队；
+       *   ③ 此时 `this.timer` 已被回调清成 null，而等待分支不再 arm ⇒ **再也没有人唤醒它**。
+       * 表现：`RateGate.acquire()` 永远不 settle。实测症状是
+       * `traffic-guard.test.ts` 的「单任务 RPS 上限」用例时长恒等于 **1000.9 ms**（窗口长度），
+       * 随后整个测试文件被 `cancelledByParent: Promise resolution is still pending` 取消。
+       * 线上同一路径 = 一次出站请求永远挂着（不吃 CPU，也不报错）—— 所以修在这里，不在用例里放宽。
+       * arm 是幂等的（`this.timer` 已存在就直接返回），代价只有一次判断。
+       */
+      this.arm();
       await new Promise<void>((resolve) => {
         this.waiters.push(resolve);
       });
