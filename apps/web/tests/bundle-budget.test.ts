@@ -116,11 +116,14 @@ test('③ 没被 index.html 引用的动态 chunk 不计入首屏', (t) => {
 test('④ 门槛边界：刚好等于门槛 ok，+1 字节超标 exit 1', (t) => {
   /**
    * R31：closure 边界改用**多块拼到门槛**的形态 —— R31 新增了 per-chunk 上限
-   * （`index-*.js ≤ 830,000`、`vendor-element-*.js ≤ 220,000`），把 2.5 MB 全塞进
+   * （`index-*.js`、`vendor-element-*.js ≤ 220,000`），把 2.5 MB 全塞进
    * 一个 `index-*.js` 的旧 fixture 会被单块门槛先拦下，测不到 closure 边界。
    * 各块都取到「刚好等于单块上限」，剩下一块（vendor-vue 无单块上限）补齐到 closure 门槛。
+   *
+   * R33：`index` 上限由 830,000 收到 **500,000**（阅读器 / 播放器 / 导入对话框异步化后，
+   * 入口实测 360,568 B，830,000 已形同虚设）。这里跟着改常量，否则用例④测的就不是真门槛了。
    */
-  const CHUNK_INDEX = 830_000;
+  const CHUNK_INDEX = 500_000;
   const CHUNK_ELEMENT = 220_000;
   const boundary = (extra: number) =>
     makeDist(

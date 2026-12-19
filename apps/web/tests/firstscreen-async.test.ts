@@ -9,6 +9,8 @@
  *     首帧后 `requestIdleCallback` 空闲预取 + `onError` 重试一次（attempts <= 1）；
  *  ③ `ReaderOverlay.vue` / `SiteCustomizeDialog.vue`：站点定制与 CodeMirror 两层异步，
  *     且都有 `onError` 重试（点开不能让用户看到空白）。
+ *  ④ `MainLayout.vue`：阅读浮层（R33 候选 A）异步 + `v-if="r.open || readerEverOpened"` +
+ *     空闲预取 + `onError` 重试一次；「打开过不卸载」是因为阅读态里有分页几何 / 卷曲动画等实例状态。
  *
  * 这些是**源码契约**，改实现可以，但把 `everOpened` 去掉、或把预取删掉，用例必须响。
  */
@@ -58,4 +60,30 @@ test('③ ReaderOverlay / SiteCustomizeDialog：两层异步都带重试，且�
   assert.match(dlg, /const CodeField = defineAsyncComponent\(\{/, 'CodeMirror 那一层也要异步（否则 vendor-editor 仍进首屏）');
   assert.match(dlg, /loader: \(\) => import\('\.\.\/CodeField\.vue'\)/);
   assert.match(dlg, /if \(attempts <= 1\)/, 'CodeField onError 重试一次');
+});
+
+test('④ MainLayout.vue：阅读浮层异步 + readerEverOpened 不卸载 + 空闲预取 + 重试一次（R33）', () => {
+  const src = read('layouts/MainLayout.vue');
+  // ★ 静态引入必须消失：留着它，ReaderOverlay 的 79 个独占模块会全部回到入口 chunk
+  assert.ok(
+    !/^import ReaderOverlay from '\.\.\/components\/ReaderOverlay\.vue';$/m.test(src),
+    '不许再静态 import ReaderOverlay（候选 A 的全部收益都在这一行）',
+  );
+  assert.match(src, /const ReaderOverlay = defineAsyncComponent\(\{/, '阅读浮层必须是异步组件');
+  assert.match(src, /const mod = await import\('\.\.\/components\/ReaderOverlay\.vue'\)/, '异步 loader 指向 ReaderOverlay');
+  // ★ 关键：不是靠 v-if 把浮层摘掉 —— 一旦打开过就不再卸载（阅读态实例状态不能丢）
+  assert.match(
+    src,
+    /<ReaderOverlay v-if="r\.open \|\| readerEverOpened" \/>/,
+    '模板必须是 v-if="r.open || readerEverOpened"',
+  );
+  assert.match(src, /const readerEverOpened = ref\(false\)/, 'readerEverOpened 初值 false（首帧不拉 chunk）');
+  assert.match(src, /readerEverOpened\.value = true/, 'readerEverOpened 打开后置真');
+  // 空闲预取：同一个 requestIdleCallback 里必须有 ReaderOverlay 的 import()
+  assert.match(src, /void import\('\.\.\/components\/ReaderOverlay\.vue'\)/, '首帧后空闲预取阅读器 chunk');
+  assert.match(src, /readerChunk\.value === 'idle'/, '预取成功后标 ready（打开时不再闪加载态）');
+  // 兜底：未就绪的可读提示 + 失败重试一次 + 可读错误（与 PlayerOverlay 同一份形态）
+  assert.match(src, /v-if="r\.open && readerChunk !== 'ready'"/, 'chunk 未就绪且要开书时给可读提示');
+  assert.match(src, /if \(attempts <= 1\)/, '阅读器 onError 只自动重试一次');
+  assert.match(src, /toast\('阅读器组件加载失败/, '失败给可读错误');
 });
