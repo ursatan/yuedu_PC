@@ -1,7 +1,31 @@
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import ElementPlus from 'element-plus';
-import 'element-plus/dist/index.css';
+/**
+ * ElementPlus 样式按需（R30 步 1）：只引**用到的**组件样式，不再引 `dist/index.css`（全量 364 kB）。
+ *
+ * 15 条 = 14 个模板里出现的 `el-*` 组件（container/aside/main/header 各算一个目录，
+ * dropdown/dropdown-menu/dropdown-item、menu/menu-item、select/option 同理）+ `base`。
+ * 组件自身的 `style/css` 会带出依赖（select → scrollbar/popper/tag/option-group，tooltip → popper），
+ * 所以这里不重复列依赖项。**加新 `el-*` 组件时这里必须同步加一行** ——
+ * 漏加不会有任何报错，只会「组件没样式」，由 `scripts/check-el-registry.mjs` 拦。
+ * 暗色变量仍在下面单独引 `theme-chalk/dark/css-vars.css`（它只定义变量，不含组件样式）。
+ */
+import 'element-plus/es/components/base/style/css';
+import 'element-plus/es/components/aside/style/css';
+import 'element-plus/es/components/container/style/css';
+import 'element-plus/es/components/dropdown/style/css';
+import 'element-plus/es/components/dropdown-item/style/css';
+import 'element-plus/es/components/dropdown-menu/style/css';
+import 'element-plus/es/components/header/style/css';
+import 'element-plus/es/components/icon/style/css';
+import 'element-plus/es/components/input/style/css';
+import 'element-plus/es/components/main/style/css';
+import 'element-plus/es/components/menu/style/css';
+import 'element-plus/es/components/menu-item/style/css';
+import 'element-plus/es/components/option/style/css';
+import 'element-plus/es/components/select/style/css';
+import 'element-plus/es/components/tooltip/style/css';
 import 'element-plus/theme-chalk/dark/css-vars.css';
 import App from './App.vue';
 import router from './router';
