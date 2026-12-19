@@ -123,7 +123,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 
 - `data/` 是默认运行期数据目录（`YUEDU_DATA_DIR` 可覆盖），源库 `data/yuedu.db`、缓存、日志、Cookie 都在这里；`.gitignore` 已忽略 `data/*.json`、`data/yuedu.db*`、`data/blobs/`、`data/seed/` 等。
 - 仓库与发布包**不包含源**；启动时源库为空是预期状态（启动日志会打印「源库为空（…）：安装即空库是预期状态」）。
-- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（6 篇 + 索引），共 **12** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「12 个 .md；超标 0 个」）。
+- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（6 篇 + 索引）、`ref/`（1 篇评估），共 **13** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「13 个 .md；超标 0 个」）。
 
 ### 2.5 公开快照裁剪说明（不是缺陷）
 
@@ -131,7 +131,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 8 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 12 篇（README + 三册 + 2 个索引 + 6 篇 ADR；连根目录 3 篇共 15 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 13 篇（README + 三册 + 2 个索引 + 6 篇 ADR + 1 篇 ref；连根目录 3 篇共 16 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 唯一保留的漂移项：`start-server.bat` 4 处写死本机绝对路径（`:24/:43/:152/:220`），保留为 P2。修法是 `%~dp0` 推导仓库根，属独立小改，不在文档轮处理。
@@ -308,6 +308,16 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 > 就是防这个的 —— 它要求 `everOpened`、空闲预取、200 ms 提示与 `onError` 重试同时在位。
 
 **明细表怎么读**：按 raw 降序看「占 raw」——占比最大的那几行就是首屏该挪走的依赖；`vendor-*` 的名字直接对应 `apps/web/vite.config.ts` 的 `manualChunks` 分组，业务 chunk 则对应 `src/router/index.ts` 里没拆干净的路由。`--json` 的 `files[].file` 已去掉 `dist/` 前缀，便于跨轮次对比。
+
+### 4.5.1 首屏撞线怎么办（R32）
+
+先分清撞的是哪条线，再动手 —— `node apps/web/scripts/check-bundle-budget.mjs --json` 一次给全。
+
+1. **closure 撞**（`rawBytes` / `gzipBytes`）⇒ 涨的是首屏总预算，看 `files[]` 里最大的那几块。
+2. **per-chunk `vendor-element` 撞** ⇒ 先跑 `node apps/web/scripts/check-el-registry.mjs`（= `pnpm --filter @yuedu/web check:el-registry`）：它按模板里的 `el-*` 反查 `src/main.ts` 的注册表，九成是有人改回根导入 `import ElementPlus from 'element-plus'`（整包 939,407 B）。
+3. **per-chunk `index` 撞** ⇒ 先看 `docs/ref/entry-chunk-2026-12-19.md`（top 15 组成 + 三个候选 + 实测缩量）再动手拆。入口里 99.54% 是本仓源码、三方代码全在 `vendor-*` ⇒ 拆依赖没用，只能拆「首屏用不到的本仓代码」，且必须按那份文档的形态（异步 + `everOpened` 门控 + 空闲预取），**不许**用 `v-if` 摘模板凑数。
+4. **抬阈值是最后手段**：必须在回执 / PR 里写「为什么不能拆」，并**同时**更新本节数字与 `apps/web/scripts/check-bundle-budget.mjs` 的注释 —— 只改一处等于把口径弄成两套。
+5. 复算 inject 快照：`node scripts/inject-snapshot.mts [输出路径]` —— 不给路径时重写库内 golden `scripts/inject-endpoints.json`；给路径时写到该路径，并与 golden **逐字节**比对（看 `SNAPSHOT_MATCH=1`）。
 
 ---
 
