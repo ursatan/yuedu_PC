@@ -9,7 +9,7 @@ import { Search, Location } from '@element-plus/icons-vue';
 import { useSourcesStore } from '../stores/sources';
 import { useSyncStore } from '../stores/sync';
 import { useReaderStore } from '../stores/reader';
-import AudioPlayer from '../components/AudioPlayer.vue';
+import { useAudioStore } from '../stores/audio';
 import NavIcon from '../components/NavIcon.vue';
 // 影视链浮窗（原 VDetailView / PlayerView 整页跳转的浮窗化 —— 见 stores/vod.ts 注释）
 import VDetailOverlay from '../components/VDetailOverlay.vue';
@@ -202,6 +202,38 @@ onMounted(() => {
   if (typeof ric === 'function') ric(prefetch, { timeout: 3000 });
   else globalThis.setTimeout(prefetch, 1200);
 });
+
+/* ---------------- R33-B：音频浮窗懒加载 ---------------- */
+/**
+ * 音频**状态**在 `stores/audio.ts`（`<video>` 元素也由 store 自己创建，见那边 `el` 的注释），
+ * 这个组件只是**界面**。所以异步化不影响播放：`book` 一置真就说明用户点过听书，
+ * 此时再去拉 chunk（本地 ~17 kB），播放本身已经开始。
+ * 门控同样「打开过不卸载」：条/浮窗形态里有拖拽位置、波形等实例状态。
+ */
+const audio = useAudioStore();
+const audioEverOpened = ref(false);
+const AudioPlayer = defineAsyncComponent({
+  loader: () => import('../components/AudioPlayer.vue'),
+  delay: 0,
+  timeout: 20_000,
+  onError(err, retry, fail, attempts) {
+    if (attempts <= 1) {
+      retry();
+      return;
+    }
+    console.error('[layout] 音频组件加载失败：', err);
+    toast('音频组件加载失败，请刷新页面后重试', 'error', 8000);
+    fail();
+  },
+});
+
+watch(
+  () => audio.book,
+  (b) => {
+    if (b) audioEverOpened.value = true;
+  },
+  { immediate: true },
+);
 
 /* ---- 导航四态（对齐 OmniFlow） ---- */
 type NavMode = 'wide' | 'narrow' | 'icon' | 'hidden';
@@ -690,8 +722,8 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
     <PlayerOverlay v-if="player.open || everOpened" />
     <!-- `#1067` 体检进度/结果：居中底部常显，切页面不中断（任务在 store，服务端在子进程） -->
     <HealthHud />
-    <!-- 全局浮窗：音频播放（跨路由常驻，见 stores/audio.ts） -->
-    <AudioPlayer />
+    <!-- 全局浮窗：音频播放（跨路由常驻，见 stores/audio.ts；R33-B 起异步 chunk） -->
+    <AudioPlayer v-if="audio.book || audioEverOpened" />
   </el-container>
 </template>
 
