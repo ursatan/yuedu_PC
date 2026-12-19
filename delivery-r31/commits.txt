@@ -1,0 +1,4 @@
+63d9b5d docs: 三册数字按 R30 基线重算 + 新增 3 条唯一锚点
+4744d4b feat(scripts): inject 端点快照正式化进 scripts/（公仓可复算）
+5c4535e feat(web): 首屏门槛加 per-chunk 上限（vendor-element ≤220,000 / index ≤830,000）
+832a28d fix(core): RateGate 等待分支补 arm，修「窗口边界早 1ms 醒」的丢唤醒

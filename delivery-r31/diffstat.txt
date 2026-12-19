@@ -1,0 +1,11 @@
+ apps/web/scripts/check-bundle-budget.mjs |   90 ++-
+ apps/web/tests/bundle-budget.test.ts     |   26 +-
+ docs/guides/README.md                    |    8 +-
+ docs/guides/developer-guide.md           |    6 +-
+ docs/guides/user-guide.md                |    5 +-
+ package.json                             |    3 +-
+ packages/core/src/net/semaphore.ts       |   14 +
+ scripts/check-docs-numbers.mjs           |   45 ++
+ scripts/inject-endpoints.json            | 1274 ++++++++++++++++++++++++++++++
+ scripts/inject-snapshot.mts              |  181 +++++
+ 10 files changed, 1629 insertions(+), 23 deletions(-)

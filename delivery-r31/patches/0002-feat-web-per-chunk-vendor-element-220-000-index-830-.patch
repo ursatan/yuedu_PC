@@ -1,0 +1,207 @@
+From 5c4535e60c857400016341329c6d60b7882a4009 Mon Sep 17 00:00:00 2001
+From: R31 Agent <agent@local>
+Date: Sat, 19 Dec 2026 14:01:04 +0800
+Subject: [PATCH] =?UTF-8?q?feat(web):=20=E9=A6=96=E5=B1=8F=E9=97=A8?=
+ =?UTF-8?q?=E6=A7=9B=E5=8A=A0=20per-chunk=20=E4=B8=8A=E9=99=90=EF=BC=88ven?=
+ =?UTF-8?q?dor-element=20=E2=89=A4220,000=20/=20index=20=E2=89=A4830,000?=
+ =?UTF-8?q?=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 原有 closure 门槛 2,621,440 / 819,200 B 一字不改；任一 per-chunk 超标同样 exit 1。
+- --json 只加字段（chunks / chunkLimits），旧字段全保留；失败文案给出修法
+  （node apps/web/scripts/check-el-registry.mjs）。
+- 自检：main.ts 改回根导入 ⇒ vendor-element 938,913 B > 220,000 exit 1；
+  上限临时调 190,000 ⇒ 195,428 B > 190,000 exit 1。
+- 用例 ④ 的 fixture 随之改成「多块拼到 closure 门槛」，否则 2.5MB 单块会先被单块门槛拦下。
+---
+ apps/web/scripts/check-bundle-budget.mjs | 90 +++++++++++++++++++++---
+ apps/web/tests/bundle-budget.test.ts     | 26 +++++--
+ 2 files changed, 103 insertions(+), 13 deletions(-)
+
+diff --git a/apps/web/scripts/check-bundle-budget.mjs b/apps/web/scripts/check-bundle-budget.mjs
+index fafb6ab..211af3d 100644
+--- a/apps/web/scripts/check-bundle-budget.mjs
++++ b/apps/web/scripts/check-bundle-budget.mjs
+@@ -17,7 +17,7 @@
+  *
+  * 退出码：0 达标 / 1 超标 / 2 没有可用产物（未构建、index.html 缺失、引用的文件不存在）。
+  */
+-import { readFileSync, statSync } from 'node:fs';
++import { readFileSync, readdirSync, statSync } from 'node:fs';
+ import { dirname, join, resolve } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import { gzipSync } from 'node:zlib';
+@@ -26,6 +26,22 @@ import { gzipSync } from 'node:zlib';
+ export const RAW_LIMIT = 2_621_440;
+ export const GZIP_LIMIT = 819_200;
+ 
++/**
++ * 单块上限（R31）。与上面的「首屏 closure 总量」**并列**，任一超标都 `exit 1`。
++ *
++ * 为什么光有 closure 总量不够：R30 把 `vendor-element` 从 939,407 B 压到 195,428 B，
++ * 但只要有人把 `main.ts` 改回 `import ElementPlus from 'element-plus'`（根导入），
++ * `vite build` 照样成功、closure 也只涨到 ~1.9 MB（仍在 2.5 MB 内）⇒ **收益回潮无人拦**。
++ * 所以对「按需注册」的直接证据 —— `vendor-element-*.js` —— 钉一条只许降不许涨的线。
++ *
++ * 口径：扫 `dist/` 下所有 `.js` 产物的**文件名**（Vite 的 hash 会被忽略），按前缀匹配。
++ * 上限值不许为了过而调高；真要调整等于改产品口径，必须在 PR 里说明原因。
++ */
++export const CHUNK_LIMITS = [
++  { name: 'vendor-element', test: (f) => /^vendor-element-.*\.js$/.test(f), limit: 220_000 },
++  { name: 'index', test: (f) => /^index-.*\.js$/.test(f), limit: 830_000 },
++];
++
+ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+ const DEFAULT_DIST = resolve(SCRIPT_DIR, '..', 'dist');
+ 
+@@ -96,6 +112,40 @@ function measure(files) {
+   });
+ }
+ 
++/**
++ * 扫 `dist/` 下全部 `.js`，按 `CHUNK_LIMITS` 逐个比字节。
++ * 递归是为了兼容 `vite.assetsDir` 被改过的情形；目前产物都在 `dist/assets/` 一层。
++ */
++function measureChunks(distDir) {
++  const out = [];
++  const walk = (dir) => {
++    let entries;
++    try {
++      entries = readdirSync(dir, { withFileTypes: true });
++    } catch {
++      return;
++    }
++    for (const e of entries) {
++      const abs = join(dir, e.name);
++      if (e.isDirectory()) walk(abs);
++      else if (e.isFile() && e.name.endsWith('.js')) {
++        for (const rule of CHUNK_LIMITS) {
++          if (!rule.test(e.name)) continue;
++          const rawBytes = statSync(abs).size;
++          out.push({ file: abs, name: e.name, rule: rule.name, rawBytes, limit: rule.limit, ok: rawBytes <= rule.limit });
++        }
++      }
++    }
++  };
++  walk(distDir);
++  return out.sort((a, b) => a.file.localeCompare(b.file));
++}
++
++/** 超标时给出的**修法**（Task 2 要求：文案必须指向注册表检查，而不是只说「超了」） */
++const CHUNK_FIX_HINT =
++  '改 ElementPlus 注册表请跑 node apps/web/scripts/check-el-registry.mjs（= pnpm --filter @yuedu/web check:el-registry）核对「用了哪些 el-* / 注册了哪些」；' +
++  '单个分块涨大通常是某处又改回根导入 `import ElementPlus from \'element-plus\'`。';
++
+ function table(rows, rawBytes, gzipBytes) {
+   const nameW = Math.max(4, ...rows.map((r) => r.file.length));
+   const head = `${'文件'.padEnd(nameW)}  ${'raw'.padStart(12)}  ${'gzip'.padStart(12)}  ${'占 raw'.padStart(8)}`;
+@@ -160,7 +210,10 @@ function main(argv) {
+   const rows = measure(files);
+   const rawBytes = rows.reduce((n, r) => n + r.rawBytes, 0);
+   const gzipBytes = rows.reduce((n, r) => n + r.gzipBytes, 0);
+-  const ok = rawBytes <= RAW_LIMIT && gzipBytes <= GZIP_LIMIT;
++  const closureOk = rawBytes <= RAW_LIMIT && gzipBytes <= GZIP_LIMIT;
++  const chunkRows = measureChunks(distDir);
++  const chunkBad = chunkRows.filter((c) => !c.ok);
++  const ok = closureOk && chunkBad.length === 0;
+ 
+   if (json) {
+     const payload = {
+@@ -172,6 +225,16 @@ function main(argv) {
+         gzipBytes: r.gzipBytes,
+       })),
+       limits: { rawBytes: RAW_LIMIT, gzipBytes: GZIP_LIMIT },
++      /** R31 新增（只加不删）：per-chunk 明细与上限，供后续轮次复算 */
++      chunks: chunkRows.map((c) => ({
++        file: relFile(c.file),
++        name: c.name,
++        rule: c.rule,
++        rawBytes: c.rawBytes,
++        limit: c.limit,
++        ok: c.ok,
++      })),
++      chunkLimits: CHUNK_LIMITS.map((r) => ({ name: r.name, limit: r.limit })),
+       ok,
+     };
+     process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+@@ -179,13 +242,24 @@ function main(argv) {
+     const short = rows.map((r) => ({ ...r, file: relFile(r.file) }));
+     if (ok) {
+       process.stdout.write(`首屏 raw ${kb(rawBytes)} kB / gzip ${kb(gzipBytes)} kB（门槛 2.5 MB / 800 kB）\n`);
++      for (const c of chunkRows) {
++        process.stdout.write(`分块 ${relFile(c.file)} ${c.rawBytes} B（上限 ${c.limit} B）\n`);
++      }
+     } else {
+-      process.stderr.write(`${table(short, rawBytes, gzipBytes)}\n\n`);
+-      const overRaw = rawBytes - RAW_LIMIT;
+-      const overGzip = gzipBytes - GZIP_LIMIT;
+-      if (overRaw > 0) process.stderr.write(`超出 raw ${kb(overRaw)} kB（上限 ${kb(RAW_LIMIT)} kB）\n`);
+-      if (overGzip > 0) process.stderr.write(`超出 gzip ${kb(overGzip)} kB（上限 ${kb(GZIP_LIMIT)} kB）\n`);
+-      process.stderr.write('首屏预算超标：检查上面的明细表，最大的那几行就是首屏该挪走的依赖\n');
++      if (!closureOk) {
++        process.stderr.write(`${table(short, rawBytes, gzipBytes)}\n\n`);
++        const overRaw = rawBytes - RAW_LIMIT;
++        const overGzip = gzipBytes - GZIP_LIMIT;
++        if (overRaw > 0) process.stderr.write(`超出 raw ${kb(overRaw)} kB（上限 ${kb(RAW_LIMIT)} kB）\n`);
++        if (overGzip > 0) process.stderr.write(`超出 gzip ${kb(overGzip)} kB（上限 ${kb(GZIP_LIMIT)} kB）\n`);
++        process.stderr.write('首屏预算超标：检查上面的明细表，最大的那几行就是首屏该挪走的依赖\n');
++      }
++      for (const c of chunkBad) {
++        process.stderr.write(
++          `分块超标 ${relFile(c.file)}：${c.rawBytes} B > 上限 ${c.limit} B（规则 ${c.rule}-*.js，超出 ${c.rawBytes - c.limit} B）\n`,
++        );
++      }
++      if (chunkBad.length) process.stderr.write(`${CHUNK_FIX_HINT}\n`);
+     }
+   }
+ 
+diff --git a/apps/web/tests/bundle-budget.test.ts b/apps/web/tests/bundle-budget.test.ts
+index 949bb3e..1500db3 100644
+--- a/apps/web/tests/bundle-budget.test.ts
++++ b/apps/web/tests/bundle-budget.test.ts
+@@ -114,19 +114,35 @@ test('③ 没被 index.html 引用的动态 chunk 不计入首屏', (t) => {
+ });
+ 
+ test('④ 门槛边界：刚好等于门槛 ok，+1 字节超标 exit 1', (t) => {
+-  const boundary = (size: number) =>
++  /**
++   * R31：closure 边界改用**多块拼到门槛**的形态 —— R31 新增了 per-chunk 上限
++   * （`index-*.js ≤ 830,000`、`vendor-element-*.js ≤ 220,000`），把 2.5 MB 全塞进
++   * 一个 `index-*.js` 的旧 fixture 会被单块门槛先拦下，测不到 closure 边界。
++   * 各块都取到「刚好等于单块上限」，剩下一块（vendor-vue 无单块上限）补齐到 closure 门槛。
++   */
++  const CHUNK_INDEX = 830_000;
++  const CHUNK_ELEMENT = 220_000;
++  const boundary = (extra: number) =>
+     makeDist(
+-      `<html><head><script type="module" src="/assets/index-kkk.js"></script></head><body></body></html>`,
+-      { 'index-kkk.js': size },
++      `<html><head>` +
++        `<link rel="modulepreload" href="/assets/vendor-element-kkk.js">` +
++        `<link rel="modulepreload" href="/assets/vendor-vue-kkk.js">` +
++        `<script type="module" src="/assets/index-kkk.js"></script>` +
++        `</head><body></body></html>`,
++      {
++        'index-kkk.js': CHUNK_INDEX,
++        'vendor-element-kkk.js': CHUNK_ELEMENT,
++        'vendor-vue-kkk.js': RAW_LIMIT - CHUNK_INDEX - CHUNK_ELEMENT + extra,
++      },
+     );
+ 
+-  const atLimit = boundary(RAW_LIMIT);
++  const atLimit = boundary(0);
+   t.after(atLimit.cleanup);
+   const ok = run(atLimit.dist, '--json');
+   assert.equal(ok.status, 0, `raw 恰好 ${RAW_LIMIT} B 应达标：${ok.stderr}`);
+   assert.equal(jsonOf(ok.stdout).ok, true);
+ 
+-  const overLimit = boundary(RAW_LIMIT + 1);
++  const overLimit = boundary(1);
+   t.after(overLimit.cleanup);
+   const over = run(overLimit.dist, '--json');
+   assert.equal(over.status, 1, 'raw 超 1 字节必须 exit 1');
+-- 
+2.47.3
+

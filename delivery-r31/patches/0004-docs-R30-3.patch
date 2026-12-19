@@ -1,0 +1,160 @@
+From 63d9b5de50f233d99f3f991887e7c0de0f2cbf52 Mon Sep 17 00:00:00 2001
+From: R31 Agent <agent@local>
+Date: Sat, 19 Dec 2026 14:01:20 +0800
+Subject: [PATCH] =?UTF-8?q?docs:=20=E4=B8=89=E5=86=8C=E6=95=B0=E5=AD=97?=
+ =?UTF-8?q?=E6=8C=89=20R30=20=E5=9F=BA=E7=BA=BF=E9=87=8D=E7=AE=97=20+=20?=
+ =?UTF-8?q?=E6=96=B0=E5=A2=9E=203=20=E6=9D=A1=E5=94=AF=E4=B8=80=E9=94=9A?=
+ =?UTF-8?q?=E7=82=B9?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 测试基线 4,129→4,245（4,243 通过 / 2 跳过，server 643 / web 895 / mount 152）。
+- 侧栏 4 个分组 / 13 项（R17 后「影视」并入「我的库」，表格随之合并）。
+- 新增 el-* 组件面一行：81 个 .vue / 14 种标签 / 51 处（锚点 el-registry）。
+- scripts/ 清单 6→8、根 scripts 5→7（含本轮 inject:snapshot 与已有的 check:web-el-registry）。
+- check-docs-numbers 增 3 条 METRICS（侧栏菜单项 13、el 标签种类 14、el 标签处数 51），
+  取数分别是 MainLayout.vue 的 groups[].items 与 check-el-registry.mjs 的输出。
+---
+ docs/guides/README.md          |  8 +++---
+ docs/guides/developer-guide.md |  6 +++--
+ docs/guides/user-guide.md      |  5 ++--
+ scripts/check-docs-numbers.mjs | 45 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 55 insertions(+), 9 deletions(-)
+
+diff --git a/docs/guides/README.md b/docs/guides/README.md
+index c061471..d296bba 100644
+--- a/docs/guides/README.md
++++ b/docs/guides/README.md
+@@ -17,7 +17,7 @@
+ ## 本版改了什么（v0.1 → v0.2）
+ 
+ 1. **行号全部重锚到 `c5be11f`**：`ReaderOverlay.vue` 以 **7,385 总行 / 7,125 非空**为准；`navBack` 在 `composables/useReaderFrameNav.ts`，HTML 壳/报文桥在 `composables/useReaderHtmlShell.ts`，工具栏在 `composables/useReaderToolbar.ts`。
+-2. **量化数字重算并写死判据**：测试基线为本轮实测 **4,129 例**（4,124 通过 / 5 跳过 / 0 失败；server 606、web 877、mount 148）；UI 指标见开发者文档 §9.4 与用户手册 §12.3。
++2. **量化数字重算并写死判据**：测试基线为本轮实测 **4,245 例**（4,243 通过 / 2 跳过 / 0 失败；server 643、web 895、mount 152）；UI 指标见开发者文档 §9.4 与用户手册 §12.3。
+ 3. **补齐 R14 安全面**：`proxy-private-guard.ts`、`proxy-credential-scope.ts`、`site-same.ts` + `site-same.cases.json`；书源指南新增 §7「跨域图床取图与凭据」（含方案 A 未落地前的现状），开发者文档新增 §7「代理安全边界」。
+ 4. **UI 更正**：`@media` 为 **15 文件 / 22 块**，结论改为「无统一三档断点 + `MainLayout`/`SearchView` 无断点」；P0-2 保留键盘不可达，删除「触屏无出口」。
+ 5. **误传清单化**：`@textNode`、`@attr(x)`、`@元素名`、`updateJs`、`exploreList`、`bookInfoUrl`、`java.createSign`、`java.utf8ToGbk`、`ajax(url,timeout)`、`encodeURI(str,enc)` 等 20 条只出现在书源指南 §8 反例表。
+@@ -36,9 +36,9 @@
+ 
+ | 现象 | 公开快照 | 内部仓库 |
+ |---|---|---|
+-| 根 `package.json` scripts | 4 个（`typecheck` / `test` / `test:all` / `check:docs`） | 17 个 |
+-| `scripts/` | 3 个 | 另 5 个内部脚本 |
+-| `docs/` | 1 篇 | 768 篇，超标 0 |
++| 根 `package.json` scripts | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个 |
++| `scripts/` | 8 个文件（含本轮 `inject-snapshot.mts` + `inject-endpoints.json`） | 另 5 个内部脚本 |
++| `docs/` | 12 篇（连根目录 3 篇共 15 篇） | 802 篇，超标 0 |
+ | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在 |
+ 
+ 三册均按公开快照可执行的命令编写；内部工具只在开发者文档 §2.5 说明，不作为步骤要求。
+diff --git a/docs/guides/developer-guide.md b/docs/guides/developer-guide.md
+index c3f915d..f024fec 100644
+--- a/docs/guides/developer-guide.md
++++ b/docs/guides/developer-guide.md
+@@ -129,8 +129,8 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
+ 
+ | 现象 | 公开快照 | 内部仓库 | 结论 |
+ |---|---|---|---|
+-| 根 `package.json` 脚本 | 5 个（`typecheck` / `test` / `test:all` / `check:docs` / `docs:check`） | 17 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
+-| `scripts/` | 6 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
++| 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
++| `scripts/` | 8 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
+ | `docs/` | 12 篇（README + 三册 + 2 个索引 + 6 篇 ADR；连根目录 3 篇共 15 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
+ | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
+ 
+@@ -770,6 +770,8 @@ apps/web/src/
+ 
+ 规模（本轮实测）：`apps/web/src` 共 **81 个 `.vue`**、**145 个 `.ts`**。
+ 
++Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，锚点 `el-registry`）：这 81 个 `.vue` 里出现 **14** 种 `el-*` 标签、共 **51** 处；`main.ts` 逐个 `app.use()` 注册 14 个，样式入口 15 条 `style/css`（+ `base`）。新增标签时必须同时补注册表与样式入口，漏了不会报错，只会渲染成空标签 —— 所以这条判据由脚本反查。
++
+ ### 9.2 数据流
+ 
+ ```text
+diff --git a/docs/guides/user-guide.md b/docs/guides/user-guide.md
+index efa51d1..d1968de 100644
+--- a/docs/guides/user-guide.md
++++ b/docs/guides/user-guide.md
+@@ -133,13 +133,12 @@ pnpm --filter @yuedu/web dev          # 前端开发服务，5173，自动代理
+ 
+ ## 3. 界面总览
+ 
+-### 3.1 侧栏导航（五个区域）
++### 3.1 侧栏导航（4 个分组 · 13 项）
+ 
+ | 区域 | 条目 | 用途 |
+ |---|---|---|
+ | （顶层） | 首页、跨源搜索 | 概览与全局搜索 |
+-| 我的库 | 书架、下载管理 | 你收藏的书、离线任务 |
+-| 影视 | 影视 | 影视收藏与历史 |
++| 我的库 | 书架、下载管理、影视 | 你收藏的书、离线任务、影视收藏与历史 |
+ | 全源发现 | 书院 · 书源、影院 · 影视源、RSS 订阅、直播 | 按源浏览，像逛站点一样发现内容 |
+ | 工具 | 规则工坊、源管理、阅读统计、设置 | 维护规则、管理源、看时长、改偏好 |
+ 
+diff --git a/scripts/check-docs-numbers.mjs b/scripts/check-docs-numbers.mjs
+index b0fe8a2..e73f7bd 100644
+--- a/scripts/check-docs-numbers.mjs
++++ b/scripts/check-docs-numbers.mjs
+@@ -98,6 +98,37 @@ function docFiles() {
+   return walk(path.join(ROOT, 'docs')).length;
+ }
+ const def = (id, label, anchor, pick, from, float) => ({ id, label, anchor, pick, from, float });
++
++/** `check-el-registry.mjs` 的输出只跑一次（三个指标共用），避免同一份检查跑三遍 */
++let elRegistryOut;
++function elRegistry() {
++  if (elRegistryOut === undefined) {
++    try {
++      elRegistryOut = execFileSync(process.execPath, [path.join(ROOT, 'apps', 'web', 'scripts', 'check-el-registry.mjs')], {
++        cwd: ROOT,
++        encoding: 'utf8',
++        stdio: ['ignore', 'pipe', 'pipe'],
++      });
++    } catch (e) {
++      elRegistryOut = String(e?.stdout ?? '');
++    }
++  }
++  const m = elRegistryOut.match(/el-\*\s*标签\s*(\d+)\s*种\s*(\d+)\s*处/);
++  return m ? { kinds: Number(m[1]), sites: Number(m[2]) } : null;
++}
++
++/**
++ * 侧栏菜单项数：`MainLayout.vue` 的 `groups[].items` 条目数（单一来源）。
++ * 为什么用代码而不是数文档表格：R17 之后「影视」并入「我的库」分组，表格行数变了、
++ * 条目数没变 —— 只有从 `groups` 数才不会被表格形态带偏。
++ */
++function sidebarItems() {
++  const text = readText('apps/web/src/layouts/MainLayout.vue');
++  const block = text.match(/const groups[\s\S]*?\n\];/);
++  const n = block ? (block[0].match(/\bpath:\s*'/g) || []).length : 0;
++  return n || SKIP;
++}
++
+ const METRICS = [
+   def('bundle-raw', '首屏 raw (kB)', /首屏/, /([\d,]+\.\d+)\s*kB/, fromBundle('raw'), true),
+   def('bundle-gzip', '首屏 gzip (kB)', /gzip/, /gzip\s*\*{0,2}\s*([\d,]+\.\d+)\s*kB/, fromBundle('gzip'), true),
+@@ -130,6 +161,20 @@ const METRICS = [
+       ? SKIP
+       : { expect: n, command: 'node scripts/docs-size.mjs → "合计 N 个 .md"（仅公开快照口径）' };
+   }),
++  /** R31 新增：侧栏菜单项（锚点「侧栏导航」，取数 `MainLayout.vue` 的 `groups[].items`） */
++  def('sidebar-items', '侧栏菜单项', /侧栏导航/, /(\d+)\s*项/, () => {
++    const n = sidebarItems();
++    return n === SKIP ? SKIP : { expect: n, command: 'apps/web/src/layouts/MainLayout.vue 的 groups[].items 条数' };
++  }),
++  /** R31 新增：`el-*` 标签种类 / 出现处数（锚点「el-registry」，取数 `check-el-registry.mjs`） */
++  def('el-tag-kinds', 'el-* 标签种类', /el-registry/, /(\d+)\*{0,2}\s*种/, () => {
++    const r = elRegistry();
++    return r ? { expect: r.kinds, command: 'node apps/web/scripts/check-el-registry.mjs → "el-* 标签 N 种 M 处"' } : SKIP;
++  }),
++  def('el-tag-sites', 'el-* 标签处数', /el-registry/, /(\d+)\*{0,2}\s*处/, () => {
++    const r = elRegistry();
++    return r ? { expect: r.sites, command: 'node apps/web/scripts/check-el-registry.mjs → "el-* 标签 N 种 M 处"' } : SKIP;
++  }),
+ ];
+ 
+ /** 数字比数字（容差 0.005 给 kB 两位小数）；带 `/` 的（如 11/11）按串比 */
+-- 
+2.47.3
+

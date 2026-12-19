@@ -1,0 +1,48 @@
+From 832a28d276b0aa5fea5b767adb2d6e187a39969d Mon Sep 17 00:00:00 2001
+From: R31 Agent <agent@local>
+Date: Sat, 19 Dec 2026 14:01:00 +0800
+Subject: [PATCH] =?UTF-8?q?fix(core):=20RateGate=20=E7=AD=89=E5=BE=85?=
+ =?UTF-8?q?=E5=88=86=E6=94=AF=E8=A1=A5=20arm=EF=BC=8C=E4=BF=AE=E3=80=8C?=
+ =?UTF-8?q?=E7=AA=97=E5=8F=A3=E8=BE=B9=E7=95=8C=E6=97=A9=201ms=20=E9=86=92?=
+ =?UTF-8?q?=E3=80=8D=E7=9A=84=E4=B8=A2=E5=94=A4=E9=86=92?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 旧实现只在放行分支 arm 定时器；定时器若在窗口边界早 1ms 醒来，
+  被唤醒者重算 now-windowStart=999<1000，重新入队但再没有人 arm ⇒ acquire 永不 settle。
+- 实测症状：traffic-guard『单任务 RPS 上限』用例时长恒等于 1000.9ms（窗口长度），
+  随后整个文件被 cancelledByParent 取消（改前单文件 1/30、并发档 1/15）。
+- 修法：等待前 this.arm()（幂等），线上同一路径不再挂死出站请求。
+---
+ packages/core/src/net/semaphore.ts | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/packages/core/src/net/semaphore.ts b/packages/core/src/net/semaphore.ts
+index 0812662..9e342ad 100644
+--- a/packages/core/src/net/semaphore.ts
++++ b/packages/core/src/net/semaphore.ts
+@@ -77,6 +77,20 @@ export class RateGate {
+         return;
+       }
+       const waitMs = Math.max(10, 1000 - (now - this.windowStart));
++      /**
++       * ⚠️ 入队等待前**必须再 arm 一次**（R31 修丢唤醒）。
++       *
++       * 旧实现只在「放行」分支 arm，于是有一条真实的丢唤醒路径：
++       *   ① 定时器在窗口边界**早 1ms** 醒来（setTimeout 抖动 + `Date.now()` 整数毫秒）；
++       *   ② 被唤醒的等待者重算 `now - windowStart = 999 < 1000` ⇒ 窗口还没滚，重新入队；
++       *   ③ 此时 `this.timer` 已被回调清成 null，而等待分支不再 arm ⇒ **再也没有人唤醒它**。
++       * 表现：`RateGate.acquire()` 永远不 settle。实测症状是
++       * `traffic-guard.test.ts` 的「单任务 RPS 上限」用例时长恒等于 **1000.9 ms**（窗口长度），
++       * 随后整个测试文件被 `cancelledByParent: Promise resolution is still pending` 取消。
++       * 线上同一路径 = 一次出站请求永远挂着（不吃 CPU，也不报错）—— 所以修在这里，不在用例里放宽。
++       * arm 是幂等的（`this.timer` 已存在就直接返回），代价只有一次判断。
++       */
++      this.arm();
+       await new Promise<void>((resolve) => {
+         this.waiters.push(resolve);
+       });
+-- 
+2.47.3
+
