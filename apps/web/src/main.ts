@@ -1,6 +1,24 @@
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
-import ElementPlus from 'element-plus';
+/**
+ * ElementPlus 组件按需（R30 步 2）：**7 行深路径**取到模板里用到的 14 个 `el-*` 组件。
+ *
+ * 为什么不能用根入口：`import ElementPlus from 'element-plus'` 是整包注册，rollup 把全部
+ * 124 个组件拖进 `vendor-element`（实测 939,407 B，占首屏 raw 48.5%）⇒ 按需后 195,428 B。
+ * R29 评估过的 `unplugin-vue-components` 无效：它的 resolver 仍指向 `element-plus/es` 根入口，
+ * JS 一分不省、还多一个 devDependency（本轮「零新依赖」要避免的正是这个）。
+ *
+ * 一个 `index.mjs` 常带多个组件（container 带 aside/header/main，select 带 option，
+ * dropdown 带 menu/item），所以 7 行覆盖 14 个组件。新增 `el-*` 时**这里和下面的样式
+ * import 都要加**，漏了不会报错（渲染成空标签），由 `scripts/check-el-registry.mjs` 拦。
+ */
+import { ElAside, ElContainer, ElHeader, ElMain } from 'element-plus/es/components/container/index.mjs';
+import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus/es/components/dropdown/index.mjs';
+import { ElIcon } from 'element-plus/es/components/icon/index.mjs';
+import { ElInput } from 'element-plus/es/components/input/index.mjs';
+import { ElMenu, ElMenuItem } from 'element-plus/es/components/menu/index.mjs';
+import { ElOption, ElSelect } from 'element-plus/es/components/select/index.mjs';
+import { ElTooltip } from 'element-plus/es/components/tooltip/index.mjs';
 /**
  * ElementPlus 样式按需（R30 步 1）：只引**用到的**组件样式，不再引 `dist/index.css`（全量 364 kB）。
  *
@@ -48,6 +66,20 @@ document.documentElement.classList.toggle('is-desktop-shell', isDesktop());
 const pinia = createPinia();
 const reader = useReaderStore(pinia);
 const sync = useSyncStore(pinia);
+
+/**
+ * ElementPlus 注册表（R30 步 2）：模板里出现的 14 个 `el-*` 组件，逐个 `app.use()`。
+ *
+ * ⚠️ 数组里少一个 ⇒ 该标签在页面上是**未注册的自定义元素**（Vue 只打一条 warn、渲染成空标签），
+ * 构建和类型检查都不会报错 —— 所以有 `scripts/check-el-registry.mjs` 按标签面反查这张表。
+ */
+const EL_COMPONENTS = [
+  ElContainer, ElHeader, ElAside, ElMain,
+  ElDropdown, ElDropdownMenu, ElDropdownItem,
+  ElMenu, ElMenuItem,
+  ElSelect, ElOption,
+  ElInput, ElIcon, ElTooltip,
+];
 
 /**
  * 把 pinia 实例挂到 `window.__pinia` —— **只给端到端探针用**（`scripts/probe-*.mjs`）。
@@ -112,7 +144,9 @@ void (async () => {
    * 内部吞错：读不到/图坏了 ⇒ 保持空串 ⇒ 全局回落内置默认封面。
    */
   await hydrateDefaultCoverImage();
-  createApp(App).use(pinia).use(router).use(ElementPlus).mount('#app');
+  const app = createApp(App).use(pinia).use(router);
+  for (const component of EL_COMPONENTS) app.use(component);
+  app.mount('#app');
   /**
    * `#209` 桌面端能力接线（托盘/快捷键/双击打开）。**必须在挂载之后**：
    * 它要用 pinia（导入本地书要走 reader store）与 router（托盘菜单跳设置页）。
