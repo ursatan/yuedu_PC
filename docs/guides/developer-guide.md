@@ -734,7 +734,8 @@ routes/run.ts
 **不能**（vm 模式的注入白名单，`worker-pool.ts:3806-3811`）：
 
 - `process` / `require` / `Buffer` / `module` / `global` **一律不注入** —— worker 线程里的 `require` 是 Node 注入的，给了就等于 RCE。
-- `console` 同样不在注入表里：脚本要打日志用 `java.log`（走脱敏），不要在规则里写 `console.log`。
+- `console` **不在注入表里**，但 **Node 会给每个 vm context 带上宿主 `console`**（R29 探针实测 realm 内 `typeof console === 'object'`）：
+  也就是说 `console.log` 打得出来、但**不脱敏**，会绕过 `redact()`。规则要打日志请用 `java.log`，不要写 `console.log`。
 - 注入的是「无害 Web 面」：`URL` / `URLSearchParams` / `TextEncoder` / `TextDecoder` / `atob` / `btoa` / `structuredClone` / `performance` / `crypto` / `AbortController` / `fetch` / 计时器（`worker-pool.ts:2492-2511`）。
 - 隔离**不是**「进了 vm 就绝对安全」：contextified 对象只暴露显式注入的键，且每次求值按「内置键清单 + 值快照」复位（`worker-pool.ts:2400-2490`）。
 
