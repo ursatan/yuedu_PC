@@ -246,7 +246,7 @@ pnpm --filter @yuedu/desktop dist
 8. `node scripts/release-notes.mjs` 生成 `release-body.md`。
 9. `softprops/action-gh-release` 发布 zip。
 
-版本号规则：`1.0.<YYMMDD><两位序号>`，三处一致（`apps/desktop/package.json`、关于页、zip 名）。当前 Web 包版本 `1.0.26121501`。
+版本号规则：`1.0.<YYMMDD><两位序号>`，三处一致（`apps/desktop/package.json`、关于页、zip 名）。当前 Web 包版本 `1.0.26122001`。
 
 > 待实机验证：本轮是 Linux，没有执行 electron-builder 打包与 Windows 绿色包验证；发布工作流在 CI 的 `windows-latest` 上成立。
 
@@ -277,7 +277,7 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 
 未构建（没有 `dist/index.html`）时打 `dist 不存在，先 pnpm --filter @yuedu/web build` 并 `exit 2` —— 它和「超标 `exit 1`」是两种失败，别混。
 
-**R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **723.13 kB / gzip 255.80 kB**（740,489 B / 261,937 B），占门槛 **28.3% / 32.0%**；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
+**R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **723.13 kB / gzip 255.81 kB**（740,489 B / 261,950 B），占门槛 **28.3% / 32.0%**；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
 
 **R30 复算**（ElementPlus 按需落地后）：首屏的原值是 1,194,856 B / gzip 415,708 B（占门槛 45.6% / 50.7%），入口 chunk 814,935 B。那次降幅来自两件事（都是「按需」，不是挪 chunk）：`vendor-element-*.js` 939,407 → **195,428 B**（14 个组件深路径注册，不再整包 `import ElementPlus`），全量 CSS 735,431 → **451,805 B**（`vendor-element-*.css` 364,058 → 80,432 B，15 条组件 `style/css` 取代 `dist/index.css`）。改注册表时跑 `node apps/web/scripts/check-el-registry.mjs`。
 
