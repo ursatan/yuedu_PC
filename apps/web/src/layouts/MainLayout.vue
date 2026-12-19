@@ -8,7 +8,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { Search, Location } from '@element-plus/icons-vue';
 import { useSourcesStore } from '../stores/sources';
 import { useSyncStore } from '../stores/sync';
-import ReaderOverlay from '../components/ReaderOverlay.vue';
+import { useReaderStore } from '../stores/reader';
 import AudioPlayer from '../components/AudioPlayer.vue';
 import NavIcon from '../components/NavIcon.vue';
 // 影视链浮窗（原 VDetailView / PlayerView 整页跳转的浮窗化 —— 见 stores/vod.ts 注释）
@@ -41,7 +41,7 @@ const sync = useSyncStore();
 
 /* ---------------- R24：播放器浮窗懒加载（见上方 import 处的三条约束） ---------------- */
 const player = usePlayerStore();
-/** 纯转圈态上限：超过它就补一句可读说明（不是「等更久」，是「别让用户猜」） */
+/** 纯转圈态上限：超过它就补一句可读说明（不是「等更久」，是「别让用户猜」）；R33 起播放器 / 阅读器共用 */
 const PLAYER_BOOT_HINT_MS = 200;
 const playerChunk = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
 const playerSlow = ref(false);
@@ -103,9 +103,80 @@ watch(
 
 onBeforeUnmount(clearPlayerHint);
 
+/* ---------------- R33：阅读浮层懒加载（与上面播放器同一份形态：真延迟，不摘模板） ---------------- */
 /**
- * 首帧之后**空闲预取**播放器 chunk。
- * 失败静默（不打扰未使用播放器的用户）—— 真打开时还有 loading / 错误态兜底。
+ * `ReaderOverlay` 独占可达集 79 个模块 / 入口 390,008 B（`docs/ref/entry-chunk-2026-12-19.md` §3 候选 A）。
+ * 它原先在 `MainLayout.vue` 静态引入 + 模板里**无条件**渲染（门控只在组件自己的根节点 `v-if="r.open"` 上），
+ * 于是整个阅读器都进了入口 chunk。改成异步组件后必须**同时**补下面三条，否则只是把字节移出测量口径：
+ *  ① 模板 `v-if="r.open || readerEverOpened"` —— 打开过就不再卸载（阅读态里有分页几何、卷曲动画、
+ *     自动滚动等一堆实例状态，卸载会丢页位；`PlayerOverlay` 是同一份语义）；
+ *  ② 首帧后 `requestIdleCallback` 空闲预取该 chunk（失败静默），冷启动第一次开书不必等下载；
+ *  ③ 真没命中时给可读提示，`onError` 自动重试一次，仍失败给可读错误 —— 不许「点了开书白屏」。
+ */
+const r = useReaderStore();
+const readerChunk = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
+const readerSlow = ref(false);
+let readerHintTimer: ReturnType<typeof setTimeout> | null = null;
+/** 一旦打开过就**不再卸载**（阅读态实例状态见上） */
+const readerEverOpened = ref(false);
+
+function clearReaderHint(): void {
+  if (readerHintTimer) {
+    globalThis.clearTimeout(readerHintTimer);
+    readerHintTimer = null;
+  }
+}
+
+const ReaderOverlay = defineAsyncComponent({
+  loader: async () => {
+    clearReaderHint();
+    readerChunk.value = 'loading';
+    readerSlow.value = false;
+    readerHintTimer = globalThis.setTimeout(() => {
+      if (readerChunk.value === 'loading') readerSlow.value = true;
+    }, PLAYER_BOOT_HINT_MS);
+    try {
+      const mod = await import('../components/ReaderOverlay.vue');
+      readerChunk.value = 'ready';
+      readerSlow.value = false;
+      clearReaderHint();
+      return mod;
+    } catch (e) {
+      readerChunk.value = 'error';
+      clearReaderHint();
+      throw e;
+    }
+  },
+  delay: 0,
+  timeout: 20_000,
+  onError(err, retry, fail, attempts) {
+    // 与播放器同一条：只自动重试一次，第二次仍失败就给可读错误
+    if (attempts <= 1) {
+      retry();
+      return;
+    }
+    console.error('[layout] 阅读器组件加载失败：', err);
+    readerChunk.value = 'error';
+    readerSlow.value = false;
+    clearReaderHint();
+    toast('阅读器组件加载失败，请刷新页面后重试', 'error', 8000);
+    fail();
+  },
+});
+
+watch(
+  () => r.open,
+  (open) => {
+    if (open) readerEverOpened.value = true;
+  },
+  { immediate: true },
+);
+
+onBeforeUnmount(clearReaderHint);
+
+/**
+ * 首帧之后**空闲预取**播放器 / 阅读器 chunk。
+ * 失败静默（不打扰没用到的用户）—— 真打开时还有提示 / 错误态兜底。
  * 预取成功后把状态标 `ready`：模块已在 ESM 缓存里，打开时不必再闪一下加载态。
  */
 onMounted(() => {
@@ -116,6 +187,13 @@ onMounted(() => {
       })
       .catch(() => {
         /* 失败静默：真正打开时再走 loader（含重试与可读错误） */
+      });
+    void import('../components/ReaderOverlay.vue')
+      .then(() => {
+        if (readerChunk.value === 'idle') readerChunk.value = 'ready';
+      })
+      .catch(() => {
+        /* 失败静默：真正开书时再走 loader（含重试与可读错误） */
       });
   };
   const ric = (globalThis as unknown as {
@@ -588,8 +666,14 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
       </el-main>
     </el-container>
 
-    <!-- 全局浮层：阅读链 -->
-    <ReaderOverlay />
+    <!-- 全局浮层：阅读链（R33 起异步 chunk，见上方「阅读浮层懒加载」；
+         chunk 未就绪时给可读反馈，与播放器同一份提示形态） -->
+    <div v-if="r.open && readerChunk !== 'ready'" class="player-boot" aria-live="polite">
+      <template v-if="readerChunk === 'error'">阅读器组件加载失败，请刷新页面后重试</template>
+      <template v-else>阅读器加载中…<span v-if="readerSlow">（首次打开需下载阅读组件）</span></template>
+    </div>
+    <!-- R33：`readerEverOpened` 一旦为 true 就不再卸载（见上方「阅读浮层懒加载」三条） -->
+    <ReaderOverlay v-if="r.open || readerEverOpened" />
     <!-- 全局浮层：影视链（详情 → 播放；原为整页路由，见 components/VDetailOverlay.vue） -->
     <VDetailOverlay />
     <!-- `#392` 唤起导入宿主（`#343`）：**常驻且不受任何浮层门控** ——
@@ -612,7 +696,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 </template>
 
 <style scoped>
-/* R24：播放器 chunk 未就绪时的提示（轻量，不依赖 element-plus 的 MessageBox） */
+/* R24：浮层 chunk 未就绪时的提示（R33 起播放器与阅读器共用；轻量，不依赖 element-plus 的 MessageBox） */
 .player-boot {
   position: fixed;
   left: 50%;
