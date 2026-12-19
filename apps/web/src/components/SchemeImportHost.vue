@@ -14,7 +14,7 @@
  * 判据（`classifySchemeImport` / `detectJsonImportType`）仍然**只有一份**，在 `utils/scheme-import.ts`；
  * 本组件只做 IO 与提示 —— 别在任何组件里重写这层判型。
  */
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { onBeforeUnmount, onMounted, ref, defineAsyncComponent } from 'vue';
 
 import type { ImportFormatHint } from '../api';
 import { toast } from '../toast';
@@ -22,7 +22,27 @@ import { useSourcesStore } from '../stores/sources';
 import { classifySchemeImport, detectJsonImportType, setSchemeImportHandler } from '../utils/scheme-import';
 import { suspendInAppBrowser, resumeInAppBrowser } from '../utils/in-app-browser-host';
 import ImportReplaceRulesDialog from './ImportReplaceRulesDialog.vue';
-import ImportSourcesDialog from './ImportSourcesDialog.vue';
+/**
+ * R33-C：导入源对话框改异步 —— 它连带 `TvboxSubscriptionsPanel`（入口 19,642 B）与
+ * `InAppBrowser` 等一整片只有「导入」时才用得到的 UI。调用点本来就是 `v-if="srcImportOpen"`
+ * （天然按需，不需要再加门控），所以异步化后只在真正唤起导入时才拉这一次 chunk。
+ * 代价：冷启动收到 `yuedu://import?…` 深链时多一次本地 chunk 读取（几十毫秒），
+ * 失败仍由 `onError` 重试一次，且 `ImportSourcesDialog` 自己被卸载时不会再重挂。
+ */
+const ImportSourcesDialog = defineAsyncComponent({
+  loader: () => import('./ImportSourcesDialog.vue'),
+  delay: 0,
+  timeout: 20_000,
+  onError(err, retry, fail, attempts) {
+    if (attempts <= 1) {
+      retry();
+      return;
+    }
+    console.error('[scheme-import] 导入源对话框加载失败：', err);
+    toast('导入对话框加载失败，请刷新页面后重试', 'error', 8000);
+    fail();
+  },
+});
 
 /**
  * `#343` 唤起导入：替换（净化）规则的对话框状态。
