@@ -19,7 +19,7 @@
 1. **带 map 构建**：`cd apps/web && npx vite build --sourcemap --outDir /tmp/r32dist`（`--outDir` 指到 `/tmp`，仓库里不产生 `dist/`，也不改 `vite.config.ts`）。
    实测产物 `assets/index-BA7Gdvn7.js` = **814,978 B** —— 比基线 814,935 B 只多 **43 B**，就是末尾那行 `//# sourceMappingURL=…` 注释 ⇒ 构建与基线**逐字节同源**。
 2. **按 source 分摊字节**：读 `index-*.js.map` 的 `mappings`，逐行 VLQ 解码成「生成列 → `sources[i]`」的段；同一行内第 i 段拥有 `[col_i, col_{i+1})` 区间的字节，行末段连同行尾换行符计入；四字段段（无 source）记 `unmapped`。
-3. **覆盖率**：mapped **811,242 B / 99.54%**，unmapped 1,729 B（0.21%，压缩后无来源的分隔符/banner），165 个 source 模块（与入口可达的本仓模块数 166 只差 1，说明归因没有漏模块）。
+3. **覆盖率**：mapped **811,242 B / 99.54%**，无归属 **3,693 B / 0.45%**（每行首个段之前的列 + 行尾换行 + 那行 43 B 的 `sourceMappingURL` 注释；map 里没有它们的来源），165 个 source 模块（与入口可达的本仓模块数 166 只差 1，说明归因没有漏模块）。**对账**：811,242 + 3,693 = **814,935 B** —— 正好等于不带 map 的基线入口字节。
 4. 脚本：`/tmp/r32/attr.mjs`（归因）、`/tmp/r32/excl.mjs`（独占可达集）、`/tmp/r32/vite.exp.mjs`（实验构建配置）。**都只活在本机 `/tmp`，不进仓库。**
 
 ## 2. 入口 chunk 的组成：分桶 + top 15
@@ -28,7 +28,7 @@
 |---|---:|---:|
 | **本仓 `apps/web/src`** | **811,203** | **99.54%** |
 | `node_modules` | 39 | 0.00% |
-| 无来源（unmapped） | 1,729 | 0.21% |
+| 无归属（段间空白 + 注释行） | 3,693 | 0.45% |
 
 `node_modules` 那 39 B 是 `hls.js/dist/hls.min.js?url` 的**资源包装模块**（`manualChunks` 对带 `?` 的 id 不归组，见 `apps/web/vite.config.ts:50`）。也就是说：**三方代码已经全在 `vendor-*` 块里，入口只剩本仓源码** —— 想靠「换更小的库」给这 15 kB 腾地方，没有空间。
 
@@ -138,4 +138,4 @@ $ git status --short
 ?? .attachments/
 ```
 
-`apps/web/dist/` 由门禁构建生成且被 `.gitignore` 忽略；`/tmp/r32dist`、`/tmp/r32exp-*` 都在仓库之外。
+`apps/web/dist/` 由门禁构建生成且被 `.gitignore` 忽略；`/tmp/r32dist`、`/tmp/r32exp-*` 与归因脚本都在仓库之外。本轮回执目录 `delivery-r32/` 走 `.git/info/exclude`（本地排除，不入库）。
