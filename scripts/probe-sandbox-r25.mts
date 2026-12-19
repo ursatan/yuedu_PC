@@ -219,8 +219,15 @@ const CHILD_CASES: Record<string, () => Promise<Json>> = {
   c5: caseC5,
 };
 
-/** 每个用例的父进程硬超时（ms）：子进程再慢也被 SIGKILL，CI 不卡死。 */
-const HARD_TIMEOUT: Record<string, number> = { normal: 60_000, loop: 20_000, bomb: 30_000, c5: 30_000 };
+/**
+ * 每个用例的父进程硬超时（ms）：子进程再慢也被 SIGKILL，CI 不卡死。
+ *
+ * R30：`bomb` / `c5` 从 30s 放宽到 60s —— 这两例都要**建 worker + 等崩溃恢复**，
+ * 与 `pnpm -r typecheck`（vue-tsc 满载 5 核）并跑时实测 2/2 假红（R29 记录），
+ * 串行时只要 6–8s。放宽只吃掉「假红」的余量，**不改判据**：超时仍 exit 1，
+ * 隔离面 diff 仍整跑 exit 1（见 main 末尾）。
+ */
+const HARD_TIMEOUT: Record<string, number> = { normal: 60_000, loop: 20_000, bomb: 60_000, c5: 60_000 };
 
 function runChild(name: string): Promise<Json> {
   return new Promise((resolve) => {
@@ -251,6 +258,21 @@ function runChild(name: string): Promise<Json> {
       resolve({ ...result, childMs: Date.now() - t0, childExit: code, childSignal: signal });
     });
   });
+}
+
+/**
+ * 子用例失败（硬超时 / 没吐 JSON / 崩溃）时**重试 1 次**（R30）。
+ *
+ * 为什么：这些用例的耗时由「建 worker + 满载机器」决定，一次 SIGKILL 不代表沙箱坏了；
+ * R29 的修正让失败能报出原因，但满载时仍会把 CI 打红。重试用**第二次**的结果，
+ * 并保留第一次的错因（`firstError`）便于复盘；两次都失败 ⇒ 原样返回 error ⇒ main 里 exit 1。
+ */
+async function runChildWithRetry(name: string): Promise<Json> {
+  const first = await runChild(name);
+  if (!first['error']) return first;
+  console.error(`[probe] 子用例 ${name} 首次失败（${String(first['error'])}），重试 1 次`);
+  const second = await runChild(name);
+  return { ...second, retried: true, firstError: first['error'] };
 }
 
 function mdTable(results: Json[]): string {
@@ -312,7 +334,7 @@ async function main(): Promise<void> {
   }
   const json = argv.includes('--json');
   const results: Json[] = [];
-  for (const name of ['normal', 'loop', 'bomb', 'c5']) results.push(await runChild(name));
+  for (const name of ['normal', 'loop', 'bomb', 'c5']) results.push(await runChildWithRetry(name));
   const payload = {
     generatedAt: new Date().toISOString(),
     node: process.version,
