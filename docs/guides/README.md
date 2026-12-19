@@ -17,7 +17,7 @@
 ## 本版改了什么（v0.1 → v0.2）
 
 1. **行号全部重锚到 `c5be11f`**：`ReaderOverlay.vue` 以 **7,385 总行 / 7,125 非空**为准；`navBack` 在 `composables/useReaderFrameNav.ts`，HTML 壳/报文桥在 `composables/useReaderHtmlShell.ts`，工具栏在 `composables/useReaderToolbar.ts`。
-2. **量化数字重算并写死判据**：测试基线为本轮实测 **4,129 例**（4,124 通过 / 5 跳过 / 0 失败；server 606、web 877、mount 148）；UI 指标见开发者文档 §9.4 与用户手册 §12.3。
+2. **量化数字重算并写死判据**：测试基线为本轮实测 **4,245 例**（4,243 通过 / 2 跳过 / 0 失败；server 643、web 895、mount 152）；UI 指标见开发者文档 §9.4 与用户手册 §12.3。
 3. **补齐 R14 安全面**：`proxy-private-guard.ts`、`proxy-credential-scope.ts`、`site-same.ts` + `site-same.cases.json`；书源指南新增 §7「跨域图床取图与凭据」（含方案 A 未落地前的现状），开发者文档新增 §7「代理安全边界」。
 4. **UI 更正**：`@media` 为 **15 文件 / 22 块**，结论改为「无统一三档断点 + `MainLayout`/`SearchView` 无断点」；P0-2 保留键盘不可达，删除「触屏无出口」。
 5. **误传清单化**：`@textNode`、`@attr(x)`、`@元素名`、`updateJs`、`exploreList`、`bookInfoUrl`、`java.createSign`、`java.utf8ToGbk`、`ajax(url,timeout)`、`encodeURI(str,enc)` 等 20 条只出现在书源指南 §8 反例表。
@@ -36,9 +36,9 @@
 
 | 现象 | 公开快照 | 内部仓库 |
 |---|---|---|
-| 根 `package.json` scripts | 4 个（`typecheck` / `test` / `test:all` / `check:docs`） | 17 个 |
-| `scripts/` | 3 个 | 另 5 个内部脚本 |
-| `docs/` | 1 篇 | 768 篇，超标 0 |
+| 根 `package.json` scripts | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个 |
+| `scripts/` | 8 个文件（含本轮 `inject-snapshot.mts` + `inject-endpoints.json`） | 另 5 个内部脚本 |
+| `docs/` | 12 篇（连根目录 3 篇共 15 篇） | 802 篇，超标 0 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在 |
 
 三册均按公开快照可执行的命令编写；内部工具只在开发者文档 §2.5 说明，不作为步骤要求。

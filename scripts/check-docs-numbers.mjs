@@ -98,6 +98,37 @@ function docFiles() {
   return walk(path.join(ROOT, 'docs')).length;
 }
 const def = (id, label, anchor, pick, from, float) => ({ id, label, anchor, pick, from, float });
+
+/** `check-el-registry.mjs` 的输出只跑一次（三个指标共用），避免同一份检查跑三遍 */
+let elRegistryOut;
+function elRegistry() {
+  if (elRegistryOut === undefined) {
+    try {
+      elRegistryOut = execFileSync(process.execPath, [path.join(ROOT, 'apps', 'web', 'scripts', 'check-el-registry.mjs')], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      elRegistryOut = String(e?.stdout ?? '');
+    }
+  }
+  const m = elRegistryOut.match(/el-\*\s*标签\s*(\d+)\s*种\s*(\d+)\s*处/);
+  return m ? { kinds: Number(m[1]), sites: Number(m[2]) } : null;
+}
+
+/**
+ * 侧栏菜单项数：`MainLayout.vue` 的 `groups[].items` 条目数（单一来源）。
+ * 为什么用代码而不是数文档表格：R17 之后「影视」并入「我的库」分组，表格行数变了、
+ * 条目数没变 —— 只有从 `groups` 数才不会被表格形态带偏。
+ */
+function sidebarItems() {
+  const text = readText('apps/web/src/layouts/MainLayout.vue');
+  const block = text.match(/const groups[\s\S]*?\n\];/);
+  const n = block ? (block[0].match(/\bpath:\s*'/g) || []).length : 0;
+  return n || SKIP;
+}
+
 const METRICS = [
   def('bundle-raw', '首屏 raw (kB)', /首屏/, /([\d,]+\.\d+)\s*kB/, fromBundle('raw'), true),
   def('bundle-gzip', '首屏 gzip (kB)', /gzip/, /gzip\s*\*{0,2}\s*([\d,]+\.\d+)\s*kB/, fromBundle('gzip'), true),
@@ -129,6 +160,20 @@ const METRICS = [
     return n === SKIP
       ? SKIP
       : { expect: n, command: 'node scripts/docs-size.mjs → "合计 N 个 .md"（仅公开快照口径）' };
+  }),
+  /** R31 新增：侧栏菜单项（锚点「侧栏导航」，取数 `MainLayout.vue` 的 `groups[].items`） */
+  def('sidebar-items', '侧栏菜单项', /侧栏导航/, /(\d+)\s*项/, () => {
+    const n = sidebarItems();
+    return n === SKIP ? SKIP : { expect: n, command: 'apps/web/src/layouts/MainLayout.vue 的 groups[].items 条数' };
+  }),
+  /** R31 新增：`el-*` 标签种类 / 出现处数（锚点「el-registry」，取数 `check-el-registry.mjs`） */
+  def('el-tag-kinds', 'el-* 标签种类', /el-registry/, /(\d+)\*{0,2}\s*种/, () => {
+    const r = elRegistry();
+    return r ? { expect: r.kinds, command: 'node apps/web/scripts/check-el-registry.mjs → "el-* 标签 N 种 M 处"' } : SKIP;
+  }),
+  def('el-tag-sites', 'el-* 标签处数', /el-registry/, /(\d+)\*{0,2}\s*处/, () => {
+    const r = elRegistry();
+    return r ? { expect: r.sites, command: 'node apps/web/scripts/check-el-registry.mjs → "el-* 标签 N 种 M 处"' } : SKIP;
   }),
 ];
 
