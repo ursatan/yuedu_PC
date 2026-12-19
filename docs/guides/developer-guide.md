@@ -277,7 +277,9 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 
 未构建（没有 `dist/index.html`）时打 `dist 不存在，先 pnpm --filter @yuedu/web build` 并 `exit 2` —— 它和「超标 `exit 1`」是两种失败，别混。
 
-**R27 复算**（`11e063a`；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **1,893.38 kB / gzip 636.29 kB**，占门槛 **74.0% / 79.5%**（R24 表里的 1,938,818 B / 651,556 B 就是这两个数）；入口 chunk `assets/index-*.js` **814,750 B（795.65 kB）**（`ls -l apps/web/dist/assets/index-*.js`），`manualChunks` 分出 vendor 块 **6** 个（`ls apps/web/dist/assets/ | grep -c '^vendor-.*\.js$'`）。与 R24 逐个一致 —— 首屏没有继续长，是因为门槛挂在每次 `build` 里，不是没人看。
+**R30 复算**（ElementPlus 按需落地后；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **1,166.85 kB / gzip 405.96 kB**（1,194,856 B / 415,708 B），占门槛 **45.6% / 50.7%**；入口 chunk `assets/index-*.js` **814,935 B**，`manualChunks` 仍分出 vendor 块 **6** 个。降幅来自两件事（都是「按需」，不是挪 chunk）：`vendor-element-*.js` 939,407 → **195,428 B**（14 个组件深路径注册，不再整包 `import ElementPlus`），全量 CSS 735,431 → **451,805 B**（`vendor-element-*.css` 364,058 → 80,432 B，15 条组件 `style/css` 取代 `dist/index.css`）。改注册表时跑 `node apps/web/scripts/check-el-registry.mjs`。
+
+**R27 复算**（`11e063a`；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **1,938,818 B / gzip 651,559 B**，占门槛 **74.0% / 79.5%**（即 R24 表里的同一对数）；入口 chunk `assets/index-*.js` **814,750 B**（`ls -l apps/web/dist/assets/index-*.js`），`manualChunks` 分出 vendor 块 **6** 个（`ls apps/web/dist/assets/ | grep -c '^vendor-.*\.js$'`）。与 R24 逐个一致 —— 首屏没有继续长，是因为门槛挂在每次 `build` 里，不是没人看。（**R30 起已被上一条取代**：ElementPlus 按需后首屏降到 1,194,856 B / 415,708 B。）
 
 **R24 实测**（base `5ccdf20` + 本轮，Linux / Node v22.23.4，`vite build` 后 `--json` 原值）：
 
@@ -288,6 +290,8 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 | `assets/vendor-vue-*.js` | 112,810 B | 44,258 B | 5.8% |
 | `assets/vendor-core-*.js` | 71,851 B | 28,636 B | 3.7% |
 | **合计** | **1,938,818 B** | **651,556 B** | 100% |
+
+> 上表是 **R24 原值**，留作对照：R30 起 `vendor-element-*.js` 由整包注册改按需，已降到 195,428 B（见上方 R30 复算），其余三块未变。
 
 **达标**：raw 为门槛的 **74.0%**、gzip 为 **79.5%**（改前同口径 3,906,360 B / 1,280,649 B，降幅 −50.4% / −49.1%）。
 首屏 CSS 同步从 733,215 B 降到 539,060 B（`vendor-element-*.css` 364,058 + `index-*.css` 175,002，view 级 CSS 随懒加载移出）。
@@ -714,7 +718,7 @@ routes/run.ts
 
 ### 8.5 沙箱与网络门禁（敏感区）
 
-- `packages/core/src/sandbox/`：vm 上下文、worker 池（`worker-pool.ts` **4,741 行**，取数 `wc -l packages/core/src/sandbox/worker-pool.ts`）、DOM worker、`java` 桥 Proxy。**未实现方法返回空串**是刻意行为（兼容旧源），也让「静默失败」成为最常见坑（L131）。
+- `packages/core/src/sandbox/`：vm 上下文、worker 池（`worker-pool.ts` **4,754 行**，取数 `wc -l packages/core/src/sandbox/worker-pool.ts`）、DOM worker、`java` 桥 Proxy。**未实现方法返回空串**是刻意行为（兼容旧源），也让「静默失败」成为最常见坑（L131）。
 - `packages/core/src/net/`：出站护栏（私网/协议/端口/体积/超时）、DNS 固定、重定向策略、字符集。
 - 两处改动必须专项评审：会同时影响四个引擎与 `/api/proxy`；任何「顺手放宽」都会变成 SSRF 或资源耗尽面。
 

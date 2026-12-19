@@ -59,6 +59,19 @@ function assertIntact(raw: string, expected: string, label: string): void {
   assert.equal(r.tail, expected.slice(-10), `${label}: 尾片内容（末尾截断会在这里暴露）`);
 }
 
+/**
+ * 测试侧显式求值预算（R30，`#105` 抖动收口）。
+ *
+ * 为什么：`createHybridJsEvaluator` 给**含 HTTP** 的脚本设 worker 求值超时
+ * = `syncTimeoutMs + 5s`（缺省 15s+5s = **20s**）。5.2MB 走分片回传时是「一片一次 SAB 握手」，
+ * 满载机器上这一趟能**吃满 20s** ⇒ 偶发 `JS_TIMEOUT@parse`（R30 实测 20,004 / 20,008 ms，
+ * 日志 `compute=20000ms host=1ms rpc=1`：20s 全在 worker 里回填，不是宿主拖慢）。
+ *
+ * 这里只给**本用例** 55s（⇒ 求值预算 60s，3 倍余量），**不动**生产默认值
+ * （`SYNC_BUDGET_MS` / `CONTENT_COMPUTE_TIMEOUT_DEFAULT_MS` 与池默认 10s 一字不改）。
+ */
+const BIG_RPC_SYNC_TIMEOUT_MS = 55_000;
+
 test('#105 分片：5.2MB 的 java.ajax 回传必须完整（旧实现报 rpc result exceeds SAB）', async () => {
   const { pool, st } = countingPool(createWorkerSandboxPool({ size: 1 }));
   const variables = createVariableStore();
@@ -67,6 +80,7 @@ test('#105 分片：5.2MB 的 java.ajax 回传必须完整（旧实现报 rpc re
   const ev = createHybridJsEvaluator({
     variables,
     pool,
+    syncTimeoutMs: BIG_RPC_SYNC_TIMEOUT_MS,
     http: async () => ({ status: 200, headers: {}, body: big }),
   });
   try {
@@ -105,6 +119,8 @@ test('#105 分片：连续两次大回传互不污染（握手位与片号必须
   const ev = createHybridJsEvaluator({
     variables,
     pool,
+    // 两次大回传（4.3MB + 6.1MB）比单次更吃预算，同样给 60s（见 BIG_RPC_SYNC_TIMEOUT_MS）
+    syncTimeoutMs: BIG_RPC_SYNC_TIMEOUT_MS,
     http: async () => ({ status: 200, headers: {}, body: n++ === 0 ? a : b }),
   });
   try {

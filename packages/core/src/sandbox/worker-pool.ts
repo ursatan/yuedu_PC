@@ -1460,9 +1460,22 @@ function rpcReadChunked(i32) {
     // ⚠️ 必须 slice 复制：SAB 是同一块内存，下一片会把它覆盖掉
     parts.push(Buffer.from(new Uint8Array(SAB, SAB_DATA_OFF_BYTES, len)));
     if (i + 1 >= total) break;
+    /**
+     * ⚠️ 顺序不能反（R30 修的死锁）：必须**先把 i32[1] 写回 0，再置 i32[3]=1 通知宿主**。
+     *
+     * 旧顺序是「先通知宿主、再写 i32[1]=0」，这里有一条真实的丢唤醒路径：
+     *   ① 本线程置 i32[3]=1 并 notify ⇒ 宿主 waitAsync 醒来，立刻写下一片
+     *      （写 i32[2] 长度、i32[3]=0、**i32[1]=2**、notify i32[1]）；
+     *   ② 本线程这才执行「i32[1]=0」—— **把宿主刚写的 2 覆盖成 0**；
+     *   ③ 本线程 Atomics.wait(i32,1,0) 看到 0 ⇒ 睡死；宿主在 waitAsync(i32[3],0) 上等本线程
+     *      置 3=1 ⇒ 双方互等的**死锁**，直到宿主侧求值预算到点被 kill。
+     * 表现就是「时长刚好等于预算」的 JS_TIMEOUT（R30 实测 60,004 / 60,054 ms；
+     * 改前 20,00x ms 的 #105 红也是同一条路径，6.1MB 那次最容易撞上）。
+     * 改成先写 0 再通知后，宿主只可能在本线程进入 wait 之后写 2，wait 见 2≠0 立即返回。
+     */
+    Atomics.store(i32, 1, 0);
     Atomics.store(i32, 3, 1);
     Atomics.notify(i32, 3);
-    Atomics.store(i32, 1, 0);
     Atomics.wait(i32, 1, 0); // 宿主可能已写好（值≠0 → 立即返回）
   }
   Atomics.store(i32, 1, 0);
