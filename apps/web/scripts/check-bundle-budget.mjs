@@ -39,7 +39,7 @@ export const GZIP_LIMIT = 819_200;
  */
 export const CHUNK_LIMITS = [
   { name: 'vendor-element', test: (f) => /^vendor-element-.*\.js$/.test(f), limit: 220_000 },
-  { name: 'index', test: (f) => /^index-.*\.js$/.test(f), limit: 830_000 },
+  { name: 'index', test: (f) => /^index-.*\.js$/.test(f), limit: 500_000 },
 ];
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
