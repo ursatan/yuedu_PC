@@ -1,0 +1,82 @@
+From 289261ceb365d60a0ae7ae72cf58846442b4758e Mon Sep 17 00:00:00 2001
+From: AgentTeam R30 <agent@yuedu.local>
+Date: Sat, 19 Dec 2026 11:56:29 +0800
+Subject: [PATCH 6/6] =?UTF-8?q?chore(scripts):=20=E6=B2=99=E7=AE=B1?=
+ =?UTF-8?q?=E6=8E=A2=E9=92=88=E5=AD=90=E8=BF=9B=E7=A8=8B=E8=B6=85=E6=97=B6?=
+ =?UTF-8?q?=E6=8C=89=E7=94=A8=E4=BE=8B=E5=88=86=E6=A1=A3=20+=20=E5=AD=90?=
+ =?UTF-8?q?=E7=94=A8=E4=BE=8B=E5=A4=B1=E8=B4=A5=E9=87=8D=E8=AF=95=201=20?=
+ =?UTF-8?q?=E6=AC=A1=EF=BC=88R30=20Task=205=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- `HARD_TIMEOUT`：`bomb` / `c5` 30s → **60s**（这两例要建 worker + 等崩溃恢复，
+  与 `pnpm -r typecheck` 并跑时满载会把它们打成假红，R29 实测 2/2；串行只要 6–8s）。
+- 新增 `runChildWithRetry`：子用例失败（硬超时 / 没吐 JSON / 崩溃）**重试 1 次**，
+  用第二次结果并保留 `firstError`；两次都失败才 `exit 1`。
+- `diff`/`exit` 语义不变：隔离面差异仍整跑 `exit 1`。
+
+自检：把 `bomb` 临时改成 1ms ⇒ 首跑 SIGKILL → 打印「子用例 bomb 首次失败…重试 1 次」→
+第二次仍失败 → `[probe] 子用例失败：bomb` + **exit 1**（临时文件已删，未入库）。
+正常跑：exit 0；池恢复 true（RSS Δ 15.8 MB）、崩溃后求值 40 ms（<200 ms）、
+死循环 807/800 ms、注入表 16 项（diff 0）、无 SECRET-TOKEN。
+---
+ scripts/probe-sandbox-r25.mts | 28 +++++++++++++++++++++++++---
+ 1 file changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/scripts/probe-sandbox-r25.mts b/scripts/probe-sandbox-r25.mts
+index d89bb62..1ea1633 100644
+--- a/scripts/probe-sandbox-r25.mts
++++ b/scripts/probe-sandbox-r25.mts
+@@ -219,8 +219,15 @@ const CHILD_CASES: Record<string, () => Promise<Json>> = {
+   c5: caseC5,
+ };
+ 
+-/** 每个用例的父进程硬超时（ms）：子进程再慢也被 SIGKILL，CI 不卡死。 */
+-const HARD_TIMEOUT: Record<string, number> = { normal: 60_000, loop: 20_000, bomb: 30_000, c5: 30_000 };
++/**
++ * 每个用例的父进程硬超时（ms）：子进程再慢也被 SIGKILL，CI 不卡死。
++ *
++ * R30：`bomb` / `c5` 从 30s 放宽到 60s —— 这两例都要**建 worker + 等崩溃恢复**，
++ * 与 `pnpm -r typecheck`（vue-tsc 满载 5 核）并跑时实测 2/2 假红（R29 记录），
++ * 串行时只要 6–8s。放宽只吃掉「假红」的余量，**不改判据**：超时仍 exit 1，
++ * 隔离面 diff 仍整跑 exit 1（见 main 末尾）。
++ */
++const HARD_TIMEOUT: Record<string, number> = { normal: 60_000, loop: 20_000, bomb: 60_000, c5: 60_000 };
+ 
+ function runChild(name: string): Promise<Json> {
+   return new Promise((resolve) => {
+@@ -253,6 +260,21 @@ function runChild(name: string): Promise<Json> {
+   });
+ }
+ 
++/**
++ * 子用例失败（硬超时 / 没吐 JSON / 崩溃）时**重试 1 次**（R30）。
++ *
++ * 为什么：这些用例的耗时由「建 worker + 满载机器」决定，一次 SIGKILL 不代表沙箱坏了；
++ * R29 的修正让失败能报出原因，但满载时仍会把 CI 打红。重试用**第二次**的结果，
++ * 并保留第一次的错因（`firstError`）便于复盘；两次都失败 ⇒ 原样返回 error ⇒ main 里 exit 1。
++ */
++async function runChildWithRetry(name: string): Promise<Json> {
++  const first = await runChild(name);
++  if (!first['error']) return first;
++  console.error(`[probe] 子用例 ${name} 首次失败（${String(first['error'])}），重试 1 次`);
++  const second = await runChild(name);
++  return { ...second, retried: true, firstError: first['error'] };
++}
++
+ function mdTable(results: Json[]): string {
+   const lines: string[] = [];
+   // 只取**跑成功**的用例：子进程失败时它只有 `{case, error}`，早先直接取字段会 TypeError
+@@ -312,7 +334,7 @@ async function main(): Promise<void> {
+   }
+   const json = argv.includes('--json');
+   const results: Json[] = [];
+-  for (const name of ['normal', 'loop', 'bomb', 'c5']) results.push(await runChild(name));
++  for (const name of ['normal', 'loop', 'bomb', 'c5']) results.push(await runChildWithRetry(name));
+   const payload = {
+     generatedAt: new Date().toISOString(),
+     node: process.version,
+-- 
+2.47.3
+

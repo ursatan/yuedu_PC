@@ -1,0 +1,68 @@
+From 0bac9f3c2b19861427b000c8604ebeda264c3c84 Mon Sep 17 00:00:00 2001
+From: AgentTeam R30 <agent@yuedu.local>
+Date: Sat, 19 Dec 2026 09:17:18 +0800
+Subject: [PATCH 1/6] =?UTF-8?q?perf(web):=20ElementPlus=20=E6=A0=B7?=
+ =?UTF-8?q?=E5=BC=8F=E6=8C=89=E9=9C=80=EF=BC=8C=E5=8F=AA=E5=BC=95=2015=20?=
+ =?UTF-8?q?=E4=B8=AA=E7=BB=84=E4=BB=B6=20style/css=EF=BC=88R30=20=E6=AD=A5?=
+ =?UTF-8?q?=201=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+去掉 `element-plus/dist/index.css`（全量 364 kB），换成 14 个模板在用的
+`el-*` 组件目录 + `base` 共 15 条 `element-plus/es/components/<kebab>/style/css`；
+暗色仍走 `theme-chalk/dark/css-vars.css`，只定义变量、不含组件样式。
+
+实测（同一 base 44a74bc 上前后各构建一次）：
+- 全量 CSS 735,431 → 451,805 B（vendor-element-*.css 364,058 → 80,432 B）
+- `vendor-element-*.js` 939,407 B 不变、`index-*.js` 814,750 B 不变
+- 首屏 closure 1,893.38 / 636.29 kB 不变（本步不碰 JS）
+- 暗色实测：`--el-menu-bg-color` = #141414 非空；菜单/下拉/输入框/图标
+  的 getComputedStyle 逐字段相同，1440x900 截图逐像素差 20/1,296,000（同一构建
+  两次截图亦有 13 px 差，属运行时噪声）
+
+回滚：`git revert <本 commit>`（只动 main.ts 的样式 import 段）
+---
+ apps/web/src/main.ts | 26 +++++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/apps/web/src/main.ts b/apps/web/src/main.ts
+index 2bfee6a..44062b2 100644
+--- a/apps/web/src/main.ts
++++ b/apps/web/src/main.ts
+@@ -1,7 +1,31 @@
+ import { createApp } from 'vue';
+ import { createPinia } from 'pinia';
+ import ElementPlus from 'element-plus';
+-import 'element-plus/dist/index.css';
++/**
++ * ElementPlus 样式按需（R30 步 1）：只引**用到的**组件样式，不再引 `dist/index.css`（全量 364 kB）。
++ *
++ * 15 条 = 14 个模板里出现的 `el-*` 组件（container/aside/main/header 各算一个目录，
++ * dropdown/dropdown-menu/dropdown-item、menu/menu-item、select/option 同理）+ `base`。
++ * 组件自身的 `style/css` 会带出依赖（select → scrollbar/popper/tag/option-group，tooltip → popper），
++ * 所以这里不重复列依赖项。**加新 `el-*` 组件时这里必须同步加一行** ——
++ * 漏加不会有任何报错，只会「组件没样式」，由 `scripts/check-el-registry.mjs` 拦。
++ * 暗色变量仍在下面单独引 `theme-chalk/dark/css-vars.css`（它只定义变量，不含组件样式）。
++ */
++import 'element-plus/es/components/base/style/css';
++import 'element-plus/es/components/aside/style/css';
++import 'element-plus/es/components/container/style/css';
++import 'element-plus/es/components/dropdown/style/css';
++import 'element-plus/es/components/dropdown-item/style/css';
++import 'element-plus/es/components/dropdown-menu/style/css';
++import 'element-plus/es/components/header/style/css';
++import 'element-plus/es/components/icon/style/css';
++import 'element-plus/es/components/input/style/css';
++import 'element-plus/es/components/main/style/css';
++import 'element-plus/es/components/menu/style/css';
++import 'element-plus/es/components/menu-item/style/css';
++import 'element-plus/es/components/option/style/css';
++import 'element-plus/es/components/select/style/css';
++import 'element-plus/es/components/tooltip/style/css';
+ import 'element-plus/theme-chalk/dark/css-vars.css';
+ import App from './App.vue';
+ import router from './router';
+-- 
+2.47.3
+

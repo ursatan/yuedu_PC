@@ -1,0 +1,99 @@
+From cc998f2a10a371531b36ee8bbe2601f2541d26f5 Mon Sep 17 00:00:00 2001
+From: AgentTeam R30 <agent@yuedu.local>
+Date: Sat, 19 Dec 2026 09:20:05 +0800
+Subject: [PATCH 2/6] =?UTF-8?q?perf(web):=20ElementPlus=20=E6=B7=B1?=
+ =?UTF-8?q?=E8=B7=AF=E5=BE=84=E6=B3=A8=E5=86=8C=2014=20=E4=B8=AA=E7=BB=84?=
+ =?UTF-8?q?=E4=BB=B6=EF=BC=8Cvendor-element=20=E2=88=9279.2%=EF=BC=88R30?=
+ =?UTF-8?q?=20=E6=AD=A5=202=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+`import ElementPlus from 'element-plus'` 换成 7 行深路径具名导入
+（container/dropdown/menu/select/input/icon/tooltip 的 `index.mjs`，一个文件常带多个组件），
+再按 `EL_COMPONENTS` 数组逐个 `app.use()`；14 个组件正是模板里出现的全部 `el-*` 标签。
+
+实测（同上一步同一台机器、同一 base）：
+| 口径 | 改前 | 改后 | 阈值 |
+|---|---|---|---|
+| vendor-element-*.js | 939,407 | **195,428** | ≤210,000 |
+| 首屏 closure raw | 1,938,818 | **1,194,856** | ≤1,210,000 |
+| 首屏 closure gzip | 651,559 | **415,708** | ≤420,000 |
+| index-*.js | 814,750 | 814,935 | ≤830,000 |
+| vendor-element-*.css | 80,432 | 80,432 | ±5% |
+
+- 未动 `vite.config.ts` 的 manualChunks，未把任何组件挪进异步 chunk（门槛口径不变）
+- mount 152/152 通过；暗色首屏 getComputedStyle 逐字段与改前相同，
+  1440×900 截图逐像素差 12/1,296,000（基线自比 13 px，属运行时噪声）
+- 组件计数实测：menu 1 / menuItem 13 / input 1 / icon 3 / dropdown 2 / popper 6 items
+
+回滚：`git revert <本 commit>`
+---
+ apps/web/src/main.ts | 38 ++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/apps/web/src/main.ts b/apps/web/src/main.ts
+index 44062b2..c0aff68 100644
+--- a/apps/web/src/main.ts
++++ b/apps/web/src/main.ts
+@@ -1,6 +1,24 @@
+ import { createApp } from 'vue';
+ import { createPinia } from 'pinia';
+-import ElementPlus from 'element-plus';
++/**
++ * ElementPlus 组件按需（R30 步 2）：**7 行深路径**取到模板里用到的 14 个 `el-*` 组件。
++ *
++ * 为什么不能用根入口：`import ElementPlus from 'element-plus'` 是整包注册，rollup 把全部
++ * 124 个组件拖进 `vendor-element`（实测 939,407 B，占首屏 raw 48.5%）⇒ 按需后 195,428 B。
++ * R29 评估过的 `unplugin-vue-components` 无效：它的 resolver 仍指向 `element-plus/es` 根入口，
++ * JS 一分不省、还多一个 devDependency（本轮「零新依赖」要避免的正是这个）。
++ *
++ * 一个 `index.mjs` 常带多个组件（container 带 aside/header/main，select 带 option，
++ * dropdown 带 menu/item），所以 7 行覆盖 14 个组件。新增 `el-*` 时**这里和下面的样式
++ * import 都要加**，漏了不会报错（渲染成空标签），由 `scripts/check-el-registry.mjs` 拦。
++ */
++import { ElAside, ElContainer, ElHeader, ElMain } from 'element-plus/es/components/container/index.mjs';
++import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus/es/components/dropdown/index.mjs';
++import { ElIcon } from 'element-plus/es/components/icon/index.mjs';
++import { ElInput } from 'element-plus/es/components/input/index.mjs';
++import { ElMenu, ElMenuItem } from 'element-plus/es/components/menu/index.mjs';
++import { ElOption, ElSelect } from 'element-plus/es/components/select/index.mjs';
++import { ElTooltip } from 'element-plus/es/components/tooltip/index.mjs';
+ /**
+  * ElementPlus 样式按需（R30 步 1）：只引**用到的**组件样式，不再引 `dist/index.css`（全量 364 kB）。
+  *
+@@ -49,6 +67,20 @@ const pinia = createPinia();
+ const reader = useReaderStore(pinia);
+ const sync = useSyncStore(pinia);
+ 
++/**
++ * ElementPlus 注册表（R30 步 2）：模板里出现的 14 个 `el-*` 组件，逐个 `app.use()`。
++ *
++ * ⚠️ 数组里少一个 ⇒ 该标签在页面上是**未注册的自定义元素**（Vue 只打一条 warn、渲染成空标签），
++ * 构建和类型检查都不会报错 —— 所以有 `scripts/check-el-registry.mjs` 按标签面反查这张表。
++ */
++const EL_COMPONENTS = [
++  ElContainer, ElHeader, ElAside, ElMain,
++  ElDropdown, ElDropdownMenu, ElDropdownItem,
++  ElMenu, ElMenuItem,
++  ElSelect, ElOption,
++  ElInput, ElIcon, ElTooltip,
++];
++
+ /**
+  * 把 pinia 实例挂到 `window.__pinia` —— **只给端到端探针用**（`scripts/probe-*.mjs`）。
+  *
+@@ -112,7 +144,9 @@ void (async () => {
+    * 内部吞错：读不到/图坏了 ⇒ 保持空串 ⇒ 全局回落内置默认封面。
+    */
+   await hydrateDefaultCoverImage();
+-  createApp(App).use(pinia).use(router).use(ElementPlus).mount('#app');
++  const app = createApp(App).use(pinia).use(router);
++  for (const component of EL_COMPONENTS) app.use(component);
++  app.mount('#app');
+   /**
+    * `#209` 桌面端能力接线（托盘/快捷键/双击打开）。**必须在挂载之后**：
+    * 它要用 pinia（导入本地书要走 reader store）与 router（托盘菜单跳设置页）。
+-- 
+2.47.3
+

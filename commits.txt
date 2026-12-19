@@ -1,0 +1,46 @@
+# R30 commits（base 44a74bc → HEAD 289261c）
+
+0bac9f3c2b19861427b000c8604ebeda264c3c84
+    perf(web): ElementPlus 样式按需，只引 15 个组件 style/css（R30 步 1）
+    AgentTeam R30 <agent@yuedu.local>  2026-12-19 09:17:18 +0800
+cc998f2a10a371531b36ee8bbe2601f2541d26f5
+    perf(web): ElementPlus 深路径注册 14 个组件，vendor-element −79.2%（R30 步 2）
+    AgentTeam R30 <agent@yuedu.local>  2026-12-19 09:20:05 +0800
+428e29017f802e6052c4b1c2ec7bf6fa8e5ed371
+    chore(web): 新增 check-el-registry 防漂移脚本，挂到 web 与根 scripts（R30 步 3）
+    AgentTeam R30 <agent@yuedu.local>  2026-12-19 09:20:19 +0800
+3ff844fb907d2ad6abeea925f165889cebdef743
+    fix(core): #105 分片握手丢唤醒死锁（真因）+ 测试侧显式预算；两条墙钟下界改相对判据（R30 Task 4）
+    AgentTeam R30 <agent@yuedu.local>  2026-12-19 10:49:48 +0800
+685457a486bc374a599a0984c7ca65bfeb70a5ef
+    docs: 首屏数字同步到 R30（1,194,856 / 415,708 B），worker-pool 行数 4,754
+    AgentTeam R30 <agent@yuedu.local>  2026-12-19 11:16:47 +0800
+289261ceb365d60a0ae7ae72cf58846442b4758e
+    chore(scripts): 沙箱探针子进程超时按用例分档 + 子用例失败重试 1 次（R30 Task 5）
+    AgentTeam R30 <agent@yuedu.local>  2026-12-19 11:56:29 +0800
+
+## 每个 commit 的改动文件
+
+### 0bac9f3 perf(web): ElementPlus 样式按需，只引 15 个组件 style/css（R30 步 1）
+M	apps/web/src/main.ts
+
+### cc998f2 perf(web): ElementPlus 深路径注册 14 个组件，vendor-element −79.2%（R30 步 2）
+M	apps/web/src/main.ts
+
+### 428e290 chore(web): 新增 check-el-registry 防漂移脚本，挂到 web 与根 scripts（R30 步 3）
+M	apps/web/package.json
+A	apps/web/scripts/check-el-registry.mjs
+M	package.json
+
+### 3ff844f fix(core): #105 分片握手丢唤醒死锁（真因）+ 测试侧显式预算；两条墙钟下界改相对判据（R30 Task 4）
+M	packages/core/src/__tests__/net-guard.test.ts
+M	packages/core/src/__tests__/sab-chunked-rpc.test.ts
+M	packages/core/src/net/token-bucket.test.ts
+M	packages/core/src/sandbox/worker-pool.ts
+
+### 685457a docs: 首屏数字同步到 R30（1,194,856 / 415,708 B），worker-pool 行数 4,754
+M	docs/guides/developer-guide.md
+
+### 289261c chore(scripts): 沙箱探针子进程超时按用例分档 + 子用例失败重试 1 次（R30 Task 5）
+M	scripts/probe-sandbox-r25.mts
+

@@ -1,0 +1,34 @@
+R30 交付清单
+base 44a74bc（tree 3e9a7dd）→ HEAD 289261c · 分支 agent/r30-20261219
+6 个 commit · 10 个文件 · git diff --numstat 合计 +368 / −22
+
+== 新增文件 ==
+apps/web/scripts/check-el-registry.mjs                 206 行     9677 B
+
+== 修改文件（行数 / 字节 / 本分支 +−）==
+apps/web/package.json                                   50 行     1517 B  +1 −0
+apps/web/scripts/check-el-registry.mjs                 206 行     9677 B  +206 −0
+apps/web/src/main.ts                                   160 行     9681 B  +61 −3
+docs/guides/developer-guide.md                         913 行    57125 B  +6 −2
+package.json                                            29 行      833 B  +1 −0
+packages/core/src/__tests__/net-guard.test.ts          374 行    18216 B  +20 −7
+packages/core/src/__tests__/sab-chunked-rpc.test.ts    132 行     6423 B  +16 −0
+packages/core/src/net/token-bucket.test.ts             318 行    14200 B  +18 −6
+packages/core/src/sandbox/worker-pool.ts              4754 行   275307 B  +14 −1
+scripts/probe-sandbox-r25.mts                          368 行    17945 B  +25 −3
+
+== 行尾 ==
+worker-pool.ts   CRLF：4,689 / 4,754 行含 CR；其余 65 行 LF 是 WORKER_SRC 模板内的原文（R30 之前就是这样）
+其余 9 个文件     LF
+⇒ 落地补丁**必须**用 git am --keep-cr（否则 0004 落地时 worker-pool.ts 的行尾会被吃掉）
+
+== 与任务书 §6 白名单的偏差（都已报备在 REPORT §6） ==
+1) packages/core/src/sandbox/worker-pool.ts：任务书只允许 4.1(b) 动「分片回填段」；本轮动的是同一段的
+   rpcReadChunked 握手顺序（14 行，含 12 行注释），原因是实测证明红是「丢唤醒死锁」而不是「预算不够」。
+2) docs/guides/developer-guide.md：不在 §6 白名单，但 check-docs-numbers 会核对首屏 kB 与 worker-pool 行数，
+   不改则门禁必红（R29 回执 §6-2 已预告这三处数字要同步）。
+3) 根 package.json 新增 1 行：公开快照没有 check:web-core 可挂，按任务书要求挂到 check:docs 同区。
+
+== 未改动（复核用） ==
+apps/web/vite.config.ts / apps/web/scripts/check-bundle-budget.mjs / pnpm-lock.yaml / packages/core/src/net/*（源码）
+apps/server/**（inject 快照的先决条件）/ .github/** / data/**
