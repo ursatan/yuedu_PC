@@ -250,6 +250,12 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/testkit:
+    devDependencies:
+      '@yuedu/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/tvbox-config:
     dependencies:
       '@yuedu/core':

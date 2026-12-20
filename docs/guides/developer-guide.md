@@ -66,7 +66,7 @@ yuedu_PC/
 └─ pnpm-workspace.yaml / tsconfig.base.json / package.json
 ```
 
-工作区定义见 `pnpm-workspace.yaml:1-5`：`packages/*` 与 `apps/*` 都是 workspace 包；`pnpm install` 报「all 13 workspace projects」（12 个包 + 根）。
+工作区定义见 `pnpm-workspace.yaml:1-5`：`packages/*` 与 `apps/*` 都是 workspace 包；`pnpm install` 报「all 14 workspace projects」（13 个包 + 根）。
 
 依赖方向：
 
@@ -436,9 +436,9 @@ node scripts/check-release-clean.mjs
 | server | 643 | 643 | 0 | 0 |
 | **合计** | **4245** | **4243** | **0** | **2** |
 
-- `pnpm -r typecheck`：**11/11** 通过（11 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
+- `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**170/170**，35 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R40 复算（数字只引脚本，不手抄）**：`test-count` **4,267**（4,262 通过 / 5 跳过；Linux 交付口径，0 fail —— 基线里 Windows 那例 `login-window.test.ts` 环境红在本机 8/8 复跑不复现，定性见 R40 报告 §0）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
+- **R41 复算（数字只引脚本，不手抄）**：`test-count` **4,271**（4,269 通过 / 2 跳过；Windows 本机串行实测，0 fail —— R40 那例 `login-window.test.ts` 环境红已在 R41 用「临时目录删除 3×50ms 重试」修掉）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。

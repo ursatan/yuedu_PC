@@ -31,7 +31,26 @@ export function withTempDir<T>(prefix: string, fn: (dir: string) => T): T {
   try {
     return fn(dir);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    // R41：Windows 句柄未释放时 `rmSync` 会抛 EBUSY/EPERM（R40 的 login-window 红就卡在这里）。
+    // 重试 3 次 × 50ms，仍失败才抛，并在消息里点名目录 —— 让「删不掉」与「断言错」不再混淆。
+    let lastErr: unknown;
+    for (let i = 0; i < 3; i += 1) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        lastErr = undefined;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const until = Date.now() + 50;
+        while (Date.now() < until) {
+          /* 同步 API 没有更轻的等待手段，只在失败路径付出 */
+        }
+      }
+    }
+    if (lastErr) {
+      const e = lastErr as NodeJS.ErrnoException;
+      throw new Error(`withTempDir: 临时目录删除失败（${e.code ?? 'unknown'}）：${dir}`);
+    }
   }
 }
 

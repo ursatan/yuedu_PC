@@ -1,0 +1,17 @@
+{
+  "name": "@yuedu/testkit",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "测试脚手架（R41）：EngineContext 工厂 / 临时目录 / 假 HTTP —— 只许 devDependency 引用，不发布",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test \"src/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@yuedu/core": "workspace:*"
+  }
+}
