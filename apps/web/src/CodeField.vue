@@ -480,5 +480,5 @@ const wrapVars = computed(() => ({
 .cf-zoom-host { flex: 1; overflow: auto; }
 .cf-zoom-host :deep(.cm-editor) { height: 100%; }
 .mini { padding: 2px 8px; font-size: 11px; background: #1e293b; color: #cbd5e1; border: 1px solid #334155; border-radius: 5px; cursor: pointer; }
-.mini.ok { background: #6366f1; color: white; border-color: #6366f1; }
+.mini.ok { background: var(--brand); color: var(--on-brand); border-color: var(--brand); }
 </style>

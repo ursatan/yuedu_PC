@@ -127,9 +127,15 @@ export function contrastRatio(fg: string, bg: string): number {
  * 在给定底色上可读的前景色（WCAG 对比度最大者）。
  * ⚠️ 只返回黑白两档 —— 上游也是这个思路（E-Ink 分支直接给 `Color.WHITE`/`Color.BLACK`），
  * 这里只是把「选哪档」从硬编码变成按对比度算。
+ *
+ * ★ R38 / B8-2：判据从「亮度 > 0.35 就用深字」改成**按 WCAG 比值选档**。
+ * 旧阈值在 #4F8CFF（L≈0.276）上判成白字，实测 3.22:1 < 4.5（普通字号 AA 不过）；深字 5.88:1。
+ * 两档比值的精确交点是 √(1.05×0.05)−0.05 ≈ 0.1791，且 [0.175, 0.1833] 这段**两档都 ≥4.5**
+ * （黑字 (L+0.05)/0.05、白字 1.05/(L+0.05)）⇒ 阈值取区间内的 0.18，任一档都不掉 AA，
+ * 同时不增加入口 chunk 的字节（R38 入口预算 360,459 B 是硬上限）。
  */
 export function contrastOn(input: string): string {
-  return relLuminance(parseHex(input)) > 0.35 ? '#0B0D12' : '#FFFFFF';
+  return relLuminance(parseHex(input)) > 0.18 ? '#0B0D12' : '#FFFFFF';
 }
 
 /* ------------------------------------------------------------------ *

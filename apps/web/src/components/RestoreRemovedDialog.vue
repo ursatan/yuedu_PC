@@ -167,7 +167,7 @@ async function purgeSelected(): Promise<void> {
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hint { font-size: 12px; color: var(--muted); }
 .note {
-  font-size: 11.5px; line-height: 1.7; color: var(--muted);
+  font-size: 11.5px; line-height: 1.7; color: var(--fg-muted);
   border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg-0);
 }
 .rr-all { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; font-size: 12px; color: var(--text-1); }

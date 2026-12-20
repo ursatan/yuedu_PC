@@ -521,8 +521,11 @@ onMounted(() => {
   margin: 10px 0;
   padding: 8px 10px;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--bad, #c44) 12%, transparent);
-  color: var(--bad, #c44);
+  /* 半透明红底在「页面底色 + color-mix」下无法静态判定，且实测整块发灰；
+     改成浮层底 + 危险色文字（同一套令牌，暗/亮都过 AA）。 */
+  background: var(--surface-raised);
+  color: var(--state-danger);
+  border: 1px solid var(--border);
   font-size: 13px;
   line-height: 1.6;
 }

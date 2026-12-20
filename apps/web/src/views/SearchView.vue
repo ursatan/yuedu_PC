@@ -344,17 +344,18 @@ onBeforeUnmount(() => io?.disconnect());
             <div v-if="srcListOpen" class="src-popup">
               <div class="sp-head">
                 <b>源列表 · {{ panelSources.length }} 项</b>
-                <span class="sp-close" @click="srcListOpen = false">×</span>
+                <button type="button" class="sp-close" title="关闭源列表" @click="srcListOpen = false">×</button>
               </div>
               <div class="sp-search"><input v-model="srcFilter" placeholder="搜索 名称 / URL / 注释 / 分组…" /></div>
               <div class="sp-list">
-                <div class="sp-row sp-all" :class="{ on: !ss.pickedSourceId }" @click="ss.pickedSourceId = null; srcFilter = ''">
+                <button type="button" class="sp-row sp-all" :class="{ on: !ss.pickedSourceId }" @click="ss.pickedSourceId = null; srcFilter = ''">
                   <span class="r-idx">⊗</span>
                   <span class="r-label">全部候选（{{ candidateCount }}，按分组搜）</span>
                   <span v-if="!ss.pickedSourceId" class="r-on">● 当前</span>
-                </div>
-                <div
+                </button>
+                <button
                   v-for="(s, i) in panelSources" :key="s.id"
+                  type="button"
                   class="sp-row" :class="{ on: ss.pickedSourceId === s.id }"
                   :title="s.name + '（' + panelStatus(s.id) + '）'"
                   @click="pickSource(s.id)"
@@ -365,7 +366,7 @@ onBeforeUnmount(() => io?.disconnect());
                   <span v-if="ss.sourceStatus[s.id]?.count" class="r-n">{{ ss.sourceStatus[s.id]!.count }}</span>
                   <span v-if="ss.sourceStatus[s.id]?.ms != null" class="r-ms">{{ ss.sourceStatus[s.id]!.ms }}ms</span>
                   <span v-if="ss.pickedSourceId === s.id" class="r-on">● 已选</span>
-                </div>
+                </button>
                 <div v-if="!panelSources.length" class="sp-empty">无匹配源（调整筛选或关键词）</div>
               </div>
             </div>
@@ -472,11 +473,11 @@ onBeforeUnmount(() => io?.disconnect());
               </div>
             </div>
             <div class="body">
-              <div class="title" @click="openMerged(hit)">
+              <button type="button" class="title" @click="openMerged(hit)">
                 {{ hit.title }}
                 <span class="kind-tag">{{ itemKindLabel(hit.kind) }}</span>
                 <span class="tag acc" style="margin-left: 6px">{{ hit.sources.length }} 源</span>
-              </div>
+              </button>
               <div class="summary" v-if="hit.summary">{{ hit.summary }}</div>
               <div class="tag-row" v-if="hit.tags.length">
                 <span v-for="t in hit.tags" :key="t" class="tag">{{ t }}</span>
@@ -531,10 +532,10 @@ onBeforeUnmount(() => io?.disconnect());
               </div>
             </div>
             <div class="body">
-              <div class="title" @click="openRaw(it)">
+              <button type="button" class="title" @click="openRaw(it)">
                 {{ it.title }}
                 <span class="kind-tag">{{ itemKindLabel(String(it.kind ?? '')) }}</span>
-              </div>
+              </button>
               <div class="sub" v-if="it.subtitle">{{ it.subtitle }}</div>
               <div class="summary" v-if="it.summary">{{ it.summary }}</div>
               <div class="tag-row" v-if="Array.isArray(it.tags) && (it.tags as string[]).length">
@@ -611,7 +612,7 @@ onBeforeUnmount(() => io?.disconnect());
 .ktab {
   flex: none; display: inline-flex; align-items: center; gap: 7px;
   padding: 7px 14px; border-radius: 9px; cursor: pointer; font-size: 13px;
-  background: var(--bg-2); border: 1px solid var(--border); color: var(--muted);
+  background: var(--bg-2); border: 1px solid var(--border); color: var(--fg-muted);
   white-space: nowrap;
 }
 .ktab:hover { color: var(--text); }
@@ -644,7 +645,7 @@ onBeforeUnmount(() => io?.disconnect());
 .kind-tag {
   display: inline-block; margin-left: 6px; padding: 0 6px;
   font-size: 11px; border-radius: 6px; line-height: 18px;
-  background: var(--bg-3); color: var(--muted); border: 1px solid var(--border);
+  background: var(--bg-3); color: var(--fg-muted); border: 1px solid var(--border);
 }
 
 /* 来源 chip：源名 + 耗时（不是书名） */
@@ -685,7 +686,7 @@ onBeforeUnmount(() => io?.disconnect());
   display: flex; flex-direction: column; overflow: hidden;
 }
 .sp-head { display: flex; justify-content: space-between; align-items: center; padding: 9px 13px; border-bottom: 1px solid var(--border); font-size: 13px; }
-.sp-close { cursor: pointer; font-size: 19px; color: var(--muted); padding: 0 4px; line-height: 1; }
+.sp-close { cursor: pointer; font-size: 19px; color: var(--muted); padding: 0 4px; line-height: 1; appearance: none; background: none; border: 0; font-family: var(--font); }
 .sp-close:hover { color: var(--text); }
 .sp-search { padding: 8px 13px; border-bottom: 1px solid var(--border); }
 .sp-search input { width: 100%; height: 32px; border: 1px solid var(--border-strong); background: var(--bg-2); color: var(--text); border-radius: 8px; padding: 0 10px; font-size: 12.5px; outline: none; }
@@ -694,10 +695,13 @@ onBeforeUnmount(() => io?.disconnect());
   display: grid; grid-template-columns: 30px 12px 1fr auto auto auto;
   align-items: center; gap: 6px;
   padding: 6px 9px; border-radius: 8px; font-size: 12.5px; cursor: pointer;
+  /* R38 / P2-03：div → <button>，复位默认外观（网格列宽/悬停/选中态沿用本类） */
+  appearance: none; border: 0; background: none; font-family: var(--font);
+  text-align: left; width: 100%; color: inherit;
 }
 .sp-row:hover { background: var(--bg-2); }
 .sp-row.on { background: linear-gradient(135deg, rgba(79, 140, 255, 0.18), rgba(160, 112, 255, 0.18)); }
-.sp-row .r-idx { font-family: var(--mono); font-size: 11px; color: var(--muted); text-align: center; background: var(--bg-2); border-radius: 6px; padding: 2px 0; }
+.sp-row .r-idx { font-family: var(--mono); font-size: 11px; color: var(--fg-muted); text-align: center; background: var(--bg-2); border-radius: 6px; padding: 2px 0; }
 .sp-row .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 .sp-row .dot.st-ok { background: var(--green, #22c55e); }
 .sp-row .dot.st-dead { background: var(--danger, #ef4444); }
@@ -709,6 +713,9 @@ onBeforeUnmount(() => io?.disconnect());
 .sp-row .r-ms { color: var(--muted); font-size: 11px; font-family: var(--mono); }
 .sp-row .r-on { color: var(--green, #22c55e); font-size: 11px; font-weight: 600; }
 .sp-empty { text-align: center; color: var(--muted); padding: 16px 10px; font-size: 12px; }
+/* R38 / P2-03：结果卡书名 div → <button>（字号/加粗/省略号仍由 theme.css 的 .item-card .title 给），
+   这里只复位按钮默认外观；scoped 属性选择器特异性高于全局那条，不会覆盖字号。 */
+.item-card .title { appearance: none; background: none; border: 0; padding: 0; font-family: var(--font); text-align: left; color: inherit; }
 .fade-enter-active, .fade-leave-active { transition: opacity 120ms ease; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
 </style>

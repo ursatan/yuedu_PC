@@ -501,7 +501,7 @@ onMounted(() => void load());
 .tbl-wrap { margin-top: 8px; max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 .tbl { width: 100%; border-collapse: collapse; }
 .tbl th, .tbl td { padding: 6px 8px; font-size: 12px; text-align: left; border-bottom: 1px solid var(--border); }
-.tbl th { background: var(--bg-2); color: var(--muted); font-weight: 500; position: sticky; top: 0; z-index: 1; }
+.tbl th { background: var(--bg-2); color: var(--fg-muted); font-weight: 500; position: sticky; top: 0; z-index: 1; }
 .tbl td.ell { max-width: 360px; }
 .empty-row { text-align: center; color: var(--muted); }
 .pv-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }

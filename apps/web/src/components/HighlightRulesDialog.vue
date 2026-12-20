@@ -259,9 +259,9 @@ const stats = computed(() => ({
 }
 .hr-row.off { opacity: 0.55; }
 .hr-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-0); cursor: pointer; }
-.hr-scope { font-size: 10.5px; color: var(--muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px; flex-shrink: 0; }
+.hr-scope { font-size: 10.5px; color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px; flex-shrink: 0; }
 .hr-bits { display: flex; gap: 4px; flex-shrink: 0; }
-.hr-bits .bit { font-style: normal; font-size: 10.5px; color: var(--muted); background: var(--bg-3); border-radius: 999px; padding: 1px 6px; }
+.hr-bits .bit { font-style: normal; font-size: 10.5px; color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 1px 6px; }
 .hr-ops { display: flex; gap: 4px; flex-shrink: 0; }
 .mini-btn {
   background: var(--bg-3); color: var(--text-1); border: 1px solid var(--border);
@@ -294,7 +294,7 @@ const stats = computed(() => ({
 .hr-imp-body .btn { align-self: flex-start; }
 .hr-imp-stats { font-size: 12px; color: var(--text-1); }
 .hr-imp-row { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--text-0); }
-.hr-imp-st { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--bg-3); color: var(--muted); flex-shrink: 0; }
+.hr-imp-st { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--bg-3); color: var(--fg-muted); flex-shrink: 0; }
 .hr-imp-row[data-hr-imp-item='new'] .hr-imp-st { color: var(--success); }
 .hr-imp-row[data-hr-imp-item='update'] .hr-imp-st { color: var(--warning); }
 .hr-imp-btns { display: flex; justify-content: flex-end; }

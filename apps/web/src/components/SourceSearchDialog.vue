@@ -553,9 +553,9 @@ function readMergedFirst(hit: MergedHit): void {
 .hist-chip:hover { border-color: var(--acc-dim); }
 .hist-x {
   font-style: normal; width: 16px; height: 16px; line-height: 14px; text-align: center;
-  border-radius: 50%; background: var(--bg-3); color: var(--muted); font-size: 12px; flex: none;
+  border-radius: 50%; background: var(--bg-3); color: var(--fg-muted); font-size: 12px; flex: none;
 }
-.hist-x:hover { background: var(--danger, #ef4444); color: #fff; }
+.hist-x:hover { background: var(--state-danger); color: var(--on-brand); }
 /* `#288` 触底加载区 */
 .load-more { text-align: center; padding: 12px 0 4px; }
 .load-sentinel { height: 1px; }
@@ -601,5 +601,5 @@ function readMergedFirst(hit: MergedHit): void {
   border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.35);
   background: rgba(20, 20, 20, 0.55); color: #fff; cursor: pointer;
 }
-.cover-btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.cover-btn.primary { background: var(--brand); border-color: var(--brand); color: var(--on-brand); }
 </style>

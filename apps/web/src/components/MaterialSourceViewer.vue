@@ -613,7 +613,7 @@ function close(): void {
   cursor: pointer;
 }
 .msv-btn:disabled { opacity: 0.5; cursor: default; }
-.msv-primary { background: var(--accent, #2b6cb0); border-color: var(--accent, #2b6cb0); color: #fff; }
+.msv-primary { background: var(--brand); border-color: var(--brand); color: var(--on-brand); }
 
 .msv-code {
   flex: 1;
@@ -665,7 +665,7 @@ function close(): void {
 }
 
 .msv-hits { flex: 1; display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--border, #ddd); border-radius: 6px; overflow: hidden; }
-.msv-hits-head { padding: 6px 8px; font-size: 11.5px; color: var(--text-2, #666); background: var(--bg-2, #f6f6f6); border-bottom: 1px solid var(--border, #e5e5e5); }
+.msv-hits-head { padding: 6px 8px; font-size: 11.5px; color: var(--fg-muted); background: var(--bg-2, #f6f6f6); border-bottom: 1px solid var(--border, #e5e5e5); }
 .msv-hits-body { flex: 1; overflow: auto; min-height: 0; }
 .msv-sample { display: flex; gap: 8px; padding: 5px 8px; border-bottom: 1px dashed var(--border, #eee); cursor: pointer; font-size: 11.5px; }
 .msv-sample:hover { background: var(--bg-3, #f0f4ff); }

@@ -171,7 +171,7 @@ onMounted(() => void load());
 .fail-bar { font-size: 12.5px; color: var(--orange); background: rgba(249, 115, 22, 0.1); border: 1px solid rgba(249, 115, 22, 0.3); border-radius: 8px; padding: 8px 10px; }
 .detail-box { font-size: 11.5px; color: var(--text-1); background: var(--bg-0); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; word-break: break-all; }
 .url-line {
-  font-family: var(--mono); font-size: 11.5px; color: var(--cy);
+  font-family: var(--mono); font-size: 11.5px; color: var(--fg-secondary);
   background: var(--bg-0); border: 1px solid var(--border); border-radius: 8px;
   padding: 8px 10px; word-break: break-all; max-height: 72px; overflow: auto;
 }

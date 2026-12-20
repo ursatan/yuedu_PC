@@ -56,7 +56,7 @@ function go(t: { id: number; action?: { to: string | Record<string, unknown> } }
   pointer-events: auto; cursor: pointer;
   display: flex; align-items: flex-start; gap: 8px;
   padding: 9px 11px; border-radius: 9px;
-  background: var(--bg-1, #1b1d24); color: var(--fg, #e6e8ef);
+  background: var(--bg-1, #1b1d24); color: var(--fg-primary);
   border: 1px solid var(--border, #333);
   box-shadow: var(--shadow, 0 6px 22px rgba(0, 0, 0, 0.35));
   font-size: 12.5px; line-height: 1.6;

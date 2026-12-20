@@ -1408,13 +1408,14 @@ watch(
         <div v-for="g in restGroups" v-show="g.options.length" :key="g.key" class="rest-row">
           <span class="cat-label">{{ g.key }}</span>
           <div class="rest-chips">
-            <div
+            <button
               v-for="o in g.options"
               :key="o.value || o.name"
+              type="button"
               class="cat-chip flat"
               :class="{ on: (b.inputs[g.key] ?? '') === o.value && o.value !== '', 'hd': o.header }"
               @click="o.header || onFilterPick(g.key, o.value ?? '')"
-            >{{ o.name }}</div>
+            >{{ o.name }}</button>
           </div>
         </div>
       </div>
@@ -1517,7 +1518,7 @@ watch(
                而用户在意的书名/作者/最新章节恰恰只看这一处。封面上画不画字是**另一件事**，
                由 `CoverImage` 自己按上游 `CoverImageView.onDraw()` 的规则决定。
                `data-tip` 与目录/选集共用同一个全局 Tooltip（HoverTip）—— 只在文字被截断时才弹 -->
-          <div class="pc-title" :data-tip="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</div>
+          <button type="button" class="pc-title" :data-tip="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</button>
           <div class="pc-line2" :data-tip="cardLine2(it)">{{ cardLine2(it) }}</div>
           <div class="pc-line3" :data-tip="cardLine3(it)">{{ cardLine3(it) }}</div>
         </div>
@@ -1547,7 +1548,7 @@ watch(
             </div>
           </div>
           <div class="body">
-            <div class="title" @click="openDetail(it)">{{ it.title }}</div>
+            <button type="button" class="title" @click="openDetail(it)">{{ it.title }}</button>
             <div class="sub">{{ metaLine(it) }}</div>
             <div class="summary" v-if="it.summary">{{ it.summary }}</div>
           </div>
@@ -1572,7 +1573,7 @@ watch(
               </button>
             </div>
           </div>
-          <div class="pc-title" :data-tip="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</div>
+          <button type="button" class="pc-title" :data-tip="String(it.title ?? '')" @click="openDetail(it)">{{ it.title }}</button>
           <div class="pc-line2" :data-tip="cardLine2(it)">{{ cardLine2(it) }}</div>
           <div class="pc-line3" :data-tip="cardLine3(it)">{{ cardLine3(it) }}</div>
         </div>
@@ -1706,7 +1707,7 @@ watch(
 .row-main { flex: 1; min-width: 0; }
 .nm { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host { font-size: 11px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cnt { font-size: 10px; color: var(--muted); background: var(--bg-3); border-radius: 999px; padding: 2px 7px; flex-shrink: 0; }
+.cnt { font-size: 10px; color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 2px 7px; flex-shrink: 0; }
 
 /* 右栏：圆角外边框 + 14/16 内边距（与书架右栏 `.bs-main` 同口径，卡片尺寸才能逐值对齐） */
 .right-col {
@@ -1763,7 +1764,7 @@ watch(
 /* 收起时也能看出「筛选正生效」：已选条件数角标 */
 .filter-toggle .n {
   font-style: normal; font-size: 10px; font-weight: 700; line-height: 1;
-  padding: 2px 6px; border-radius: 999px; background: var(--brand); color: #fff;
+  padding: 2px 6px; border-radius: 999px; background: var(--brand); color: var(--on-brand);
 }
 
 /*
@@ -1811,7 +1812,11 @@ watch(
   cursor: pointer;
 }
 .poster-wrap:hover { transform: translateY(-4px); }
-.pc-title { font-size: 13px; font-weight: 700; margin-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.pc-title { font-size: 13px; font-weight: 700; margin-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+  /* R38 / P2-03：div → <button>（书名入口），复位默认外观；块级保持原来的独占一行 */
+  appearance: none; background: none; border: 0; padding: 0; font-family: var(--font); display: block; width: 100%; text-align: left; color: inherit; }
+/* R38 / P2-03：列表布局的书名 div → <button>，字号/加粗仍由 theme.css 的 .item-card .title 给 */
+.item-card .title { appearance: none; background: none; border: 0; padding: 0; font-family: var(--font); text-align: left; color: inherit; }
 .pcard:hover .pc-title { color: #a5b1ff; }
 .pc-line2 { font-size: 11px; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
 .pc-line3 { font-size: 10.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }

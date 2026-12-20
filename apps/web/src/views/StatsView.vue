@@ -1064,11 +1064,11 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   background: var(--brand-soft);
 }
 .st-delta.down {
-  color: var(--warning);
-  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--state-warning);
+  background: var(--surface-raised);
 }
 .st-delta.flat {
-  color: var(--muted);
+  color: var(--fg-muted);
   background: var(--bg-3);
 }
 .st-compare-sub {
@@ -1231,11 +1231,12 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   background: var(--brand-soft);
 }
 .st-mode.m-listen {
-  color: #8f7dff;
-  background: color-mix(in srgb, #9b8cff 18%, transparent);
+  color: var(--fg-secondary);
+  background: var(--surface-raised);
+  border: 1px solid var(--accent);
 }
 .st-mode.m-auto {
-  color: var(--muted);
+  color: var(--fg-muted);
   background: var(--bg-3);
 }
 .st-session-name {

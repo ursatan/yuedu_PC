@@ -121,7 +121,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
 .fd-caret { font-size: 10px; opacity: 0.75; flex-shrink: 0; }
 .fd-n {
   font-style: normal; font-family: var(--mono); font-size: 10.5px; flex-shrink: 0;
-  color: var(--muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px;
+  color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px;
 }
 .fd-menu {
   position: absolute; left: 0; top: calc(100% + 4px); z-index: 40;
@@ -140,7 +140,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
 .fd-menu li .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .fd-menu li em {
   font-style: normal; font-family: var(--mono); font-size: 10.5px;
-  color: var(--muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px;
+  color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px;
 }
 .fd-menu li.on em { background: rgba(255, 255, 255, 0.15); color: #fff; }
 .fd-menu li.fd-none { justify-content: center; color: var(--muted); cursor: default; }

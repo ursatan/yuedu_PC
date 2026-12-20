@@ -4793,13 +4793,14 @@ watch(
                       ><template v-if="cv.plain !== null">{{ cv.plain }}</template><template v-else><template v-for="(s, j) in (cv.items ?? [])" :key="j"><span v-if="!s.hl">{{ s.text }}</span><span v-else class="rd-hl" :class="[...highlightClass(s.st), { 'rd-hl-flash': s.flash }]" :style="highlightStyleVars(s.st)" @click.stop="onHighlightClick(s.h, $event)">{{ s.text }}</span></template></template><img
                         v-for="(m, mi) in (cv.paraEnd ? textMarksAt(cv.para) : [])" :key="'ui-t' + cv.para + '-' + mi"
                         :src="m.img" class="rd-ui-bubble" :title="m.label" alt="" @click.stop="onUiMarkClick(m)"
-                      /><span
+                      /><button
                         v-if="reviewCountAt(cv.para)"
+                        type="button"
                         class="rd-review-badge" :data-n="reviewCountAt(cv.para)"
                         :title="`本段 ${reviewCountAt(cv.para)} 条段评`"
                         :data-review-badge="cv.para"
                         @click.stop="openReview(cv.para)"
-                      ></span></p>
+                      ></button></p>
                       <!-- 段末整宽条（神评）只跟在这一段的**最后一片**后面，不会在跨页处重复 -->
                       <img
                         v-for="(m, mi) in (cv.paraEnd ? fullMarksAt(cv.para) : [])" :key="'ui-f' + cv.para + '-' + mi"
@@ -6655,7 +6656,7 @@ watch(
   color: var(--muted, #8a8f98); font-size: 11px;
 }
 .rd-ch .badge { flex: none; font-size: 10px; padding: 0 4px; border-radius: 3px; margin-left: 4px; }
-.rd-ch .badge.vip { background: #b8860b; color: #fff; }
+.rd-ch .badge.vip { background: var(--state-warning); color: var(--on-brand); }
 .rd-ch .badge.pay { background: #a33; color: #fff; }
 /* `#294` 「当前章」的选中态：只描个边在密集目录里根本认不出来（用户 2026-10-05 实测
    「应该处于选中态」）⇒ 补成「品牌色底 + 加粗 + 左侧竖条」，与源管理/发现页的选中样式同一观感。 */
@@ -7495,12 +7496,14 @@ watch(
   display: inline-block; width: 15px; height: 15px; margin-left: 4px; vertical-align: text-top;
   border: 1px solid var(--brand); border-radius: 8px; cursor: pointer; color: var(--brand);
   position: relative; opacity: .9;
+  /* R38 / P2-03：span → <button>（段评角标），复位默认内边距/底色/字体，尺寸不变 */
+  padding: 0; background: transparent; appearance: none; font: inherit; line-height: 1;
 }
 .rd-review-badge::after {
   content: attr(data-n); position: absolute; inset: 0; display: flex; align-items: center;
   justify-content: center; font-size: 10px; line-height: 1;
 }
-.rd-review-badge:hover { background: var(--brand); color: #fff; }
+.rd-review-badge:hover { background: var(--brand); color: var(--on-brand); }
 .rd-rv-mask {
   position: fixed; inset: 0; z-index: 1600; display: flex; align-items: center; justify-content: center;
   background: rgba(0, 0, 0, .5); backdrop-filter: blur(10px); padding: 4vh 16px;

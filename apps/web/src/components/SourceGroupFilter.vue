@@ -136,7 +136,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
 .sg-menu li .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sg-menu li em {
   font-style: normal; font-family: var(--mono); font-size: 10.5px;
-  color: var(--muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px;
+  color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px;
 }
 .sg-menu li.on em { background: rgba(255, 255, 255, 0.15); color: #fff; }
 .sg-menu li.sg-none { justify-content: center; color: var(--muted); cursor: default; }

@@ -223,19 +223,19 @@ function removeRow(c: Card): void {
 .vl-tab {
   display: flex; align-items: center; gap: 8px; padding: 7px 14px;
   border-radius: 999px; border: 1px solid var(--line); background: var(--bg-3);
-  color: var(--muted); cursor: pointer; font-size: 13px; transition: all 0.15s;
+  color: var(--fg-muted); cursor: pointer; font-size: 13px; transition: all 0.15s;
 }
-.vl-tab em { font-family: var(--mono); font-style: normal; font-size: 11px; padding: 0 7px; border-radius: 10px; background: var(--bg-2); color: var(--faint); }
+.vl-tab em { font-family: var(--mono); font-style: normal; font-size: 11px; padding: 0 7px; border-radius: 10px; background: var(--bg-2); color: var(--fg-muted); }
 .vl-tab:hover { color: var(--text-0); }
-.vl-tab.on { background: var(--brand); color: #fff; border-color: var(--brand); font-weight: 600; }
-.vl-tab.on em { background: rgba(255, 255, 255, 0.18); color: #fff; }
+.vl-tab.on { background: var(--brand); color: var(--on-brand); border-color: var(--brand); font-weight: 600; }
+.vl-tab.on em { background: rgba(255, 255, 255, 0.18); color: var(--on-brand); }
 
 .empty-state { text-align: center; padding: 70px 30px; }
 .empty-icon { font-size: 42px; margin-bottom: 10px; }
 .empty-state h2 { margin: 0 0 8px; font-size: 17px; }
 .empty-state p { color: var(--muted); font-size: 13px; max-width: 460px; margin: 0 auto 20px; line-height: 1.7; }
 .empty-btn { padding: 9px 18px; border-radius: 9px; border: 1px solid var(--line2); background: var(--bg-3); color: var(--text); font-size: 13px; cursor: pointer; }
-.empty-btn.primary { background: linear-gradient(135deg, var(--acc), #8b5cf6); border: none; color: #fff; }
+.empty-btn.primary { background: linear-gradient(135deg, var(--acc), #9b8bff); border: none; color: var(--on-brand); }
 
 /* 内容区：占满剩余高度并独立滚动（顶部 `.vl-header` 不跟着走） */
 .vl-grid {

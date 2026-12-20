@@ -1404,16 +1404,14 @@ onUnmounted(() => {
               <span class="group-n">{{ g.channels.length }}</span>
             </button>
             <template v-if="isGroupOpen(g)">
-              <div
+              <button
                 v-for="c in g.channels"
                 :key="g.name + '|' + c.url"
+                type="button"
                 class="channel"
                 :class="{ on: current && current.url === c.url && current.name === c.name }"
                 :title="c.name"
-                role="button"
-                tabindex="0"
                 @click="play(c)"
-                @keydown.enter="play(c)"
               >
                 <span class="ch-logo" aria-hidden="true">
                   <img
@@ -1442,7 +1440,7 @@ onUnmounted(() => {
                   {{ isFavorite(c) ? '★' : '☆' }}
                 </button>
                 <span v-if="current && current.url === c.url && current.name === c.name" class="ch-playing">播放中</span>
-              </div>
+              </button>
             </template>
           </div>
         </template>
@@ -1590,14 +1588,13 @@ onUnmounted(() => {
                   </span>
                 </div>
                 <div class="tl-track">
-                  <div
+                  <button
                     v-for="b in timelineBlocks"
                     :key="b.key"
+                    type="button"
                     class="tl-block"
                     :class="{ on: b.isNow, past: b.isPast, selected: selectedKey === b.key }"
                     :style="{ left: b.left + 'px', width: b.width + 'px' }"
-                    role="button"
-                    tabindex="0"
                     @click="selectTimelineBlock(b)"
                     @keydown.enter="selectTimelineBlock(b)"
                     @mouseenter="showHover($event, b)"
@@ -1606,7 +1603,7 @@ onUnmounted(() => {
                     <span v-if="b.showTime" class="tl-b-time">{{ hhmm(b.p.start) }}</span>
                     <span class="tl-b-title">{{ b.p.title }}</span>
                     <i v-if="b.isNow" class="tl-b-progress" :style="{ width: b.progress + '%' }"></i>
-                  </div>
+                  </button>
                   <div
                     v-if="nowInDay"
                     class="tl-nowline"
@@ -1709,11 +1706,11 @@ onUnmounted(() => {
           </p>
         </template>
         <template v-else>
-          <div class="ldrop" @click="pickImportFile">
+          <button type="button" class="ldrop" @click="pickImportFile">
             <div class="ldrop-icon">⬆</div>
             <div>{{ importFileName || '选择 .txt / .m3u / .m3u8 / .json / .gz 文件' }}</div>
             <div class="lhint">整份清单会导入成一个直播源；GBK 与 gzip 压缩清单会自动识别。</div>
-          </div>
+          </button>
           <input
             ref="importFileInput" type="file" accept=".txt,.m3u,.m3u8,.json,.gz"
             style="display: none" @change="onImportFileChange"
@@ -1858,7 +1855,7 @@ onUnmounted(() => {
 .side-actions { margin-left: auto; display: flex; gap: 4px; }
 .icon-btn {
   width: 26px; height: 26px; border-radius: 7px; cursor: pointer;
-  border: 1px solid var(--line2); background: var(--bg-3); color: var(--muted);
+  border: 1px solid var(--line2); background: var(--bg-3); color: var(--fg-muted);
   font-size: 13px; line-height: 1;
 }
 .icon-btn:hover { color: var(--text-0); border-color: var(--brand); }
@@ -1885,7 +1882,7 @@ onUnmounted(() => {
 }
 .mode-pill {
   padding: 1px 7px; border-radius: 999px; font-size: 10px;
-  border: 1px solid var(--line2); background: var(--bg-3); color: var(--muted);
+  border: 1px solid var(--line2); background: var(--bg-3); color: var(--fg-muted);
 }
 .mode-pill.local { color: var(--brand); background: var(--brand-soft); border-color: var(--acc-dim); }
 .mode-pill.online { color: var(--faint); }
@@ -1916,7 +1913,7 @@ onUnmounted(() => {
 .side-tabs button.on { color: var(--text-0); border-bottom-color: var(--brand); font-weight: 600; }
 .tab-n {
   margin-left: 4px; font-family: var(--mono); font-size: 10px; padding: 0 5px;
-  border-radius: 999px; background: var(--bg-3); color: var(--faint);
+  border-radius: 999px; background: var(--bg-3); color: var(--fg-muted);
 }
 .refresh-btn {
   flex: none; padding: 0 10px; border-radius: 7px; cursor: pointer;
@@ -1936,7 +1933,7 @@ onUnmounted(() => {
   position: sticky; top: 0; z-index: 1;
   display: flex; align-items: center; gap: 6px; width: 100%;
   padding: 6px 4px; background: var(--nav-bg); border: none; cursor: pointer;
-  font-size: 11.5px; color: var(--muted); letter-spacing: 0.5px; text-align: left;
+  font-size: 11.5px; color: var(--fg-muted); letter-spacing: 0.5px; text-align: left;
   font-family: var(--font);
 }
 .group-head:hover { color: var(--text-1); }
@@ -1945,7 +1942,7 @@ onUnmounted(() => {
 .group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-n {
   margin-left: auto; font-family: var(--mono); font-size: 10px;
-  padding: 0 6px; border-radius: 999px; background: var(--bg-3); color: var(--faint);
+  padding: 0 6px; border-radius: 999px; background: var(--bg-3); color: var(--fg-muted);
 }
 .channel {
   width: 100%; display: flex; align-items: center; gap: 6px;
@@ -1953,6 +1950,8 @@ onUnmounted(() => {
   border: 1px solid transparent; background: transparent;
   color: var(--text-1); font-size: 12.5px; font-family: var(--font);
   cursor: pointer; text-align: left;
+  /* R38 / P2-03：div(role=button) → <button>，复位默认外观（尺寸/配色/对齐沿用本类） */
+  appearance: none;
 }
 .channel:hover { background: var(--bg-3); }
 .channel.on { background: var(--brand-soft); border-color: var(--acc-dim); color: var(--brand); font-weight: 600; }
@@ -2024,7 +2023,7 @@ onUnmounted(() => {
 }
 .rb-btn {
   margin-left: auto; flex: none; padding: 3px 10px; border-radius: 6px; cursor: pointer;
-  font-size: 11.5px; font-family: var(--font); color: #fff;
+  font-size: 11.5px; font-family: var(--font); color: var(--on-brand);
   background: var(--brand); border: 1px solid var(--brand);
 }
 .rb-btn:hover { filter: brightness(1.08); }
@@ -2098,7 +2097,7 @@ onUnmounted(() => {
   font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
   background: var(--brand-soft); color: var(--brand); border: 1px solid var(--acc-dim);
 }
-.ph-tag.ghost { background: var(--bg-3); color: var(--muted); border-color: var(--line2); }
+.ph-tag.ghost { background: var(--bg-3); color: var(--fg-muted); border-color: var(--line2); }
 .epg-now-title {
   margin: 8px 0 2px; font-size: 20px; font-weight: 800; color: var(--text-0);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2129,7 +2128,7 @@ onUnmounted(() => {
 .es-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .es-status {
   flex: none; font-size: 10px; padding: 1px 7px; border-radius: 999px;
-  border: 1px solid var(--line2); background: var(--bg-2); color: var(--muted);
+  border: 1px solid var(--line2); background: var(--bg-2); color: var(--fg-muted);
 }
 .es-status.now { color: var(--brand); background: var(--brand-soft); border-color: var(--acc-dim); }
 .es-status.past { color: var(--faint); }
@@ -2147,7 +2146,7 @@ onUnmounted(() => {
 .es-dur { color: var(--faint); }
 .es-cat {
   padding: 0 6px; border-radius: 999px; background: var(--bg-2);
-  border: 1px solid var(--line); color: var(--muted);
+  border: 1px solid var(--line); color: var(--fg-muted);
 }
 .es-desc {
   margin: 5px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--muted);
@@ -2200,6 +2199,8 @@ onUnmounted(() => {
   padding: 7px 8px; border-radius: 8px; overflow: hidden;
   border: 1px solid var(--line); background: var(--bg-3); color: var(--text-1);
   cursor: pointer; outline: none;
+  /* R38 / P2-03：div(role=button) → <button>，复位默认外观（绝对定位/尺寸仍由内联 style 给） */
+  appearance: none; font-family: var(--font); text-align: left;
 }
 .tl-block:hover { border-color: var(--acc-dim); background: var(--bg-2); }
 .tl-block:focus-visible { box-shadow: 0 0 0 2px var(--acc-dim); }
@@ -2234,7 +2235,7 @@ onUnmounted(() => {
 .tl-nowlabel {
   position: absolute; top: -15px; left: -1px; transform: translateX(-50%);
   padding: 1px 6px; border-radius: 999px; white-space: nowrap;
-  background: var(--brand); color: #fff; font-size: 9.5px; font-weight: 600;
+  background: var(--brand); color: var(--on-brand); font-size: 9.5px; font-weight: 600;
 }
 /* `#926` 节目块悬停浮层（fixed 定位，不被滚动容器裁切） */
 .tl-tip {
@@ -2252,7 +2253,7 @@ onUnmounted(() => {
 }
 .tl-tip-status {
   flex: none; font-size: 10px; padding: 1px 6px; border-radius: 999px;
-  border: 1px solid var(--line2); background: var(--bg-3); color: var(--muted);
+  border: 1px solid var(--line2); background: var(--bg-3); color: var(--fg-muted);
 }
 .tl-tip-status.now { color: var(--brand); background: var(--brand-soft); border-color: var(--acc-dim); }
 .tl-tip-status.past { color: var(--faint); }
@@ -2318,6 +2319,8 @@ onUnmounted(() => {
 .ldrop {
   padding: 18px 12px; border: 1px dashed var(--line2); border-radius: 10px;
   background: var(--bg-0); text-align: center; color: var(--text-1); font-size: 12.5px; cursor: pointer;
+  /* R38 / P2-03：div → <button>（选择导入文件），复位默认外观并撑满卡片宽度 */
+  appearance: none; font-family: var(--font); width: 100%;
 }
 .ldrop:hover { border-color: var(--brand); }
 .ldrop-icon { font-size: 22px; color: var(--muted); margin-bottom: 4px; }
@@ -2350,7 +2353,7 @@ onUnmounted(() => {
   padding: 6px 14px; border-radius: 8px; cursor: pointer; font-size: 12.5px; font-family: var(--font);
   border: 1px solid var(--line2); background: var(--bg-3); color: var(--text-1);
 }
-.lbtn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+.lbtn.primary { background: var(--brand); border-color: var(--brand); color: var(--on-brand); }
 .lbtn:disabled { opacity: 0.55; cursor: default; }
 
 @media (max-width: 900px) {

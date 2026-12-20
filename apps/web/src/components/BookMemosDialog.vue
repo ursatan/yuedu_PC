@@ -162,7 +162,7 @@ function fmtTime(ms: number): string {
 .bm-item { border-bottom: 1px dashed var(--border, #ddd); padding: 10px 0; }
 .bm-item-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; }
 .bm-time { color: var(--muted, #888); font-size: 11.5px; }
-.bm-quote { margin: 6px 0 0; padding: 6px 10px; border-left: 3px solid var(--orange, #e0a030); background: var(--bg-0, #f7f7f7); color: var(--muted, #666); font-size: 12px; white-space: pre-wrap; }
+.bm-quote { margin: 6px 0 0; padding: 6px 10px; border-left: 3px solid var(--orange, #e0a030); background: var(--bg-0, #f7f7f7); color: var(--fg-muted); font-size: 12px; white-space: pre-wrap; }
 .bm-content { margin: 6px 0 0; font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
 .bm-edit { padding: 0 14px 14px; }
 .bm-edit-head { margin: 0 -14px; }

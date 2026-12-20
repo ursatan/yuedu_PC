@@ -244,7 +244,7 @@ async function readClipboardAndGo(): Promise<void> {
 .box.bad { border-color: rgba(249, 115, 22, 0.35); }
 .warn-line { font-size: 11.5px; color: var(--orange); line-height: 1.7; }
 .url-line {
-  font-family: var(--mono); font-size: 11.5px; color: var(--cy);
+  font-family: var(--mono); font-size: 11.5px; color: var(--fg-secondary);
   background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px;
   padding: 7px 9px; word-break: break-all; max-height: 64px; overflow: auto;
 }

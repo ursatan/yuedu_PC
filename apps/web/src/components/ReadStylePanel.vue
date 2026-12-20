@@ -1272,14 +1272,14 @@ function onColorInput(k: string, e: Event): void {
   flex: none;
   margin: 0 0 8px; padding: 6px 10px; border-radius: 6px;
   background: var(--bg-2); border: 1px solid var(--border);
-  font-size: 11px; line-height: 1.6; color: var(--muted);
+  font-size: 11px; line-height: 1.6; color: var(--fg-muted);
 }
 .rsp-share-hint b { color: var(--text-0); }
 .rsp-note-in {
   flex: none;
   margin: 0 0 10px; padding: 7px 10px; border-radius: 6px;
   background: var(--bg-2); border: 1px solid var(--border);
-  font-size: 12px; line-height: 1.6; color: var(--muted);
+  font-size: 12px; line-height: 1.6; color: var(--fg-muted);
 }
 .rsp-presets {
   flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 8px; }
@@ -1298,7 +1298,7 @@ function onColorInput(k: string, e: Event): void {
   position: absolute; top: 2px; right: 2px;
   width: 18px; height: 18px; border-radius: 999px;
   display: flex; align-items: center; justify-content: center;
-  font-size: 11px; line-height: 1; color: var(--muted);
+  font-size: 11px; line-height: 1; color: var(--fg-muted);
   background: var(--bg-1); border: 1px solid var(--border);
   opacity: 0; transition: opacity 0.12s;
 }

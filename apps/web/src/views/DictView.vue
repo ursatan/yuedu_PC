@@ -294,7 +294,7 @@ function onResultClick(e: MouseEvent): void {
 .dict-html :deep(a) { color: var(--brand); }
 .dict-html :deep(h1), .dict-html :deep(h2), .dict-html :deep(h3) { font-size: 14px; margin: 10px 0 4px; }
 /* 站点返回的短文本提示（未收录该词 / 404） */
-.dict-note { font-size: 12.5px; color: var(--muted); background: var(--bg-3); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; }
+.dict-note { font-size: 12.5px; color: var(--fg-muted); background: var(--bg-3); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; }
 .dict-note code { font-family: var(--mono); font-size: 11.5px; color: var(--text-0); word-break: break-all; }
 /* 发音按钮（汉典等）：站点自己的样式表没有，我们给基础样式 */
 .dict-html :deep([data-dict-audio]) {

@@ -190,7 +190,7 @@ const num = (e: Event, fallback: number): number => {
 .rr-preview-label { font-size: 12px; color: var(--text-1); display: flex; gap: 8px; align-items: center; }
 .rr-preview-label em { font-style: normal; font-size: 11px; padding: 1px 6px; border-radius: 5px; }
 .rr-preview-label em.ok { background: rgba(50, 199, 135, 0.16); color: var(--success); }
-.rr-preview-label em.no { background: var(--bg-3); color: var(--muted); }
+.rr-preview-label em.no { background: var(--bg-3); color: var(--fg-muted); }
 .rr-preview pre {
   margin: 0; max-height: 140px; overflow: auto; white-space: pre-wrap; word-break: break-all;
   background: var(--bg-2); border: 1px solid var(--border); border-radius: 6px; padding: 8px;

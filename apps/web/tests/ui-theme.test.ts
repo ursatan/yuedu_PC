@@ -121,7 +121,9 @@ test('暗色主题：卡片比页面底更亮（方向不能反）', () => {
 });
 
 test('--on-brand 跟着主色的明暗走（主色被换成亮色时按钮文字不能再是 #fff）', () => {
-  assert.equal(uiThemeVars(DARK)['--on-brand'], '#FFFFFF', '深色主题主色 #4F8CFF 上用白字');
+  // R38：判据改成「黑白各算一次 WCAG 比值取大者」——#4F8CFF 上白字 3.22、深字 5.88，
+  // 所以默认深色主题的主按钮文字是深色（旧断言锁的 #FFFFFF 正是本轮修掉的对比度失败）。
+  assert.equal(uiThemeVars(DARK)['--on-brand'], '#0B0D12', '深色主题主色 #4F8CFF 上必须用深字（白字只有 3.22:1）');
   const brightPrimary: UiThemeConfig = { ...DARK, primaryColor: '#FFEB3B' };
   assert.equal(uiThemeVars(brightPrimary)['--on-brand'], '#0B0D12', '亮黄主色上必须用深字');
   assert.equal(contrastOn('#FFFFFF'), '#0B0D12');

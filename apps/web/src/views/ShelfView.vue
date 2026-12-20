@@ -772,15 +772,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         </div>
         <div class="bs-sep"></div>
         <div class="bs-body">
-          <div
-            v-for="g in groupRows" :key="g.id" class="bs-row"
+          <button
+            v-for="g in groupRows" :key="g.id" type="button" class="bs-row"
             :class="{ on: activeGroupId === g.id }" :title="g.hint" @click="activeGroupId = g.id"
           >
             <span class="ic">{{ g.icon }}</span>
             <span class="nm">{{ g.name }}</span>
             <span v-if="g.hint" class="bs-rowhint">{{ g.hint }}</span>
             <em>{{ g.count }}</em>
-          </div>
+          </button>
           <!-- ①-2：底部新建分组 → 直接弹「新建分组」对话框（与分组管理里的新建同一个） -->
           <button class="bs-new" @click="newGroupOpen = true">＋ 新建分组</button>
         </div>
@@ -970,18 +970,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           style="display: none" @change="onLocalBookPicked"
         />
         <!-- `B26`：点击与拖入都支持；拖拽经过时高亮，与「导入源 → 上传文件」同一手感 -->
-        <div
+        <button
+          type="button"
           class="imp-drop" :class="{ over: dialogDragging }"
-          role="button" tabindex="0"
           @click="pickLocalBooks"
-          @keydown.enter.prevent="pickLocalBooks"
-          @keydown.space.prevent="pickLocalBooks"
           @dragenter="onDialogDragEnter" @dragover="onDialogDragOver"
           @dragleave="onDialogDragLeave" @drop="onDialogDrop"
         >
           <div class="imp-drop-main">{{ dialogDragging ? '松开即可加入待导入列表' : '📄 点击选择文件，或把本地文件拖到这里' }}</div>
           <div class="imp-drop-sub">支持 {{ LOCAL_BOOK_FMT }}；可多选、可多次追加</div>
-        </div>
+        </button>
         <div class="imp-head">
           <span v-if="pendingLocalFiles.length" class="imp-count">已选 {{ pendingLocalFiles.length }} 个文件</span>
           <button v-if="pendingLocalFiles.length" class="imp-clear" type="button" @click="clearPendingFiles">清空</button>
@@ -1068,7 +1066,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .empty-state p { color: var(--muted); font-size: 13px; max-width: 460px; margin: 0 auto 20px; line-height: 1.7; }
 .empty-btns { display: flex; gap: 10px; justify-content: center; }
 .empty-btn { padding: 9px 18px; border-radius: 9px; border: 1px solid var(--line2); background: var(--bg-3); color: var(--text); font-size: 13px; cursor: pointer; }
-.empty-btn.primary { background: linear-gradient(135deg, var(--acc), #8b5cf6); border: none; color: #fff; }
+.empty-btn.primary { background: linear-gradient(135deg, var(--acc), #9b8bff); border: none; color: var(--on-brand); }
 .empty-btn.primary:hover { box-shadow: 0 4px 18px var(--acc-glow); }
 
 /* 左分组 */
@@ -1089,7 +1087,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .bs-local-tip {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
   padding: 8px 12px; margin: 8px 0; border-radius: 8px;
-  background: var(--bg3); font-size: 12px; color: var(--muted);
+  background: var(--bg3); font-size: 12px; color: var(--fg-muted);
 }
 .bs-local-tip .bad { color: #ff8a8a; }
 
@@ -1100,9 +1098,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   padding: 15px 12px; border-radius: 8px; cursor: pointer; text-align: center;
   border: 1px dashed var(--border-strong); background: transparent; color: var(--text-1);
   transition: border-color .15s, background .15s;
+  /* R38 / P2-03：div(role=button) → <button>，复位默认外观并撑满弹层宽度 */
+  appearance: none; font-family: var(--font); width: 100%;
 }
 .imp-drop:hover { border-color: var(--acc-dim); color: var(--text-0); }
-.imp-drop.over { border-color: var(--acc); background: color-mix(in srgb, var(--acc) 12%, transparent); color: var(--text-0); }
+.imp-drop.over { border-color: var(--acc); background: var(--surface-raised); color: var(--fg-primary); }
 .imp-drop-main { font-size: 12.5px; }
 .imp-drop-sub { font-size: 11px; color: var(--muted); }
 .imp-head { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
@@ -1110,7 +1110,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .imp-warn { margin: 6px 0 0; font-size: 11px; color: #ff8a8a; line-height: 1.6; }
 .imp-badge {
   flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10px;
-  color: var(--acc); border: 1px solid var(--acc-dim); background: color-mix(in srgb, var(--acc) 10%, transparent);
+  color: var(--state-warning); border: 1px solid var(--acc-dim); background: var(--surface-raised);
 }
 .imp-badge.zip { color: var(--muted); border-color: var(--line2); background: transparent; }
 .imp-clear {
@@ -1142,6 +1142,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   display: flex; align-items: center; gap: 9px;
   padding: 9px 10px; border-radius: 8px; cursor: pointer;
   font-size: 13px; color: var(--text-1);
+  /* R38 / P2-03：div → <button>，复位默认外观（宽度/字体/边框/底色沿用本类与悬停态） */
+  appearance: none; border: 0; background: none; font-family: var(--font);
+  text-align: left; width: 100%;
 }
 .bs-row:hover { background: var(--bg-3); }
 .bs-row.on { background: var(--brand-soft); color: #fff; }
@@ -1149,7 +1152,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .bs-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bs-rowhint { font-size: 10px; color: var(--faint); flex: none; }
 .bs-row.on .bs-rowhint { color: rgba(255, 255, 255, 0.7); }
-.bs-row em { font-style: normal; font-size: 11px; color: var(--muted); background: var(--bg-3); border-radius: 999px; padding: 1px 8px; flex: none; }
+.bs-row em { font-style: normal; font-size: 11px; color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 1px 8px; flex: none; }
 .bs-row.on em { background: rgba(255, 255, 255, 0.15); color: #fff; }
 .bs-new {
   margin: 6px 2px 0; padding: 8px 10px; border-radius: 8px; cursor: pointer;

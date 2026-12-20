@@ -223,8 +223,8 @@ const num = (e: Event, fallback: number): number => {
 }
 .hr-preview-label { font-size: 12px; color: var(--text-1); display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
 .hr-preview-label em { font-style: normal; font-size: 11px; padding: 1px 6px; border-radius: 5px; }
-.hr-preview-label em.no { background: var(--bg-3); color: var(--muted); }
-.hr-preview-label em.warn { background: var(--bg-3); color: var(--warning); }
+.hr-preview-label em.no { background: var(--bg-3); color: var(--fg-muted); }
+.hr-preview-label em.warn { background: var(--bg-3); color: var(--state-warning); }
 .hr-preview-out p { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 12.5px; }
 .hr-hit { border-radius: 3px; }
 .hr-warn { margin: 10px 0 0; font-size: 12px; color: var(--warning); }

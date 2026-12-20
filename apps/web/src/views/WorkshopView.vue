@@ -1446,7 +1446,7 @@ async function copyImgRule(): Promise<void> {
 .sec-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 6px 6px; }
 .sec-tab {
   background: var(--bg-2); border: 1px solid var(--line); border-radius: 7px;
-  color: var(--muted); font-size: 12px; padding: 4px 10px; cursor: pointer;
+  color: var(--fg-muted); font-size: 12px; padding: 4px 10px; cursor: pointer;
   font-family: var(--font);
 }
 .sec-tab:hover { color: var(--text-0); border-color: var(--line2); }
@@ -1465,7 +1465,7 @@ async function copyImgRule(): Promise<void> {
 .chain-tabs { display: flex; gap: 6px; padding: 0 14px 8px; }
 .chain-tab {
   flex: 1; padding: 6px 8px; font-size: 11.5px; cursor: pointer; font-family: var(--font);
-  background: var(--bg-2); color: var(--muted); border: 1px solid var(--line); border-radius: 7px;
+  background: var(--bg-2); color: var(--fg-muted); border: 1px solid var(--line); border-radius: 7px;
 }
 .chain-tab.on { background: rgba(108, 124, 255, 0.16); border-color: var(--acc-dim); color: #fff; }
 .chain-body { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 10px; }
@@ -1502,7 +1502,7 @@ async function copyImgRule(): Promise<void> {
 }
 .tl-dot {
   flex: none; width: 17px; height: 17px; border-radius: 50%; font-size: 10.5px; line-height: 17px;
-  text-align: center; font-weight: 700; background: var(--bg-2); border: 1px solid var(--line); color: var(--muted);
+  text-align: center; font-weight: 700; background: var(--bg-2); border: 1px solid var(--line); color: var(--fg-muted);
 }
 .tl-row.pass .tl-dot { background: rgba(34, 197, 94, 0.2); border-color: rgba(34, 197, 94, 0.5); color: #4ade80; }
 .tl-row.fail .tl-dot { background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.5); color: #f87171; }
@@ -1559,7 +1559,7 @@ async function copyImgRule(): Promise<void> {
 .dbg-out {
   background: var(--bg-0); border: 1px solid var(--border); border-radius: 8px;
   padding: 10px; font-size: 11px; overflow: auto; max-height: 420px;
-  color: #a5f3fc; font-family: var(--mono); white-space: pre-wrap;
+  color: var(--fg-secondary); font-family: var(--mono); white-space: pre-wrap;
 }
 /* `#429` 站点探查面板（右栏 300px 窄宽友好：换行 + 局部滚动） */
 .recon { border-top: 1px solid var(--line2); margin-top: 6px; }
@@ -1582,7 +1582,7 @@ textarea.recon-in { resize: vertical; line-height: 1.4; }
 .recon-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
 .recon-tab {
   background: var(--bg-2); border: 1px solid var(--line); border-radius: 7px;
-  color: var(--muted); font-size: 11px; padding: 3px 8px; cursor: pointer; font-family: var(--font);
+  color: var(--fg-muted); font-size: 11px; padding: 3px 8px; cursor: pointer; font-family: var(--font);
 }
 .recon-tab:hover { color: var(--text-0); }
 .recon-tab.on { background: rgba(108, 124, 255, 0.16); border-color: var(--acc-dim); color: #fff; }
@@ -1596,7 +1596,7 @@ textarea.recon-in { resize: vertical; line-height: 1.4; }
 .recon-kv span { word-break: break-all; }
 .recon-empty { font-size: 11.5px; color: var(--muted); padding: 6px 0; }
 .recon-note {
-  font-size: 11px; line-height: 1.55; color: var(--muted);
+  font-size: 11px; line-height: 1.55; color: var(--fg-muted);
   background: var(--bg-2); border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px;
 }
 .recon-note b { color: var(--cy, #67e8f9); font-weight: 500; }
@@ -1702,7 +1702,7 @@ textarea.recon-in { resize: vertical; line-height: 1.4; }
 /* 字段名改成可换行的小标签：长路径（ruleBookInfo.tocUrl…）不再被单行省略号吃掉 */
 .gap-fields { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 9px 8px 27px; }
 .gap-field-chip {
-  font-family: var(--mono); font-size: 10.5px; line-height: 1.7; color: var(--muted);
+  font-family: var(--mono); font-size: 10.5px; line-height: 1.7; color: var(--fg-muted);
   background: var(--bg-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px;
   white-space: normal; word-break: break-all;
 }

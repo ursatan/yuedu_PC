@@ -142,9 +142,9 @@ PP-03 的约束：UI/运行期/视觉三类数字**先落脚本、再引用**；
 
 | 指标 | 当前值 | 取数命令 |
 |---|---:|---|
-| 对比度失败（`audit-contrast`，自足对） | 失败 **72** 处 | `node apps/web/scripts/audit-ui.mjs --json` |
+| 对比度失败（`audit-contrast`，自足对） | 失败 **0** 处（R37 起点 72；`pairs` 243 未减） | `node apps/web/scripts/audit-ui.mjs --json` |
 | 小字号（`audit-font-11`） | ≤11px **288** 处（≤11.5px 438） | 同上 |
-| 假按钮（`audit-fake-button`） | `@click` **140** 处 | 同上 |
+| 假按钮（`audit-fake-button`） | `@click` **119** 处（R37 起点 140，R38 改 21 处） | 同上 |
 | `@media`（`audit-media`） | **26** 块 / 16 个文件（R37 加 1 块全局减少动效兜底） | 同上 |
 | `outline: none\|0`（`audit-focus`） | **35** 处（R37 未增减；焦点改用 `:focus-visible` 补环，不靠删 `outline`） | 同上 → `focus.outlineNone` |
 | 触控目标 <32px（`audit-touch`） | 交互选择器里显式写死高度 **<32px 1 处**（下界口径，padding 撑出来的高度静态算不出） | 同上 → `touch.smallTargets` |
@@ -406,8 +406,8 @@ node scripts/check-release-clean.mjs
 | **合计** | **4245** | **4243** | **0** | **2** |
 
 - `pnpm -r typecheck`：**11/11** 通过（11 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
-- `pnpm --filter @yuedu/web test:mount`：**168/168**，34 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R37 复算（数字只引脚本，不手抄）**：`test-count` **4,258**（4,253 通过 / 5 跳过，`node scripts/test-count.mjs`）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **168** 例（`node scripts/test-count.mjs --mount`）。
+- `pnpm --filter @yuedu/web test:mount`：**170/170**，35 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
+- **R38 复算（数字只引脚本，不手抄）**：`test-count` **4,258**（4,253 通过 / 5 跳过，`node scripts/test-count.mjs`）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -888,13 +888,13 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 | `MainLayout.vue` / `SearchView.vue` | **无任何断点** | `grep -n '@media'` 无输出 |
 | `<button>` | 776 | `grep -o '<button\\b'` |
 | `aria-label` | 15 | `grep -o 'aria-label'` |
-| `div/span/li` + `@click` | 140 | 正则 `<(div|span|li)\\b[^>]*?@click`（跨行） |
+| `div/span/li` + `@click` | 119 | 正则 `<(div|span|li)\\b[^>]*?@click`（跨行） |
 | `font-size` ≤ 11px | 293 | 声明值按 px 计，`rem/em`×16；范围 `*.vue`+`*.css` |
 | `transition:` | 78 | `(?<![-\w])transition\s*:`，只统计 `*.vue` |
 | `@keyframes` | 26 | 只统计 `*.vue` |
 | `prefers-reduced-motion` | 7 处 / 4 文件（`.vue` 6 + `theme.css` 1，其中 2 处是 JS `matchMedia`） | `grep -rn`；R37 前是 6 处 / 3 文件 |
 
-结论：**没有统一三档断点**，布局壳与搜索页甚至没有断点；可点击的 `div/span/li` 仍多于真实按钮（140 处）。**R37 已修**的是「键盘进不去」这一类：侧栏 13 项、三个浮层的焦点隔离与归还、skip link、全局焦点环、减少动效兜底（见 §9.4.1）。**仍未修**：统一断点、140 处假按钮、阅读器顶栏收起时 `inert` 使键盘无法进入（触屏可点 `ReaderOverlay.vue:4217` 的 `revealHead()`）、对比度 72 与 ≤11px 字号 288（留给 R38）。
+结论：**没有统一三档断点**，布局壳与搜索页甚至没有断点；可点击的 `div/span/li` 仍有 119 处（R38 把最高频的 21 处换成真按钮，见 §9.4.2）。**R37 已修**的是「键盘进不去」这一类：侧栏 13 项、三个浮层的焦点隔离与归还、skip link、全局焦点环、减少动效兜底（见 §9.4.1）。**R38 已修**：对比度失败 72 → 0、容器焦点态、200% 缩放下的设置页分区导航、第一版语义令牌（见 §9.4.2）。**仍未修**：统一断点、剩余 119 处假按钮、阅读器顶栏收起时 `inert` 使键盘无法进入（触屏可点 `ReaderOverlay.vue:4217` 的 `revealHead()`）、≤11px 字号 288（R44）。
 
 ### 9.4.1 R37 / B8-1 可访问性骨架（本轮实现）
 
@@ -922,6 +922,38 @@ node apps/web/scripts/visual-baseline.mjs --compare --url http://127.0.0.1:<临�
 
 - 导入源对话框只拿到 `aria-modal="true"`，**没有**背景 `inert`：它渲染在路由视图**内部**，inert 祖先会把它自己一起摘掉；要分档就得引入全局覆盖计数（实测 +138 B），本轮放不下。阅读器 / 播放器是整屏浮层，挂在 `.omni-root` 根上，所以能连路由视图一起 inert。
 - 初始聚焦带「有布局盒子」判据（`getClientRects().length`）：浏览器里一定成立；jsdom 无布局 ⇒ 挂载用例里改为断言「Tab 第一下就进浮层」，同时避开 jsdom `focus()` 排的 0ms selection 定时器（会打红播放器用例里「卸载后无定时器」的断言）。
+
+### 9.4.2 R38 / B11-1 语义令牌与可读性（本轮实现）
+
+**第一版只有 8 个令牌**（`apps/web/src/styles/theme.css`，亮/暗各一套，由 `App.vue` 在首帧前把 `data-theme` 写到 `<html>`）：
+
+| 令牌 | 亮色 | 暗色 | 用在哪 |
+|---|---|---|---|
+| `--fg-primary` | `#1b1e24` | `#e8ecf1` | 正文、主标题、浮层里的主要文字 |
+| `--fg-secondary` | `#3a4150` | `#b7bfcc` | 次要文字、URL/代码片段 |
+| `--fg-muted` | `#4f586a` | `#a2abba` | 弱提示、计数角标、表头（**不再是 `--muted`**） |
+| `--surface` | `#eeeeee` | `#11141b` | 页面/卡片底（= `--bg-1`） |
+| `--surface-raised` | `#e2e2e2` | `#1e2330` | 浮层/胶囊底（= `--bg-3`），容器焦点态也用它 |
+| `--state-success` | `#166534` | `#34d399` | 成功状态**文字**/图标 |
+| `--state-warning` | `#8a5a00` | `#f1b14a` | 警告、待更新角标 |
+| `--state-danger` | `#b3261e` | `#ef5d60` | 删除/危险状态文字 |
+
+规矩：**新代码只许用这 8 个令牌，不许再写十六进制色值**（品牌色例外：主色/强调色来自用户主题，用 `--brand`/`--accent`/`--on-brand`）。
+落不到这 8 个的场景先提令牌，别在组件里写死 —— 写死的色值只保证一套主题能看。
+
+自查（基线：R38 后 **525** 处；R37 544 ⇒ 令牌定义本身 +16，替换掉 35）：
+
+```bash
+grep -rEo '#[0-9a-fA-F]{3,8}\b' apps/web/src --include='*.vue' --include='*.css' | wc -l
+node apps/web/scripts/audit-ui.mjs --json            # contrast.failNodes=0 / fakeButtons=119
+node apps/web/scripts/audit-ui.mjs --selftest        # 6/6：证明阈值与过滤规则没被改坏
+```
+
+同轮落地的还有三件事（判据都可复算）：
+
+- **对比度 72 → 0**：判据是 `audit-ui` 的自足对（`pairs` 243 不减）。`--muted` 在 `--bg-3` 上只有 3.44:1（AA 需 4.5）⇒ 失败节点改用 `--fg-muted`；实心底 `#fff` 改用 `--on-brand`（`contrastOn()` 改成黑白两档各算一次 WCAG 比值取大者：#4F8CFF 上白字 3.22、深字 5.88）；`color-mix()` 半透明底在静态口径里会被当成实色 ⇒ 改成 `--surface-raised` + `--state-*` 文字。
+- **假按钮 140 → 119**：21 处 `div/span/li + @click` 换成 `<button type="button">`（源管理开关带 `role="switch"`/`aria-checked`），复位外观写在各自类里；每个批次 ≤5 处一个 commit（首页那批因入口字节回退，改在懒加载视图补 6 处）。
+- **`:focus-within` 与 200% 缩放**：`.item-card`/`.card`/`.tbl tr`/`.setting-row`/`.settings-nav` 在子元素聚焦时给容器态；`≤900px` 断点下设置页 15 个分区从「横向滚动条」改 **4 列网格**（720×450 下 `.settings-nav` 无横向溢出，15 项全部可 Tab）。
 
 ### 9.5 前端测试
 

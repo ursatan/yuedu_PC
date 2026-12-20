@@ -798,13 +798,14 @@ function startEdit(s: SourceInfo) {
           <button class="btn sm" :class="{ primary: selected.size > 0 }" :disabled="!selected.size || batchBusy" @click="batchOpen = !batchOpen">
             ☰ 批量操作{{ selected.size ? `（${selected.size}）` : '' }} ▾
           </button>
-          <div v-if="batchOpen" class="batch-menu" @mouseleave="batchOpen = false">
-            <div
-              v-for="it in BATCH_ITEMS" :key="it.cmd"
-              class="batch-item" :class="{ danger: it.danger }"
-              @click="runBatch(it.cmd)"
-            >{{ it.label }}</div>
-          </div>
+            <div v-if="batchOpen" class="batch-menu" @mouseleave="batchOpen = false">
+              <button
+                v-for="it in BATCH_ITEMS" :key="it.cmd"
+                type="button"
+                class="batch-item" :class="{ danger: it.danger }"
+                @click="runBatch(it.cmd)"
+              >{{ it.label }}</button>
+            </div>
         </div>
         <!-- `B6` 书源体检：选中则查选中，否则服务端按质量分升序取前 20（dead 未过期不参与） -->
         <button
@@ -983,7 +984,7 @@ function startEdit(s: SourceInfo) {
             <td>{{ s.name || s.id }}<span v-if="(s.comment || '').includes('//error')" class="src-err" title="校验失败标记">⚠</span></td>
             <td class="src-group" :title="s.group">{{ s.group || '—' }}</td>
             <td><span class="tag">{{ st.kindIcon(s.kind) }} {{ s.kind }}</span></td>
-            <td><div class="switch" :class="{ on: s.state.enabled }" @click="st.toggle(s.id, 'enabled', !s.state.enabled)"></div></td>
+            <td><button type="button" class="switch" role="switch" :aria-checked="s.state.enabled" :class="{ on: s.state.enabled }" @click="st.toggle(s.id, 'enabled', !s.state.enabled)"></button></td>
             <!--
               `#293` 搜索开关：**只有具备搜索规则的源才处于启用态且可切换**；
               没有搜索规则的源显示为关闭（灰）且不可点（title 说明原因）。
@@ -991,8 +992,12 @@ function startEdit(s: SourceInfo) {
               发现、搜索都不可用，且不可更改设置」）—— 要改设置先启用该源。
             -->
             <td>
-              <div
+              <button
+                type="button"
                 class="switch"
+                role="switch"
+                :aria-checked="s.state.searchEnabled && searchSwitchEnabled(s)"
+                :aria-disabled="!searchSwitchEnabled(s)"
                 :class="{ on: s.state.searchEnabled && searchSwitchEnabled(s), off: !searchSwitchEnabled(s) }"
                 :title="!s.state.enabled
                   ? '该源已禁用 —— 搜索不可用，需先启用源才能更改此设置'
@@ -1000,7 +1005,7 @@ function startEdit(s: SourceInfo) {
                     ? '该源未配置搜索规则（searchUrl），无法搜索'
                     : (s.state.searchEnabled ? '点击禁用搜索' : '点击启用搜索')"
                 @click="searchSwitchEnabled(s) && st.toggle(s.id, 'searchEnabled', !s.state.searchEnabled)"
-              ></div>
+              ></button>
             </td>
             <!--
               `#310`（用户 2026-10-07 需求 ①）**RSS 订阅源没有「发现」概念 ⇒ 取消该滑块**。
@@ -1015,8 +1020,11 @@ function startEdit(s: SourceInfo) {
                 v-if="!hasExploreSwitch(s.kind)" class="switch-na"
                 title="RSS 订阅源没有「发现」开关：分类由 sortUrl 规则/脚本解析，必然可用（上游 RssSource 无 enabledExplore）"
               >—</span>
-              <div
-                v-else class="switch"
+              <button
+                v-else type="button" class="switch"
+                role="switch"
+                :aria-checked="s.state.exploreEnabled && exploreSwitchEnabled(s)"
+                :aria-disabled="!exploreSwitchEnabled(s)"
                 :class="{ on: s.state.exploreEnabled && exploreSwitchEnabled(s), off: !exploreSwitchEnabled(s) }"
                 :title="!s.state.enabled
                   ? '该源已禁用 —— 发现不可用，需先启用源才能更改此设置'
@@ -1024,7 +1032,7 @@ function startEdit(s: SourceInfo) {
                     ? '该源未配置发现规则（exploreUrl），无法发现'
                     : (s.state.exploreEnabled ? '点击禁用发现（不出现在发现页）' : '点击启用发现')"
                 @click="exploreSwitchEnabled(s) && st.toggle(s.id, 'exploreEnabled', !s.state.exploreEnabled)"
-              ></div>
+              ></button>
             </td>
             <!-- `B6` 体检：未体检显示 —；dead 且未过期用死亡色标出跳过态 -->
             <td class="src-health" :title="healthTip(s)">
@@ -1044,14 +1052,17 @@ function startEdit(s: SourceInfo) {
               与同表另三个开关的「默认全开」相反 —— 见 core `SourceState.allowInsecureTls`）。
             -->
             <td>
-              <div
+              <button
+                type="button"
                 class="switch"
+                role="switch"
+                :aria-checked="s.state.allowInsecureTls"
                 :class="{ on: s.state.allowInsecureTls, warn: s.state.allowInsecureTls }"
                 :title="s.state.allowInsecureTls
                   ? '⚠️ 已忽略 TLS 校验：该源请求不校验服务端身份（证书过期/自签名站点才需要）。点击关闭'
                   : '忽略 TLS 校验（默认关）：仅当该站证书过期/自签名、且你仍要用这个源时才开 —— 开启后该源请求不校验服务端身份，可能被中间人替换'"
                 @click="toggleInsecureTls(s)"
-              ></div>
+              ></button>
             </td>
             <td style="white-space: nowrap" class="src-ops">
               <!-- `#166` 置顶 / 置底：改上游 `BookSource.customOrder`（`BookSource.kt:46`；
@@ -1287,6 +1298,9 @@ function startEdit(s: SourceInfo) {
 .batch-item {
   padding: 8px 12px; border-radius: 7px; cursor: pointer;
   font-size: 12.5px; color: var(--text-1); white-space: nowrap;
+  /* R38 / P2-03：真按钮化后复位浏览器默认外观，样式仍由本类给 */
+  appearance: none; border: 0; background: none; font-family: var(--font);
+  text-align: left; width: 100%;
 }
 .batch-item:hover { background: var(--brand-soft); color: #fff; }
 .batch-item.danger { color: var(--red); }

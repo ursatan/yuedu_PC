@@ -369,7 +369,7 @@ function move(r: ReplaceRule, dir: -1 | 1) {
 .rr-head { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .rr-tip { font-size: 12px; color: var(--fg-3, #94a3b8); }
 .rr-actions { display: flex; gap: 6px; align-items: center; }
-.rr-sel { background: var(--bg-2, #1e293b); color: var(--fg-1, #e2e8f0); border: 1px solid var(--bd, #334155); border-radius: 6px; padding: 3px 8px; font-size: 12px; }
+.rr-sel { background: var(--bg-2, #1e293b); color: var(--fg-primary); border: 1px solid var(--bd, #334155); border-radius: 6px; padding: 3px 8px; font-size: 12px; }
 .rr-empty { font-size: 12px; color: var(--fg-3, #94a3b8); padding: 10px; border: 1px dashed var(--bd, #334155); border-radius: 8px; }
 .rr-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 7px 10px; border: 1px solid var(--bd, #334155); border-radius: 8px; background: var(--bg-1, #0f172a); }
 .rr-row[data-rr-on='0'] { opacity: 0.55; }

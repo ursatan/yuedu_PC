@@ -450,7 +450,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   font-style: normal;
   font-size: 10px;
   background: var(--brand);
-  color: #fff;
+  color: var(--on-brand);
   border-radius: 999px;
   padding: 1px 5px;
   line-height: 1;
@@ -530,7 +530,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
 .pop-row .r-idx {
   font-family: var(--mono);
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--fg-muted);
   text-align: center;
   width: 22px;
   padding: 2px 0;

@@ -325,6 +325,51 @@ const result = {
   hardcodedColors,
 };
 
+/**
+ * R38 / B8-2：`--selftest`（**只自检，不改任何判定口径**）
+ *
+ * 为什么需要：R38 把 `contrast.fail` 当唯一判据（72 → 0）。如果脚本被「顺手改坏」
+ * （阈值下调 / 可见文本过滤放宽 / 配对规则放宽），指标会自己变绿而没人发现。
+ * 这里用**合成样例**走同一套 `eachRule / splitDecls / resolve / blend / contrast`，
+ * 要求「该报的报、该过的过」；任一不成立 exit 1。
+ */
+if (process.argv.includes('--selftest')) {
+  const detectPair = (css, want) => {
+    let hit = null;
+    eachRule(css, ({ selector, body }) => {
+      if (selector.trim() !== want) return;
+      const decls = splitDecls(body);
+      const get = (n) => decls.find(([k]) => k.toLowerCase() === n)?.[1] ?? null;
+      const fg = get('color') ? resolve(get('color')) : null;
+      const bgRaw = get('background-color') ?? get('background');
+      const bgTok = bgRaw ? firstColorToken(bgRaw) : null;
+      const bg = bgTok ? resolve(bgTok) : null;
+      if (!fg || !bg || bg.alpha < 1) return;
+      const fgRgb = fg.alpha < 1 ? blend(fg.rgb, bg.rgb, fg.alpha) : fg.rgb;
+      hit = { ratio: Number(contrast(fgRgb, bg.rgb).toFixed(2)) };
+    });
+    return hit;
+  };
+  const bad = detectPair('.t { color: #6d7688; background: #1e2330; }', '.t'); // 3.44（本轮修掉的弱文字）
+  const good = detectPair('.t { color: #a2abba; background: #1e2330; }', '.t'); // 6.8（本轮令牌）
+  const translucent = detectPair('.t { color: #e8ecf1; background: rgba(0, 0, 0, 0.5); }', '.t'); // 未配对
+  const bgOnly = detectPair('.t { color: #e8ecf1; }', '.t'); // 无背景
+  const fakeHit = /<(div|span|li)\b[^>]*?@click/.test('<div class="x" @click="go">去</div>');
+  const fakeMiss = /<(div|span|li)\b[^>]*?@click/.test('<button @click="go">去</button>');
+  const rows = [
+    ['对比度失败可检出（#6d7688/#1e2330 < 4.5）', !!bad && bad.ratio < 4.5, `ratio=${bad?.ratio}`],
+    ['对比度通过不误报（#a2abba/#1e2330 ≥ 4.5）', !!good && good.ratio >= 4.5, `ratio=${good?.ratio}`],
+    ['半透明背景记未配对（不参与失败）', translucent === null, 'paired=null'],
+    ['缺背景记未配对（不参与失败）', bgOnly === null, 'paired=null'],
+    ['假按钮正则命中 <div @click>', fakeHit, 'div+@click'],
+    ['假按钮正则不误报 <button>', !fakeMiss, 'button'],
+  ];
+  for (const [name, pass, ref] of rows) console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}  (${ref})`);
+  const failedCases = rows.filter(([, pass]) => !pass).length;
+  console.log(`[selftest] ${rows.length - failedCases}/${rows.length} 通过`);
+  process.exit(failedCases === 0 ? 0 : 1);
+}
+
 if (process.argv.includes('--json')) {
   const outIdx = process.argv.indexOf('--out');
   const json = `${JSON.stringify(result, null, 2)}\n`;

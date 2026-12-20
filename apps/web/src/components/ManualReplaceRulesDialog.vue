@@ -152,7 +152,7 @@ function save(): void {
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hint { font-size: 12px; color: var(--muted); }
 .warn {
-  font-size: 11.5px; line-height: 1.75; color: var(--muted);
+  font-size: 11.5px; line-height: 1.75; color: var(--fg-muted);
   border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg-0);
 }
 .mr-switch { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; cursor: pointer; }

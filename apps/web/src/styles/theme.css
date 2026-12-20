@@ -40,7 +40,8 @@
   --ui-page-bg: var(--bg-0);
   --ui-wallpaper: none;
   --ui-wallpaper-blur: 0px;
-  --on-brand: #ffffff;
+  /* R38：深色预设主色 #4F8CFF 上的前景（白字 3.22 不过 AA）—— 须与 contrastOn() 一致，否则首帧跳色 */
+  --on-brand: #0b0d12;
 
   /* 原型别名 */
   --bg: var(--bg-0);
@@ -63,6 +64,38 @@
   --font: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --mono: 'SF Mono', 'Fira Code', Consolas, 'JetBrains Mono', monospace;
 }
+
+/* R38 / B11-1 **语义令牌（第一版 8 个）** —— 新代码只许用这 8 个，不许再写十六进制色值（见 developer-guide §9.4.2）。
+   不用 --text-*/--bg-* 是因为那四个只表达明暗，这里要表达「正文 / 次要 / 弱提示」与「页面底 / 浮层底」。
+   取值口径：--fg-muted 取到 AA 以上（原 #6d7688 在 --bg-3 上只有 3.44:1）；--surface(-raised) 与 --bg-1/--bg-3 同值
+   ⇒ 只换令牌不改观感；--state-* 是状态**文字**色，暗色调亮。App.vue 的 html.dark 决定用哪套。 */
+:root {
+  /* 亮色基准（data-theme='light' 用它；也是 data-theme 缺失时的兜底） */
+  --fg-primary: #1b1e24;
+  --fg-secondary: #3a4150;
+  --fg-muted: #4f586a;
+  --surface: #eeeeee;
+  --surface-raised: #e2e2e2;
+  --state-success: #166534;
+  --state-warning: #8a5a00;
+  --state-danger: #b3261e;
+}
+[data-theme='dark'], html.dark {
+  --fg-primary: #e8ecf1;
+  --fg-secondary: #b7bfcc;
+  --fg-muted: #a2abba;
+  --surface: #11141b;
+  --surface-raised: #1e2330;
+  --state-success: #34d399;
+  --state-warning: #f1b14a;
+  --state-danger: #ef5d60;
+}
+/* R38 / P2-06：**容器态**——子元素拿到键盘焦点时整块容器要看得出来（原来只有元素自己的焦点环）；颜色走令牌。 */
+.item-card:focus-within,
+.card:focus-within { border-color: var(--acc-dim); }
+.tbl tr:focus-within td { background: var(--surface-raised); }
+.setting-row:focus-within { background: var(--surface-raised); }
+.settings-nav:focus-within { border-color: var(--acc-dim); }
 
 /* 桌面外壳：右上角 WCO 窗口按钮（最小化/最大化/关闭）会盖住页面内容，
    固定右上角的浮层/阅读标题栏按同一份 `--wco-h` 下移避让。 */
@@ -114,7 +147,8 @@ body::before {
 }
 .btn:hover { background: var(--bg4); border-color: var(--acc-dim); }
 .btn:disabled { opacity: 0.5; cursor: default; }
-.btn.primary { background: linear-gradient(135deg, var(--acc), #8b5cf6); border: none; color: var(--on-brand); }
+/* R38：主按钮文字由 --on-brand 给（#4F8CFF 上深字）；渐变末端提亮到 #9b8bff，否则深字压在最深一端只有 4.47:1 */
+.btn.primary { background: linear-gradient(135deg, var(--acc), #9b8bff); border: none; color: var(--on-brand); }
 .btn.primary:hover { box-shadow: 0 4px 18px var(--acc-glow); }
 .btn.sm { padding: 5px 10px; font-size: 12px; }
 .btn.ghost { background: transparent; }
@@ -125,7 +159,7 @@ body::before {
 .tag {
   display: inline-flex; align-items: center; gap: 4px;
   font-size: 11px; padding: 2px 8px; border-radius: 6px;
-  background: var(--bg4); color: var(--muted);
+  background: var(--bg4); color: var(--fg-muted);
 }
 .tag.acc { background: rgba(108, 124, 255, 0.15); color: #a5b1ff; }
 .tag.cy { background: rgba(34, 211, 238, 0.12); color: #7ce7f7; }
@@ -154,6 +188,8 @@ body::before {
   background: var(--bg4); position: relative;
   cursor: pointer; transition: background 0.2s;
   border: 1px solid var(--line2); flex-shrink: 0;
+  /* R38 / P2-03：开关由 div 改 <button role="switch"> ⇒ 复位默认内边距/外观（尺寸不变） */
+  padding: 0; appearance: none;
 }
 .switch::after {
   content: ''; position: absolute; width: 13px; height: 13px;
@@ -169,7 +205,7 @@ body::before {
 .cat-chip {
   font-size: 12px; padding: 5px 12px; border-radius: 8px;
   background: var(--bg2); border: 1px solid var(--line);
-  color: var(--muted); cursor: pointer; transition: all 0.16s;
+  color: var(--fg-muted); cursor: pointer; transition: all 0.16s;
   display: inline-flex; align-items: center; gap: 6px;
 }
 .cat-chip:hover { color: var(--text); border-color: var(--line2); }

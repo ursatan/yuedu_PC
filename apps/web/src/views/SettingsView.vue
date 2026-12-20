@@ -2003,11 +2003,13 @@ watch(section, (s) => {
   <div class="settings-layout">
     <!-- 左：分区导航 -->
     <div class="card settings-nav">
-      <div
+      <button
         v-for="s in SECTIONS" :key="s.id"
+        type="button"
         class="settings-nav-item" :class="{ on: section === s.id }"
+        :aria-current="section === s.id ? 'true' : undefined"
         @click="go(s.id)"
-      >{{ s.name }}</div>
+      >{{ s.name }}</button>
     </div>
 
     <!-- 右：分区内容 -->
@@ -3680,9 +3682,13 @@ watch(section, (s) => {
 .settings-nav-item {
   padding: 10px 14px; border-radius: 8px; cursor: pointer;
   font-size: 13px; color: var(--text-1); transition: all 0.15s;
+  /* R38 / P2-06：div → <button>（键盘可 Tab/Enter），复位默认外观；块级撑满左栏宽度 */
+  appearance: none; border: 0; background: none; font-family: var(--font);
+  text-align: left; width: 100%;
 }
 .settings-nav-item:hover { background: var(--bg-3); }
-.settings-nav-item.on { background: rgba(108, 124, 255, 0.15); color: #fff; }
+/* `#fff` 在亮色主题的浅蓝底上看不见 ⇒ 用正文令牌 + 1px 品牌描边表意（R38 / B8-2） */
+.settings-nav-item.on { background: rgba(108, 124, 255, 0.15); color: var(--text-0); box-shadow: 0 0 0 1px var(--acc-dim) inset; }
 /* `scrollbar-gutter: stable`：滚动条不遮内容（滚动条占位始终预留）。
    `min-height: 0` 是 grid 子项能真正收缩的前提，否则内容会把行撑高、右栏滚不动。 */
 .settings-content {
@@ -3845,11 +3851,16 @@ watch(section, (s) => {
     grid-template-rows: auto minmax(0, 1fr);
     height: calc(100vh - 92px);
   }
+  /* R38 / P2-06（200% 缩放 = 720×450 CSS 视口）：左栏改成 **4 列网格**，不再横向滚动
+     （原来的 `overflow-x:auto` 让 15 项排成一条超宽横条 ⇒ `.settings-nav` 的 scrollWidth
+      远大于 clientWidth，键盘用户只能看到前几项）。网格下 4 行装完 15 项，全部可 Tab 到。 */
   .settings-nav {
-    display: flex; align-items: center; gap: 6px; max-height: none;
-    overflow-x: auto; overflow-y: hidden;
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
+    max-height: none; overflow: hidden;
   }
-  .settings-nav-item { flex: 0 0 auto; white-space: nowrap; }
+  .settings-nav-item {
+    padding: 8px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center;
+  }
 }
 
 /* `#793` 默认封面自定义：预览 + 三个动作 */
@@ -3865,7 +3876,7 @@ watch(section, (s) => {
 /* ★ chip 的「选中态」此前没有样式 ⇒ 点「重复→跳过/覆盖」看起来没反应（用户原话「点击无变化」）。
    全局只有静态展示的 chip 样式；这里是可点的开关 chip，必须有自己的 on 态。 */
 .mask { position: fixed; inset: 0; z-index: 1300; background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 6vh 16px; overflow: auto; }
-.chip { padding: 3px 10px; font-size: 12px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
+.chip { padding: 3px 10px; font-size: 12px; border-radius: 999px; background: var(--bg-3); border: 1px solid var(--border); color: var(--fg-muted); cursor: pointer; }
 .chip:hover { color: var(--text-0); }
 .chip.on { background: rgba(108, 124, 255, 0.16); border-color: var(--brand, #6366f1); color: var(--text-0); box-shadow: 0 0 0 1px var(--brand, #6366f1) inset; }
 .green { color: var(--green, #22c55e); }
@@ -3935,7 +3946,7 @@ watch(section, (s) => {
 .wd-report { margin-top: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg-0); }
 .wd-report-head { font-size: 12.5px; margin-bottom: 8px; }
 .wd-stats { display: flex; gap: 8px; flex-wrap: wrap; }
-.wd-stat { flex: 1; min-width: 108px; text-align: center; font-size: 11.5px; color: var(--muted); padding: 6px 4px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--border); }
+.wd-stat { flex: 1; min-width: 108px; text-align: center; font-size: 11.5px; color: var(--fg-muted); padding: 6px 4px; border-radius: 8px; background: var(--bg-3); border: 1px solid var(--border); }
 .wd-stat b { display: block; font-size: 15px; color: var(--text); margin-top: 2px; }
 .wd-errs { margin-top: 8px; font-size: 11.5px; line-height: 1.7; color: var(--orange); max-height: 120px; overflow: auto; }
 .bk-list { margin-top: 8px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
@@ -3990,7 +4001,7 @@ watch(section, (s) => {
 .kv-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .tag {
   display: inline-block; padding: 1px 8px; font-size: 11px; border-radius: 999px;
-  background: var(--bg-3); border: 1px solid var(--border); color: var(--muted); margin-right: 4px;
+  background: var(--bg-3); border: 1px solid var(--border); color: var(--fg-muted); margin-right: 4px;
 }
 .tag.green { color: var(--green, #22c55e); border-color: rgba(34, 197, 94, 0.4); }
 .ops-input {

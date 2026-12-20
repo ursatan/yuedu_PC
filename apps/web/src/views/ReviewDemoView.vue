@@ -130,7 +130,7 @@ onMounted(() => void load());
   border-radius: 9px; border: 1px solid var(--brand); background: transparent;
   color: var(--brand); font-size: 11.5px; cursor: pointer;
 }
-.bubble:hover { background: var(--brand); color: #fff; }
+.bubble:hover { background: var(--brand); color: var(--on-brand); }
 
 .mask {
   position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center;

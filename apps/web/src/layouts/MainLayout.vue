@@ -919,16 +919,16 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   margin-left: auto;
   display: inline-flex; align-items: center; gap: 5px;
   padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px;
-  background: var(--bg-2); color: var(--muted);
+  background: var(--bg-2); color: var(--fg-muted);
   font-size: 12px; line-height: 1.6; white-space: nowrap; cursor: default;
   -webkit-app-region: no-drag;
 }
 .data-badge .db-port { font-variant-numeric: tabular-nums; }
 .data-badge .db-dir { color: var(--text-0); font-weight: 600; }
 .data-badge.danger {
-  background: var(--red, #e5484d); border-color: var(--red, #e5484d); color: #fff;
+  background: var(--state-danger); border-color: var(--state-danger); color: var(--on-brand);
 }
-.data-badge.danger .db-dir { color: #fff; }
+.data-badge.danger .db-dir { color: var(--on-brand); }
 .data-badge .db-warn { font-weight: 700; }
 .omni-content { padding: 20px 24px; background: var(--ui-page-bg); overflow: auto; height: calc(100vh - 52px); }
 </style>
