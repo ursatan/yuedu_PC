@@ -20,7 +20,7 @@ export interface CtxOverrides {
   jsComputeTimeoutMs?: number;
   http?: Partial<EngineContext['http']>;
   sandbox?: Partial<EngineContext['sandbox']>;
-  trace?: { tail?: () => unknown[] } & Record<string, unknown>;
+  trace?: Partial<EngineContext['trace']>;
   variables?: Iterable<[string, string]>;
   storage?: Record<string, string>;
   extra?: Record<string, unknown>;
@@ -68,7 +68,8 @@ export function createEngineCtx(overrides: CtxOverrides = {}): EngineContext {
         throw new Error('testkit: 未注入 http，测试不应发真实请求');
       },
       ...overrides.http,
-    },    sandbox: {
+    },
+    sandbox: {
       async eval() {
         throw new Error('testkit: 未注入 sandbox，测试不应执行脚本');
       },
@@ -76,7 +77,7 @@ export function createEngineCtx(overrides: CtxOverrides = {}): EngineContext {
     },
     trace: {
       tail: () => [],
-      ...overrides.trace,
+      ...(overrides.trace ?? {}),
     },
     variables: {
       map: variables,

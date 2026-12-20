@@ -1,9 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { createEngineCtx } from './ctx.ts';
-import { withTempDir, makeTempScript } from './temp.ts';
-import { fakeHttp } from './fake-http.ts';
+import { createEngineCtx } from './ctx';
+import { withTempDir, makeTempScript } from './temp';
+import { fakeHttp } from './fake-http';
 
 describe('testkit · createEngineCtx', () => {
   it('默认值：不发真请求、不跑脚本、storage 未命中给 null', async () => {

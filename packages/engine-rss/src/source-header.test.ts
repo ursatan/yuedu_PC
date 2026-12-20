@@ -17,23 +17,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createTraceSink, createVariableStore, type EngineContext } from '@yuedu/core';
+import { createTraceSink } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 import { makeRssEnv, parseHeaderRule, sourceHeadersFromCtx, whenSourceHeadersPrimed } from './env';
 import { compileRssSource, type RssSourceRaw } from './model/rss-source';
 
-function makeCtx(): EngineContext {
-  return {
+function makeCtx() {
+  // R43：同 env.test —— 手写 ctx → testkit，trace 保留 core 真实 sink
+  return createEngineCtx({
     reqId: 't',
     sourceId: 'fake.test',
-    signal: new AbortController().signal,
     http: { async request() { return { status: 200, headers: {}, body: '', url: '' }; } },
     sandbox: { async eval<T = unknown>() { return undefined as T; } },
     trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: { async get() { return null; }, async set() {}, async delete() {} },
-    toastSink: [],
-  } as unknown as EngineContext;
+    extra: { toastSink: [] },
+  });
 }
 
 /** 语料的极简复现：请求头里的值来自 **jsLib 里的函数**（这正是脚本型 header 的意义） */

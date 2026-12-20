@@ -12,24 +12,25 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createTraceSink, createVariableStore, createWorkerSandboxPool, type EngineContext, type HttpClient, type HttpResponse } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { RssEngine } from './engine';
 import { makeRssEnv, buildFeedRequest, buildFeedUrl } from './env';
 import { parseRssByRule } from './parser/rss-rule';
 import { compileRssSource } from './model/rss-source';
 import type { RssSourceRaw } from './model/rss-source';
 
-function makeCtx(http: HttpClient, variables = createVariableStore()): EngineContext {
-  return {
+function makeCtx(http: HttpClient, variables = createVariableStore()) {
+  // R43：手写 ctx → testkit。`variables` 仍由 core 真实实现预置，再快照进 ctx
+  //（本文件只做「预置后读」，无运行期回读断言；core 的 VariableStore 仍留着给调用方 seed）
+  return createEngineCtx({
     reqId: 't',
     sourceId: 'fake.test',
-    signal: new AbortController().signal,
     http,
     sandbox: { async eval<T = unknown>() { return undefined as T; } },
     trace: createTraceSink(),
-    variables,
-    storage: { async get() { return null; }, async set() {}, async delete() {} },
-    toastSink: [],
-  } as unknown as EngineContext;
+    variables: Object.entries(variables.dump()) as Array<[string, string]>,
+    extra: { toastSink: [] },
+  });
 }
 
 function makeHttp(pages: Record<string, string>, log: Array<{ url: string; headers: Record<string, string> }>): HttpClient {

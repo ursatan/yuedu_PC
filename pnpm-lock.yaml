@@ -213,12 +213,20 @@ importers:
       '@yuedu/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
+      '@yuedu/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/engine-rss:
     dependencies:
       '@yuedu/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
+      '@yuedu/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/engine-tvbox:
     dependencies:

@@ -23,15 +23,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  createMemoryKeyValueStore,
   createTraceSink,
-  createVariableStore,
   type EngineContext,
   type HttpClient,
   type HttpResponse,
   type JsSandboxPool,
   type UnifiedRequest,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 import { RssEngine } from './engine';
 import type { RssSourceRaw } from './model/rss-source';
@@ -47,16 +46,14 @@ const LIST_HTML = `<html><body><ul>
 </ul></body></html>`;
 
 function makeCtx(http: HttpClient): EngineContext {
-  return {
+  // R43：手写 ctx → testkit（storage 用它的内存 KV，语义同 createMemoryKeyValueStore：未命中 null）
+  return createEngineCtx({
     reqId: 'rss699',
     sourceId: 'rss',
-    signal: new AbortController().signal,
     http,
     sandbox: noopSandbox,
     trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  } as EngineContext;
+  });
 }
 
 function msgs(ctx: EngineContext): string[] {

@@ -17,34 +17,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createVariableStore, type EngineContext } from '@yuedu/core';
+import type { EngineContext } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { primeSourceVariable } from './env';
 import { compileRssSource, type RssSourceRaw } from './model/rss-source';
 
 const SOURCE_ID = 'rss-600';
 
-/** 够用的 EngineContext（storage 走内存 Map；本组用例只跑纯脚本，零网络） */
+/** 够用的 EngineContext（storage 走 testkit 内存 KV；本组用例只跑纯脚本，零网络） */
 function makeCtx(store: Record<string, string> = {}): { ctx: EngineContext; store: Map<string, string> } {
-  const st = new Map<string, string>(Object.entries(store));
-  const ctx = {
+  // R43：手写 ctx → testkit；返回内部 Map 供断言
+  const ctx = createEngineCtx({
     reqId: 'test',
     sourceId: SOURCE_ID,
-    signal: new AbortController().signal,
     http: {
       async request() {
         throw new Error('本组用例不应发请求（loginUrl 是纯脚本形态）');
       },
     },
-    sandbox: { async eval() { return undefined; } }, // 起不了子进程 ⇒ hybrid 回落 L1
-    variables: createVariableStore(),
-    storage: {
-      get: async (k: string) => st.get(k) ?? null,
-      set: async (k: string, v: string) => void st.set(k, v),
-      delete: async (k: string) => void st.delete(k),
-    },
-    toastSink: [],
-  } as unknown as EngineContext;
-  return { ctx, store: st };
+    sandbox: { async eval() { return undefined; } } as never, // 起不了子进程 ⇒ hybrid 回落 L1
+    storage: store,
+    extra: { toastSink: [] },
+  });
+  return { ctx, store: (ctx.storage as unknown as { map: Map<string, string> }).map };
 }
 
 function ruleOf(extra: Record<string, unknown>) {

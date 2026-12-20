@@ -9,7 +9,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createTraceSink, createVariableStore, type EngineContext, type HttpClient, type HttpResponse } from '@yuedu/core';
+import { createTraceSink, type HttpClient, type HttpResponse } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { RssEngine } from './engine';
 import { parseRssSortUrls, rssSortScript } from './sorts';
 import { compileRssSource, type RssSourceRaw } from './model/rss-source';
@@ -17,18 +18,16 @@ import { compileRssSource, type RssSourceRaw } from './model/rss-source';
 const compile = (raw: Partial<RssSourceRaw>) =>
   compileRssSource({ sourceUrl: 'https://api.test', sourceName: '测试源', ...raw } as RssSourceRaw);
 
-function makeCtx(http: HttpClient): EngineContext {
-  return {
+function makeCtx(http: HttpClient) {
+  // R43：手写 ctx → testkit（http 由用例注入；trace 用 core 真实 sink）
+  return createEngineCtx({
     reqId: 't',
     sourceId: 'fake.test',
-    signal: new AbortController().signal,
     http,
     sandbox: { async eval<T = unknown>() { return undefined as T; } },
     trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: { async get() { return null; }, async set() {}, async delete() {} },
-    toastSink: [],
-  } as unknown as EngineContext;
+    extra: { toastSink: [] },
+  });
 }
 
 function makeHttp(pages: Record<string, string>, log: string[]): HttpClient {

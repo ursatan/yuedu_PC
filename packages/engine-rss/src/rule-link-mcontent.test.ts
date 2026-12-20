@@ -27,7 +27,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTraceSink, createVariableStore, type EngineContext } from '@yuedu/core';
+import { createTraceSink } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { makeRssEnv } from './env';
 import { compileRssSource, type RssSourceRaw } from './model/rss-source';
 
@@ -50,24 +51,16 @@ try{
 }
 result`;
 
-function makeCtx(): EngineContext {
-  const variables = createVariableStore();
-  const store = new Map<string, string>();
-  return {
+function makeCtx() {
+  // R43：手写 ctx → testkit（trace 用 core 真实 sink；storage 是 testkit 内存 KV）
+  return createEngineCtx({
     reqId: 'test',
     sourceId: 'rss-test',
-    signal: new AbortController().signal,
     http: { async request() { throw new Error('本组用例零网络'); } },
-    sandbox: { async eval() { return undefined; } }, // 本机 worker 池不可用 ⇒ L1（与 worker 同语义，见 #341 修复）
+    sandbox: { async eval() { return undefined; } } as never, // 本机 worker 池不可用 ⇒ L1（与 worker 同语义，见 #341 修复）
     trace: createTraceSink(),
-    variables,
-    storage: {
-      get: async (k: string) => store.get(k) ?? null,
-      set: async (k: string, v: string) => void store.set(k, v),
-      delete: async (k: string) => void store.delete(k),
-    },
-    toastSink: [],
-  } as unknown as EngineContext;
+    extra: { toastSink: [] },
+  });
 }
 
 test('#341：java.getString(e, null) 的 null 必须=「未传」，在当前上下文求值（旧实现在空内容上求值恒空）', async () => {

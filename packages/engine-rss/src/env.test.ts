@@ -15,7 +15,8 @@ import fs0 from 'node:fs';
 import os0 from 'node:os';
 import path0 from 'node:path';
 
-import { createTraceSink, createVariableStore, type EngineContext } from '@yuedu/core';
+import { createTraceSink } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 import { makeRssEnv } from './env';
 import { compileRssSource, type RssSourceRaw } from './model/rss-source';
@@ -31,18 +32,16 @@ if (!process.env['YUEDU_JSLIB_MIRROR_DIR']) {
   after(() => fs0.rmSync(mirrorTmp, { recursive: true, force: true }));
 }
 
-function makeCtx(): EngineContext {
-  return {
+function makeCtx() {
+  // R43：手写对象字面量 → `@yuedu/testkit`（trace 仍用 core 真实 sink，勿替身）
+  return createEngineCtx({
     reqId: 't',
     sourceId: 'fake.test',
-    signal: new AbortController().signal,
     http: { async request() { return { status: 200, headers: {}, body: '', url: '' }; } },
     sandbox: { async eval<T = unknown>() { return undefined as T; } },
     trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: { async get() { return null; }, async set() {}, async delete() {} },
-    toastSink: [],
-  } as unknown as EngineContext;
+    extra: { toastSink: [] },
+  });
 }
 
 const rule = compileRssSource({ sourceUrl: 'https://www.h260167.test', sourceName: '24凹凸' } as RssSourceRaw);

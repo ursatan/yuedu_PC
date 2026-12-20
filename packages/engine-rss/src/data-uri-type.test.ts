@@ -23,7 +23,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createTraceSink, createVariableStore, type EngineContext, type HttpClient, type HttpResponse } from '@yuedu/core';
+import { createTraceSink, type HttpClient, type HttpResponse } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { RssEngine } from './engine';
 import { buildFeedRequest, makeRssEnv } from './env';
 import { compileRssSource, type RssSourceRaw } from './model/rss-source';
@@ -33,19 +34,17 @@ const b64 = (s: string) => Buffer.from(s, 'utf-8').toString('base64');
 /** 18AV 的「中文字幕」分类模板（逐字取自用户源：`sortUrl` 的一条） */
 const SORT_TPL = '中文字幕::data:;base64,{{java.base64Encode("/zh/chinese_list/all/"+page+".html")}},{"type":"18av"}';
 
-function makeCtx(http: HttpClient): EngineContext {
-  return {
+function makeCtx(http: HttpClient) {
+  // R43：手写 ctx → testkit
+  return createEngineCtx({
     reqId: 't',
     sourceId: '18av.test',
-    signal: new AbortController().signal,
     http,
     // worker 池不可用 ⇒ 走 L1 同步求值（与 #341 同款；本组用例的规则无 java.ajax，L1 足够）
     sandbox: { async eval() { return undefined; } } as never,
     trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: { async get() { return null; }, async set() {}, async delete() {} },
-    toastSink: [],
-  } as unknown as EngineContext;
+    extra: { toastSink: [] },
+  });
 }
 
 // ---------------------------------------------------------------------------

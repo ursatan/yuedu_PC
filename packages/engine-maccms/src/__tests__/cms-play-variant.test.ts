@@ -22,11 +22,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   type EngineContext,
   type HttpClient,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { MacCmsEngine } from '../engine';
 import { normalizeCmsPlayFields } from '../normalize';
 import type { CmsVod } from '../model/cms-source';
@@ -50,16 +49,14 @@ function spyHttp(map: Record<string, unknown>, seen: string[]): HttpClient {
   };
 }
 function makeCtx(http: HttpClient): EngineContext {
-  return {
+  // R43：手写 ctx → testkit（trace 用 core 真实 sink）
+  return createEngineCtx({
     reqId: 'cms-variant',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http,
     sandbox: { async eval() { return ''; } } as never,
     trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
 }
 
 test('normalizeCmsPlayFields：vod_url 变体 → 补成 vod_play_url，线路名取 vod_play', () => {

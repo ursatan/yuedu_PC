@@ -20,8 +20,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
-import { createTraceSink, createVariableStore, parseLoginUiText, LOGIN_UI_RENDER_ACTION, type EngineContext, type UnifiedRequest } from '@yuedu/core';
+import { createTraceSink, parseLoginUiText, LOGIN_UI_RENDER_ACTION, type EngineContext, type UnifiedRequest } from '@yuedu/core';
 import { loadCorpusFromDb } from '@yuedu/core/source-corpus';
+import { createEngineCtx } from '@yuedu/testkit';
 import { RssEngine } from './engine';
 import { makeRssEnv, makeRssSourceStub } from './env';
 import { compileRssSource, type RssSourceRaw } from './model/rss-source';
@@ -29,34 +30,26 @@ import { compileRssSource, type RssSourceRaw } from './model/rss-source';
 /** 引擎动作入参（`action` 是必填项，这里只是占位 —— 用例直接调方法、不走 hub 分发） */
 const REQ = { action: 'home' } as unknown as UnifiedRequest;
 
-/** 够用的 EngineContext（storage 用内存 Map；本组用例零网络） */
+/** 够用的 EngineContext（storage 用 testkit 的内存 KV；本组用例零网络） */
 function makeCtx(
   init?: { variables?: Record<string, string>; loginInfo?: Map<string, string>; store?: Record<string, string> },
 ): { ctx: EngineContext; store: Map<string, string> } {
-  const variables = createVariableStore();
-  for (const [k, v] of Object.entries(init?.variables ?? {})) variables.set(k, v);
-  const store = new Map<string, string>(Object.entries(init?.store ?? {}));
-  const ctx = {
+  // R43：手写 ctx → testkit；`store` 仍暴露成 Map 供断言（testkit 的内存 KV 内部就是 Map）
+  const ctx = createEngineCtx({
     reqId: 'test',
     sourceId: 'rss-1',
-    signal: new AbortController().signal,
     http: {
       async request() {
         throw new Error('本组用例不应发请求（分类脚本是纯脚本）');
       },
     },
-    sandbox: { async eval() { return undefined; } }, // 本机起不了子进程 ⇒ hybrid 会回落 L1
+    sandbox: { async eval() { return undefined; } } as never, // 本机起不了子进程 ⇒ hybrid 会回落 L1
     trace: createTraceSink(),
-    variables,
-    storage: {
-      get: async (k: string) => store.get(k) ?? null,
-      set: async (k: string, v: string) => void store.set(k, v),
-      delete: async (k: string) => void store.delete(k),
-    },
-    toastSink: [],
-    ...(init?.loginInfo ? { loginInfo: init.loginInfo } : {}),
-  } as unknown as EngineContext;
-  return { ctx, store };
+    variables: Object.entries(init?.variables ?? {}),
+    storage: init?.store ?? {},
+    extra: { toastSink: [], ...(init?.loginInfo ? { loginInfo: init.loginInfo } : {}) },
+  });
+  return { ctx, store: (ctx.storage as unknown as { map: Map<string, string> }).map };
 }
 
 /**

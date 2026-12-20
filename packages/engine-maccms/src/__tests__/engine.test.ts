@@ -7,12 +7,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   type EngineContext,
   type HttpClient,
   type JsSandboxPool,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { MacCmsEngine } from '../engine';
 import { parsePlayList, inferFormat } from '../playlist';
 import { hasClassContent, hasListContent } from '../normalize';
@@ -21,16 +20,8 @@ import type { CmsResponse } from '../model/cms-source';
 const noopSandbox = { eval: async () => undefined } as unknown as JsSandboxPool;
 
 function makeCtx(http: HttpClient): EngineContext {
-  return {
-    reqId: 't',
-    sourceId: 't',
-    signal: new AbortController().signal,
-    http,
-    sandbox: noopSandbox,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  // R43：手写 ctx → testkit（trace 用 core 真实 sink）
+  return createEngineCtx({ reqId: 't', sourceId: 't', http, sandbox: noopSandbox, trace: createTraceSink() });
 }
 
 /** mock http：url 命中某个 key 子串即返回对应内容（CmsResponse 自动 JSON 序列化，string 原样返回用于模拟 HTML 反爬页） */
