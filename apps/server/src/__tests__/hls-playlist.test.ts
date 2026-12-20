@@ -12,10 +12,9 @@
  *   ③ `#EXT-X-MAP` 的 `URI="…"`（初始化段）  ④ 已是绝对的地址**不得被改动**
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { startServerApp, startUpstream } from './helpers/ctx';
 import {
   hlsPlaylistBase,
   hlsPlaylistCacheControl,
@@ -137,14 +136,42 @@ test('#928 短时效鉴权地址：no-store；普通地址仍长缓存', () => {
   assert.equal(hlsPlaylistCacheControl(true, 'http://x.test/live.m3u8'), 'no-store');
 });
 
-test('#914 接线锁：/api/proxy 的 cache-control 必须按「是否播放列表」分流', () => {
-  // 批4 C4-1：`/api/proxy` 已搬到 routes/proxy.ts —— 断言位置随之改，判据不变
-  // Task5：proxy 簇二次拆分 ⇒ 缓存头接线仍在 GET 半边 routes/proxy/get.ts，只改读取路径
-  const src = readFileSync(join(process.cwd(), 'src/routes/proxy/get.ts'), 'utf8');
-  assert.match(src, /isPlaylistBody = true;/, '必须标出「回传体是真播放列表」');
-  assert.match(
-    src,
-    /reply\.header\('cache-control', hlsPlaylistCacheControl\(isPlaylistBody, res\.url \|\| raw\)\)/,
-    '主回包缓存头必须走 hlsPlaylistCacheControl，不得写死 max-age=3600',
-  );
+test('#914 接线（行为）：/api/proxy 的 cache-control 按「是否播放列表」分流', async () => {
+  // R40：原静态锁是 `readFileSync('src/routes/proxy/get.ts')` + 正则（R41 拆 app.ts 时会假红），
+  // 改成「起 app → 打真请求 → 看回包头」，判据仍是「播放列表 no-store / 分片长缓存」。
+  const up = await startUpstream({
+    '/live.m3u8': {
+      headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+      body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:1.0,\nseg1.ts\n',
+    },
+    '/seg1.ts': { headers: { 'content-type': 'video/mp2t' }, body: 'TS-BYTES' },
+  });
+  const srv = await startServerApp();
+  try {
+    const playlist = await srv.app.inject({
+      method: 'GET',
+      url: `/api/proxy?u=${encodeURIComponent(`${up.origin}/live.m3u8`)}`,
+    });
+    assert.equal(playlist.statusCode, 200, `播放列表应正常回传：${playlist.body.slice(0, 200)}`);
+    assert.match(
+      String(playlist.headers['cache-control'] ?? ''),
+      /no-store/,
+      '播放列表必须 no-store（否则清单被缓存后整条流卡在旧地址上）',
+    );
+    assert.match(playlist.body, /http:\/\/127\.0\.0\.1:\d+\/seg1\.ts/, '相对分片仍要补成绝对地址');
+
+    const segment = await srv.app.inject({
+      method: 'GET',
+      url: `/api/proxy?u=${encodeURIComponent(`${up.origin}/seg1.ts`)}`,
+    });
+    assert.equal(segment.statusCode, 200);
+    assert.match(
+      String(segment.headers['cache-control'] ?? ''),
+      /max-age=3600/,
+      '分片是长缓存对象，不得跟着播放列表一起 no-store（那会显著放大流量）',
+    );
+  } finally {
+    await srv.stop();
+    await up.close();
+  }
 });

@@ -102,6 +102,12 @@ jobs:
       - name: 日志 URL 静态扫描（scripts/check-log-query.mjs --scan）
         run: node scripts/check-log-query.mjs --scan
 
+      # R40：lint 两条规则（禁显式 any / 禁裸 !important），零新依赖、存量冻结只减不增。
+      # 入口 `scripts/lint.mjs` 里串起两个扫描脚本；失败时输出 `文件:行`。
+      # （若公开树裁剪了根 package.json 的 `lint` 脚本名，等价命令是 `node scripts/lint.mjs` —— 同一入口。）
+      - name: lint（禁 any / 禁裸 !important）
+        run: pnpm lint
+
       - name: 性能基线（pageTableRebuilds 必须 = 16）
         shell: bash
         run: |

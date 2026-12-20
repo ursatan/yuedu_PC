@@ -9,8 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { writeTempScript } from './helpers/ctx';
 import { createBatchRunner } from '../batch-runner';
 
 const CHILD = `
@@ -35,10 +34,8 @@ process.on('disconnect', () => process.exit(0));
 `;
 
 function makeChild(): { entry: string; dir: string } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuedu-batch-753-'));
-  const entry = path.join(dir, 'fake-child.mjs');
-  fs.writeFileSync(entry, CHILD, 'utf8');
-  return { entry, dir };
+  // R40：写入临时目录的样板收敛到 `helpers/ctx.ts`（746/753 原本各一份）
+  return writeTempScript('yuedu-batch-753-', CHILD);
 }
 
 test('B2 版本闸：结果版本不一致直接丢弃（stale +1）', async () => {

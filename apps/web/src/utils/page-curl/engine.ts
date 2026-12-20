@@ -764,7 +764,7 @@ export class PageCurlEngine {
     gl.disable(gl.SCISSOR_TEST);
   }
 
-  private bindAttribs(prog: WebGLProgram, data: Float32Array): void {
+  private bindAttribs(_prog: WebGLProgram, data: Float32Array): void {
     const gl = this.gl;
     if (!gl) return;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);

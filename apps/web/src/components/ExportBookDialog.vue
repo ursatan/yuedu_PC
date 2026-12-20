@@ -134,7 +134,7 @@ async function run(): Promise<void> {
         }
       : undefined,
     purifyTitle: useReplace.value
-      ? (title, ch) => {
+      ? (title) => {
           const out = r.purify(title, []);
           return { title: out.title, used: [...r.effectiveReplaceIds] };
         }

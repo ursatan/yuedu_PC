@@ -201,7 +201,7 @@ export function deriveSearchUrlTemplate(input: { url: string; keyword: string; b
   if (postBody) {
     const opts = JSON.stringify({ method: 'POST', body: bodyTpl });
     // 建议页码时把 body 里的页码一起换掉（只影响「写入（含页码占位符）」那个按钮）
-    const pageOpts = bodyTpl.replace(/(^|&)([^=&#]+)=(\d+)(?=&|$)/g, (all, sep: string, n: string, v: string) =>
+    const pageOpts = bodyTpl.replace(/(^|&)([^=&#]+)=(\d+)(?=&|$)/g, (all, sep: string, n: string, _v: string) =>
       bodyPage && decodeURIComponent(n) === bodyPage.name ? `${sep}${n}={{page}}` : all,
     );
     const base = `${urlTemplate},${opts}`;

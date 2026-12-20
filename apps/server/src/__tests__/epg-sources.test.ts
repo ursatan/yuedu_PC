@@ -3,11 +3,11 @@
  * 这里不含任何真实 EPG 地址（发布包/仓库不得携带预置源），全部用 `epg.test` 夹具。
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { withTempDir } from './helpers/ctx';
 import {
   createEpgSourcesStore,
   defaultEpgSourceName,
@@ -15,12 +15,8 @@ import {
 } from '../epg-sources';
 
 function withStore(fn: (store: ReturnType<typeof createEpgSourcesStore>, dir: string) => void): void {
-  const dir = mkdtempSync(path.join(tmpdir(), 'yuedu-epg-'));
-  try {
-    fn(createEpgSourcesStore(dir), dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // R40：样板收敛到 `helpers/ctx.ts`
+  withTempDir('yuedu-epg-', (dir) => fn(createEpgSourcesStore(dir), dir));
 }
 
 test('URL 校验：只接受 http(s)，空值与非法格式报可读原因', () => {

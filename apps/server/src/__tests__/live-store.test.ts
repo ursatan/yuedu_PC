@@ -3,20 +3,15 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { withTempDir } from './helpers/ctx';
 import { createLiveStore, liveIdOf } from '../live-store';
 
 function withStore(fn: (store: ReturnType<typeof createLiveStore>, dir: string) => void): void {
-  const dir = mkdtempSync(path.join(tmpdir(), 'yuedu-live-'));
-  try {
-    fn(createLiveStore(dir), dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // R40：`mkdtemp` + `finally rmSync` 的样板收敛到 `helpers/ctx.ts`（同一实现 5 份 → 1 份）
+  withTempDir('yuedu-live-', (dir) => fn(createLiveStore(dir), dir));
 }
 
 test('applyImported：首次新增、二次按 url 更新且保留 addedAt、id 稳定', () => {

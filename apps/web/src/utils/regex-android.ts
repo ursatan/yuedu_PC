@@ -96,7 +96,7 @@ export function compileAndroidRegex(pattern: string, isRegex = true): AndroidReg
 
   // ① 内联标志：开头的转 flags；中间的（Java 语义「从该点起」）去掉并留痕
   const flags = new Set<string>(['g', 'u']);
-  let src = pattern.replace(INLINE_FLAG, (m, f: string, off: number) => {
+  let src = pattern.replace(INLINE_FLAG, (_m, f: string, off: number) => {
     if (off === 0) {
       for (const c of f) {
         if (c === 'i' || c === 'm' || c === 's') flags.add(c);

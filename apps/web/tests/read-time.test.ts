@@ -37,7 +37,7 @@ function makeDeps(over: Partial<ReadTimeDeps> = {}) {
     },
     failNextPut(err: unknown) {
       const original = deps.put;
-      deps.put = (b, a, ms) => {
+      deps.put = (_b, _a, _ms) => {
         deps.put = original; // 只失败下一次，之后恢复
         return Promise.reject(err);
       };

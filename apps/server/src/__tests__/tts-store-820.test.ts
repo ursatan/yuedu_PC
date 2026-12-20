@@ -12,6 +12,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { openUserStore } from '@yuedu/core';
+import { readZip } from '@yuedu/facade';
+import { buildBackup, defaultBackupOptions } from '../backup-build';
 import { createTtsStore } from '../tts-store';
 
 function tmpFile(name = 'tts-engines.json'): string {
@@ -97,7 +100,31 @@ test('坏文件 / 坏条目：读时容错（不静默改文件）', () => {
   assert.equal(cfg.engines.length, 1);
 });
 
-test('Key 不进备份：备份构建只读用户快照，不读 tts-engines.json', () => {
-  const src = fs.readFileSync(path.join(process.cwd(), 'src/backup-build.ts'), 'utf-8');
-  assert.equal(src.includes('tts-engines.json'), false, '备份链路不得引用 TTS 引擎文件（Key 不外发）');
+test('Key 不进备份（行为）：数据目录里真有 tts-engines.json，备份 zip 也不得带出它的 Key', async () => {
+  // R40：原静态锁是「源码里不得出现 'tts-engines.json' 这个字符串」——
+  // 只证明没人写文件名，证明不了产物。改为**真造一份备份**再看 zip 里有没有那个 Key。
+  const SECRET = 'sk-r40-must-not-leak-0001';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuedu-tts-bak-'));
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'tts-engines.json'),
+      JSON.stringify({ enabled: true, engines: [{ name: '自建', url: 'https://tts.test/v1', key: SECRET }] }),
+      'utf-8',
+    );
+    const { store } = await openUserStore({ dir, kind: 'json' });
+    const res = await buildBackup(store, [...defaultBackupOptions()], { now: 1_700_000_000_000 });
+    const entries = readZip(res.zip);
+    assert.ok(entries.size > 0, '备份不能是空 zip（否则下面「没有 Key」是空转）');
+    assert.equal(
+      [...entries.keys()].some((n) => n.toLowerCase().includes('tts')),
+      false,
+      `备份条目里不该有 tts-engines.json，实际：${[...entries.keys()].join(', ')}`,
+    );
+    const dec = new TextDecoder();
+    for (const [name, bytes] of entries) {
+      assert.equal(dec.decode(bytes).includes(SECRET), false, `${name} 里出现了 TTS Key（Key 不得外发）`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

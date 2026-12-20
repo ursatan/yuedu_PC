@@ -119,6 +119,31 @@ try {
     urlBad.code === 1 && /FAIL\s+external-url/.test(urlBad.out),
     `exit ${urlBad.code} / ${/http\(s\):\/\/ 字面量[^\n]*/.exec(urlBad.out)?.[0] ?? '无 external-url 行'}`,
   );
+
+  // ---- 7. lint 规则一负例：新增 `any` 必红（R40）----
+  const anyDir = path.join(tmp, 'lint-any');
+  fs.mkdirSync(anyDir, { recursive: true });
+  fs.writeFileSync(path.join(anyDir, 'bad-any.ts'), 'export const bad: any = 1;\n');
+  const anyBad = run(['scripts/check-no-explicit-any.mjs'], { YUEDU_LINT_WEB_SRC: anyDir });
+  check(
+    'check-no-explicit-any 负例（新增 any 必红）',
+    anyBad.code === 1 && /FAIL\s+no-explicit-any/.test(anyBad.out) && /bad-any\.ts:1/.test(anyBad.out),
+    `exit ${anyBad.code} / ${/显式 any \d+ 处[^\n]*/.exec(anyBad.out)?.[0] ?? '无 no-explicit-any 行'}`,
+  );
+
+  // ---- 8. lint 规则二负例：裸 `!important` 必红（R40）----
+  const impDir = path.join(tmp, 'lint-important');
+  fs.mkdirSync(impDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(impDir, 'BadStyle.vue'),
+    `<template><div class="a" /></template>\n<style scoped>\n.a { color: red !important; }\n</style>\n`,
+  );
+  const impBad = run(['scripts/check-no-important.mjs'], { YUEDU_LINT_WEB_SRC: impDir });
+  check(
+    'check-no-important 负例（新增裸 !important 必红）',
+    impBad.code === 1 && /FAIL\s+no-important/.test(impBad.out) && /BadStyle\.vue:3/.test(impBad.out),
+    `exit ${impBad.code} / ${/!\s*important[^\n]*/.exec(impBad.out)?.[0] ?? '无 no-important 行'}`,
+  );
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

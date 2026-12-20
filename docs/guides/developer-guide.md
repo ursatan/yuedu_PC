@@ -123,14 +123,14 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 
 - `data/` 是默认运行期数据目录（`YUEDU_DATA_DIR` 可覆盖），源库 `data/yuedu.db`、缓存、日志、Cookie 都在这里；`.gitignore` 已忽略 `data/*.json`、`data/yuedu.db*`、`data/blobs/`、`data/seed/` 等。
 - 仓库与发布包**不包含源**；启动时源库为空是预期状态（启动日志会打印「源库为空（…）：安装即空库是预期状态」）。
-- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（6 篇 + 索引）、`ref/`（4 篇：入口 chunk 评估 + 视觉基线变更记录 + preload 桥清单 + R39 网络边界），共 **16** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「16 个 .md；超标 0 个」）。
+- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（6 篇 + 索引）、`ref/`（2 篇：入口 chunk 评估 + 视觉基线变更记录），共 **14** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「14 个 .md；超标 0 个」）。
 
 ### 2.5 公开快照裁剪说明（不是缺陷）
 
 | 现象 | 公开快照 | 内部仓库 | 结论 |
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
-| `scripts/` | 16 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / R35 新增 `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
+| `scripts/` | 19 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / R35 新增 `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
 | `docs/` | 14 篇（README + 三册 + 2 个索引 + 6 篇 ADR + 2 篇 ref；连根目录 3 篇共 17 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
@@ -382,10 +382,41 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 ```bash
 pnpm -r typecheck
 pnpm -r test
+pnpm lint                    # R40：禁 any（apps/web/src）+ 禁裸 !important（样式）
 pnpm --filter @yuedu/web test:mount
 pnpm check:docs
 node scripts/check-release-clean.mjs
 ```
+
+### 5.1.1 R40 加严后的两道闸（web 类型 + lint）
+
+**类型（`apps/web/tsconfig.json` 显式可见）**
+
+| 选项 | 打开前存量 | 打开后 | 处理方式 |
+|---|---|---|---|
+| `noUnusedParameters` | 8 错 / 6 文件 | **0** | 未用形参改 `_` 前缀（`PdfPages`/`page-curl`/`regex-android`/`search-url-template`/2 个测试），不改行为 |
+| `noImplicitReturns` | 0 | **0** | 直接开 |
+| `allowUnreachableCode: false` | 0 | **0** | 直接开 |
+| `noUncheckedSideEffectImports` | 0 | **0** | 直接开（`import './x.css'` 必须解析得到） |
+| `noFallthroughCasesInSwitch` / `useUnknownInCatchVariables` | 0 | **0** | 本来就随 `strict`/base 生效，这里**显式钉住**防静默放松 |
+
+未开（存量太大，留批次 3，数字为 `vue-tsc` 实测）：`exactOptionalPropertyTypes` 170 错 / 73 文件；`noPropertyAccessFromIndexSignature` 483 错 / 44 文件；`noUnusedLocals` 99 错 / 35 文件。全程**没有**新增 `@ts-expect-error` / `as unknown as`。
+
+**lint（零新依赖，`scripts/lint.mjs` 串两条）**
+
+| 规则 | 脚本 | 口径 | 当前基线 |
+|---|---|---|---|
+| 禁显式 `any` | `scripts/check-no-explicit-any.mjs` | 剥注释/字符串后扫 `apps/web/src/**` 的类型位置 | 4 处（全在 `PdfPages.vue` 的 pdf.js 动态句柄） |
+| 禁裸 `!important` | `scripts/check-no-important.mjs` | 只扫 `.vue` 的 `<style>` 块与 `.css/.scss/.less`，剥 CSS 注释 | 24 处（9 个文件；JS 里拼给第三方站点的样式不计） |
+
+两条都是「存量冻结、只减不增」：新增即在 `pnpm lint` 阶段红，并输出 `文件:行`。**为什么不直接清零**：`!important` 是级联覆盖，逐条删会改变渲染（本轮定死「视觉 0 差异」），烧减排 R42/R44；`PdfPages` 的 4 处 `any` 是动态 `import('pdfjs-dist')` 的类型缺口。负例自检在 `node scripts/guardrail-selftest.mjs`（新增 2 条，故意写一条 ⇒ 必红）。
+
+### 5.1.2 测试脚手架与「静态锁」
+
+- **脚手架**：`apps/server/src/__tests__/helpers/ctx.ts` 收口本包重复：`withTempDir()`（原 `live-store`/`epg-sources`/`site-customize` 三份 `withStore` 各写一遍）、`writeTempScript()`（原 `batch-runner-746/753` 两份 `makeChild`），以及行为断言用的 `startServerApp()`（`createApp()` + `inject`，不 `listen`）与 `startUpstream()`（本地假上游）。
+- **`makeCtx` 不统一（本轮结论）**：`git grep -c '^function makeCtx'` 实测 **66** 份，全部在 `packages/{core,engine-*}/src/__tests__`，`apps/server` **0** 份；签名各异（`makeCtx()` / `(html)` / `(http)` / `(pages)` / `(init)`），且 engine 包的测试不能反向依赖 `apps/server`。真统一得先给 core 加一个测试导出面（或独立 `packages/testkit`），属跨包 API 变更，留 R41 专项。
+- **静态锁换行为断言**：判据从「源码里 grep 到某段字符串」改成「起 app → 打真请求 → 断言状态码/响应头/字节」。本轮换掉 5 处：`/api/proxy` 缓存头分流（HLS）、文档补丁闸门、封面 4s 预算、备份不带 TTS Key、`/api/diag` 的 `priority`；保留 4 处源码锁（`browser-session` / `verification-731` / `nav-url-731` / `script-rawtext-783`）——它们锁的是 CDP 调用顺序与「唯一实现」，行为断言要真 Chromium、且无法区分「实现是否重复」，理由写在各自测试文件头。
+
 
 ### 5.2 本轮实测（`11e063a`，Windows，Node v22.23.4，`pnpm -r --workspace-concurrency=1 --no-bail test`）
 
@@ -407,7 +438,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**11/11** 通过（11 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**170/170**，35 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R39 复算（数字只引脚本，不手抄）**：`test-count` **4,266**（4,263 通过 / 2 跳过；Windows 本机 `login-window.test.ts` 另有 1 例环境相关红，单跑同样红，见 R39 回执；Linux 交付口径为 4,261 通过 / 5 跳过）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
+- **R40 复算（数字只引脚本，不手抄）**：`test-count` **4,267**（4,262 通过 / 5 跳过；Linux 交付口径，0 fail —— 基线里 Windows 那例 `login-window.test.ts` 环境红在本机 8/8 复跑不复现，定性见 R40 报告 §0）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。

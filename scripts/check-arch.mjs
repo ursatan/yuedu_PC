@@ -72,6 +72,14 @@ function walk(dir, out = []) {
   return out;
 }
 
+/**
+ * 「生产代码」判据：`.ts` 且不是测试。
+ * R40：`__tests__/` 下的**非 `*.test.ts`** 也是测试代码（如 `helpers/ctx.ts` 的假上游要绑
+ * `http://127.0.0.1:<port>`）⇒ 一并排除；生产文件一个都没被放宽。
+ */
+// Windows 的 walk() 给的是反斜杠路径 ⇒ 分隔符要两种都认（R40 合并时 `__tests__/helpers/ctx.ts` 被误判为产物代码）
+const isProdTs = (f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !/__tests__[\\/]/.test(f);
+
 const rel = (p) => path.relative(ROOT, p).split(path.sep).join('/');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 
@@ -120,7 +128,7 @@ function sccCheck() {
 function fetchCheck() {
   const dir = SERVER_SRC;
   const hits = [];
-  for (const file of walk(dir).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))) {
+  for (const file of walk(dir).filter(isProdTs)) {
     const raw = fs.readFileSync(file, 'utf8').split('\n');
     const code = stripStrings(stripComments(raw.join('\n'))).split('\n');
     code.forEach((line, i) => {
@@ -208,7 +216,7 @@ function webServerCheck() {
 // ---- 6. 硬编码外链字面量（只减不增）----
 function externalUrlCheck() {
   const byFile = {};
-  for (const file of walk(SERVER_SRC).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))) {
+  for (const file of walk(SERVER_SRC).filter(isProdTs)) {
     const code = stripComments(fs.readFileSync(file, 'utf8'));
     const n = (code.match(/https?:\/\//g) ?? []).length;
     if (n) byFile[rel(file)] = n;

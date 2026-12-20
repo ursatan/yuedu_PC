@@ -8,11 +8,10 @@
  * 代理后它只剩我们的 `u=…` ⇒ 还要 `history.replaceState` 把 search 还原成上游那份。
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { test } from 'node:test';
 // `#457`「响应体像不像 HTML 文档」的判据（core 唯一实现，服务端路由与 web 取页共用）
 import { looksLikeHtmlDocument } from '@yuedu/core';
+import { startServerApp, startUpstream } from './helpers/ctx';
 import { docPatchHead, injectProxiedDocPatches } from '../proxy-doc';
 
 const UP = 'https://ha2.dd.frcfwb.cn/t2player.html?url=https://ehapp2.dd.frcfwb.cn/cshort/x.m3u8';
@@ -96,14 +95,37 @@ test('#457 判据：纯文本 / JSON / 清单**不算文档**（补丁绝不注�
   }
 });
 
-test('#457 接线锁：`/api/proxy` 的文档补丁必须先过这条判据', () => {
-  // 批4 C4-1：`/api/proxy` 已搬到 routes/proxy.ts —— 断言位置随之改，判据不变
-  // Task5：proxy 簇二次拆分 ⇒ 文档补丁的闸门落在 routes/proxy/doc-patch.ts，只改读取路径
-  const src = readFileSync(join(process.cwd(), 'src/routes/proxy/doc-patch.ts'), 'utf8');
-  assert.match(
-    src,
-    /!partial && \/html\/i\.test\(type\) && looksLikeHtmlDocument\(docText\)/,
-    '补丁的闸门必须是 content-type **且** body 像文档（两根判据一起）',
-  );
-  assert.match(src, /import \{[\s\S]*looksLikeHtmlDocument[\s\S]*\} from '@yuedu\/core'/, '判据必须来自 core（唯一实现）');
+test('#457 接线（行为）：`/api/proxy` 只给「真文档」打补丁，JSON/文本一律原样', async () => {
+  // R40：原静态锁是 `readFileSync('src/routes/proxy/doc-patch.ts')` + 正则，
+  // 换成「起 app → 打真请求 → 看回包字节」：HTML 必须有 `<base>`，JSON 必须一个字节都不动。
+  const html = '<!doctype html><html><head><title>播放器</title></head><body><div id="app"></div></body></html>';
+  const json = '{"code":0,"data":{"name":"不是文档"}}';
+  const up = await startUpstream({
+    '/player.html': { headers: { 'content-type': 'text/html; charset=utf-8' }, body: html },
+    '/api/list.json': { headers: { 'content-type': 'application/json; charset=utf-8' }, body: json },
+  });
+  const srv = await startServerApp();
+  try {
+    const docRes = await srv.app.inject({
+      method: 'GET',
+      // 查询串只放不带 `://` 的参数：`guardProxyUrl` 会把「一个 URL 里出现两处 `://`」判成源规则拼接错误（400）
+      url: `/api/proxy?u=${encodeURIComponent(`${up.origin}/player.html?token=abc`)}`,
+    });
+    assert.equal(docRes.statusCode, 200);
+    assert.match(docRes.body, /<base href="http:\/\/127\.0\.0\.1:\d+\/player\.html\?token=abc"/,
+      `HTML 文档必须注 <base href=上游>：${docRes.body.slice(0, 300)}`);
+    assert.match(docRes.body, /history\.replaceState/, '页内还原 location.search 的脚本必须一起注入');
+
+    const jsonRes = await srv.app.inject({
+      method: 'GET',
+      url: `/api/proxy?u=${encodeURIComponent(`${up.origin}/api/list.json`)}`,
+    });
+    assert.equal(jsonRes.statusCode, 200);
+    assert.equal(jsonRes.body.includes('<base'), false, `JSON 不得被当文档打补丁：${jsonRes.body.slice(0, 200)}`);
+    assert.equal(jsonRes.body.includes('replaceState'), false, 'JSON 里也不许混进补丁脚本');
+    assert.deepEqual(JSON.parse(jsonRes.body), JSON.parse(json), 'JSON 回包必须逐字等价（补丁不能改字节）');
+  } finally {
+    await srv.stop();
+    await up.close();
+  }
 });

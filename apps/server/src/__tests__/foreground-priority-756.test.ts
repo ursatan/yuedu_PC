@@ -9,18 +9,21 @@
  * 这里锁两层：
  *   · 闸本身的行为（忙碌等待/封顶/计数）；
  *   · 路由接线（三条交互路径都必须成对 enter/leave，`/api/diag` 必须暴露 priority）。
+ *
+ * R40：`/api/diag` 那部分已换成**行为断言**（起 app → 打 `/api/diag` → 看 `priority` 字段）；
+ * 剩下的 `/api/run`、`/api/run/stream`、`/api/aggregate/search` 仍是**源码层锁** ——
+ * 要行为断言得先有能跑起来的真源（本仓不带源，测试里只能造假引擎），而假引擎跑不出
+ * 「8~9s 的图片解密挤占」这个现场；换成空转断言反而会丢掉这条锁的意图，故保留并注明。
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { startServerApp } from './helpers/ctx';
 import { createForegroundGate } from '../foreground-gate';
 
 // 批3：路由装配已搬到 app.ts（index.ts 只剩启动）—— 断言位置随之改，判据不变
 const APP = readFileSync(join(process.cwd(), 'src/app.ts'), 'utf8');
-// 批4 C4-7：`/api/diag` 已原样搬到 routes/system.ts —— 只改断言位置，判据（正则）一字不动
-// Task5：system 簇二次拆分 ⇒ `/api/diag` 落在 routes/system/diag.ts，只改读取路径
-const SYSTEM = readFileSync(join(process.cwd(), 'src/routes/system/diag.ts'), 'utf8');
 // 批4 C4-11：/api/run、/api/run/stream、/api/aggregate/search 已原样搬到 routes/run.ts
 // —— 只改断言位置，判据（正则）一字不动
 const RUN = readFileSync(join(process.cwd(), 'src/routes/run.ts'), 'utf8');
@@ -87,11 +90,33 @@ test('#756 接线：/api/run 与 /api/run/stream 都登记前台在飞', () => {
   assert.match(stream, /foregroundGate\.leave\(\)/, '/api/run/stream 必须在 finally 释放');
 });
 
-test('#756 接线：聚合搜索登记前台；图片解密走 waitIdle；diag 暴露 priority', () => {
+test('#756 接线（行为）：/api/diag 暴露 priority 快照，?reset=1 清累计量但保留在飞计数', async () => {
+  // R40：原来这两条是 `readFileSync('routes/system/diag.ts')` 的正则，改成真打接口看字段。
+  const srv = await startServerApp();
+  try {
+    const plain = await srv.app.inject({ method: 'GET', url: '/api/diag' });
+    assert.equal(plain.statusCode, 200, `diag 应可读：${plain.body.slice(0, 200)}`);
+    const body = JSON.parse(plain.body) as {
+      priority?: { busy?: number; peak?: number; decode?: Record<string, number> };
+    };
+    assert.equal(typeof body.priority, 'object', 'diag 必须暴露 priority（否则现场无法判「谁在挤前台」）');
+    assert.equal(typeof body.priority?.busy, 'number');
+    assert.equal(typeof body.priority?.peak, 'number');
+    assert.equal(typeof body.priority?.decode?.runs, 'number');
+
+    const reset = await srv.app.inject({ method: 'GET', url: '/api/diag?reset=1' });
+    assert.equal(reset.statusCode, 200);
+    const after = JSON.parse(reset.body) as { priority?: { busy?: number; peak?: number; decode?: Record<string, number> } };
+    assert.equal(after.priority?.peak, 0, '?reset=1 必须清零峰值');
+    assert.equal(after.priority?.decode?.runs, 0, '?reset=1 必须清零累计执行数');
+  } finally {
+    await srv.stop();
+  }
+});
+
+test('#756 接线：聚合搜索登记前台；图片解密走 waitIdle（源码层锁，保留理由见文件头）', () => {
   const agg = routeBlock(RUN, "'/api/aggregate/search'", 'return { registerRun, registerRunStream, registerAggregate };');
   assert.match(agg, /foregroundGate\.enter\(\)/);
   assert.match(agg, /foregroundGate\.leave\(\)/);
   assert.match(APP, /foregroundGate\.waitIdle\(\)/, '图片解密必须先等前台空闲');
-  assert.match(SYSTEM, /priority: foregroundGate\.snapshot\(\)/, '/api/diag 必须暴露 priority');
-  assert.match(SYSTEM, /foregroundGate\.resetCounters\(\)/, '?reset=1 必须清优先级计数');
 });

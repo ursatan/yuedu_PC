@@ -28,7 +28,7 @@ function epubEntries(bytes: Uint8Array): { names: string[]; text: (n: string) =>
   };
 }
 
-const imgChapter = (url: string, srcs: string[]): string[] => srcs.map((s) => `<img src="${s}">`).concat(['正文']);
+const imgChapter = (_url: string, srcs: string[]): string[] => srcs.map((s) => `<img src="${s}">`).concat(['正文']);
 
 test('#626 同一张图跨章只下一次；相对地址按章 URL 补全', async () => {
   const asked: string[] = [];

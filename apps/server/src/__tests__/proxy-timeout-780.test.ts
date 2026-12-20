@@ -7,9 +7,9 @@
  *   · 普通非图片 20s、`range` 60s（既有行为不动）。
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { startServerApp } from './helpers/ctx';
 import { PROXY_HEADER_TIMEOUT_MS, isImageProxyRequest, proxyHeaderTimeoutMs } from '../proxy-timeout';
 
 test('#1009 ①：cover=1 ⇒ 4s（严格超时）', () => {
@@ -54,23 +54,31 @@ test('#1009 ⑦：四档常量与函数返回值一致', () => {
   assert.equal(PROXY_HEADER_TIMEOUT_MS.range, 60_000);
 });
 
-test('#1009 ⑧ 接线锁：主请求/桌面 UA/5xx 重试都用同一档；封面走独立 lane；体预算 4s+3s', () => {
-  // 批4 C4-1：`/api/proxy` 已搬到 routes/proxy.ts —— 断言位置随之改，判据不变
-  // Task5：proxy 簇二次拆分 ⇒ GET 半边落在 routes/proxy/get.ts，只改读取路径
-  const src = readFileSync(fileURLToPath(new URL('../routes/proxy/get.ts', import.meta.url)), 'utf8');
-  assert.match(src, /const headerTimeoutMs = proxyHeaderTimeoutMs\(\{ \.\.\.req\.query, image: imageRequest \}, !!range\)/);
-  const uses = [...src.matchAll(/timeout: headerTimeoutMs,/g)].length;
-  // 主请求 / 桌面 UA 补发 / 5xx 重试
-  assert.equal(uses, 3, `三处上游请求都应使用 headerTimeoutMs，实际 ${uses} 次`);
-  // 封面：独立 lane，不再豁免业务熔断（由 cover-gate 负责）
-  const lanes = [...src.matchAll(/lane: 'cover' as const/g)].length;
-  assert.equal(lanes, 3, `封面的三处上游请求都应带 lane:'cover'，实际 ${lanes} 次`);
-  assert.equal([...src.matchAll(/countBreaker: false, bypassBreaker: true/g)].length, 0, '旧豁免应已移除');
-  // 响应体预算：封面 3s，正文图 10s
-  const at = src.indexOf('const imageDeadline');
-  assert.ok(at >= 0, '未找到 imageDeadline（响应体预算）');
-  const block = src.slice(at, at + 320);
-  assert.ok(block.includes('3_000'), `封面响应体预算应为 3s：${block}`);
-  assert.ok(block.includes('10_000'), `正文图响应体预算应保持 10s：${block}`);
-  assert.ok(!block.includes('headerTimeoutMs'), '响应头预算不得混进响应体预算');
+test('#1009 接线（行为）：封面 lane 的上游预算真的是 4s（上游 6s 才回头，我们 4s 就放弃）', async () => {
+  // R40：原静态锁是「get.ts 里 `timeout: headerTimeoutMs,` 出现 3 次」这类源码计数，
+  // 改了写法就假红。改成真请求：上游故意慢 6s，封面请求必须在 ~4s 判超时（普通档 20s 不受影响）。
+  const slow = createServer((_req, res) => {
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'image/png' });
+      res.end('PNG');
+    }, 6000);
+  });
+  await new Promise<void>((r) => slow.listen(0, '127.0.0.1', () => r()));
+  const port = (slow.address() as { port: number }).port;
+  const srv = await startServerApp();
+  try {
+    const t0 = Date.now();
+    const res = await srv.app.inject({
+      method: 'GET',
+      url: `/api/proxy?u=${encodeURIComponent(`http://127.0.0.1:${port}/slow-cover.png`)}&cover=1`,
+    });
+    const ms = Date.now() - t0;
+    assert.equal(res.statusCode, 502, `慢封面应判上游失败，实际 ${res.statusCode}：${res.body.slice(0, 160)}`);
+    assert.match(res.body, />4000ms/, `失败原因里要带上实际预算 4000ms：${res.body.slice(0, 200)}`);
+    assert.ok(ms >= 3_800 && ms < 5_900, `应在 4s 档放弃（上游 6s 才回），实测 ${ms}ms`);
+  } finally {
+    await srv.stop();
+    slow.closeAllConnections?.();
+    slow.close();
+  }
 });

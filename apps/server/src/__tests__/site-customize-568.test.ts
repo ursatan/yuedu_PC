@@ -5,21 +5,16 @@
  * 而「空内容 = 删除」这类语义如果只写在 UI 里，换个入口（API 直调）就会留下空记录。
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { withTempDir } from './helpers/ctx';
 import { createSiteCustomizeStore } from '../site-customize-store';
 
 function withStore(fn: (file: string, store: ReturnType<typeof createSiteCustomizeStore>) => void): void {
-  const dir = mkdtempSync(join(tmpdir(), 'yuedu-sc-'));
-  const file = join(dir, 'site-customize.json');
-  try {
-    fn(file, createSiteCustomizeStore(file));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // R40：样板收敛到 `helpers/ctx.ts`
+  withTempDir('yuedu-sc-', (dir) => fn(join(dir, 'site-customize.json'), createSiteCustomizeStore(join(dir, 'site-customize.json'))));
 }
 
 test('#568 存储：新增/覆盖/排序，落盘可重新读回', () => {

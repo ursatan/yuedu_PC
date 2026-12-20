@@ -31,8 +31,32 @@
     "verbatimModuleSyntax": false,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
+    /**
+     * R40 批次 2：开 4 项、定 3 项（存量 × 结果见 docs/guides 与 R40 报告）。
+     *
+     * | 选项 | 打开前存量 | 打开后 |
+     * |---|---|---|
+     * | `noUnusedParameters` | 8 错 / 6 文件 | **0**（未用形参改 `_` 前缀，行为不变） |
+     * | `noImplicitReturns` | 0 | **0** |
+     * | `allowUnreachableCode: false` | 0 | **0** |
+     * | `noUncheckedSideEffectImports` | 0 | **0**（`import './x.css'` 必须能被解析到） |
+     *
+     * 另有 3 项「本来就已经在生效」，这里**显式钉住**，防止以后改 `tsconfig.base.json`
+     * 时被静默放松（0 错）：`noImplicitOverride`（上一行）、`noFallthroughCasesInSwitch`、
+     * `useUnknownInCatchVariables`（`strict` 自带，但没人看得见 ⇒ 写出来）。
+     *
+     * 本轮**没开**（存量太大，留给批次 3）：
+     *  · `exactOptionalPropertyTypes` 170 错 / 73 文件（99×TS2379：`{ x: undefined }` 传给可选属性）
+     *  · `noPropertyAccessFromIndexSignature` 483 错 / 44 文件（TS4111：`cfg.foo` → `cfg['foo']`）
+     *  · `noUnusedLocals` 99 错 / 35 文件（67×TS6133 + 32×TS6196，多为可删的 `import type`）
+     */
     "noUnusedLocals": false,
-    "noUnusedParameters": false
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "allowUnreachableCode": false,
+    "noUncheckedSideEffectImports": true,
+    "noFallthroughCasesInSwitch": true,
+    "useUnknownInCatchVariables": true
   },
   "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue", "tests/**/*.ts"]
 }
