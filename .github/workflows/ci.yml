@@ -4,6 +4,8 @@
 # typecheck / test / check:docs，内部脚本（check:release、pnpm yuedu、test:scripts 等）
 # 与 scripts/*.mts 都被 scripts/build-public-tree.mjs 裁掉了 ⇒ CI 不得调用它们。
 # 因此闸门 = 递归 typecheck + 递归 test + Web 挂载用例 +（ubuntu）性能基线。
+# R34 起再加三条「非发布门禁」：依赖环 / 文档体积 / 文档数字对账（全部 node 直调，
+# 并配 scripts/guardrail-selftest.mjs 证明它们会红）。
 #
 # 两个 job 都跑：文件关联 / 形态默认目录 / 侧车资产这类规则在 Windows 与 POSIX
 # 上语义不同（`path.win32` vs `path.posix`），只跑 ubuntu 会漏掉 Windows 侧回归。
@@ -42,6 +44,25 @@ jobs:
       - name: pnpm install
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      # R34（PP-02）：三条**非发布**门禁只许 `node scripts/xxx.mjs` 直调。
+      # 公开树会裁掉根 package.json 的脚本名（pruneRootScripts），`pnpm run check:xxx` 在这里不存在；
+      # 三个脚本本身在 KEEP 白名单里，node 直调是公开快照唯一可用形态。
+      - name: 依赖环（core + sidecar-jvm，SCC 必须 0）
+        run: |
+          node scripts/cycle-check.mjs packages/core
+          node scripts/cycle-check.mjs packages/sidecar-jvm
+
+      - name: 文档体积（scripts/docs-size.mjs）
+        run: node scripts/docs-size.mjs
+
+      # 负例自检：把回边加回临时副本必红、把文档数字改错必红（证明上面两条不是「永远绿」）
+      - name: 门禁负例自检（scripts/guardrail-selftest.mjs）
+        run: node scripts/guardrail-selftest.mjs
+
+      # 架构五条：包内环 / 裸 fetch 白名单 / facade→engine / reader 导出冻结 / Web 跨层引用
+      - name: 架构判据五条（scripts/check-arch.mjs）
+        run: node scripts/check-arch.mjs
+
       - name: pnpm -r typecheck
         run: pnpm -r typecheck
 
@@ -52,6 +73,11 @@ jobs:
       # `apps/web` 的构建期常量替换都只在 build 时暴露）⇒ 单独跑一次生产构建。
       - name: pnpm --filter @yuedu/web build
         run: pnpm --filter @yuedu/web build
+
+      # R34：文档数字对账（判据「不一致 = 0」，SKIP 允许 >0：公开树只覆盖公开锚点）。
+      # 放在 build 之后，首屏字节两条锚点才能取到真实值。
+      - name: 文档数字对账（scripts/check-docs-numbers.mjs）
+        run: node scripts/check-docs-numbers.mjs
 
       - name: pnpm --filter @yuedu/web test:mount
         run: pnpm --filter @yuedu/web test:mount

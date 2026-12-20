@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { join, resolve } from 'node:path';
 
 import { readZip } from '@yuedu/core';
-import { findJavaBin } from './index';
+import { findJavaBin } from './java-bin';
 
 /** 产物缓存版本：**改工具版本 / 改桩内容必须 +1** */
 export const DEX_CACHE_VERSION = 1;

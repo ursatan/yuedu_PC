@@ -21,12 +21,15 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const GUIDES = path.join(ROOT, 'docs', 'guides');
+/** `--guides <dir>`：只给门禁负例自检用（拿一份改坏的副本证明「不一致必红」），默认仍是 docs/guides */
+const guidesArg = process.argv.indexOf('--guides');
+const GUIDES = guidesArg > 0 && process.argv[guidesArg + 1] ? path.resolve(ROOT, process.argv[guidesArg + 1]) : path.join(ROOT, 'docs', 'guides');
 /** 来源取不到 ≠ 数字错：跳过并 warning，不改变退出码 */
 const SKIP = Symbol('skip');
 
 const toNum = (s) => Number(String(s).replace(/[,\s]/g, ''));
-const readText = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+// 负例自检会把 `docs/guides` 复制到系统临时目录（可能在仓库外、甚至跨盘）⇒ 绝对路径必须直用
+const readText = (rel) => fs.readFileSync(path.isAbsolute(rel) ? rel : path.join(ROOT, rel), 'utf8');
 const countLines = (rel) => {
   const lines = readText(rel).split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
@@ -98,6 +101,28 @@ function docFiles() {
   return walk(path.join(ROOT, 'docs')).length;
 }
 const def = (id, label, anchor, pick, from, float) => ({ id, label, anchor, pick, from, float });
+
+/** `audit-ui.mjs --json` 只跑一次（四个指标共用）；脚本缺失/失败 ⇒ SKIP */
+let auditUiJson;
+function auditUi() {
+  if (auditUiJson === undefined) {
+    try {
+      const out = execFileSync(process.execPath, [path.join(ROOT, 'apps', 'web', 'scripts', 'audit-ui.mjs'), '--json'], {
+        cwd: ROOT,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      auditUiJson = JSON.parse(out);
+    } catch {
+      auditUiJson = null;
+    }
+  }
+  return auditUiJson;
+}
+const fromAudit = (pick) => () => {
+  const j = auditUi();
+  return j ? { expect: pick(j), command: 'node apps/web/scripts/audit-ui.mjs --json' } : SKIP;
+};
 
 /** `check-el-registry.mjs` 的输出只跑一次（三个指标共用），避免同一份检查跑三遍 */
 let elRegistryOut;
@@ -175,6 +200,26 @@ const METRICS = [
     const r = elRegistry();
     return r ? { expect: r.sites, command: 'node apps/web/scripts/check-el-registry.mjs → "el-* 标签 N 种 M 处"' } : SKIP;
   }),
+  /** R34 新增：侧车包内环（锚点「scc-sidecar-jvm」，取数 `cycle-check`） */
+  def('scc-sidecar-jvm', 'sidecar-jvm 包内环', /scc-sidecar-jvm/, /包内环\s*\*{0,2}(\d+)/, () => {
+    const out = execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'cycle-check.mjs'), 'packages/sidecar-jvm'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    });
+    const m = out.match(/SCC\s+(\d+)/);
+    return m ? { expect: Number(m[1]), command: 'node scripts/cycle-check.mjs packages/sidecar-jvm → "SCC N 个"' } : SKIP;
+  }),
+  /** R34 新增：bat 写死本机绝对路径（锚点「bat-abs-path」，取数 start-server.bat 的盘符路径） */
+  def('bat-abs-path', 'bat 写死本机路径', /bat-abs-path/, /写死本机绝对路径\s*\*{0,2}(\d+)/, () => {
+    const text = readText('start-server.bat');
+    const n = (text.match(/[A-Za-z]:\\/g) || []).length;
+    return { expect: n, command: 'start-server.bat 里 `[A-Za-z]:\\` 出现次数（0 = 全部改成 %~dp0）' };
+  }),
+  /** R34 新增：UI 债四类指标（锚点各自独立，取数 `audit-ui.mjs --json`） */
+  def('audit-contrast', '对比度失败声明点', /audit-contrast/, /失败\s*\*{0,2}(\d+)/, fromAudit((j) => j.contrast.failNodes)),
+  def('audit-font-11', '≤11px 字号声明', /audit-font-11/, /≤11px\s*\*{0,2}(\d+)/, fromAudit((j) => j.fontSize.le11)),
+  def('audit-fake-button', '假按钮', /audit-fake-button/, /@click`?\s*\*{0,2}(\d+)/, fromAudit((j) => j.fakeButtons.count)),
+  def('audit-media', '@media 块', /audit-media/, /@media[^\n]*?(\d+)\*{0,2}\s*块/, fromAudit((j) => j.media.blocks)),
 ];
 
 /** 数字比数字（容差 0.005 给 kB 两位小数）；带 `/` 的（如 11/11）按串比 */
@@ -187,7 +232,7 @@ function same(docRaw, expect, float) {
 const rows = [];
 const checked = new Set();
 for (const name of fs.readdirSync(GUIDES).filter((f) => f.endsWith('.md')).sort()) {
-  const file = 'docs/guides/' + name;
+  const file = path.relative(ROOT, path.join(GUIDES, name)).split(path.sep).join('/');
   readText(file).split('\n').forEach((line, i) => {
     for (const m of METRICS) {
       if (!m.anchor.test(line)) continue;
@@ -207,6 +252,12 @@ const SKIP_NOTE = {
   'bundle-raw': '首屏未构建属正常',
   'bundle-gzip': '首屏未构建属正常',
   'docs-count': '内部树含 docs/rounds，篇数口径只在公开快照成立',
+  'audit-contrast': 'UI 度量脚本缺失或输出非 JSON',
+  'audit-font-11': 'UI 度量脚本缺失或输出非 JSON',
+  'audit-fake-button': 'UI 度量脚本缺失或输出非 JSON',
+  'audit-media': 'UI 度量脚本缺失或输出非 JSON',
+  'scc-sidecar-jvm': 'cycle-check 或 sidecar-jvm 目录缺失',
+  'bat-abs-path': 'start-server.bat 缺失',
 };
 const code = bad.length ? 1 : checked.size ? 0 : 2;
 if (process.argv.includes('--json')) {

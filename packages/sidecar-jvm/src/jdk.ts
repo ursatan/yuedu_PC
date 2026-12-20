@@ -13,7 +13,7 @@
  */
 import { execFileSync, execSync } from 'node:child_process';
 
-import { findJavaBin } from './index';
+import { findJavaBin } from './java-bin';
 
 export interface JdkProbe {
   ok: boolean;

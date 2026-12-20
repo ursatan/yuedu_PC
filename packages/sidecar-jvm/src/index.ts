@@ -13,6 +13,8 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 
+import { findJavaBin } from './java-bin';
+
 export interface JvmSidecarOptions {
   /** 运行时资产目录（SpiderRunner.java 放在 assets/ 下） */
   assetsDir?: string;
@@ -101,17 +103,9 @@ export interface JvmSidecar {
   dispose(): void;
 }
 
-/** 从 JAVA_HOME 或 PATH 找可执行文件 */
-export function findJavaBin(name: 'java' | 'javac' | 'jar', explicit?: string): string {
-  if (explicit) return explicit;
-  const home = process.env['JAVA_HOME'];
-  if (home) {
-    const exe = process.platform === 'win32' ? `${name}.exe` : name;
-    const p = join(home, 'bin', exe);
-    if (existsSync(p)) return p;
-  }
-  return name; // 交给 PATH 解析
-}
+// `findJavaBin` 落在叶子模块 `java-bin.ts`：dex/guard-dex/jdk/stubs 都要用它，
+// 放在这里会让它们反向 import 本文件，形成 5 文件静态环（R34 环归零）。
+export { findJavaBin } from './java-bin';
 
 /** Java 堆栈行判断（MisaTV 的 JvmStderrFilter 同源思路：只留首行与次数） */
 function isStackNoise(line: string): boolean {

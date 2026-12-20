@@ -34,7 +34,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 
 import { readZip } from '@yuedu/core';
 import { createDexTool } from './dex';
-import { findJavaBin } from './index';
+import { findJavaBin } from './java-bin';
 
 /** 修复逻辑版本：改算法必须 +1，否则旧 jar 会命中缓存 */
 export const GUARD_DEX_VERSION = 2;

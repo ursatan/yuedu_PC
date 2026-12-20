@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
-import { findJavaBin } from './index';
+import { findJavaBin } from './java-bin';
 
 export interface StubJarOptions {
   /** sidecar 包的 assets 目录（其下有 `stubs/`） */

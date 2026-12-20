@@ -130,11 +130,35 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 | 现象 | 公开快照 | 内部仓库 | 结论 |
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
-| `scripts/` | 9 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
+| `scripts/` | 13 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
 | `docs/` | 13 篇（README + 三册 + 2 个索引 + 6 篇 ADR + 1 篇 ref；连根目录 3 篇共 16 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
-唯一保留的漂移项：`start-server.bat` 4 处写死本机绝对路径（`:24/:43/:152/:220`），保留为 P2。修法是 `%~dp0` 推导仓库根，属独立小改，不在文档轮处理。
+`start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
+
+### 2.6 R34 度量口径（数字只许引用脚本输出）
+
+PP-03 的约束：UI/运行期/视觉三类数字**先落脚本、再引用**；与 12-20 评估原值有差异时写清口径差，不是谁错。
+
+| 指标 | 当前值 | 取数命令 |
+|---|---:|---|
+| 对比度失败（`audit-contrast`，自足对） | 失败 **72** 处 | `node apps/web/scripts/audit-ui.mjs --json` |
+| 小字号（`audit-font-11`） | ≤11px **288** 处（≤11.5px 438） | 同上 |
+| 假按钮（`audit-fake-button`） | `@click` **140** 处 | 同上 |
+| `@media`（`audit-media`） | **25** 块 / 16 个文件 | 同上 |
+| 侧车包内环（`scc-sidecar-jvm`） | 包内环 **0** 个 | `node scripts/cycle-check.mjs packages/sidecar-jvm` |
+| bat 写死路径（`bat-abs-path`） | 写死本机绝对路径 **0** 处 | `grep -nE '[A-Za-z]:\\\\' start-server.bat` |
+
+口径差（与 §9.4 的评估值对照）：
+
+- 对比度：评估 **307** 是 DOM 节点（含继承背景与 Element Plus 内部样式）；脚本只判「同一条规则同时给了 `color` 与 `background`」的**自足对**（242 对），因此 72 是「静态可判定失败」的下界，继承背景的 1,087 处单列 `unpaired`，不是通过。
+- 小字号：评估 **293 / 444**，脚本 **288 / 438**；差 5–6 条来自 `@font-face`/`@keyframes` 内声明与 `rem` 折算口径，脚本只数规则内的 `px` 字面量。
+- 假按钮：评估与脚本都是 **140**（同一正则 `<(div|span|li)\\b[^>]*?@click`）。
+- `@media`：评估 **22 块 / 15 个 `.vue`**，脚本 **25 块 / 16 个文件**（含 `styles/theme.css` 的 2 块，且按 `<style>` 块计）。
+- 运行期：`measure-firstscreen.mjs` 弱网口径 150 ms RTT / 400 kbps；本机对静态 `dist`（无 API）实测 LCP 中位数 **18,136 ms**，与评估 8,616 ms 不可直接比（评估未限速到 400 kbps，且服务端接口在场）。
+- 视觉：`visual-baseline.mjs` 3 页 × 3 视口 = 9 图，同机连跑两次 0 像素差；基线图入库按 PP-01 留到 R36。
+- FLK-01 取证：`node scripts/flk-probe.mjs --single 10 --full 10`（单跑/全量各 10 次，输出红率与失败日志）；R34 本机实测单跑 **0/10**、全量 **0/10**，未复现 ⇒ 按「没样本不许改」未动测试与产品代码。
+- 架构五条：`node scripts/check-arch.mjs` 实测 **5/5**——包内环 0、裸 `fetch` **8 处**（回环自调不计，R39 目标 0）、facade 无 `@yuedu/engine-`、reader store 导出冻结 6 个、Web 不跨层 import 服务端。
 
 ---
 
@@ -838,7 +862,7 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 
 ## 10. 后续迭代（服务端 16 条有效项）
 
-评估报告原列 18 条。剔除 2 条受公开快照影响的误报后，**16 条有效**；另保留 1 条 P2（`start-server.bat`）。状态以 `c5be11f` 为准。
+评估报告原列 18 条。剔除 2 条受公开快照影响的误报后，**16 条有效**；P2-bat 已在 R34 关闭。状态以 `c5be11f` 起算、R34 增量单独标注。
 
 | ID | 问题 | 影响 / 证据 | 建议修法 | 状态 |
 |---|---|---|---|---|
@@ -847,7 +871,7 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 | P1-1 | `app.ts` 过大、DI 隐式 | 曾 1.2 万行；现拆出 `app-deps.ts` / `app-dispose.ts` / `routes/index.ts` | 继续按路由簇外移，保持注册顺序契约 | **部分** |
 | P1-2 | `/api/*` 无入站鉴权 | 只靠 127.0.0.1 + CORS；本机进程可调 restart/shutdown | 本机 token 或 Unix socket；先评估桌面端调用点 | 未做 |
 | P1-3 | 错误形状不统一 | 4 套面并存；少数 200+`{error}` | 只约束新代码（[ADR-0005](../adr/ADR-0005-error-codes-new-code-only.md)） | 规则已定，存量未动 |
-| P1-4 | 文档/脚本漂移 | 5 脚本 + 17 根脚本 + 768 docs 只在内部；`start-server.bat` 4 处写死本机绝对路径 | 快照不修；仅修 bat 路径 | **降级**为 P2-bat |
+| P1-4 | 文档/脚本漂移 | 5 脚本 + 17 根脚本 + 768 docs 只在内部；`start-server.bat` 4 处写死本机绝对路径 | 快照不修；仅修 bat 路径 | **降级**为 P2-bat（R34 已修 bat） |
 | P1-5 | 静态资源同步读 | `readFileSync`（license/静态托管）阻塞事件循环 | 启动时预读或 `createReadStream` | 未做 |
 | P1-6 | 无可用 CI | `.github/workflows/ci.yml` 已写但无首次运行记录 | 先让 ubuntu job 绿，再加 windows | 未完成 |
 | P1-7 | TTS Key 明文 | `tts-engines.json` 的 `writeFileSync` 无 chmod/加密（`tts-store.ts:54`） | 复用 vault 的 `sealJsonFile`；与备份排除联动 | 未做 |
@@ -859,7 +883,7 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 | P2-5 | 路由快照靠 inject | 211 叶子变化无显式基线 | 单独的路由树快照测试（排除顺序噪声） | 未做 |
 | P2-6 | dispose 仍有缺口 | `index.ts` 退出不 `await app.close()` | 在非 `exit` 路径补 close，`exit` 保持同步 | 未做 |
 | P2-7 | env 无校验 | 端口/目录/超时拼错时静默回落 | 启动时集中校验并 fail-fast（保留兼容默认） | 未做 |
-| P2-bat | `start-server.bat` 写死路径 | 4 处本机绝对路径（`:24/:43/:152/:220`） | `%~dp0` 推导仓库根 | 保留 P2 |
+| P2-bat | `start-server.bat` 写死路径 | 4 处本机绝对路径（旧 `:24/:43/:152/:220`） | `%~dp0` 推导仓库根 | **已修（R34）**，`bat-abs-path` = 0 |
 
 > 已撤回：P2-8「docs 体检超标」——公开快照只有 1 篇，`check:docs` 通过；内部 768 篇超标 0。这是快照裁剪，不是缺陷。
 

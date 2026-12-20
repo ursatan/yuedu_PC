@@ -21,7 +21,8 @@ rem  The web UI (apps/web/dist) is served by this same process.
 rem ============================================================
 rem  NOTE: keep this file pure ASCII. cmd.exe reads .bat as ANSI(GBK);
 rem  non-ASCII bytes here break line parsing and the script fails.
-cd /d F:\yuedu_PC
+rem R34: repo root from this script's own location (%~dp0 ends with a backslash)
+cd /d "%~dp0"
 
 rem ---- fallback guard: the server bundle is a BUILD OUTPUT --------------
 rem server-bundle.mjs is gitignored, so a fresh clone (or a wiped
@@ -40,7 +41,7 @@ rem Both are overridable from the environment; the defaults below are this
 rem machine's usual layout. server.pid / cookies.json are derived from the
 rem SAME directory (server side), so overriding this one keeps them in sync.
 if not defined PORT set "PORT=3000"
-if not defined YUEDU_DATA_DIR set "YUEDU_DATA_DIR=F:\yuedu_PC\data"
+if not defined YUEDU_DATA_DIR set "YUEDU_DATA_DIR=%~dp0data"
 
 rem ---- pick a node interpreter (no hardcoded machine path) ----------
 rem  Order (2026-12-09): explicit override -> node on PATH -> WorkBuddy's
@@ -149,7 +150,7 @@ exit /b 1
 
 :portok
 
-set YUEDU_SERVER_DIR=F:\yuedu_PC\apps\desktop
+set "YUEDU_SERVER_DIR=%~dp0apps\desktop"
 
 rem ---- #787: CPU priority for the server-side node ---------------------
 rem #786 proved the node main thread spent ~92% of wall time as READY
@@ -217,7 +218,7 @@ chcp 65001 >nul
 if not "%YUEDU_CPU_LAUNCH%"=="1" goto :runplain
 rem #787: launched through the job-object helper so priority also covers
 rem the node children the server forks. Exit code still propagates.
-powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "F:\yuedu_PC\scripts\run-node-cpu.ps1" -Node "%NODE%" -NodeArgs "--max-old-space-size=4096 apps\desktop\server-bundle.mjs" -Priority "%YUEDU_CPU_PRIORITY%"
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0scripts\run-node-cpu.ps1" -Node "%NODE%" -NodeArgs "--max-old-space-size=4096 apps\desktop\server-bundle.mjs" -Priority "%YUEDU_CPU_PRIORITY%"
 goto :randone
 :runplain
 "%NODE%" --max-old-space-size=4096 apps\desktop\server-bundle.mjs
@@ -241,7 +242,7 @@ echo [YueDu] node.exe not found.
 echo [YueDu] This .bat is a DEVELOPER helper. Normal users should run YueDu.exe
 echo [YueDu] -- or "YueDu.exe --server-only" -- which carries its own Node 22
 echo [YueDu] and needs nothing installed.
-echo [YueDu] To keep using this .bat: install Node 22 LTS, or set YUEDU_NODE_EXE
+echo [YueDu] To keep using this .bat: install Node 22.18+ (root package.json engines), or set YUEDU_NODE_EXE
 echo [YueDu] to a node.exe path.
 echo.
 pause
