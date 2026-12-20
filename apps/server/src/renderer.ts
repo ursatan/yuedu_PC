@@ -27,6 +27,8 @@ import { createRequire } from 'node:module';
 import { buildDumpDomArgs, findChromium } from '@yuedu/core';
 // `#568` P3 站点定制：渲染输出补注入（与 Web 阅读壳 `injectSiteCustomize` **同一份实现**）
 import { injectSiteCustomize, type SiteCustomize } from '@yuedu/core';
+// R39：渲染层两个出站口（L1 静态抓取 / R 远端渲染）统一走 core `HttpClient`
+import { createHttpClient, type HttpClient } from '@yuedu/core';
 // `#453`（D13 = A+B）：常驻浏览器会话 —— 有该源的会话就用真浏览器渲染（登录态/cookie/TLS 指纹都带得上）
 import { liveSessionCount, render as renderWithSession } from './browser-session';
 
@@ -166,17 +168,20 @@ async function loadCdpDriver(): Promise<null | {
   }
 }
 
+/** L1 静态抓取默认出口（R39：裸 fetch → HttpClient；测试可注入 client） */
+const rendererHttp = createHttpClient();
+
 /** 静态抓取（L1 兜底；也是所有渲染层失败时的最后退路） */
-async function fetchStatic(url: string, req: RenderRequest): Promise<string> {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 15_000);
+export async function fetchStatic(
+  url: string,
+  req: RenderRequest,
+  client: HttpClient = rendererHttp,
+): Promise<string> {
   try {
-    const r = await fetch(url, { headers: req.headers, redirect: 'follow', signal: ctrl.signal });
-    return r.ok ? await r.text() : '';
+    const r = await client.request(url, { headers: req.headers, timeout: 15_000 });
+    return r.status >= 200 && r.status < 300 ? String(r.body) : '';
   } catch {
     return '';
-  } finally {
-    clearTimeout(t);
   }
 }
 
@@ -188,6 +193,11 @@ export interface RendererOptions {
    * 由 `index.ts` 注入（读本地配置），渲染器本身**不持有**配置，避免两处真相源。
    */
   customizeFor?: (url: string) => SiteCustomize | null;
+  /**
+   * R39：出站 client 可注入（默认模块级 `HttpClient`）。
+   * 测试用它把远端渲染 / L1 抓取指到本地假服务器，同时保留真实 wire 语义。
+   */
+  httpClient?: HttpClient;
 }
 
 /** 结果像 HTML 才补注入（`sourceRegex` 命中的是 URL，不能往里塞标签）。 */
@@ -215,17 +225,18 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
   };
 
   const renderRaw = async (url: string, req: RenderRequest = {}): Promise<string> => {
+    const client = opts.httpClient ?? rendererHttp;
     // R：远端渲染服务（自建 browserless / puppeteer 服务）
     if (remoteUrl) {
       try {
-        const r = await fetch(remoteUrl, {
+        const r = await client.request(remoteUrl, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ url, ...req }),
-          signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+          timeout: DEFAULT_TIMEOUT_MS,
         });
-        if (r.ok) {
-          const text = await r.text();
+        if (r.status >= 200 && r.status < 300) {
+          const text = String(r.body);
           if (text) return text;
         }
       } catch {
@@ -306,7 +317,7 @@ export function createLayeredRenderer(opts: RendererOptions = {}): WebRenderer {
       }
     }
     // L1：静态抓取
-    return fetchStatic(url, req);
+    return fetchStatic(url, req, client);
   };
 
   /** `#568` 对外入口：所有分层结果统一过定制注入（见 `withCustomize` 头注）。 */

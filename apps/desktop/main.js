@@ -3420,6 +3420,37 @@ function repairGreenShortcuts() {
 }
 
 /**
+ * R39 **CSP（Report-Only）**：主窗加载的 `index.html` 与其下所有静态响应共用这一条策略。
+ * 先只报告不拦截（阅读器 iframe 直接上强制模式会白屏）；`YUEDU_CSP=0` 可临时关闭。
+ * 实测 0 违规的命令与三条路径见 `docs/ref/R39-network-boundary.md`。
+ */
+const R39_CSP_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*",
+  "media-src 'self' data: blob: http://127.0.0.1:* http://localhost:*",
+  "font-src 'self' data:",
+  "connect-src 'self' ws: wss:",
+  "frame-src 'self' data: blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join('; ');
+
+function installCspReportOnly() {
+  if (process.env.YUEDU_CSP === '0') return;
+  // 冒烟测试的 electron 桩没有 session.defaultSession / webRequest：CSP 只是观测面，缺了就跳过
+  const wr = session?.defaultSession?.webRequest;
+  if (!wr?.onHeadersReceived) return;
+  const filter = { urls: [`http://127.0.0.1:${PORT}/*`, `http://localhost:${PORT}/*`] };
+  wr.onHeadersReceived(filter, (details, cb) => {
+    const responseHeaders = { ...(details.responseHeaders ?? {}) };
+    responseHeaders['Content-Security-Policy-Report-Only'] = [R39_CSP_POLICY];
+    cb({ responseHeaders });
+  });
+}
+
+/**
  * ★ 每一步**各自** try/catch，且 `createWindow()` 放在最后 ——
  *   任何一项桌面能力（托盘/快捷键/注册表）出问题都**不能**让窗口不见，
  *   否则用户看到的就是「双击了，什么都没发生」（`#209` 修的那个 `registerRenderer`
@@ -3430,6 +3461,7 @@ async function bootstrap() {
   // `--server-only` 没有主窗口，splash 也不开（否则屏幕上会多一扇无处可去的窗）
   if (!SERVER_ONLY) createSplash();
   try { loadPrefs(); } catch (e) { log('[desktop-prefs] 读取异常：', msg(e)); }
+  installCspReportOnly();
   // 同一数据目录只允许一个壳（PC 客户端 / 独立服务端各自目录才能并存）
   const lock = acquireShellLock(resolveDataDir());
   if (!lock.ok) {

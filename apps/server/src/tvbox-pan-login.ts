@@ -34,6 +34,10 @@ import {
   loginWindowStatus,
   openLoginWindow,
 } from './browser-login';
+import { createHttpClient, type HttpClient } from '@yuedu/core';
+
+/** R39：网盘校验接口出口统一走 core `HttpClient`（测试注入 client/verifyUrl） */
+const panHttp = createHttpClient();
 
 export interface PanPlatformSpec {
   label: string;
@@ -182,8 +186,14 @@ export interface PanVerifyResult {
  * 网络层失败（超时/DNS）不算「登录无效」—— 那种情况返回 ok=false 但 reason 写「未校验（网络）」，
  * 由调用方决定是否仍然保存（当前策略：保存但标记未校验，避免网络抖动把用户挡在门外）。
  */
-export async function verifyPanCookie(platform: PanPlatform, cookie: string): Promise<PanVerifyResult> {
+export async function verifyPanCookie(
+  platform: PanPlatform,
+  cookie: string,
+  deps: { client?: HttpClient; verifyUrl?: string } = {},
+): Promise<PanVerifyResult> {
   const spec = PAN_PLATFORMS[platform];
+  const client = deps.client ?? panHttp;
+  const verifyUrl = deps.verifyUrl ?? spec.verifyUrl;
   const ck = String(cookie ?? '').trim();
   if (!ck) return { ok: false, reason: '没有 cookie' };
   try {
@@ -204,7 +214,7 @@ export async function verifyPanCookie(platform: PanPlatform, cookie: string): Pr
       }
     })();
     const authHeaders: Record<string, string> = aliToken ? { Authorization: `Bearer ${aliToken}` } : {};
-    const r = await fetch(spec.verifyUrl, {
+    const r = await client.request(verifyUrl, {
       headers: {
         ...(platform === 'aliyun' ? authHeaders : { Cookie: ck }),
         // 桌面 UA：三家都拿它当默认浏览器
@@ -212,9 +222,9 @@ export async function verifyPanCookie(platform: PanPlatform, cookie: string): Pr
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
         Referer: spec.verifyReferer,
       },
-      signal: AbortSignal.timeout(8000),
+      timeout: 8000,
     });
-    const text = await r.text();
+    const text = String(r.body);
     let json: Record<string, unknown> = {};
     try {
       json = JSON.parse(text) as Record<string, unknown>;
@@ -228,7 +238,7 @@ export async function verifyPanCookie(platform: PanPlatform, cookie: string): Pr
     }
     const code = Number(json['code'] ?? json['errno'] ?? -1);
     const msg = String(json['message'] ?? json['errmsg'] ?? '').slice(0, 120);
-    if (r.ok && code === 0) {
+    if (r.status >= 200 && r.status < 300 && code === 0) {
       const data = (json['data'] ?? {}) as Record<string, unknown>;
       const member = String(data['member_type'] ?? '');
       return { ok: true, reason: '登录态有效', ...(member ? { account: `会员类型 ${member}` } : {}) };

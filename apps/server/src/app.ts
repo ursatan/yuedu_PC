@@ -78,7 +78,7 @@ import {
   // `#1050` 源身份（= bookSourceUrl / sourceUrl / apiUrl，唯一判据在 core）
   sourceIdentityOf,
 } from '@yuedu/core';
-import type { SiteCustomize, UnifiedDetail, SourceHealth } from '@yuedu/core';
+import type { SiteCustomize, UnifiedDetail, SourceHealth, HttpClient } from '@yuedu/core';
 import { AssetStore, DEFAULT_ASSET_TTL_DAYS, ttlDaysToMs, ASSET_TTL_DAYS } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 // `#453`（D13 = A+B）：常驻浏览器会话（按 `src:<sourceId>` 隔离，登录窗与内容页渲染共用同一实例）
@@ -283,6 +283,32 @@ export interface AppHandle {
   onListened(): void;
   /** 退出前的收尾：KV 与源库 flush / 关浏览器会话 / 关库 / 清 PID */
   dispose(): void;
+}
+
+/** R39：导入抓取默认出口（裸 fetch → HttpClient；测试可注入 client） */
+const importHttp = createHttpClient();
+
+/** 服务端抓取导入 URL（限 http(s)、10MB、15s） */
+export async function fetchImportOnce(
+  url: string,
+  ua: string,
+  client: HttpClient = importHttp,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  try {
+    const res = await client.request(url, {
+      headers: { 'User-Agent': ua, Accept: 'application/json,text/plain,*/*' },
+      timeout: 30_000,
+      responseType: 'arraybuffer',
+      // 多读 1 字节：与改前「buf.length > 60MB 才拒」同口径
+      maxBodyBytes: 60 * 1024 * 1024 + 1,
+    });
+    if (res.status < 200 || res.status >= 300) return { ok: false, error: describeFetchError(res.status) };
+    const buf = Buffer.from(res.body as ArrayBuffer);
+    if (buf.length > 60 * 1024 * 1024) return { ok: false, error: '文件超过 60MB，请改用「上传文件」' };
+    return { ok: true, text: buf.toString('utf-8') };
+  } catch (e) {
+    return { ok: false, error: `抓取失败：${String(e instanceof Error ? e.message : e)}` };
+  }
 }
 
 export function createApp(): AppHandle {
@@ -1582,28 +1608,7 @@ function pruneSpiders(reason: string): void {
 }
 
 sourceClusters.rule();
-/** 服务端抓取导入 URL（限 http(s)、10MB、15s） */
-async function fetchImportOnce(
-  url: string,
-  ua: string,
-): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 30_000);
-    const res = await fetch(url, {
-      redirect: 'follow',
-      signal: ctrl.signal,
-      headers: { 'User-Agent': ua, Accept: 'application/json,text/plain,*/*' },
-    });
-    clearTimeout(timer);
-    if (!res.ok) return { ok: false, error: describeFetchError(res.status) };
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > 60 * 1024 * 1024) return { ok: false, error: '文件超过 60MB，请改用「上传文件」' };
-    return { ok: true, text: buf.toString('utf-8') };
-  } catch (e) {
-    return { ok: false, error: `抓取失败：${String(e instanceof Error ? e.message : e)}` };
-  }
-}
+
 
 /**
  * 抓取导入文本（`#891`）。

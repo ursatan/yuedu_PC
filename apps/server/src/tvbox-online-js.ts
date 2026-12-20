@@ -29,11 +29,14 @@ import path from 'node:path';
 import { BROWSER_UA, importUa, looksLikeHtml } from './import-fetch';
 // `#R36`：规则文件地址可能带签名参数 ⇒ `onLog` 输出前打码（响应里的 `failed[].url` 不动）
 import { maskUrlQuery } from './proxy-failure-log';
+import { createHttpClient, type HttpClient } from '@yuedu/core';
 
 /** 单文件上限（字节） */
 export const MAX_SPIDER_BYTES = 2 * 1024 * 1024;
 /** 单次抓取超时 */
 const FETCH_TIMEOUT_MS = 20_000;
+/** R39：在线 JS 出口统一走 core `HttpClient`（测试注入 client） */
+const onlineJsHttp = createHttpClient();
 
 export interface OnlineJsRuleSource {
   url: string;
@@ -111,29 +114,32 @@ export function onlineJsRuleSource(raw: unknown): OnlineJsRuleSource | undefined
 }
 
 /** 单次抓取（TVBox UA 拿不到就换浏览器 UA 再试一次，与导入配置同一套语义） */
-async function defaultFetchText(url: string): Promise<FetchSpiderResult> {
+export async function defaultFetchText(
+  url: string,
+  client: HttpClient = onlineJsHttp,
+): Promise<FetchSpiderResult> {
   let firstError = '';
   for (const ua of [importUa(), BROWSER_UA]) {
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-      const res = await fetch(url, {
-        redirect: 'follow',
-        signal: ctrl.signal,
+      const res = await client.request(url, {
+        timeout: FETCH_TIMEOUT_MS,
         headers: { 'User-Agent': ua, Accept: 'application/javascript,text/javascript,text/plain,*/*' },
+        responseType: 'arraybuffer',
+        // 多读 1 字节，用于把「恰好 2MB」与「超过 2MB」分开（与改前 `buf.length > MAX` 同口径）
+        maxBodyBytes: MAX_SPIDER_BYTES + 1,
       });
-      clearTimeout(timer);
-      if (!res.ok) {
-        firstError ||= describeHttpError(res.status);
+      const status = res.status;
+      if (status < 200 || status >= 300) {
+        firstError ||= describeHttpError(status);
         // 401/403 换 UA 有意义，其它 4xx 换 UA 也救不回来（404 就是地址没了）
-        if (res.status === 404 || res.status === 410) return { ok: false, error: describeHttpError(res.status) };
+        if (status === 404 || status === 410) return { ok: false, error: describeHttpError(status) };
         continue;
       }
-      const declared = Number(res.headers.get('content-length') ?? 0);
+      const declared = Number(res.headers['content-length'] ?? 0);
       if (declared > MAX_SPIDER_BYTES) {
         return { ok: false, error: `文件 ${Math.round(declared / 1024)}KB，超过 ${MAX_SPIDER_BYTES / 1024 / 1024}MB 上限` };
       }
-      const buf = Buffer.from(await res.arrayBuffer());
+      const buf = Buffer.from(res.body as ArrayBuffer);
       if (buf.length > MAX_SPIDER_BYTES) {
         return { ok: false, error: `文件 ${Math.round(buf.length / 1024)}KB，超过 ${MAX_SPIDER_BYTES / 1024 / 1024}MB 上限` };
       }

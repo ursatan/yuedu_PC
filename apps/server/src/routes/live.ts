@@ -28,6 +28,10 @@ import { createEpgService, resolveEpgLookup } from '../live-epg';
 import { createLiveStore } from '../live-store';
 import { createEpgSourcesStore } from '../epg-sources';
 import { shouldRetryUpstream5xx } from '../proxy-status';
+import { createHttpClient, type HttpClient, type HttpResponse } from '@yuedu/core';
+
+/** R39：直播清单出口统一走 core `HttpClient`（测试注入 client） */
+const liveHttp = createHttpClient();
 
 /** 路由簇要用到的外部依赖（全部由 `createApp()` 传入，模块自身不持有全局态） */
 export interface LiveRoutesDeps {
@@ -36,6 +40,55 @@ export interface LiveRoutesDeps {
   epgSourcesStore: ReturnType<typeof createEpgSourcesStore>;
   /** 源名推导（导入路径共用同一实现，见 `app.ts`） */
   liveSourceName(label: string | undefined, url?: string): string;
+}
+
+/** 单份清单字节上限（txt 通常几十 KB；超限视为异常，不把内存拖死） */
+const LIVE_PLAYLIST_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * `#920` 抓取在线清单（15s 超时、8MB 上限、GBK 兼容）。
+ *
+ * `#928` 对上游 **5xx 做一次有限重试**：清单是整页数据、重放成本低，
+ * 单机瞬时 5xx 很常见；旧实现直接把可恢复错误判死。只重试一次、250ms 退避。
+ *
+ * R39：出口走 core `HttpClient`（`client` 可注入，供本地假服务器用例断言 wire 语义）。
+ */
+export async function fetchLivePlaylistText(
+  url: string,
+  ua?: string,
+  client: HttpClient = liveHttp,
+): Promise<{ text: string; finalUrl: string }> {
+  const attempt = async (): Promise<HttpResponse> => {
+    try {
+      return await client.request(url, {
+        headers: {
+          // TVBox 客户端默认 okhttp；源配置里写了 ua 就用源的
+          'user-agent': ua || 'okhttp/3.12.0',
+          accept: '*/*',
+        },
+        timeout: 15_000,
+        responseType: 'arraybuffer',
+        // 多读 1 字节：与改前「byteLength > 8MB 才拒」同口径（readStreamLimited 到界即截断）
+        maxBodyBytes: LIVE_PLAYLIST_MAX_BYTES + 1,
+      });
+    } catch (e) {
+      // 改前是 AbortError → '抓取超时（15s）'；HttpClient 把超时包成可读文案，这里按同一文案归一
+      if (/超时|abort/i.test(String((e as Error)?.message ?? ''))) throw new Error('抓取超时（15s）');
+      throw e;
+    }
+  };
+  let res = await attempt();
+  if (shouldRetryUpstream5xx(res.status)) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    res = await attempt();
+  }
+  if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+  const len = Number(res.headers['content-length'] ?? 0);
+  if (len > LIVE_PLAYLIST_MAX_BYTES) throw new Error(`清单过大（${(len / 1024 / 1024).toFixed(1)} MB）`);
+  const buf = new Uint8Array(res.body as ArrayBuffer);
+  if (res.truncated || buf.byteLength > LIVE_PLAYLIST_MAX_BYTES) throw new Error('清单过大（超过 8MB）');
+  // `#931` `.m3u.gz` 魔数解压；中文老清单（GBK 无 charset 头）严格 UTF-8 失败时按 GBK 解
+  return { text: decodeLivePayload(buf, res.headers['content-type'] ?? ''), finalUrl: res.url || url };
 }
 
 export function registerLiveRoutes(app: FastifyInstance, deps: LiveRoutesDeps): void {
@@ -71,57 +124,9 @@ function liveImportRejectMessage(kind: ReturnType<typeof detectLivePlaylistKind>
 /** 播放列表缓存：同一源 5 分钟内复用（换台/切回不必反复抓清单） */
 const LIVE_PLAYLIST_TTL_MS = 5 * 60 * 1000;
 const livePlaylistCache = new Map<string, { at: number; url: string; playlist: LivePlaylist }>();
-/** 单份清单字节上限（txt 通常几十 KB；超限视为异常，不把内存拖死） */
-const LIVE_PLAYLIST_MAX_BYTES = 8 * 1024 * 1024;
 
 /** `#1051` 返回值类型来自契约层：`{ items: LiveSourceItem[] }` */
 app.get('/api/live/sources', async (): Promise<{ items: LiveSourceItem[] }> => ({ items: liveStore.list() }));
-
-/**
- * `#920` 抓取在线清单（15s 超时、8MB 上限、GBK 兼容）。
- *
- * `#928` 对上游 **5xx 做一次有限重试**：清单是整页数据、重放成本低，
- * 单机瞬时 5xx 很常见；旧实现直接把可恢复错误判死。只重试一次、250ms 退避。
- */
-async function fetchLivePlaylistText(url: string, ua?: string): Promise<{ text: string; finalUrl: string }> {
-  const attempt = async (): Promise<Response> => {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 15_000);
-    try {
-      return await fetch(url, {
-        headers: {
-          // TVBox 客户端默认 okhttp；源配置里写了 ua 就用源的
-          'user-agent': ua || 'okhttp/3.12.0',
-          accept: '*/*',
-        },
-        redirect: 'follow',
-        signal: ac.signal,
-      });
-    } catch (e) {
-      if (e instanceof Error && e.name === 'AbortError') throw new Error('抓取超时（15s）');
-      throw e;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  let res = await attempt();
-  if (shouldRetryUpstream5xx(res.status)) {
-    try {
-      await res.body?.cancel();
-    } catch {
-      /* 忽略 */
-    }
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    res = await attempt();
-  }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const len = Number(res.headers.get('content-length') ?? 0);
-  if (len > LIVE_PLAYLIST_MAX_BYTES) throw new Error(`清单过大（${(len / 1024 / 1024).toFixed(1)} MB）`);
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf.byteLength > LIVE_PLAYLIST_MAX_BYTES) throw new Error('清单过大（超过 8MB）');
-  // `#931` `.m3u.gz` 魔数解压；中文老清单（GBK 无 charset 头）严格 UTF-8 失败时按 GBK 解
-  return { text: decodeLivePayload(buf, res.headers.get('content-type') ?? ''), finalUrl: res.url || url };
-}
 
 /**
  * `#920` 直播页导入入口：在线链接（立即抓取并保存快照，之后可重新拉取）

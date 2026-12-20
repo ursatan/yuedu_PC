@@ -19,6 +19,7 @@ import { basename, join } from 'node:path';
 
 import type { PyPrepared, PyRuntime } from '@yuedu/engine-tvbox';
 import { createPySidecar, type PySidecar } from '@yuedu/sidecar-py';
+import { createHttpClient, type HttpClient } from '@yuedu/core';
 
 import type { TvboxAssetsStore } from './tvbox-assets';
 import type { TvboxPackageStore } from './tvbox-package';
@@ -48,11 +49,14 @@ export function normalizePyExt(ext: unknown): string {
   return String(ext).trim();
 }
 
-async function downloadText(url: string): Promise<string> {
+/** Python 脚本下载出口（R39）：走 core `HttpClient`；curl 仍是失败兜底（保持原语义） */
+const pyHttp = createHttpClient();
+
+export async function downloadText(url: string, client: HttpClient = pyHttp): Promise<string> {
   try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return await r.text();
+    const r = await client.request(url, { timeout: 60_000 });
+    if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`);
+    return String(r.body);
   } catch (e) {
     const { execFileSync } = await import('node:child_process');
     try {

@@ -13,6 +13,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import https from 'node:https';
 import type { Duplex } from 'node:stream';
+import { createHttpClient, type HttpClient } from '@yuedu/core';
 
 const EDGE_TRUSTED_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 /** 与 edge-tts 7.x 对齐的 Chromium 版本号，服务端会校验签名版本。 */
@@ -319,6 +320,12 @@ interface RawEdgeVoice {
 
 let voiceCache: { at: number; voices: EdgeVoice[] } | null = null;
 
+/**
+ * 音色列表出口（R39）：统一走 core 的 `HttpClient`（并发/超时/体积护栏 + 可观测）。
+ * 测试注入 client / url，避免打真实微软接口。
+ */
+const voiceHttp = createHttpClient();
+
 function normalizeVoice(raw: RawEdgeVoice): EdgeVoice | null {
   if (typeof raw.ShortName !== 'string' || typeof raw.Locale !== 'string') return null;
   return {
@@ -342,30 +349,34 @@ function sortVoices(voices: EdgeVoice[]): EdgeVoice[] {
   });
 }
 
-export async function listEdgeVoices(force = false): Promise<{ voices: EdgeVoice[]; cachedAt: number }> {
+export async function listEdgeVoices(
+  force = false,
+  deps: { client?: HttpClient; url?: string } = {},
+): Promise<{ voices: EdgeVoice[]; cachedAt: number }> {
   if (!force && voiceCache && Date.now() - voiceCache.at < VOICE_CACHE_TTL_MS) {
     return { voices: voiceCache.voices, cachedAt: voiceCache.at };
   }
-  let response: Response;
+  const client = deps.client ?? voiceHttp;
+  let response;
   try {
-    response = await fetch(EDGE_VOICE_LIST_URL, {
+    response = await client.request(deps.url ?? EDGE_VOICE_LIST_URL, {
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0',
         Accept: '*/*',
         'Accept-Language': 'en-US,en;q=0.9',
       },
-      signal: AbortSignal.timeout(VOICE_LIST_TIMEOUT_MS),
+      timeout: VOICE_LIST_TIMEOUT_MS,
     });
   } catch (error) {
     throw new EdgeTtsError(502, 'TTS_EDGE_OFFLINE', `Edge 音色列表获取失败：${describeError(error)}`);
   }
-  if (!response.ok) {
+  if (response.status < 200 || response.status >= 300) {
     throw new EdgeTtsError(502, 'TTS_EDGE_OFFLINE', `Edge 音色列表返回 HTTP ${response.status}`);
   }
   let payload: unknown;
   try {
-    payload = await response.json();
+    payload = JSON.parse(String(response.body));
   } catch (error) {
     throw new EdgeTtsError(502, 'TTS_EDGE_OFFLINE', `Edge 音色列表不是合法 JSON：${describeError(error)}`);
   }

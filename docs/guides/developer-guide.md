@@ -123,7 +123,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 
 - `data/` 是默认运行期数据目录（`YUEDU_DATA_DIR` 可覆盖），源库 `data/yuedu.db`、缓存、日志、Cookie 都在这里；`.gitignore` 已忽略 `data/*.json`、`data/yuedu.db*`、`data/blobs/`、`data/seed/` 等。
 - 仓库与发布包**不包含源**；启动时源库为空是预期状态（启动日志会打印「源库为空（…）：安装即空库是预期状态」）。
-- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（6 篇 + 索引）、`ref/`（2 篇：入口 chunk 评估 + 视觉基线变更记录），共 **14** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「14 个 .md；超标 0 个」）。
+- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（6 篇 + 索引）、`ref/`（4 篇：入口 chunk 评估 + 视觉基线变更记录 + preload 桥清单 + R39 网络边界），共 **16** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「16 个 .md；超标 0 个」）。
 
 ### 2.5 公开快照裁剪说明（不是缺陷）
 
@@ -407,7 +407,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**11/11** 通过（11 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**170/170**，35 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R38 复算（数字只引脚本，不手抄）**：`test-count` **4,258**（4,253 通过 / 5 跳过，`node scripts/test-count.mjs`）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
+- **R39 复算（数字只引脚本，不手抄）**：`test-count` **4,266**（4,263 通过 / 2 跳过；Windows 本机 `login-window.test.ts` 另有 1 例环境相关红，单跑同样红，见 R39 回执；Linux 交付口径为 4,261 通过 / 5 跳过）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -1047,6 +1047,7 @@ pnpm --filter @yuedu/web build            # 前端产物
 | `YUEDU_TOC_CONC` / `YUEDU_TOC_CONC_MAX` | 目录并发模式 / 上限 | 内置 |
 | `YUEDU_DOCTOR_PATROL` | 源医生巡检 | 开 |
 | `YUEDU_BATCH_PROCESS` | 批处理子进程 | 开 |
+| `YUEDU_CSP` | `0` = 关闭桌面主窗的 CSP（Report-Only）注入（R39，排查白屏/资源被拦时用） | 开（仅报告不拦截） |
 
 > 完整清单以 `apps/server/src/app.ts`、`app-deps.ts` 的 `process.env` 读取点为准；新增 env 必须同时更新本节与 §5.4 的测试隔离清单。
 

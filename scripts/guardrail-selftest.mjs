@@ -23,8 +23,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERBOSE = process.argv.includes('--verbose');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yuedu-guard-'));
 
-function run(args) {
-  const r = spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+function run(args, env) {
+  const r = spawnSync(process.execPath, args, {
+    cwd: ROOT,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ...(env ?? {}) },
+  });
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   if (VERBOSE) console.log(`$ node ${args.join(' ')}\nexit ${r.status}\n${out.slice(0, 1200)}\n`);
   return { code: r.status, out };
@@ -91,6 +96,28 @@ try {
     'check-docs-numbers 负例（改错数字必红）',
     docsBad.code === 1 && badMismatches >= 1,
     `exit ${docsBad.code} / 不一致 ${badMismatches}（改的是 ${path.relative(ROOT, target)}:${idx + 1}）`,
+  );
+
+  // ---- 5. check-arch 负例：新增裸 fetch 必红（R39 A4 归零后）----
+  const fetchDir = path.join(tmp, 'arch-fetch');
+  fs.mkdirSync(fetchDir, { recursive: true });
+  fs.writeFileSync(path.join(fetchDir, 'bad-fetch.ts'), "export const r = fetch('https://x.test/a');\n");
+  const fetchBad = run(['scripts/check-arch.mjs'], { YUEDU_ARCH_SERVER_SRC: fetchDir });
+  check(
+    'check-arch 负例（新增裸 fetch 必红）',
+    fetchBad.code === 1 && /FAIL\s+bare-fetch/.test(fetchBad.out),
+    `exit ${fetchBad.code} / ${/裸 fetch \d+ 处[^\n]*/.exec(fetchBad.out)?.[0] ?? '无 bare-fetch 行'}`,
+  );
+
+  // ---- 6. check-arch 负例：新增硬编码外链必红（R39 external-url）----
+  const urlDir = path.join(tmp, 'arch-url');
+  fs.mkdirSync(urlDir, { recursive: true });
+  fs.writeFileSync(path.join(urlDir, 'bad-link.ts'), "export const u = 'https://hardcoded.test/b';\n");
+  const urlBad = run(['scripts/check-arch.mjs'], { YUEDU_ARCH_SERVER_SRC: urlDir });
+  check(
+    'check-arch 负例（新增硬编码外链必红）',
+    urlBad.code === 1 && /FAIL\s+external-url/.test(urlBad.out),
+    `exit ${urlBad.code} / ${/http\(s\):\/\/ 字面量[^\n]*/.exec(urlBad.out)?.[0] ?? '无 external-url 行'}`,
   );
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

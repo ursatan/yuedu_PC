@@ -6,16 +6,20 @@
  * 这里固定五条**当前应为绿**的判据，任何一条被破坏 CI 立刻红：
  *
  *   1. `scc`           包内静态环 = 0（`packages/`，复用 `scripts/cycle-check.mjs` 的 Tarjan 口径）
- *   2. `bare-fetch`    `apps/server/src` 的裸 `fetch(` 只许白名单 8 处（回环 `127.0.0.1` 自调不计；
+ *   2. `bare-fetch`    `apps/server/src` 的裸 `fetch(` 必须为 **0**（回环 `127.0.0.1` 自调不计；
  *                      注释与模板字符串里的页内脚本不计 —— 与排期书「8 处裸 fetch」同口径）
  *   3. `facade-engine` `packages/facade/**` 不得出现 `@yuedu/engine-`，且 package.json 不得依赖引擎（ADR-0003）
  *   4. `reader-exports` `apps/web/src/stores/reader.ts` 的导出集合冻结（只许这 6 个名字，ADR-0004）
  *   5. `web-server`    `apps/web/src` 不得 import 服务端实现（Web 只能走 HTTP，不能跨层引 `apps/server`）
+ *   6. `external-url`  `apps/server/src` 非测试文件里的 `http(s)://` **字面量**按「文件 → 处数」冻基线，
+ *                      只减不增（防新增硬编码外链；R39 建立基线）
  *
  * 口径细节：
  *   · 剥注释 + 剥字符串/模板字面量后再扫 `fetch(`，避免把 `// fetch(...)` 与注入脚本算进来；
  *   · 回环自调按**原始行**（含字符串）判断：同一条语句/后两行里出现 `127.0.0.1` / `localhost` 记为自调；
- *   · 白名单按「文件 → 处数」比对：**只减不增**，新增文件或同文件多处都算违规（R39 收口时白名单归零）。
+ *   · 白名单按「文件 → 处数」比对：**只减不增**，新增文件或同文件多处都算违规（R39 已把 A4 归零）；
+ *   · `external-url` 只剥注释、保留字符串（字面量本来就在字符串里），回环地址同样计入基线。
+ *   · `YUEDU_ARCH_SERVER_SRC` 可把扫描目录指到临时目录（`guardrail-selftest` 的负例用）。
  *
  * 零依赖、只读仓库。用法：`node scripts/check-arch.mjs [--json]`
  * 退出码：0 全绿 / 1 有判据不满足
@@ -28,16 +32,32 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXTS = ['.ts', '.tsx', '.mts', '.vue'];
 
-/** 裸 fetch 白名单：文件 → 处数（合计 8；R39 目标是 0） */
-const FETCH_WHITELIST = {
-  'apps/server/src/app.ts': 1,
-  'apps/server/src/edge-tts.ts': 1,
-  'apps/server/src/renderer.ts': 2,
-  'apps/server/src/routes/live.ts': 1,
-  'apps/server/src/tvbox-online-js.ts': 1,
-  'apps/server/src/tvbox-pan-login.ts': 1,
-  'apps/server/src/tvbox-py-runtime.ts': 1,
+/** 裸 fetch 白名单：文件 → 处数（R39 已归零；任何新增裸 fetch 都红） */
+const FETCH_WHITELIST = {};
+
+/**
+ * 硬编码外链白名单：文件 → `http(s)://` 字面量处数（R39 实测基线；只减不增）。
+ * 新增文件或同文件处数上涨 ⇒ `external-url` 红。
+ */
+const URL_LITERAL_WHITELIST = {
+  'apps/server/src/app.ts': 2,
+  'apps/server/src/browser-session.ts': 1,
+  'apps/server/src/cors.ts': 2,
+  'apps/server/src/demo-engine.ts': 5,
+  'apps/server/src/edge-tts.ts': 2,
+  'apps/server/src/index.ts': 1,
+  'apps/server/src/renderer.ts': 1,
+  'apps/server/src/review.ts': 1,
+  'apps/server/src/routes/proxy/guard.ts': 3,
+  'apps/server/src/routes/system/ops.ts': 2,
+  'apps/server/src/tvbox-pan-cleanup.ts': 8,
+  'apps/server/src/tvbox-pan-login.ts': 15,
 };
+
+/** 扫描根（`YUEDU_ARCH_SERVER_SRC` 仅供自检指向临时目录） */
+const SERVER_SRC = process.env.YUEDU_ARCH_SERVER_SRC
+  ? path.resolve(process.env.YUEDU_ARCH_SERVER_SRC)
+  : path.join(ROOT, 'apps', 'server', 'src');
 
 /** reader store 冻结导出（ADR-0004：新增必须走 ADR 修订 + 本表更新） */
 const READER_EXPORTS = ['Bookmark', 'ShelfBook', 'ShelfGroup', 'WatchEntry', 'itemKey', 'useReaderStore'];
@@ -98,7 +118,7 @@ function sccCheck() {
 
 // ---- 2. 裸 fetch 白名单 ----
 function fetchCheck() {
-  const dir = path.join(ROOT, 'apps', 'server', 'src');
+  const dir = SERVER_SRC;
   const hits = [];
   for (const file of walk(dir).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))) {
     const raw = fs.readFileSync(file, 'utf8').split('\n');
@@ -185,11 +205,30 @@ function webServerCheck() {
   });
 }
 
+// ---- 6. 硬编码外链字面量（只减不增）----
+function externalUrlCheck() {
+  const byFile = {};
+  for (const file of walk(SERVER_SRC).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))) {
+    const code = stripComments(fs.readFileSync(file, 'utf8'));
+    const n = (code.match(/https?:\/\//g) ?? []).length;
+    if (n) byFile[rel(file)] = n;
+  }
+  const extra = Object.entries(byFile).filter(([f, n]) => n > (URL_LITERAL_WHITELIST[f] ?? 0));
+  checks.push({
+    id: 'external-url',
+    ok: extra.length === 0,
+    detail: `http(s):// 字面量 ${Object.keys(byFile).length} 个文件${extra.length ? `；越界：${extra.map(([f, n]) => `${f} ${n}>${URL_LITERAL_WHITELIST[f] ?? 0}`).join('、')}` : ''}`,
+    command: 'node scripts/check-arch.mjs（扫 apps/server/src 非测试 .ts，剥注释后计 `http(s)://`）',
+    files: byFile,
+  });
+}
+
 sccCheck();
 fetchCheck();
 facadeCheck();
 readerExportsCheck();
 webServerCheck();
+externalUrlCheck();
 
 const bad = checks.filter((c) => !c.ok);
 if (process.argv.includes('--json')) {
