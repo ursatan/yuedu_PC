@@ -136,6 +136,8 @@ import { pickHealthTargets } from './health-pick';
 // `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
 // 看门狗的**安装**已随 `createDeps()` 搬到 `app-deps.ts`；这里只剩请求级埋点 `trackStart`
 import { trackStart } from './stall-watch';
+// `#R35` 日志脱敏：埋点标签里的 `req.url` 带 query（`?sign=`/`?token=`）⇒ 键保留、值替换
+import { maskUrlQuery } from './proxy-failure-log';
 // `#651` 源库：运行时唯一的源存储（SQLite，替代旧的 `source-overlay.ts` JSON 覆盖层）
 import { SourceDbLayer } from './source-db';
 import { migrateLegacySources } from './source-migrate';
@@ -1193,7 +1195,7 @@ app.addHook('onRequest', async (req, reply) => {
    但**先取证再定罪**。收尾走 onSend + onResponse 双保险（trackEnd 幂等，重复调用无害）。 */
 type StallEnd = { __stallEnd?: () => void };
 app.addHook('onRequest', async (req) => {
-  (req as unknown as StallEnd).__stallEnd = trackStart(`req ${req.method} ${String(req.url).slice(0, 90)}`);
+  (req as unknown as StallEnd).__stallEnd = trackStart(`req ${req.method} ${maskUrlQuery(String(req.url)).slice(0, 90)}`);
 });
 app.addHook('onSend', async (req) => {
   (req as unknown as StallEnd).__stallEnd?.();

@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { openJsonFile, sealJsonFile } from '@yuedu/facade';
 
 interface JarFile {
   version: 1;
@@ -29,9 +30,8 @@ export interface TtsCookieJar {
   clear(engineId: string): void;
 }
 
-function parseFile(raw: string): JarFile {
+function parseFile(j: Partial<JarFile> | null | undefined): JarFile {
   try {
-    const j = JSON.parse(raw) as Partial<JarFile>;
     if (!j || typeof j !== 'object' || !j.jars || typeof j.jars !== 'object') throw new Error('bad');
     return { version: 1, jars: j.jars as Record<string, Record<string, string>> };
   } catch {
@@ -58,7 +58,25 @@ export function createTtsCookieJar(file?: string): TtsCookieJar {
 
   const load = (): JarFile => {
     if (data) return data;
-    data = file && fs.existsSync(file) ? parseFile(fs.readFileSync(file, 'utf8')) : { version: 1, jars: {} };
+    if (!file || !fs.existsSync(file)) {
+      data = { version: 1, jars: {} };
+      return data;
+    }
+    // `#R35`：磁盘上是加密封套（`sealJsonFile`）；旧明文就地迁移、解不开的改名留档
+    const opened = openJsonFile<Partial<JarFile>>(fs.readFileSync(file, 'utf8'));
+    if (opened.failed || (!opened.sealed && opened.data === null)) {
+      const bad = `${file}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19)}`;
+      try {
+        fs.renameSync(file, bad);
+      } catch {
+        /* 留档失败也不阻断朗读 */
+      }
+      console.warn(`[tts-cookies] ${file} 解不开（密钥不匹配/内容损坏）⇒ 已留档 ${bad}，按空罐继续`);
+      data = { version: 1, jars: {} };
+      return data;
+    }
+    data = parseFile(opened.data);
+    if (!opened.sealed) save();
     return data;
   };
 
@@ -67,7 +85,7 @@ export function createTtsCookieJar(file?: string): TtsCookieJar {
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const tmp = `${file}.tmp`;
-      fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+      fs.writeFileSync(tmp, sealJsonFile(data), 'utf8');
       fs.renameSync(tmp, file);
     } catch {
       /* 落盘失败不影响朗读（内存里仍然有效） */

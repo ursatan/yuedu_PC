@@ -68,23 +68,37 @@ function pkgs() {
 }
 
 /** 首屏 closure（kB）。未构建 ⇒ SKIP；超门槛（exit 1）仍能取到 JSON */
-function bundle() {
+let bundleCache;
+function bundleJson() {
+  if (bundleCache !== undefined) return bundleCache;
   const script = path.join(ROOT, 'apps', 'web', 'scripts', 'check-bundle-budget.mjs');
-  let out;
   try {
-    out = execFileSync(process.execPath, [script, '--json'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = execFileSync(process.execPath, [script, '--json'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    bundleCache = JSON.parse(out);
   } catch (e) {
-    out = String(e?.stdout ?? '');
-    if (!out.trim()) return SKIP;
+    const out = String(e?.stdout ?? '');
+    bundleCache = out.trim() ? JSON.parse(out) : SKIP;
   }
-  const j = JSON.parse(out);
-  if (typeof j.rawBytes !== 'number') return SKIP;
+  return bundleCache;
+}
+function bundle() {
+  const j = bundleJson();
+  if (j === SKIP || typeof j.rawBytes !== 'number') return SKIP;
   return { raw: j.rawBytes / 1024, gzip: j.gzipBytes / 1024, command: 'node apps/web/scripts/check-bundle-budget.mjs --json' };
 }
 const fromBundle = (k) => () => {
   const b = bundle();
   return b === SKIP ? SKIP : { expect: b[k], command: `${b.command} → ${k}Bytes/1024` };
 };
+
+/** R35：读 `scripts/test-count.mjs` 落下的同一轮汇总；没有就 SKIP（不猜、不缓存旧值） */
+function readCountArtifact(rel) {
+  try {
+    return JSON.parse(readText(rel));
+  } catch {
+    return null;
+  }
+}
 
 /**
  * docs/ 下 .md 篇数（与 docs-size 的 walk 同口径）。
@@ -220,6 +234,21 @@ const METRICS = [
   def('audit-font-11', '≤11px 字号声明', /audit-font-11/, /≤11px\s*\*{0,2}(\d+)/, fromAudit((j) => j.fontSize.le11)),
   def('audit-fake-button', '假按钮', /audit-fake-button/, /@click`?\s*\*{0,2}(\d+)/, fromAudit((j) => j.fakeButtons.count)),
   def('audit-media', '@media 块', /audit-media/, /@media[^\n]*?(\d+)\*{0,2}\s*块/, fromAudit((j) => j.media.blocks)),
+  /** R35 新增：三条 R34 未落的锚点（用例数 / 入口 chunk / 挂载数） */
+  def('test-count', '全量用例数', /test-count/, /test-count`?\s*\*{0,2}([\d,]+)/, () => {
+    const j = readCountArtifact('tmp/test-count.json');
+    return j && typeof j.tests === 'number' ? { expect: j.tests, command: 'node scripts/test-count.mjs → tmp/test-count.json 的 tests' } : SKIP;
+  }),
+  def('test-mount', '挂载用例数', /test-mount/, /test-mount`?\s*\*{0,2}([\d,]+)/, () => {
+    const j = readCountArtifact('tmp/mount-count.json');
+    return j && typeof j.tests === 'number' ? { expect: j.tests, command: 'node scripts/test-count.mjs --mount → tmp/mount-count.json 的 tests' } : SKIP;
+  }),
+  def('entry-chunk', '入口 chunk 字节', /entry-chunk/, /entry-chunk`?\s*\*{0,2}([\d,]+)\s*B/, () => {
+    const j = bundleJson();
+    if (j === SKIP) return SKIP;
+    const c = (j.chunks ?? []).find((x) => /(^|\/)index-[^/]*\.js$/.test(String(x.file)));
+    return c ? { expect: c.rawBytes, command: 'node apps/web/scripts/check-bundle-budget.mjs --json → chunks[index].rawBytes' } : SKIP;
+  }),
 ];
 
 /** 数字比数字（容差 0.005 给 kB 两位小数）；带 `/` 的（如 11/11）按串比 */
@@ -258,6 +287,9 @@ const SKIP_NOTE = {
   'audit-media': 'UI 度量脚本缺失或输出非 JSON',
   'scc-sidecar-jvm': 'cycle-check 或 sidecar-jvm 目录缺失',
   'bat-abs-path': 'start-server.bat 缺失',
+  'test-count': '未跑 node scripts/test-count.mjs（tmp/test-count.json 不存在）',
+  'test-mount': '未跑 node scripts/test-count.mjs --mount（tmp/mount-count.json 不存在）',
+  'entry-chunk': '首屏未构建（取不到 chunks[]）',
 };
 const code = bad.length ? 1 : checked.size ? 0 : 2;
 if (process.argv.includes('--json')) {

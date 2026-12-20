@@ -19,6 +19,8 @@
  * 本模块解析时把字段一律当可缺省；导出时写 2 空格缩进。
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   BookType,
   LOCAL_TAG,
@@ -1943,7 +1945,38 @@ export function defaultFullRestoreOptions(archive: FullArchive): FullOptionId[] 
   return out;
 }
 
+export type FullApplyFailure = Rec & { ok: false; rolledBack: boolean; snapshot: string; error: string };
+function preRestoreSnapshot(store: UserDataStore): string {
+  if (!store.snapshotTo) return '';
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_');
+  const file = path.join(store.dir, `pre-restore-${ts}.db`);
+  store.snapshotTo(file);
+  try {
+    for (const f of fs.readdirSync(store.dir)) if (/^pre-restore-.*\.db$/.test(f) && path.join(store.dir, f) !== file) fs.rmSync(path.join(store.dir, f), { force: true });
+  } catch {
+    /* 旧快照清理失败不阻断恢复 */
+  }
+  return file;
+}
+
 export async function applyFull(
+  archive: FullArchive,
+  optionsInput: unknown,
+  store: UserDataStore,
+  deps: ImportDeps,
+): Promise<Rec | FullApplyFailure> {
+  let snapshot = '';
+  try {
+    snapshot = preRestoreSnapshot(store);
+    const run = (): Promise<Rec> => applyFullBody(archive, optionsInput, store, deps);
+    return store.transaction ? await store.transaction(run) : await run();
+  } catch (e) {
+    return { ok: false, rolledBack: snapshot !== '', snapshot, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** 原来的五步直写主体（现在只被上面的事务包裹调用；源导入的最后调用见注释） */
+async function applyFullBody(
   archive: FullArchive,
   optionsInput: unknown,
   store: UserDataStore,
@@ -1953,20 +1986,22 @@ export async function applyFull(
   const has = (id: FullOptionId) => options.includes(id);
   const snap = archive.snapshot;
   const warnings: string[] = [];
-  // 1) 源
+  // `#R35`：源库是另一个连接，进不了本事务 ⇒ 调用挪到五步之后（失败时源表逐条相等）。
   let sourceCounts = { inserted: 0, updated: 0, skipped: 0, failed: 0 };
-  if (archive.sources && (has('sources') || has('cmsSources'))) {
-    const rows = [
-      ...(has('sources') ? sourceRows(archive.sources.bookSources, 'legado') : []),
-      ...(has('sources') ? sourceRows(archive.sources.rssSources, 'rss') : []),
-      ...(has('cmsSources') ? sourceRows(archive.sources.cmsSources, 'maccms') : []),
-    ];
-    if (rows.length) {
-      const r = deps.sources.importRows(rows, { dedupe: 'overwrite' });
-      sourceCounts = { inserted: r.inserted, updated: r.updated, skipped: r.skipped, failed: r.failed };
-      deps.sources.persist();
+  const importSources = (): void => {
+    if (archive.sources && (has('sources') || has('cmsSources'))) {
+      const rows = [
+        ...(has('sources') ? sourceRows(archive.sources.bookSources, 'legado') : []),
+        ...(has('sources') ? sourceRows(archive.sources.rssSources, 'rss') : []),
+        ...(has('cmsSources') ? sourceRows(archive.sources.cmsSources, 'maccms') : []),
+      ];
+      if (rows.length) {
+        const r = deps.sources.importRows(rows, { dedupe: 'overwrite' });
+        sourceCounts = { inserted: r.inserted, updated: r.updated, skipped: r.skipped, failed: r.failed };
+        deps.sources.persist();
+      }
     }
-  }
+  };
   // 2) 书架（同名同作者不同 bookUrl ⇒ 认领，只把进度对过去）
   let created = 0, replaced = 0, claimed = 0, claimedProgress = 0;
   let groupMerge: Awaited<ReturnType<typeof mergeBookGroups>> | null = null;
@@ -2042,6 +2077,7 @@ export async function applyFull(
   if (has('liveSources') && archive.liveSources?.length && deps.setLiveSources) {
     liveSourcesRestored = deps.setLiveSources(archive.liveSources);
   }
+  importSources(); // `#R35` 源（最后调用：源库连接独立，本步之前的抛错都不写源表）
   return {
     sources: sourceCounts,
     books: { created, replaced, claimed, claimedProgress },

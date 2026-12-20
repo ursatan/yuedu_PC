@@ -967,6 +967,7 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
 
   /** 嵌套安全的事务（SQLite 的 BEGIN 不可嵌套，SAVEPOINT 可以） */
   let depth = 0;
+  let restoreDepth = 0; // `#R35` 恢复事务层数（SAVEPOINT 名与 `tx()` 的 `sp<n>` 分开）
   const tx = <T>(fn: () => T): T => {
     const name = `sp${depth}`;
     db.exec(`SAVEPOINT ${name}`);
@@ -1811,6 +1812,24 @@ export async function createSqliteUserStore(opts: UserStoreOptions): Promise<Use
       stmt(SQL.setPrefs).run(JSON.stringify(next));
       return next;
     },
+
+    /* `#R35` 整库恢复：事务 / 快照（只给 `applyFull()` 用） */
+    async transaction<T>(fn: () => Promise<T> | T): Promise<T> {
+      const name = `restore_sp${restoreDepth++}`; // 与 `tx()` 的 `sp<n>` 分开：两者可嵌套
+      db.exec(`SAVEPOINT ${name}`);
+      try {
+        const out = await fn();
+        db.exec(`RELEASE ${name}`);
+        return out;
+      } catch (e) {
+        try { db.exec(`ROLLBACK TO ${name}`); db.exec(`RELEASE ${name}`); } catch { /* 连接已断 ⇒ 交给 journal 恢复 */ }
+        throw e;
+      } finally {
+        restoreDepth -= 1;
+      }
+    },
+
+    snapshotTo(file: string): void { db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`); },
 
     /* ---- 生命周期 ---- */
 

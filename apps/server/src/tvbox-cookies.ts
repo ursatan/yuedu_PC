@@ -27,6 +27,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { openJsonFile, sealJsonFile } from '@yuedu/facade';
 
 /**
  * `#1052` 网盘平台标识与 Cookie 形状的唯一声明在 `@yuedu/core/contract`（前端同一份）；
@@ -48,8 +49,22 @@ const KEY_HINTS: Array<{ re: RegExp; pan: PanPlatform }> = [
 ];
 
 export function loadTvboxCookies(dataDir: string): TvboxCookies {
+  const file = path.join(dataDir, FILE);
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(dataDir, FILE), 'utf8')) as Partial<TvboxCookies>;
+    // `#R35`：网盘 Cookie 等同登录态 ⇒ 落盘加密封套；旧明文就地迁移、解不开的改名留档
+    const opened = openJsonFile<Partial<TvboxCookies>>(fs.readFileSync(file, 'utf8'));
+    if (opened.failed || (!opened.sealed && opened.data === null)) {
+      const bad = `${file}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19)}`;
+      try {
+        fs.renameSync(file, bad);
+      } catch {
+        /* 留档失败也不阻断读取 */
+      }
+      console.warn(`[tvbox-cookies] ${file} 解不开（密钥不匹配/内容损坏）⇒ 已留档 ${bad}，按空配置继续`);
+      return { global: '', bySite: {}, byPan: {} };
+    }
+    if (!opened.sealed) fs.writeFileSync(file, sealJsonFile(opened.data));
+    const raw = opened.data ?? {};
     const bySite: Record<string, string> = {};
     if (raw.bySite && typeof raw.bySite === 'object') {
       for (const [k, v] of Object.entries(raw.bySite)) {
@@ -72,7 +87,7 @@ export function loadTvboxCookies(dataDir: string): TvboxCookies {
 
 export function saveTvboxCookies(dataDir: string, data: TvboxCookies): void {
   fs.mkdirSync(dataDir, { recursive: true });
-  fs.writeFileSync(path.join(dataDir, FILE), JSON.stringify(data, null, 1), 'utf8');
+  fs.writeFileSync(path.join(dataDir, FILE), sealJsonFile(data), 'utf8');
 }
 
 /**

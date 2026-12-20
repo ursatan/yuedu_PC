@@ -32,7 +32,7 @@
  * 行格式固定（字段顺序不可改，便于 grep）：
  * `[proxy-cred] host=<目标 host> sid=<源 id> dropped=<键1,键2> reason=not-same-site srcSite=<源站 host> u=<URL 前 110>`
  */
-import { hostOf } from './proxy-failure-log';
+import { hostOf, maskUrlQuery } from './proxy-failure-log';
 import { sameSite } from './site-same';
 
 /**
@@ -70,7 +70,7 @@ export interface CredentialDropSamplerOptions {
 export function formatCredentialDrop(input: CredentialDropInput): string {
   return (
     `[proxy-cred] host=${input.host || '-'} sid=${input.sid || '-'} dropped=${input.keys.join(',')}` +
-    ` reason=not-same-site srcSite=${input.siteHost || '-'} u=${input.url.slice(0, 110)}`
+    ` reason=not-same-site srcSite=${input.siteHost || '-'} u=${maskUrlQuery(input.url).slice(0, 110)}`
   );
 }
 

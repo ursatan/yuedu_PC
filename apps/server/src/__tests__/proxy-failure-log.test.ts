@@ -15,8 +15,41 @@ import {
   formatCoverFailure,
   hostOf,
   isTimeoutLikeError,
+  maskUrlQuery,
   shouldNoteCoverFailure,
 } from '../proxy-failure-log';
+
+/**
+ * `#R35` Task 4：日志里的 query **键保留、值替换**。
+ *
+ * 为什么必须有：代理原样透传 `u=`，`?sign=` / `?token=` 是临时凭据，整条进日志再被贴进
+ * issue 就等于公开。门禁 `scripts/check-log-query.mjs` 的判据是
+ * `grep -E "\?[a-z]+=[^&*\s]{8,}" = 0`，所以这里也按那条正则断言。
+ */
+test('#R35 maskUrlQuery：键与顺序保留、值一律 ***；无 query / 纯路径原样', () => {
+  assert.equal(
+    maskUrlQuery('https://cdn.test/a.jpg?sign=abcdefgh1234&expires=1730000000'),
+    'https://cdn.test/a.jpg?sign=***&expires=***',
+  );
+  assert.equal(maskUrlQuery('https://cdn.test/a.jpg?token=abcdefgh'), 'https://cdn.test/a.jpg?token=***');
+  assert.equal(maskUrlQuery('https://cdn.test/a.jpg'), 'https://cdn.test/a.jpg');
+  assert.equal(maskUrlQuery('https://cdn.test/a.jpg?v='), 'https://cdn.test/a.jpg?v=***');
+  // 片段保留（`#` 后面不是 query）
+  assert.equal(maskUrlQuery('https://cdn.test/a?sign=abcdefgh#x'), 'https://cdn.test/a?sign=***#x');
+});
+
+test('#R35 封面失败行：?token=abcdefgh 必须被脱敏（门禁正则不再命中）', () => {
+  const line = formatCoverFailure({
+    host: 'cdn.test',
+    status: 403,
+    timedOut: false,
+    ms: 12,
+    url: 'https://cdn.test/a.jpg?token=abcdefgh&size=large',
+  });
+  assert.match(line, /u=https:\/\/cdn\.test\/a\.jpg\?token=\*\*\*&size=\*\*\*$/);
+  assert.doesNotMatch(line, /\?[a-z]+=[^&*\s]{8,}/, 'check-log-query 的判据必须 0 命中');
+  assert.equal(line.includes('abcdefgh'), false);
+});
 
 test('hostOf：域名/IP/端口保留，非法 URL 给空串', () => {
   assert.equal(hostOf('https://s3.go2778.com/static/tobeimg/x'), 's3.go2778.com');

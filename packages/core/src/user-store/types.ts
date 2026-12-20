@@ -283,6 +283,21 @@ export interface UserDataStore {
   getReaderPrefs(): Promise<GlobalReaderPrefs>;
   setReaderPrefs(patch: Partial<GlobalReaderPrefs>): Promise<GlobalReaderPrefs>;
 
+  // ---------------- `#R35` 整库恢复的事务 / 快照（只有 SQLite 实现有） ----------------
+  /**
+   * 把一组写操作包进**一个**事务（`SAVEPOINT`，可嵌套）；`fn` 抛错 ⇒ 整体回滚并原样抛出。
+   *
+   * 只给「完整备份恢复」（`legado-backup.ts` 的 `applyFull()`）用 —— 那几步要么全成、要么全不动。
+   * JSON 回退实现没有它（调用方按「无事务」降级，见 `applyFull` 的说明）。
+   */
+  transaction?<T>(fn: () => Promise<T> | T): Promise<T>;
+  /**
+   * **同连接** `VACUUM INTO <file>` 生成整库快照（恢复前留一份，失败可人工回放）。
+   *
+   * 必须同一连接：另开连接读的是另一份事务视图，且 `kill -9` 后只认主库的 journal。
+   */
+  snapshotTo?(file: string): void;
+
   // ---------------- 生命周期 ----------------
   /**
    * **同步**关库（幂等）。SQLite 实现会先 checkpoint。

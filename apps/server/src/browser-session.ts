@@ -20,10 +20,11 @@
  *     没落盘，「关窗后仍能补读」失效。
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { findFullChromium, isChallengePage, MOBILE_UA } from '@yuedu/core';
+import { openJsonFile, sealJsonFile } from '@yuedu/facade';
 
 export interface BrowserSession {
   /** 会话键（`'src:' + sourceId`；匿名渲染为 `'anon'`） */
@@ -992,7 +993,7 @@ async function saveContextCookies(s: BrowserSession): Promise<void> {
       });
       const list = pickCookieFields(r.cookies ?? []);
       mkdirSync(s.profileDir, { recursive: true });
-      writeFileSync(join(s.profileDir, CTX_COOKIE_FILE), JSON.stringify(list));
+      writeFileSync(join(s.profileDir, CTX_COOKIE_FILE), sealJsonFile(list));
     } finally {
       cdp.close();
     }
@@ -1001,14 +1002,27 @@ async function saveContextCookies(s: BrowserSession): Promise<void> {
   }
 }
 
+/** `#R35` 读 `ctx-cookies.json`：封套 → 就地迁移旧明文 → 坏文件改名留档（不删，找回线索） */
+export function loadContextCookieFile(profileDir: string): Array<Record<string, unknown>> {
+  const f = join(profileDir, CTX_COOKIE_FILE);
+  if (!existsSync(f)) return [];
+  const opened = openJsonFile<Array<Record<string, unknown>>>(readFileSync(f, 'utf8'));
+  if (opened.failed || (!opened.sealed && opened.data === null)) {
+    const bad = `${f}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19)}`;
+    try { renameSync(f, bad); } catch { /* 改名失败也不阻断新建 context */ }
+    console.warn(`[browser-session] ${CTX_COOKIE_FILE} 解不开（密钥不匹配/内容损坏）⇒ 已留档 ${bad}，按无 cookie 继续`);
+    return [];
+  }
+  const list = opened.data ?? [];
+  if (!opened.sealed) writeFileSync(f, sealJsonFile(list)); // 旧明文 ⇒ 就地迁移（内容不变）
+  return Array.isArray(list) ? list : [];
+}
 /** 建 context 后灌回上次的 cookie（在导航**之前**调用，页面首次加载就带登录态/clearance） */
 async function restoreContextCookies(s: BrowserSession): Promise<void> {
   if (!s.browserContextId) return;
-  const f = join(s.profileDir, CTX_COOKIE_FILE);
-  if (!existsSync(f)) return;
   try {
-    const list = JSON.parse(readFileSync(f, 'utf8')) as Array<Record<string, unknown>>;
-    if (!Array.isArray(list) || !list.length) return;
+    const list = loadContextCookieFile(s.profileDir);
+    if (!list.length) return;
     const cdp = await CdpClient.connect(s.wsUrl, 2000);
     try {
       await cdp.send('Storage.setCookies', { cookies: pickCookieFields(list), browserContextId: s.browserContextId });

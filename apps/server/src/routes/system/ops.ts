@@ -16,9 +16,10 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { createFileKeyValueStore } from '@yuedu/core';
 import { recentCrashes, listCrashLogs } from '../../crash-log';
+import { isCrossOriginRequest } from '../../proxy-private-guard';
 import type { BatchRunner } from '../../batch-runner';
 
 export interface OpsRoutesDeps {
@@ -29,6 +30,32 @@ export interface OpsRoutesDeps {
   batchRunner: BatchRunner;
   crashLogDir: string;
   clearPidFile(): void;
+}
+
+/**
+ * `#R35` 破坏性端点的**来源校验**（`shutdown` / `restart` / `flush` 共用）。
+ *
+ * 缺陷：全局 CORS hook 只设响应头、不拒请求 ⇒ 本机任意网页用 `text/plain` 简单 POST
+ * （不触发预检）就能让服务停机，打断正在进行的导入/备份。
+ *
+ * 判据复用 `proxy-private-guard.ts:254` 的 `isCrossOriginRequest`（带 `Origin` 即跨源候选），
+ * 再放行同源：`Origin` 的 host 与本机 `Host` 相等（桌面端 `http://127.0.0.1:<port>` 属同源）。
+ * 无 `Origin`（桌面主进程 / 本机 curl / 同源 fetch）照旧放行 —— 只拒跨源。
+ */
+export function crossOriginBlocked(req: FastifyRequest): boolean {
+  if (!isCrossOriginRequest(req.headers as Record<string, unknown>)) return false;
+  try {
+    return new URL(String(req.headers.origin)).host !== String(req.headers.host ?? '');
+  } catch {
+    return true; // `Origin: null` / 非法值 ⇒ 按跨源处理
+  }
+}
+
+/** 403 分支的唯一出口（三个端点返回体除这里之外一行不改） */
+function forbidIfCrossOrigin(req: FastifyRequest, reply: FastifyReply): boolean {
+  if (!crossOriginBlocked(req)) return false;
+  void reply.code(403).send({ ok: false, error: 'CROSS_ORIGIN_FORBIDDEN', message: '该端点只接受本机同源调用' });
+  return true;
 }
 
 export function registerOpsRoutes(app: FastifyInstance, deps: OpsRoutesDeps): void {
@@ -125,7 +152,8 @@ const RESTART_EXIT_CODE = 42;
  * 外壳有看门狗（server 退出 3s 后自动拉起）⇒ 单纯 exit 只会原地复活。
  * 这种情况下返回 `mode: 'shell'` 并明确告诉用户「桌面外壳会自动拉起，请退出桌面程序」。
  */
-app.post('/api/system/shutdown', async (_req, reply) => {
+app.post('/api/system/shutdown', async (req, reply) => {
+  if (forbidIfCrossOrigin(req, reply)) return; // `#R35`：跨源网页不得停服务
   const managed = process.env.YUEDU_MANAGED_BY_SHELL === '1';
   if (managed) {
     reply.send({
@@ -168,7 +196,8 @@ app.post('/api/system/shutdown', async (_req, reply) => {
  * **不会执行**，`kv.json` 里 300ms 防抖窗口内/写线程在飞的最后一次源变量、登录信息、章节缓存
  * 只能靠这条 RPC 先 flush。桌面端在 `before-quit` 里等它响应之后再杀服务进程。
  */
-app.post('/api/system/flush', async (_req, reply) => {
+app.post('/api/system/flush', async (req, reply) => {
+  if (forbidIfCrossOrigin(req, reply)) return; // `#R35`：跨源网页不得触发落盘
   try {
     await kvStore.flush();
     reply.send({ ok: true, kv: kvStore.stats() });
@@ -188,7 +217,8 @@ app.post('/api/system/flush', async (_req, reply) => {
  * 为什么前端要这个：改完前端要 rebuild + 重启才生效（本仓无热更新），
  * 让用户回到桌面去关 cmd 窗口再双击 bat，是纯体力活。
  */
-app.post('/api/system/restart', async (_req, reply) => {
+app.post('/api/system/restart', async (req, reply) => {
+  if (forbidIfCrossOrigin(req, reply)) return; // `#R35`：跨源网页不得重启服务
   const managed = process.env.YUEDU_MANAGED_BY_SHELL === '1';
   /**
    * `#246` **`start-server.bat` 托管**（`YUEDU_RESTART_BY_SHELL=1`，由 bat 注入）。

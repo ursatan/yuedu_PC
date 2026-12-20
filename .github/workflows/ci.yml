@@ -66,8 +66,10 @@ jobs:
       - name: pnpm -r typecheck
         run: pnpm -r typecheck
 
-      - name: pnpm -r test
-        run: pnpm -r test
+      # R35：跑同一套全量用例（与 `pnpm -r test` 同命令），并把 `# tests/# pass/# skip`
+      # 落到 `tmp/test-count.json` —— 后面的 docs 数字对账读这份产物，不重跑一遍用例。
+      - name: 全量用例 + 记录用例数（scripts/test-count.mjs）
+        run: node scripts/test-count.mjs
 
       # `#R18` 闸门缺口：类型检查与用例都不会碰打包链路（Vite 的入口/别名/资源解析、
       # `apps/web` 的构建期常量替换都只在 build 时暴露）⇒ 单独跑一次生产构建。
@@ -76,11 +78,17 @@ jobs:
 
       # R34：文档数字对账（判据「不一致 = 0」，SKIP 允许 >0：公开树只覆盖公开锚点）。
       # 放在 build 之后，首屏字节两条锚点才能取到真实值。
+      # R35：挂载用例也先落 `tmp/mount-count.json`（docs 对账的 `test-mount` 锚点读它）
+      - name: 挂载用例 + 记录用例数（scripts/test-count.mjs --mount）
+        run: node scripts/test-count.mjs --mount
+
       - name: 文档数字对账（scripts/check-docs-numbers.mjs）
         run: node scripts/check-docs-numbers.mjs
 
-      - name: pnpm --filter @yuedu/web test:mount
-        run: pnpm --filter @yuedu/web test:mount
+      # R35：新增门禁 —— 日志里的 query 必须已脱敏（判据 `\?[a-z]+=[^&*\s]{8,}` = 0）。
+      # 无参数 = 自检（正例 0 / 负例 1），CI 不依赖上一轮遗留的日志文件。
+      - name: 日志 query 脱敏（scripts/check-log-query.mjs）
+        run: node scripts/check-log-query.mjs
 
       - name: 性能基线（pageTableRebuilds 必须 = 16）
         shell: bash

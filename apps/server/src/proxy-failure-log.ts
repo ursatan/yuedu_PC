@@ -56,6 +56,24 @@ export function hostOf(url: string): string {
 }
 
 /**
+ * `#R35` **键保留、值替换**：`?sign=***&expires=***`（顺序与键名不动，便于排障）。
+ *
+ * 为什么必须做：代理原样透传 `u=`，带 `?sign=` / `?token=` 的直链会整条进日志；
+ * 日志又常被贴进 issue ⇒ 等于把临时凭据公开。只改日志里的那份，请求本身一字不动。
+ */
+export function maskUrlQuery(url: string): string {
+  const q = url.indexOf('?');
+  if (q < 0) return url;
+  const hash = url.indexOf('#', q);
+  const end = hash < 0 ? url.length : hash;
+  const parts = url
+    .slice(q + 1, end)
+    .split('&')
+    .map((p) => (p.includes('=') ? `${p.slice(0, p.indexOf('='))}=***` : p));
+  return `${url.slice(0, q)}?${parts.join('&')}${hash < 0 ? '' : url.slice(hash)}`;
+}
+
+/**
  * 失败是否属于「超时」一类。
  *
  * 覆盖：core 的 `BODY_DEADLINE`、undici 的 `UND_ERR_CONNECT_TIMEOUT` /
@@ -98,7 +116,7 @@ export function formatCoverFailure(input: CoverFailureInput): string {
   const status = typeof input.status === 'number' ? String(input.status) : '-';
   return (
     `[proxy-fail] host=${input.host || '-'} status=${status} timeout=${input.timedOut ? 1 : 0}` +
-    ` cover=1 breaker=cover-gate ms=${Math.max(0, Math.round(input.ms))} u=${input.url.slice(0, 110)}`
+    ` cover=1 breaker=cover-gate ms=${Math.max(0, Math.round(input.ms))} u=${maskUrlQuery(input.url).slice(0, 110)}`
   );
 }
 

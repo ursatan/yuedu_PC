@@ -130,7 +130,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 | 现象 | 公开快照 | 内部仓库 | 结论 |
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
-| `scripts/` | 13 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
+| `scripts/` | 16 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / R35 新增 `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
 | `docs/` | 13 篇（README + 三册 + 2 个索引 + 6 篇 ADR + 1 篇 ref；连根目录 3 篇共 16 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
@@ -379,9 +379,12 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**11/11** 通过（11 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**152/152**，27 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
+- **R35 复算（数字只引脚本，不手抄）**：`test-count` **4,258**（4,253 通过 / 5 跳过，`node scripts/test-count.mjs`）· `entry-chunk` **360,568 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **152** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
+
+> R35 实测（Linux 串行，含本轮新增 12 例）：**4,258 / 4,253 通过 / 5 跳过 / 0 fail**（`node scripts/test-count.mjs`）。上表是 R33 的 Windows 口径，逐包重算留到下一轮；本行与 §5.2 的 `test-count` 锚点是同一份脚本产物。
 
 ### 5.3 单包 / 单文件
 
@@ -920,7 +923,7 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 ```bash
 pnpm i                                   # 安装
 pnpm -r typecheck                         # 11 包类型检查
-pnpm -r test                              # 4,245 例（4,243 通过 / 2 跳过）
+pnpm -r test                              # 4,258 例（4,253 通过 / 5 跳过，R35 实测）
 pnpm --filter @yuedu/web test:mount       # 152 例挂载
 pnpm check:docs                           # 文档体检
 node scripts/check-release-clean.mjs      # 发布自检
