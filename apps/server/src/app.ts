@@ -12,11 +12,9 @@
  */
 import path from 'node:path';
 import fs from 'node:fs';
-import type { Stats } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { domainToUnicode, fileURLToPath } from 'node:url';
+import { domainToUnicode } from 'node:url';
 import Fastify from 'fastify';
-import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { EngineHub, createVaultStore, sealJsonFile, openJsonFile } from '@yuedu/facade';
 import { createDoctorPatrol, type PatrolCollectRow } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
 // `#756` C：交互优先级闸（前台在飞计数 + 图片解密让路 + `/api/diag.priority` 计数）
@@ -39,11 +37,10 @@ import { resolvePySidecarAssets, resolveSidecarAssets } from './sidecar-assets-p
 import { buildParseUrl, loadTvboxParse } from './tvbox-parse';
 import { loadTvboxCookies } from './tvbox-cookies';
 import { cleanupPanWorkspaces } from './tvbox-pan-cleanup';
-import { findRepoRoot } from './repo-root';
 import { resolveDataDir } from './data-dir';
 // R23 SRV-08：请求体上限分档（全局 16MB / 导入与备份 64MB）
 import { BODY_LIMIT_DEFAULT } from './body-limits';
-import { BROWSER_UA, describeFetchError, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
+import { BROWSER_UA, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
 // `#1087` 在线 JS 蜘蛛：导入期下载规则并注入 `_ruleText`（只 http(s)、≤2MB、不自动随远端更新）
 import { pruneSpiderCache } from './tvbox-online-js';
 // `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
@@ -78,7 +75,7 @@ import {
   // `#1050` 源身份（= bookSourceUrl / sourceUrl / apiUrl，唯一判据在 core）
   sourceIdentityOf,
 } from '@yuedu/core';
-import type { SiteCustomize, UnifiedDetail, SourceHealth, HttpClient } from '@yuedu/core';
+import type { SiteCustomize, UnifiedDetail, SourceHealth } from '@yuedu/core';
 import { AssetStore, DEFAULT_ASSET_TTL_DAYS, ttlDaysToMs, ASSET_TTL_DAYS } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 // `#453`（D13 = A+B）：常驻浏览器会话（按 `src:<sourceId>` 隔离，登录窗与内容页渲染共用同一实例）
@@ -125,6 +122,8 @@ import { createShareRoutes } from './routes/storage/share';
 import { createWebdavRoutes } from './routes/storage/webdav';
 import { createBackupRoutes } from './routes/storage/backup';
 import { createRunRoutes } from './routes/run';
+// R42：轻量探针簇（`/api/engines` / `/api/health`）
+import { registerProbeRoutes } from './routes/system/probes';
 import { createLoginRoutes } from './routes/login';
 import { createAudioOffline } from './routes/audio/offline';
 import { createUserDataRoutes } from './routes/user-data';
@@ -144,7 +143,7 @@ import { migrateLegacySources } from './source-migrate';
 // `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
 import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasContentRule, computeHasStartPage, sourceTypeOf } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
-import { resolveWebDist, staticCacheControl } from './web-dist';
+import { serveWeb } from './static-serve';
 // `#394` 解析云二级解析（jx 播放页 → 可播直链）—— 可测模块，index 只做接线
 import { resolveMediaPage } from './media-resolve';
 // `#968`/`#967` 失败负缓存与主机短断路（`createFailureGate` 实例仍由本文件持有并注入 routes/proxy.ts）
@@ -212,104 +211,25 @@ import { DirectLinkUploadConfig } from './share-direct-link';
 // `#208` WebDAV：配置持久化（同步/备份实现已随路由搬到 `routes/storage/`）
 import { WebDavConfigStore } from './webdav-sync';
 
-/**
- * `#868` **控制台代码页自愈**（Windows）。
- *
- * 现象：服务被「非 start-server.bat」的入口拉起时（例如会话里的临时 `Start-Process` 脚本、
- * 或任何给子进程新建控制台的启动器），新 conhost 的默认代码页是 936(GBK)，而
- * `log-sink.ts` 往 fd 1/2 **裸写 UTF-8 字节** ⇒ 中文变成「娓叉煋灞傦細」这类乱码。
- *
- * 为什么放在服务端而不是只靠启动脚本：代码页是**控制台属性**，谁建了这个控制台就得由谁设。
- * `start-server.bat` / `run-node-cpu.ps1` 已在各自路径上设过（#830），但**外部入口**绕不过去；
- * 服务进程在启动瞬间把自己的控制台改成 65001，才能做到「无论从哪条路径启动/重启，输出一致」。
- *
- * 边界（重要）：
- *  · 输出已重定向到文件/管道（`isTTY=false`）时**跳过** —— 那里没有 conhost 解码，不存在乱码，
- *    也免得在无控制台环境里多起一个 chcp 进程；
- *  · `windowsHide` 必须为 false：true 会给 chcp 一个 **CREATE_NO_WINDOW**（没有控制台），
- *    设不到父进程的 conhost 上，等于白跑；
- *  · 不引入第三方编码库，只用系统自带的 `chcp.com`（与启动脚本同一手段）。
- */
-function assertUtf8Console(): void {
-  if (process.platform !== 'win32') return;
-  if (process.stdout.isTTY !== true && process.stderr.isTTY !== true) return;
-  try {
-    execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'chcp.com'), ['65001'], {
-      stdio: 'ignore',
-      windowsHide: false,
-    });
-  } catch {
-    /* chcp 不可用（被策略拦/文件缺失）⇒ 保持原样；调用方日志里仍能看到中文是否正常 */
-  }
-}
-// 必须早于任何中文日志输出（log-sink 按控制台 CP 解码裸 UTF-8 字节）
-assertUtf8Console();
-
-// 桌面 bundle 中 import.meta.url 会被 esbuild 替换为 __filename（裸路径，非 file URL）→ 双形态兼容；
-// 桌面端也可通过 YUEDU_SERVER_DIR 直接指定目录
-function computeServerDir(): string {
-  if (process.env.YUEDU_SERVER_DIR) return process.env.YUEDU_SERVER_DIR;
-  try {
-    const u = import.meta.url;
-    if (typeof u === 'string' && u.startsWith('file:')) return path.dirname(fileURLToPath(u));
-    if (typeof u === 'string' && u) return path.dirname(u);
-  } catch {
-    /* fallthrough */
-  }
-  return process.cwd();
-}
-const __dirname = computeServerDir();
-
-/**
- * 仓库根 = 从 __dirname 向上找第一个含 `pnpm-workspace.yaml` 的目录。
- * 为什么不能写死 `path.resolve(__dirname, '../../..')`：
- *  - 源码运行时 __dirname = `<repo>/apps/server/src` → 上跳 3 层正好是 repo；
- *  - 桌面 bundle 运行时 YUEDU_SERVER_DIR=apps/desktop 是**相对路径**，`path.resolve` 会按 cwd
- *    展开成 `<repo>/apps/desktop`，再上跳 3 层就落到了**盘根**（曾把 imported-sources.json
- *    写到 F://data//）。按标志文件向上找是确定性做法。
- */
-const REPO_ROOT = findRepoRoot(__dirname);
-// ---------------------------------------------------------------------------
-// 对外句柄：启动侧（index.ts）只需要这四样
-// ---------------------------------------------------------------------------
-export interface AppHandle {
-  /** Fastify 实例（未 listen；测试用 `app.inject()`） */
-  app: FastifyInstance;
-  /** 监听端口（`PORT` 环境变量，默认 3000） */
-  port: number;
-  /** 崩溃日志目录（`DATA_DIR/logs`，进程级容错 handler 用） */
-  crashLogDir: string;
-  /** listen 成功后要做的事：落 PID / 排巡检 / DOM 预热 */
-  onListened(): void;
-  /** 退出前的收尾：KV 与源库 flush / 关浏览器会话 / 关库 / 清 PID */
-  dispose(): void;
-}
-
-/** R39：导入抓取默认出口（裸 fetch → HttpClient；测试可注入 client） */
-const importHttp = createHttpClient();
-
-/** 服务端抓取导入 URL（限 http(s)、10MB、15s） */
-export async function fetchImportOnce(
-  url: string,
-  ua: string,
-  client: HttpClient = importHttp,
-): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
-  try {
-    const res = await client.request(url, {
-      headers: { 'User-Agent': ua, Accept: 'application/json,text/plain,*/*' },
-      timeout: 30_000,
-      responseType: 'arraybuffer',
-      // 多读 1 字节：与改前「buf.length > 60MB 才拒」同口径
-      maxBodyBytes: 60 * 1024 * 1024 + 1,
-    });
-    if (res.status < 200 || res.status >= 300) return { ok: false, error: describeFetchError(res.status) };
-    const buf = Buffer.from(res.body as ArrayBuffer);
-    if (buf.length > 60 * 1024 * 1024) return { ok: false, error: '文件超过 60MB，请改用「上传文件」' };
-    return { ok: true, text: buf.toString('utf-8') };
-  } catch (e) {
-    return { ok: false, error: `抓取失败：${String(e instanceof Error ? e.message : e)}` };
-  }
-}
+// R42：启动期基础设施（控制台代码页 / SERVER_DIR·REPO_ROOT / AppHandle / 导入抓取）已搬到 `app.bootstrap.ts`。
+// `assertUtf8Console()` 在该模块顶层执行（与搬移前同序：仍然晚于上面这些静态 import）。
+import { REPO_ROOT, fetchImportOnce, type AppHandle } from './app.bootstrap';
+// R42：静态度量 / UA / 正则已搬到 `app.constants.ts`（带 `process.env` 的那几个仍留在本文件：
+// 现状是「每次 createApp() 重读」，提到模块作用域就是行为变更）。
+import {
+  ARM_ONLY_MARK,
+  PAN_SPIDER_API_RE,
+  PROXY_UA_DESKTOP,
+  PROXY_UA_MOBILE,
+  REPO_EXPANSION_MAX,
+  REPO_EXPANSION_TTL_MS,
+  TVBOX_REPO_CONCURRENCY,
+  VERIFY_POPUP_COOLDOWN_MS,
+} from './app.constants';
+// R42：`AppHandle` / `fetchImportOnce` 随启动期基础设施搬到 `app.bootstrap.ts`；这里 re-export，
+// 保持 `from '../app'` 的既有引用（测试与 `index.ts`）不变。
+export type { AppHandle } from './app.bootstrap';
+export { fetchImportOnce } from './app.bootstrap';
 
 export function createApp(): AppHandle {
 /**
@@ -450,7 +370,6 @@ const proxyFailureGate = createFailureGate({
   hostBlockMs: 2 * 60_000,
 });
 
-const VERIFY_POPUP_COOLDOWN_MS = 120_000;
 const verificationPopupAt = new Map<string, number>();
 /**
  * `#675` **最近一次为某源开出来的验证窗**（sourceId → 会话）。
@@ -1428,25 +1347,9 @@ app.post<{ Body: { port?: number } }>('/api/internal/renderer', async (req, repl
   return reply.send({ ok: true, renderBridgePort });
 });
 
-app.get('/api/engines', async () => hub.registry.list());
-
-/**
- * `#1009` **轻量健康探针**（前端心跳唯一入口）。
- *
- * 为什么不用 `/api/engines`：它会读整份源注册表（485~1000+ 条）并序列化，
- * 属于**业务数据**；服务端被慢代理拖住时前端不应该靠它来判「服务是否活着」。
- * 这里只回进程事实（不碰源库、不进 hub），毫秒级返回，且明确禁止缓存 ——
- * 心跳必须看到**当下**的进程状态。
- */
-app.get('/api/health', async (_req, reply) => {
-  reply.header('cache-control', 'no-store');
-  return {
-    ok: true,
-    pid: process.pid,
-    uptimeSec: Math.round(process.uptime()),
-    serverTime: Date.now(),
-  };
-});
+// R42：两条轻量探针（`/api/engines` / `/api/health`）搬到 `routes/system/probes.ts`；
+// 注册位置不变（渲染桥之后、用户数据簇之前）。
+registerProbeRoutes(app, { hub });
 
 // 批4 C4-6：用户数据路由簇已拆到 `routes/user-data.ts`
 // （两段注册：`registerUserHealth` 与原位置一致；`registerUserData` 在 `#210` 运维块之后）
@@ -1682,8 +1585,6 @@ const TVBOX_REPO_DEPTH = Math.max(1, Number(process.env['YUEDU_TVBOX_REPO_DEPTH'
  * 与其无限等，不如到点收工并如实说明还剩几个未抓。
  */
 const TVBOX_REPO_BUDGET_MS = Math.max(10_000, Number(process.env['YUEDU_TVBOX_REPO_BUDGET_MS'] ?? 120_000) || 120_000);
-/** 一次并发抓几个子仓库：全量并发会在慢站点上把事件循环挤住 */
-const TVBOX_REPO_CONCURRENCY = 6;
 
 /**
  * 展开结果的短期缓存：**预览与提交必须看到同一份展开结果**。
@@ -1693,8 +1594,6 @@ const TVBOX_REPO_CONCURRENCY = 6;
  * 这种错位比「导入失败」危险得多（静默导错）。⇒ 同一份清单 10 分钟内复用第一次的展开结果。
  */
 const repoExpansionCache = new Map<string, { text: string; note?: string; at: number }>();
-const REPO_EXPANSION_TTL_MS = 10 * 60 * 1000;
-const REPO_EXPANSION_MAX = 20;
 
 function repoCacheKey(text: string, baseUrl: string): string {
   // 用「清单原文 + baseUrl」做键：粘贴与 URL 两条路都不会互相污染
@@ -2140,7 +2039,6 @@ tvboxClusters.panCleanup();
  * 只对网盘类 spider（`api` 为 `csp_PanCms` / `csp_WoggSite`）生效；普通源零开销。
  * 60 秒节流：自动连播时每集都会 play，没必要集集都打三家接口。
  */
-const PAN_SPIDER_API_RE = /^csp_(PanCms|WoggSite)$/i;
 let lastPrePlayCleanupAt = 0;
 async function prePlayPanCleanup(sourceId: string): Promise<void> {
   try {
@@ -2186,7 +2084,6 @@ tvboxClusters.parse();
  *  ③ 落盘，并把原因写进日志。
  * 不做物理删除：用户可能只是想留着看名字，删了还得重新导入；禁用+标注已足够「丢弃」。
  */
-const ARM_ONLY_MARK = '//arm-only:wexguard ARM 加固包（仅 ARM32/ARM64 .so），PC 端无法加载';
 function quarantineArmOnlySource(sourceId: string): boolean {
   try {
     const s = hub.sources.get(sourceId);
@@ -3493,12 +3390,6 @@ const warnedScriptHeader = new Set<string>();
  */
 const proxyHttp = createHttpClient();
 
-/** `#367` 代理默认 UA（安卓手机，对齐 Legado 移动端语义）与桌面兜底 UA（蓝奏云类 WAF 补发用） */
-const PROXY_UA_MOBILE =
-  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
-const PROXY_UA_DESKTOP =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-
 /* ------------------------------------------------------------------ */
 // 批4 C4-2：源医生「单字段试跑 / 选择器探针 / 物料」已拆到 `routes/doctor.ts`（注册顺序与原位置一致）
 registerDoctorCluster(app, {
@@ -3776,44 +3667,10 @@ runRoutes.registerAggregate();
 
 // ---------------------------------------------------------------------------
 // 静态资源（apps/web/dist）；缺失则回退一个最小可用页面，保证 API 可演示
+//
+// R42：MIME 表 / ETag·304 / 流式发送 / 回退页已搬到 `static-serve.ts`（原样搬移，语义未改）。
+// 顺序契约不变：`/api/*` 的 JSON 404 仍在这条路由之前注册。
 // ---------------------------------------------------------------------------
-const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  // ★ `#PDF-worker` `.mjs` 必须显式声明 JS 类型。缺了它 ⇒ `application/octet-stream`
-  //   ⇒ 浏览器对 `import()` / `new Worker(..., {type:'module'})` 做严格 MIME 校验时会**直接拒绝**。
-  //   实测症状：PDF 章节 canvas 恒 0，控制台只有一句
-  //   「Setting up fake worker failed」（pdf.js 的 worker 加载失败后回落的提示），
-  //   `pdf.worker.min-<hash>.mjs` 本身 `200` 但 content-type 是 octet-stream。
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  // ★ `#249` 补齐位图格式。**此前只有 png/svg/ico** ⇒ 任何 `.jpg` 资源都被发成
-  //   `application/octet-stream`，浏览器**拒绝渲染**（`img.src` 加载成功但不解码，
-  //   `naturalWidth=0`）而且**控制台只有一句 MIME 警告**，极难定位 ——
-  //   探针实测 14 张内置背景图全部 `200` 但 `content-type: application/octet-stream`。
-  //   ⚠️ 别只补 jpg：webp/gif/avif 在 Web 端同样是常见格式，一并补上。
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.avif': 'image/avif',
-  '.bmp': 'image/bmp',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
-  '.eot': 'application/vnd.ms-fontobject',
-  // `.wasm`：pdf.js 等库的可选 wasm 后端，类型错会被 `WebAssembly.instantiateStreaming` 拒载
-  '.wasm': 'application/wasm',
-  '.webmanifest': 'application/manifest+json; charset=utf-8',
-  '.map': 'application/json; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.md': 'text/markdown; charset=utf-8',
-};
 
 /**
  * `#1060` **未知的 `/api/*` 必须回 JSON 404**，不能落到下面的 SPA 兜底。
@@ -3832,118 +3689,10 @@ app.all('/api/*', async (req, reply) =>
 );
 
 /**
- * R23 `SRV-06` **静态资源：流式 + 协商缓存**。
- *
- * 改动前：`fs.readFileSync(file)` 整块读进内存再 `send` —— server-bundle 十几 MB、每次首访都把
- * 主线程占满（`#477` 的 `[stall]` 嫌疑人之一），而且**没有 ETag / Last-Modified** ⇒ 每次都得整包重传。
- *
- * 现在的口径：
- *  · `fs.createReadStream` + `reply.send(stream)`，只把文件描述符交给 socket；
- *  · 强 ETag（`"<size 十六进制>-<mtimeMs 十六进制>"`）：同内容同 mtime ⇒ 同 tag，
- *    内容一变 size/mtime 必变 ⇒ 不会把旧内容判成 304；`Last-Modified` 给不支持 ETag 的客户端；
- *  · `If-None-Match` 命中（含 `*`、含 `W/` 弱化写法）⇒ 304；`If-None-Match` 存在但不命中时
- *    **忽略** `If-Modified-Since`（RFC 9110 §13.1.3 的优先级），避免两者矛盾时误 304；
- *  · `Cache-Control` 判据不动：仍由 `web-dist.ts` 的 `staticCacheControl` 决定
- *    （`index.html`/无 hash ⇒ `no-cache`；`assets/<name>-<hash>` ⇒ `immutable`）。
- *
- * 顺序契约不变：`/api/*` 的 JSON 404 仍在这条路由之前注册。
+ * SPA 兜底（通配路由）：实现整块搬到 static-serve.ts 的 serveWeb（R42 原样搬移，语义未改）。
+ * 注册位置不变（/api/* 的 JSON 404 之后），仍是路由表最后一条。
  */
-type StaticStat = Stats;
-
-function statOrNull(file: string): StaticStat | null {
-  try {
-    return fs.statSync(file);
-  } catch {
-    return null;
-  }
-}
-
-function staticEtagOf(st: StaticStat): string {
-  return `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
-}
-
-/** 协商缓存判据：返回 true ⇒ 该回 304（只读头，不碰文件内容） */
-function staticNotModified(req: FastifyRequest, etag: string, mtimeMs: number): boolean {
-  const inm = req.headers['if-none-match'];
-  if (inm !== undefined) {
-    const raw = Array.isArray(inm) ? inm.join(',') : inm;
-    return raw.split(',').some((part) => {
-      const tag = part.trim();
-      return tag === '*' || tag.replace(/^W\//, '') === etag;
-    });
-  }
-  const ims = req.headers['if-modified-since'];
-  if (ims === undefined) return false;
-  const since = Date.parse(Array.isArray(ims) ? String(ims[0]) : ims);
-  // HTTP 日期精度只到秒：mtime 同样向下取整到秒再比，避免「同秒不同毫秒」被误判成更新
-  return Number.isFinite(since) && Math.floor(mtimeMs / 1000) * 1000 <= since;
-}
-
-function sendStaticFile(
-  req: FastifyRequest,
-  reply: FastifyReply,
-  file: string,
-  rel: string,
-  st: StaticStat,
-): FastifyReply {
-  const etag = staticEtagOf(st);
-  reply
-    .header('etag', etag)
-    .header('last-modified', new Date(Math.floor(st.mtimeMs / 1000) * 1000).toUTCString())
-    .header('cache-control', staticCacheControl(rel));
-  if (staticNotModified(req, etag, st.mtimeMs)) return reply.code(304).send();
-  return reply
-    .type(MIME[path.extname(file)] ?? 'application/octet-stream')
-    // 显式给 content-length：流式 + 长度已知时才能让浏览器显示进度、也便于回归断言
-    .header('content-length', String(st.size))
-    .send(fs.createReadStream(file));
-}
-
-app.get('/*', async (req, reply) => {
-  // 每次请求重新探测（构建完成后无需重启即可切到正式 UI）
-  const WEB_DIST = resolveWebDist();
-  // `#323` 判例：index.html 必须 no-cache（否则浏览器启发式缓存旧 index ⇒ 引用旧 hash 资源 ⇒
-  // 用户端整套前端停在旧版本）；带 hash 的 assets 才可 immutable 长缓存。判据唯一实现在 web-dist.ts。
-  if (!WEB_DIST) return reply.type('text/html').header('cache-control', 'no-cache').send(FALLBACK_HTML);
-  const rel = (req.params as { '*': string })['*'] || 'index.html';
-  const file = path.join(WEB_DIST, rel);
-  // 注意用 resolve 后比较：Windows 下 rel 会带反斜杠，直接 startsWith(WEB_DIST) 在相对/混合分隔符时恒 false
-  const st = statOrNull(file);
-  if (!st || !st.isFile() || !path.resolve(file).startsWith(WEB_DIST)) {
-    // SPA fallback：入口也走同一套 ETag/304（只是 Cache-Control 仍是 no-cache）
-    const idx = path.join(WEB_DIST, 'index.html');
-    const idxStat = statOrNull(idx);
-    if (idxStat?.isFile()) return sendStaticFile(req, reply, idx, 'index.html', idxStat);
-    return reply.type('text/html').header('cache-control', 'no-cache').send(FALLBACK_HTML);
-  }
-  return sendStaticFile(req, reply, file, rel, st);
-});
-
-const FALLBACK_HTML = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
-<title>EngineHub · 最小演示页</title>
-<style>body{font-family:system-ui;margin:40px;background:#0f172a;color:#e2e8f0}input{padding:8px;width:320px}.card{background:#1e293b;padding:12px;margin:8px 0;border-radius:8px}button{padding:8px 16px;cursor:pointer}</style>
-</head><body>
-<h2>EngineHub 聚合搜索（最小演示页）</h2>
-<p>说明：apps/web 尚未构建时显示此回退页。正式 UI 在 <code>apps/web</code> 构建后自动替换。</p>
-<input id="kw" placeholder="输入关键词" value="剑来" />
-<button onclick="run()">聚合搜索</button>
-<div id="out"></div>
-<script>
-async function run(){
-  const kw=document.getElementById('kw').value;
-  const out=document.getElementById('out'); out.innerHTML='<p>搜索中…</p>';
-  const es=new EventSource('/api/aggregate/search?_='+Date.now());
-  // EventSource 仅支持 GET，这里改用 fetch 流式读取
-  const resp=await fetch('/api/aggregate/search',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({keyword:kw,limit:8,concurrency:4})});
-  const reader=resp.body.getReader(); const dec=new TextDecoder(); let buf='';
-  while(true){const {done,value}=await reader.read(); if(done)break; buf+=dec.decode(value,{stream:true});
-    let i; while((i=buf.indexOf('\\n\\n'))>=0){const line=buf.slice(0,i); buf=buf.slice(i+2);
-      if(line.startsWith('data: ')){const ev=JSON.parse(line.slice(6));
-        if(ev.type==='items'){ev.items.forEach(it=>{const d=document.createElement('div');d.className='card';d.textContent=it.kind+': '+it.title;out.appendChild(d);});}
-      }}}
-  const p=document.createElement('p'); p.textContent='—— 完成 ——'; out.appendChild(p);
-}
-</script></body></html>`;
+app.get('/*', async (req, reply) => serveWeb(req, reply));
 
   /**
    * `#242` **PID 文件**（`data/server.pid`）—— 让「端口被占」这件事能被说清楚。
