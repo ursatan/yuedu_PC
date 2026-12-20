@@ -257,16 +257,9 @@ function onPickNavMode(m: string | number | object) {
   const mode = String(m) as NavMode;
   if (NAV_MODES.includes(mode)) navMode.value = mode;
 }
-function shortLabelOf(full: string): string {
-  const s = (full ?? '').trim();
-  if (!s) return '';
-  const step1 = s.includes('·') ? (s.split('·')[0] ?? s) : s;
-  const step2 = step1.includes(' / ') ? (step1.split(' / ')[0] ?? step1) : step1;
-  return step2.length <= 4 ? step2 : step2.slice(0, 2);
-}
 
 /** `icon` 是 `components/NavIcon.vue` 里的图标名（统一线性 SVG），不再是字符 */
-type NavItem = { path: string; label: string; shortLabel?: string; icon: string };
+type NavItem = { path: string; label: string; shortLabel: string; icon: string };
 const groups: Array<{ title: string; items: NavItem[] }> = [
   {
     title: '',
@@ -306,6 +299,14 @@ const groups: Array<{ title: string; items: NavItem[] }> = [
 ];
 const flat = groups.flatMap((g) => g.items);
 const currentTitle = computed(() => flat.find((i) => i.path === route.path)?.label ?? '阅读 YueDu');
+
+/** R37 / B8-1：整屏浮层（阅读器 / 播放器）打开时把背景从交互与无障碍树里摘掉。用原生 `inert`，
+ *  **不是**半透明遮罩 —— 遮罩只「视觉挡住」，读屏与 Tab 照样能到背后的书架卡片。 */
+const covered = computed(() => r.open || player.open);
+/** skip link 的落点：把焦点交给主内容（`<main>` 带 tabindex="-1"，不进 Tab 序） */
+function toMain(): void {
+  document.querySelector<HTMLElement>('.omni-content')?.focus();
+}
 
 /* ---- 数据徽标（顶栏）：形态 · 端口 · 目录尾名 ----
  * 为什么常驻：同一台机器上可能存在「桌面端 / 独立 Web+server」两套服务，
@@ -474,8 +475,10 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 
 <template>
   <el-container class="omni-root">
+    <!-- R37 / B8-1：skip link —— Tab 第一个可聚焦元素，回车把焦点交给 <main>（见 style 块） -->
+    <a class="skip-link" href="#main" @click.prevent="toMain()">跳到主内容</a>
     <!-- 左侧导航 -->
-    <el-aside :width="navWidth" :class="['omni-nav', 'nav-' + navMode]">
+    <el-aside :width="navWidth" :class="['omni-nav', 'nav-' + navMode]" :inert="covered || null">
       <!-- 品牌（YueDu 保留） -->
       <div class="brand" :class="['brand-' + navMode]" @click="router.push('/')">
         <span class="logo-dot"><span class="logo-y">阅</span></span>
@@ -489,34 +492,19 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
       </div>
 
       <!-- 激活项文字用品牌色：激活项底是 brand-soft（柔色），白字在亮底主题下看不清 -->
-      <el-menu
-        :default-active="route.path"
-        router
-        :class="['nav-menu', 'nav-' + navMode]"
-        background-color="transparent"
-        text-color="var(--text-1)"
-        active-text-color="var(--brand)"
-      >
+      <!-- R37 / B8-1：13 项改成**真实 <a>**（原 `el-menu-item` 是 `<li tabindex="-1">`，Tab 到不了）；
+           `aria-current` 由 route 派生 ⇒ 恰一个；分组标题是纯文本 div（不进 Tab 序） -->
+      <nav class="nav-menu" :class="'nav-' + navMode" aria-label="主导航">
         <template v-for="g in groups" :key="g.title || 'default'">
           <div v-if="g.title && navMode === 'wide'" class="menu-group">{{ g.title }}</div>
-          <el-tooltip
-            v-for="item in g.items"
-            :key="item.path"
-            :content="item.label"
-            placement="right"
-            :disabled="navMode !== 'icon'"
-          >
-            <el-menu-item :index="item.path" :class="['menu-item', 'menu-' + navMode]">
+          <el-tooltip v-for="item in g.items" :key="item.path" :content="item.label" placement="right" :disabled="navMode !== 'icon'">
+            <a class="menu-item" :href="'#' + item.path" :aria-current="route.path === item.path ? 'page' : undefined">
               <span class="mi-icon"><NavIcon :name="item.icon" /></span>
-              <template #title>
-                <span v-if="navMode !== 'icon'" :class="['nav-label', navMode === 'narrow' ? 'narrow' : '']">
-                  {{ navMode === 'narrow' ? (item.shortLabel ?? shortLabelOf(item.label)) : item.label }}
-                </span>
-              </template>
-            </el-menu-item>
+              <span v-if="navMode !== 'icon'" :class="['nav-label', navMode === 'narrow' ? 'narrow' : '']">{{ navMode === 'narrow' ? item.shortLabel : item.label }}</span>
+            </a>
           </el-tooltip>
         </template>
-      </el-menu>
+      </nav>
 
       <!-- 底部：服务状态 + 待同步（YueDu 保留；`#143` 加了同步指示） -->
       <div v-if="navMode !== 'hidden'" class="nav-footer" :class="'footer-' + navMode">
@@ -663,7 +651,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
     </transition>
 
     <!-- 主区 -->
-    <el-container class="omni-main">
+    <el-container class="omni-main" :inert="covered || null">
       <el-header class="omni-header" :class="{ 'desktop-chrome': isDesktop() }" height="52px">
         <div class="crumb">
           <el-icon><Location /></el-icon>
@@ -693,7 +681,8 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
           <span v-if="sameDirAsPeer" class="db-warn">同目录</span>
         </div>
       </el-header>
-      <el-main class="omni-content">
+      <!-- R37 / B8-1：`tabindex="-1"` 只为让 skip link 能把焦点放到主内容（不进 Tab 序） -->
+      <el-main class="omni-content" tabindex="-1">
         <router-view />
       </el-main>
     </el-container>
@@ -728,6 +717,13 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 </template>
 
 <style scoped>
+/* R37 / B8-1 跳过链接：平时整体挪出视口（不占布局 ⇒ 视觉基线零影响），键盘聚焦时才落下 */
+.skip-link {
+  position: fixed; top: 8px; left: 8px; z-index: 20000; padding: 8px 14px; border-radius: 8px;
+  background: var(--bg-2, #171b25); color: var(--text-0, #e8ecf1); border: 1px solid var(--acc-dim, #4d5cd6);
+  font-size: 13px; text-decoration: none; transform: translateY(-200%); transition: transform 120ms ease;
+}
+.skip-link:focus { transform: none; }
 /* R24：浮层 chunk 未就绪时的提示（R33 起播放器与阅读器共用；轻量，不依赖 element-plus 的 MessageBox） */
 .player-boot {
   position: fixed;
@@ -771,31 +767,26 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 .brand-text.narrow { text-align: center; }
 .brand-text.narrow .name { font-size: 12px; }
 
-.nav-menu { border-right: 0; padding: 6px 8px; overflow-x: hidden !important; overflow-y: auto !important; flex: 1; }
+.nav-menu { padding: 6px 8px; overflow-x: hidden; overflow-y: auto; flex: 1; }
 .menu-group { padding: 12px 16px 4px 10px; color: var(--muted); font-size: 11px; letter-spacing: 1.4px; }
-.nav-menu :deep(.el-menu-item) {
-  border-radius: 8px;
-  margin-bottom: 2px;
-  height: 40px;
-  line-height: 40px;
-  padding: 0 10px !important;
+/* R37 / B8-1：这里是原 `:deep(.el-menu-item)` 的 1:1 复刻（高度/圆角/内距/字号/悬停/激活底色），
+   只把宿主从 el-plus 的 <li> 换成真实 <a>。改数值请先跑视觉基线 --compare。 */
+.menu-item {
+  display: flex; align-items: center; box-sizing: border-box; height: 40px; line-height: 40px; padding: 0 10px;
+  margin-bottom: 2px; border-radius: 8px; color: var(--text-1); font-size: 14px; text-decoration: none;
+  cursor: pointer; white-space: nowrap; transition: background-color 0.3s, color 0.3s;
 }
-.nav-menu :deep(.el-menu-item.is-active) { background: var(--brand-soft) !important; color: var(--brand); } /* 柔色底 ⇒ 品牌色文字（白字在亮底主题下看不见，实测） */
+.menu-item:hover { background: var(--bg-3); }
+.menu-item[aria-current='page'] { background: var(--brand-soft); color: var(--brand); }
 .mi-icon { display: inline-flex; align-items: center; justify-content: center; width: 20px; flex-shrink: 0; }
 /* 图标是统一线性 SVG（NavIcon.vue）：18px 常规，仅图标态放到 20px；颜色走 currentColor 跟随激活色 */
 .mi-icon :deep(.nav-icon) { width: 18px; height: 18px; display: block; }
 .nav-menu.nav-icon :deep(.mi-icon .nav-icon) { width: 20px; height: 20px; }
 .nav-menu.nav-narrow :deep(.mi-icon .nav-icon) { width: 17px; height: 17px; }
 .nav-label { color: var(--text-1); }
-.nav-menu :deep(.el-menu-item.is-active) .nav-label { color: var(--brand); }
-.nav-menu.nav-icon :deep(.el-menu-item) { justify-content: center; padding: 0 !important; height: 44px !important; }
-.nav-menu.nav-narrow :deep(.el-menu-item) {
-  flex-direction: column !important;
-  justify-content: center !important;
-  height: 56px !important;
-  line-height: normal !important;
-  gap: 2px;
-}
+.menu-item[aria-current='page'] .nav-label { color: var(--brand); }
+.nav-menu.nav-icon .menu-item { justify-content: center; padding: 0; height: 44px; }
+.nav-menu.nav-narrow .menu-item { flex-direction: column; justify-content: center; height: 56px; line-height: normal; gap: 2px; }
 /* R17 P1-3：窄态（88px）标签必须**单行**。原来 10px + `white-space: normal` 会把「书架」拆成
    「书 / 架」逐字竖排，与「仅图标」态几乎无法区分；模板已优先用 `shortLabel`（2 字简称），
    这里把字号提到 12px、禁止换行、超长省略 —— 「书院」不会被裁成「书」。 */

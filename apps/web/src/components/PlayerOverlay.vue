@@ -8,7 +8,7 @@
  *
  * 挂在 MainLayout 根部 ⇒ 跨路由常驻、切换页面不断播。
  */
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { usePlayerStore } from '../stores/player';
 import { useReaderStore } from '../stores/reader';
@@ -19,8 +19,25 @@ import { imgSrc } from '../utils/img';
 // 用户 2026-12-06：播放页头部封面也按真实比例（横版不再压成竖条）；标题过长必须截断 + 悬浮全名
 import { coverAspect, LANDSCAPE_MIN_RATIO } from '../utils/cover-aspect';
 import { pushEscLayer } from '../utils/esc-layer';
+// R37 / B8-1：焦点隔离（自研，≤40 行；见该文件头）
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const p = usePlayerStore();
+
+/* ---------------- R37 / B8-1：dialog 语义 + 焦点隔离 ---------------- */
+/**
+ * 与阅读浮层同一份契约：`role="dialog" aria-modal="true"` + 背景 `inert`（在 `MainLayout`），
+ * 打开时记触发元素、Tab 在浮层内循环，关闭（Esc / 「关闭」/ `p.open` 变 false）后焦点归还。
+ * ⚠️ Esc 仍只由 `utils/esc-layer` 关（含「先退全屏再关」），trap 不重复接线。
+ */
+const maskEl = ref<HTMLElement | null>(null);
+const trap = useFocusTrap(maskEl, { initialFocus: () => maskEl.value });
+const syncTrap = (): void => (p.open && p.session ? trap.activate() : trap.deactivate());
+// `flush: 'post'` ⇒ activate 时容器已渲染；`onMounted` 补「挂载即打开」那条路（MainLayout 用 `v-if` 挂本组件）
+watch(() => p.open && !!p.session, syncTrap, { flush: 'post' });
+onMounted(syncTrap);
+/** 浮层的可访问名：当前视频标题 */
+const overlayLabel = computed(() => p.session?.title || '播放器');
 const reader = useReaderStore();
 const st = useSourcesStore();
 const router = useRouter();
@@ -210,7 +227,7 @@ const coverAutoStyle = computed(() => {
 
 <template>
   <!-- `#459`：去掉「点遮罩关闭」—— 只能由「关闭」按钮 / Esc（且只退当前层）关闭 -->
-  <div v-if="p.open && p.session" class="pl-mask">
+  <div v-if="p.open && p.session" ref="maskEl" class="pl-mask" role="dialog" aria-modal="true" :aria-label="overlayLabel" tabindex="-1">
     <div class="pl-panel">
       <div class="pl-head">
         <img
@@ -251,7 +268,7 @@ const coverAutoStyle = computed(() => {
             title="重新解析当前这一集的播放地址（不动选集与线路）" @click="p.playAt(p.session.index)"
           >{{ p.loading ? '⟳ 解析中…' : '↻ 刷新' }}</button>
         </template>
-        <button class="btn mini" @click="closePlayer()">关闭</button>
+        <button class="btn mini pl-close" @click="closePlayer()">关闭</button>
       </div>
 
       <div class="pl-body">
@@ -431,6 +448,8 @@ const coverAutoStyle = computed(() => {
 .pl-li.on { background: var(--brand-soft); border-color: var(--brand); color: #fff; }
 .pl-list-empty { font-size: 12px; color: var(--muted); padding: 10px 4px; }
 .btn.on { background: var(--brand-soft); color: #fff; }
+/* R37 / B8-1：浮层关闭按钮的触控目标 ≥32×32（只加 min-size，不改布局结构） */
+.pl-head .pl-close { min-width: 32px; min-height: 32px; }
 @media (max-width: 860px) {
   .pl-stage { padding-bottom: 14px; }
   .pl-list { width: min(280px, 88%); }

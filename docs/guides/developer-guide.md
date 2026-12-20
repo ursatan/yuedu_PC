@@ -145,7 +145,10 @@ PP-03 的约束：UI/运行期/视觉三类数字**先落脚本、再引用**；
 | 对比度失败（`audit-contrast`，自足对） | 失败 **72** 处 | `node apps/web/scripts/audit-ui.mjs --json` |
 | 小字号（`audit-font-11`） | ≤11px **288** 处（≤11.5px 438） | 同上 |
 | 假按钮（`audit-fake-button`） | `@click` **140** 处 | 同上 |
-| `@media`（`audit-media`） | **25** 块 / 16 个文件 | 同上 |
+| `@media`（`audit-media`） | **26** 块 / 16 个文件（R37 加 1 块全局减少动效兜底） | 同上 |
+| `outline: none\|0`（`audit-focus`） | **35** 处（R37 未增减；焦点改用 `:focus-visible` 补环，不靠删 `outline`） | 同上 → `focus.outlineNone` |
+| 触控目标 <32px（`audit-touch`） | 交互选择器里显式写死高度 **<32px 1 处**（下界口径，padding 撑出来的高度静态算不出） | 同上 → `touch.smallTargets` |
+| 减少动效兜底（`audit-reduced-motion`） | 组件级 2 个 `.vue`（`CoverImage` / `ReaderOverlay`）+ 全局 1 处 `styles/theme.css` | 同上 → `reducedMotion.files` |
 | 侧车包内环（`scc-sidecar-jvm`） | 包内环 **0** 个 | `node scripts/cycle-check.mjs packages/sidecar-jvm` |
 | bat 写死路径（`bat-abs-path`） | 写死本机绝对路径 **0** 处 | `grep -nE '[A-Za-z]:\\\\' start-server.bat` |
 
@@ -324,7 +327,9 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 
 未构建（没有 `dist/index.html`）时打 `dist 不存在，先 pnpm --filter @yuedu/web build` 并 `exit 2` —— 它和「超标 `exit 1`」是两种失败，别混。
 
-**R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **723.13 kB / gzip 255.82 kB**（740,489 B / 261,957 B），占门槛 **28.3% / 32.0%**；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
+**R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后）：当轮 raw / gzip 为 740,489 B / 261,957 B（占门槛 28.3% / 32.0%；已被上条 R37 取代，数字仅存档）；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
+
+**R37 复算**（base `e478928`；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **723.03 kB / gzip 255.84 kB**（740,380 B / 261,983 B）；入口 chunk `assets/index-*.js` **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以本轮任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
 
 **R30 复算**（ElementPlus 按需落地后）：首屏的原值是 1,194,856 B / gzip 415,708 B（占门槛 45.6% / 50.7%），入口 chunk 814,935 B。那次降幅来自两件事（都是「按需」，不是挪 chunk）：`vendor-element-*.js` 939,407 → **195,428 B**（14 个组件深路径注册，不再整包 `import ElementPlus`），全量 CSS 735,431 → **451,805 B**（`vendor-element-*.css` 364,058 → 80,432 B，15 条组件 `style/css` 取代 `dist/index.css`）。改注册表时跑 `node apps/web/scripts/check-el-registry.mjs`。
 
@@ -401,8 +406,8 @@ node scripts/check-release-clean.mjs
 | **合计** | **4245** | **4243** | **0** | **2** |
 
 - `pnpm -r typecheck`：**11/11** 通过（11 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
-- `pnpm --filter @yuedu/web test:mount`：**160/160**，31 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R36 复算（数字只引脚本，不手抄）**：`test-count` **4,258**（4,253 通过 / 5 跳过，`node scripts/test-count.mjs`）· `entry-chunk` **360,568 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **160** 例（`node scripts/test-count.mjs --mount`）。
+- `pnpm --filter @yuedu/web test:mount`：**168/168**，34 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
+- **R37 复算（数字只引脚本，不手抄）**：`test-count` **4,258**（4,253 通过 / 5 跳过，`node scripts/test-count.mjs`）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **168** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -845,7 +850,7 @@ apps/web/src/
 
 规模（本轮实测）：`apps/web/src` 共 **81 个 `.vue`**、**145 个 `.ts`**。
 
-Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，锚点 `el-registry`）：这 81 个 `.vue` 里出现 **14** 种 `el-*` 标签、共 **51** 处；`main.ts` 逐个 `app.use()` 注册 14 个，样式入口 15 条 `style/css`（+ `base`）。新增标签时必须同时补注册表与样式入口，漏了不会报错，只会渲染成空标签 —— 所以这条判据由脚本反查。
+Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，锚点 `el-registry`）：这 81 个 `.vue` 里出现 **12** 种 `el-*` 标签、共 **47** 处（R37 把侧栏的 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，注册表仍留 14 个）；`main.ts` 逐个 `app.use()` 注册 14 个，样式入口 15 条 `style/css`（+ `base`）。新增标签时必须同时补注册表与样式入口，漏了不会报错，只会渲染成空标签 —— 所以这条判据由脚本反查。
 
 ### 9.2 数据流
 
@@ -872,7 +877,7 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 | 键盘 | `composables/useReaderKeyboard.ts` |
 | 听书 | `stores/read-aloud.ts` + `components/ReadAloudBar.vue` |
 
-改阅读器时优先改 composable；`ReaderOverlay.vue` 里的模板与样式改动要跑 mount 测试（**160** 例）。
+改阅读器时优先改 composable；`ReaderOverlay.vue` 里的模板与样式改动要跑 mount 测试（**168** 例）。
 
 ### 9.4 响应式与可访问性现状（量化）
 
@@ -887,9 +892,36 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 | `font-size` ≤ 11px | 293 | 声明值按 px 计，`rem/em`×16；范围 `*.vue`+`*.css` |
 | `transition:` | 78 | `(?<![-\w])transition\s*:`，只统计 `*.vue` |
 | `@keyframes` | 26 | 只统计 `*.vue` |
-| `prefers-reduced-motion` | 6 | 只统计 `*.vue` |
+| `prefers-reduced-motion` | 7 处 / 4 文件（`.vue` 6 + `theme.css` 1，其中 2 处是 JS `matchMedia`） | `grep -rn`；R37 前是 6 处 / 3 文件 |
 
-结论：**没有统一三档断点**，布局壳与搜索页甚至没有断点；可点击的 `div/span/li` 多于真实按钮，键盘可达性不足；阅读器顶栏收起时 `inert` 使键盘无法进入（触屏可点 `ReaderOverlay.vue:4217` 的 `revealHead()`）。这些是已记录的技术债，不在本轮修。
+结论：**没有统一三档断点**，布局壳与搜索页甚至没有断点；可点击的 `div/span/li` 仍多于真实按钮（140 处）。**R37 已修**的是「键盘进不去」这一类：侧栏 13 项、三个浮层的焦点隔离与归还、skip link、全局焦点环、减少动效兜底（见 §9.4.1）。**仍未修**：统一断点、140 处假按钮、阅读器顶栏收起时 `inert` 使键盘无法进入（触屏可点 `ReaderOverlay.vue:4217` 的 `revealHead()`）、对比度 72 与 ≤11px 字号 288（留给 R38）。
+
+### 9.4.1 R37 / B8-1 可访问性骨架（本轮实现）
+
+三条契约，改动都收敛在少数文件里：
+
+| 能力 | 实现位置 | 判据（可复现） |
+|---|---|---|
+| 焦点隔离 / 归还 | `composables/useFocusTrap.ts`（**40 行**，零依赖，`activate()` / `deactivate()`） | `watch(open, v => v ? activate() : deactivate(), { flush: 'post' })`；Tab 首尾循环，Esc **只转交**调用方（`onEscape`），关闭后焦点回触发元素 |
+| 浮层 dialog 语义 | `ReaderOverlay` / `PlayerOverlay` / `ImportSourcesDialog` 根节点 | `role="dialog"` `aria-modal="true"` `aria-label=书名/视频标题/导入源` `tabindex="-1"`；背景 `inert` 见下行 |
+| 背景 `inert` | `layouts/MainLayout.vue` 的 `covered` | 侧栏 `.omni-nav` 与 `.omni-main`（含顶栏 + 路由视图）各一处 `:inert="covered \|\| null"` |
+| 侧栏键盘可达 | `layouts/MainLayout.vue` 的 `<nav>` + `<a class="menu-item">` | 13 项全是真实 `<a href="#/…">`，`aria-current="page"` **恰一个**，分组标题是纯文本（不进 Tab 序） |
+| skip link | `layouts/MainLayout.vue` 首个子节点 | 第一个可聚焦元素，回车把焦点交给 `<main class="omni-content" tabindex="-1">`；平时 `translateY(-200%)` 挪出视口 |
+| 焦点环 | `styles/theme.css` 的 `button/a/[role=button]/[tabindex]:focus-visible` | 2px `var(--acc)` + `outline-offset: 2px`；**不加 `outline: none`**（`outlineNone` 仍 35 处） |
+| 减少动效 | `styles/theme.css` 末尾的 `@media (prefers-reduced-motion: reduce)` | 开关 = 系统「减少动态效果」；全局把 `animation-duration`/`transition-duration` 压到 **1ms**（不用 `none`，否则 `transitionend` 驱动的逻辑会卡住） |
+
+验证入口（全部可复现，不靠肉眼）：
+
+```bash
+node apps/web/scripts/audit-ui.mjs --json        # focus.outlineNone / touch.smallTargets / reducedMotion
+node scripts/test-count.mjs --mount             # 168 例，含 a11y-* 三个新挂载用例
+node apps/web/scripts/visual-baseline.mjs --compare --url http://127.0.0.1:<临时端口>
+```
+
+两个**故意的取舍**（都因入口预算顶格，360,568 B 不许回涨）：
+
+- 导入源对话框只拿到 `aria-modal="true"`，**没有**背景 `inert`：它渲染在路由视图**内部**，inert 祖先会把它自己一起摘掉；要分档就得引入全局覆盖计数（实测 +138 B），本轮放不下。阅读器 / 播放器是整屏浮层，挂在 `.omni-root` 根上，所以能连路由视图一起 inert。
+- 初始聚焦带「有布局盒子」判据（`getClientRects().length`）：浏览器里一定成立；jsdom 无布局 ⇒ 挂载用例里改为断言「Tab 第一下就进浮层」，同时避开 jsdom `focus()` 排的 0ms selection 定时器（会打红播放器用例里「卸载后无定时器」的断言）。
 
 ### 9.5 前端测试
 

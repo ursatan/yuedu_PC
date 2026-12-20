@@ -18,6 +18,10 @@
  *   · 阈值：WCAG 2.1 AA —— 正文 4.5:1；大字（≥24px，或 ≥18.66px 且 bold/600+）3:1。
  *   · 不联网、零依赖、只读仓库。
  *
+ * R37 / B8-1 新增三项（口径即判据，不给开关）：`focus.outlineNone` = `outline: none|0` 声明数（只许降）；
+ * `touch.smallTargets` = 交互选择器里**显式写死** `height`/`min-height` < 32px 的规则数（padding 撑出来的
+ * 高度静态算不出 ⇒ **下界**）；`reducedMotion` = 是否有 `@media (prefers-reduced-motion: reduce)` 兜底块。
+ *
  * 用法：
  *   node apps/web/scripts/audit-ui.mjs            # 人读摘要
  *   node apps/web/scripts/audit-ui.mjs --json     # 机读（docs:check 用）
@@ -209,6 +213,10 @@ const contrastRows = [];
 const fontSizeRows = [];
 const mediaRows = [];
 const fakeRows = [];
+const outlineNone = [];
+const smallTargets = [];
+const reducedMotionFiles = [];
+const INTERACTIVE = /(^|[\s>+~,])(a|button|\.btn)(?![\w-])|\[role=["']?button/;
 let styleBlocks = 0;
 let hardcodedColors = 0;
 
@@ -226,6 +234,7 @@ for (const file of files) {
   for (const m of css.matchAll(/@media([^{]*)\{/g)) {
     mediaRows.push({ file: rel(file), prelude: m[1] });
   }
+  if (/@media[^{]*prefers-reduced-motion\s*:\s*reduce/.test(css)) reducedMotionFiles.push(rel(file));
 
   eachRule(css, ({ selector, body }) => {
     const decls = splitDecls(body);
@@ -242,6 +251,14 @@ for (const file of files) {
       if (m) {
         fontSizeRows.push({ file: rel(file), selector, px: Number(m[1]) });
       }
+    }
+    // R37 / B8-1：焦点被摘掉（outline: none|0）与显式小触控目标（<32px）
+    const outline = get('outline');
+    if (outline && /^(none|0)$/i.test(outline.trim())) outlineNone.push({ file: rel(file), selector });
+    const boxRaw = get('height', 'min-height');
+    const boxPx = boxRaw && boxRaw.match(/^([\d.]+)px$/);
+    if (boxPx && INTERACTIVE.test(selector) && Number(boxPx[1]) < 32) {
+      smallTargets.push({ file: rel(file), selector, px: Number(boxPx[1]) });
     }
     const color = get('color');
     if (!color) return;
@@ -302,6 +319,9 @@ const result = {
     byFile: Object.fromEntries(Object.entries(byFile).sort((a, b) => b[1] - a[1])),
     samples: failed.slice(0, 12),
   },
+  focus: { outlineNone: outlineNone.length, byFile: Object.fromEntries(Object.entries(outlineNone.reduce((a, r) => ((a[r.file] = (a[r.file] ?? 0) + 1), a), {})).sort((a, b) => b[1] - a[1])) },
+  touch: { rule: '交互选择器里显式写死的 height / min-height < 32px（padding 撑出来的高度静态算不出 ⇒ 下界）', minTarget: 32, smallTargets: smallTargets.length, samples: smallTargets.slice(0, 8) },
+  reducedMotion: { rule: '@media (prefers-reduced-motion: reduce) 兜底块是否存在（不模拟系统设置）', present: reducedMotionFiles.length > 0, files: reducedMotionFiles },
   hardcodedColors,
 };
 
@@ -316,6 +336,9 @@ if (process.argv.includes('--json')) {
   console.log(`字号声明：${result.fontSize.total} 条（≤11px ${result.fontSize.le11} / ≤11.5px ${result.fontSize.le11_5}）`);
   console.log(`@media：${result.media.blocks} 块 / ${result.media.files} 个文件；断点 ${JSON.stringify(result.media.breakpoints)}`);
   console.log(`对比度：自足对 ${result.contrast.pairs}，失败 ${result.contrast.failNodes}，未配对 ${result.contrast.unpaired}`);
+  console.log(`焦点：outline: none|0 声明 ${result.focus.outlineNone} 处（越少越好）`);
+  console.log(`触控目标：显式 height/min-height <32px 的交互规则 ${result.touch.smallTargets} 处（下界口径）`);
+  console.log(`减少动效兜底：${result.reducedMotion.present ? '有' : '无'}${result.reducedMotion.files.length ? `（${result.reducedMotion.files.join(' / ')}）` : ''}`);
   console.log(`硬编码色值（CSS 内 #hex）：${result.hardcodedColors} 处`);
   if (failed.length) {
     console.log('\n失败样本（file:selector  fg/bg = ratio < min）：');

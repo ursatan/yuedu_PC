@@ -201,9 +201,28 @@ import {
 } from '../utils/highlight-style';
 // `#459` Esc 层级栈：一次 Esc 只退最上面那层（阅读/播放/详情三浮层共用一份实现）
 import { pushEscLayer } from '../utils/esc-layer';
+// R37 / B8-1：焦点隔离（自研，≤40 行；见该文件头）
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const r = useReaderStore();
 const st = useSourcesStore();
+
+/* ---------------- R37 / B8-1：dialog 语义 + 焦点隔离 ---------------- */
+/**
+ * 阅读浮层是「整屏模态」：`role="dialog" aria-modal="true"` 让读屏把背景（侧栏/顶栏/路由视图）
+ * 当不可达；`MainLayout` 同步给那三者加 `inert`。焦点隔离见 `composables/useFocusTrap`：
+ * 打开时记下触发元素、把焦点放到浮层自身（不抢正文滚动位），Tab/Shift+Tab 在首尾循环，
+ * 关闭（Esc / ✕ / `r.open` 变 false）后焦点**必须**回到原按钮 —— 否则键盘用户会掉到 `<body>`。
+ * ⚠️ Esc 仍只由 `utils/esc-layer` 关（唯一实现，含「一次只退一层」），trap 不重复接线。
+ */
+const maskEl = ref<HTMLElement | null>(null);
+const trap = useFocusTrap(maskEl, { initialFocus: () => maskEl.value });
+const syncTrap = (): void => (r.open ? trap.activate() : trap.deactivate());
+// `flush: 'post'` ⇒ activate 时容器已渲染；`onMounted` 补「挂载即打开」那条路（组件由 `v-if` 挂）
+watch(() => r.open, syncTrap, { flush: 'post' });
+onMounted(syncTrap);
+/** 浮层的可访问名：当前书名（详情/正文都是这本）；没读到书名时给「阅读」 */
+const overlayLabel = computed(() => r.detail?.title || '阅读');
 /**
  * `#513` **当前书源名称**（详情页 / 正文页 / 播放页展示，点击跳规则工坊）。
  *
@@ -4258,7 +4277,9 @@ watch(
 <template>
   <!-- `#459`：去掉「点遮罩关闭」—— 只能由「关闭」按钮 / Esc（且只退当前层）关闭 -->
   <div
+    ref="maskEl"
     class="se-mask" v-if="r.open"
+    role="dialog" aria-modal="true" :aria-label="overlayLabel" tabindex="-1"
     :class="{ maxed: maximized, 'rd-view': !!r.chapter, 'se-mask-detail': !r.chapter || readerFromDetail, 'rd-small': inPageSmall, 'rd-small-mini': inPageSmall && smallTier === 'mini', 'rd-small-head-on': inPageSmall && smallHeadHover }"
     @mousemove="onSmallMouseMove($event)"
     @mouseleave="onSmallMouseLeave()"
@@ -7499,4 +7520,7 @@ watch(
 .rd-rv-reply { margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--border); font-size: 12.5px; }
 .rd-rv-tip { font-size: 12.5px; color: var(--muted); }
 .rd-rv-tip.err { color: var(--bad, #e5534b); }
+/* R37 / B8-1：浮层关闭按钮的触控目标 ≥32×32。小窗档（`rd-small`）除外 —— 那边标题栏只有 12px 高，
+   塞 32px 会顶出浮层；只加 min-size，不动布局结构。 */
+.se-mask:not(.rd-small) .se-head .btn[data-small-close] { min-width: 32px; min-height: 32px; }
 </style>

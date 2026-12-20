@@ -288,3 +288,18 @@ body::before {
 .el-input__wrapper.is-focus, .el-select__wrapper.is-focused, .el-textarea__inner:focus {
   box-shadow: 0 0 0 1px var(--acc-dim) inset;
 }
+/* R37 / B8-1 可访问性骨架：只补能力，不动色板 / 字号 / 断点（那是 R38 / R44） */
+/* ① 键盘焦点必须看得见（WCAG 2.4.7）：原先只有 3 处组件自定义 `:focus-visible`，其余 button / a /
+   [role=button] 吃默认环或被自己的 `outline: none` 吃掉；这里统一一枚 2px 品牌色环 */
+button:focus-visible,
+a:focus-visible,
+[role='button']:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+/* ② 减少动效兜底：组件级已有 `ReaderOverlay` / `CoverImage` / `PageCurl` 单独降级，这里补全局缺口——
+   未单独降级的 animation / transition 压到 1ms（不用 `none`：`transitionend` 不触发会卡状态）；开关 = 系统「减少动态效果」 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}

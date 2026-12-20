@@ -24,6 +24,7 @@ import {
 } from '../api';
 import TvboxSubscriptionsPanel from './TvboxSubscriptionsPanel.vue';
 import { pushEscLayer } from '../utils/esc-layer';
+import { useFocusTrap } from '../composables/useFocusTrap';
 
 const props = defineProps<{
   defaultGroup?: string;
@@ -401,18 +402,32 @@ onMounted(() => {
  * Esc 走共享层级栈（`utils/esc-layer`），这样内层小对话框（如选解析规则）不会被一起关掉。
  */
 let popEsc: (() => void) | null = null;
+/**
+ * R37 / B8-1：`role="dialog" aria-modal="true"` + 焦点隔离。
+ *
+ * 本组件由 `v-if` 挂载 ⇒ 挂载/卸载就是开/关：打开时记下触发按钮、把焦点放进对话框自身，
+ * Tab 在对话框内循环；关闭后焦点回到触发按钮（`useFocusTrap.deactivate`）。
+ * ⚠️ 背景 `inert` 只做到「阅读器 / 播放器」两个整屏浮层（`MainLayout` 的 `covered`）：本组件由路由视图
+ * 内部渲染，inert 祖先会连它自己一起摘掉；用全局信号分档要多 138 B 入口预算（本轮入口已顶格），
+ * 故这里只给 `aria-modal="true"`（读屏侧的模态契约），详见 REPORT 的偏差说明。
+ * ⚠️ Esc 仍只由 `utils/esc-layer` 关（唯一实现），trap 不重复接线。
+ */
+const maskEl = ref<HTMLElement | null>(null);
+const trap = useFocusTrap(maskEl, { initialFocus: () => maskEl.value });
 onMounted(() => {
   popEsc = pushEscLayer(() => emit('close'));
+  trap.activate();
 });
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
   popEsc?.();
   popEsc = null;
+  trap.deactivate();
 });
 </script>
 
 <template>
-  <div class="mask">
+  <div ref="maskEl" class="mask" role="dialog" aria-modal="true" aria-label="导入源" tabindex="-1">
     <div class="dlg card">
       <div class="dlg-head">
         <b>＋ 导入源</b>
@@ -671,6 +686,8 @@ onBeforeUnmount(() => {
   padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 14px;
 }
 .dlg-head .sub { color: var(--muted); font-size: 12px; }
+/* R37 / B8-1：关闭按钮（✕）触控目标 ≥32×32 —— 只加 min-size，不改布局结构 */
+.dlg-head .btn { min-width: 32px; min-height: 32px; }
 .dlg-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
 .dlg-foot {
   display: flex; justify-content: flex-end; gap: 8px;
