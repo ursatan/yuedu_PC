@@ -521,12 +521,12 @@ async function antibotPassPage(
     const hostFresh = hub.isClearedFor(url);
     if (hostFresh) {
       console.warn(
-        `[hub] antibot-replay 本次未取到（疑似瞬时限流）⇒ 已清关 host 不再弹窗：${sourceId} · ${String(url).slice(0, 100)}`,
+        `[hub] antibot-replay 本次未取到（疑似瞬时限流）⇒ 已清关 host 不再弹窗：${sourceId} · ${maskUrlQuery(String(url)).slice(0, 100)}`,
       );
       return { html: '', via: '本次未取到（已清关 host，不弹窗）' };
     }
     // `#668` 不清清关记忆：瞬时失败不代表闸重新立起来（清了会让后续每个请求白吃一次 403）
-    console.warn(`[hub] antibot-replay 渲染后仍是挑战页（需人工过验证）：${sourceId} · ${String(url).slice(0, 100)}`);
+    console.warn(`[hub] antibot-replay 渲染后仍是挑战页（需人工过验证）：${sourceId} · ${maskUrlQuery(String(url)).slice(0, 100)}`);
     /**
      * `#668` **弹窗判定收敛成单一入口 + 显式优先级**（此前三条抑制规则散落在两处，难推理）：
      *   ① 该 URL 族已清关（`hub.isClearedFor`）⇒ **绝不弹**（本次按瞬时失败处理，上面已 return）；
@@ -546,7 +546,7 @@ async function antibotPassPage(
       const lastPop = verificationPopupAt.get(sourceId) ?? 0;
       if (Date.now() - lastPop < VERIFY_POPUP_COOLDOWN_MS) {
         const left = Math.ceil((VERIFY_POPUP_COOLDOWN_MS - (Date.now() - lastPop)) / 1000);
-        console.warn(`[hub] 验证窗冷却中（${left}s 内不重复弹）⇒ 本次不再开窗：${sourceId} · ${String(url).slice(0, 90)}`);
+        console.warn(`[hub] 验证窗冷却中（${left}s 内不重复弹）⇒ 本次不再开窗：${sourceId} · ${maskUrlQuery(String(url)).slice(0, 90)}`);
       } else {
         verificationPopupAt.set(sourceId, Date.now());
         try {
@@ -707,7 +707,7 @@ hub = new EngineHub({
            */
           if (ctx?.background) {
             console.warn(
-              `[hub] antibot: 后台任务撞 WAF ⇒ 跳过（不起有头）· ${sourceId} · ${String(url).slice(0, 90)}`,
+              `[hub] antibot: 后台任务撞 WAF ⇒ 跳过（不起有头）· ${sourceId} · ${maskUrlQuery(String(url)).slice(0, 90)}`,
             );
             return null;
           }
@@ -722,7 +722,7 @@ hub = new EngineHub({
            */
           if (/\.(?:js|mjs|css|map|json|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|mp4|m4s|ts|m3u8)(?:\?|#|$)/i.test(String(url))) {
             if (process.env['YUEDU_ANTIBOT_DEBUG']) {
-              console.warn(`[hub] antibot: 资源类 URL 不起有头 · ${sourceId} · ${String(url).slice(0, 90)}`);
+              console.warn(`[hub] antibot: 资源类 URL 不起有头 · ${sourceId} · ${maskUrlQuery(String(url)).slice(0, 90)}`);
             }
             return null;
           }
@@ -975,7 +975,7 @@ function loadNetworkProxyConfig(): { enabled: boolean; url: string } {
   const cfg = loadNetworkProxyConfig();
   if (cfg.enabled) {
     const r = applySystemProxy(true, cfg.url);
-    console.log(`[yuedu] 系统代理已恢复：${r.ok ? (cfg.url || '(环境变量)') : `失败 ${r.error ?? ''}`}`);
+    console.log(`[yuedu] 系统代理已恢复：${r.ok ? (cfg.url ? maskUrlQuery(cfg.url) : '(环境变量)') : `失败 ${r.error ?? ''}`}`);
   }
 }
 function saveNetworkProxyConfig(cfg: { enabled: boolean; url: string }): void {

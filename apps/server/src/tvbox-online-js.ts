@@ -27,6 +27,8 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } f
 import path from 'node:path';
 
 import { BROWSER_UA, importUa, looksLikeHtml } from './import-fetch';
+// `#R36`：规则文件地址可能带签名参数 ⇒ `onLog` 输出前打码（响应里的 `failed[].url` 不动）
+import { maskUrlQuery } from './proxy-failure-log';
 
 /** 单文件上限（字节） */
 export const MAX_SPIDER_BYTES = 2 * 1024 * 1024;
@@ -347,7 +349,7 @@ export async function hydrateOnlineJsRows<T extends HydrateRow>(
     const got = await memoFetch(item.source.url, fetchImpl);
     if (!got.ok) {
       failed.push({ name: item.name, url: item.source.url, error: got.error });
-      deps.onLog?.(`[spider] 下载失败 ${item.name}（${item.source.url}）：${got.error}`);
+      deps.onLog?.(`[spider] 下载失败 ${item.name}（${maskUrlQuery(item.source.url).slice(0, 120)}）：${got.error}`);
       return;
     }
     const raw = out[item.index]?.raw;

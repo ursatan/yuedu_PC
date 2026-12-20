@@ -12,6 +12,7 @@
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
     "test": "tsx --test \"tests/**/*.test.ts\"",
     "test:mount": "vitest run",
+    "test:visual": "node scripts/visual-baseline.mjs --compare",
     "perf": "tsx tests/perf/chapter-paging.ts"
   },
   "dependencies": {

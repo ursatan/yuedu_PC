@@ -34,6 +34,8 @@ import {
 } from './browser-session';
 import { harvestLoginCookies } from './browser-login';
 import { normalizeNavUrl } from './nav-url';
+// `#R36`：验证码页地址同样可能带 `?sign=`／一次性 token ⇒ 进日志前打码
+import { maskUrlQuery } from './proxy-failure-log';
 import type { CdpClient } from './browser-session';
 
 export type VerifyPhase = 'starting' | 'challenge' | 'cleared' | 'failed' | 'closed';
@@ -766,7 +768,7 @@ async function bootInto(live: Live, opts: BootOpts, t0: number): Promise<void> {
     const nav = await cdp
       .send<{ frameId?: string; errorText?: string }>('Page.navigate', { url: opts.url }, cdpSession)
       .catch((e: unknown) => ({ errorText: e instanceof Error ? e.message : String(e) }));
-    if (nav?.errorText) console.warn(`[verify] Page.navigate 返回错误：${nav.errorText} · ${opts.url.slice(0, 100)}`);
+    if (nav?.errorText) console.warn(`[verify] Page.navigate 返回错误：${nav.errorText} · ${maskUrlQuery(opts.url).slice(0, 100)}`);
     mark('navigate', nav?.errorText ? `error=${nav.errorText}` : 'ok');
   }
   await cdp.send('Page.enable', {}, cdpSession).catch(() => undefined);
@@ -789,7 +791,7 @@ async function bootInto(live: Live, opts: BootOpts, t0: number): Promise<void> {
    * 有界 15s；到点仍未就绪 ⇒ 抛明确错误（带最终 url/readyState/标题），由 runBoot 收口。
    */
   const st = await waitDocReady(live, 15_000);
-  console.log(`[verify] 页面就绪：url=${st.url.slice(0, 100)} · readyState=${st.readyState} · 标题=${st.title || '(空)'}`);
+  console.log(`[verify] 页面就绪：url=${maskUrlQuery(st.url).slice(0, 100)} · readyState=${st.readyState} · 标题=${st.title || '(空)'}`);
   if (st.url && st.url !== live.meta.url && /^https?:/i.test(st.url)) live.meta.url = st.url;
   await logTargets(live, 'ready');
   mark('ready');

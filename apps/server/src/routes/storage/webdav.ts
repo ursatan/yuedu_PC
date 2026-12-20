@@ -14,6 +14,8 @@ import type { UserDataStore } from '@yuedu/core';
 import { applySystemProxy, systemProxyState, validateProxyUrl, validateWebDavConfig } from '@yuedu/core';
 import { clampBackupKeep, syncBookProgress } from '../../webdav-sync';
 import type { WebDavConfigStore } from '../../webdav-sync';
+// `#R36`：代理地址可能带 `?token=` 之类的查询串 ⇒ 落日志前打码
+import { maskUrlQuery } from '../../proxy-failure-log';
 
 export interface WebdavRoutesDeps {
   webdavConfig: WebDavConfigStore;
@@ -46,7 +48,7 @@ app.put<{ Body: { enabled?: boolean; url?: string } }>('/api/network-proxy', asy
   if (!r.ok) return reply.code(400).send({ error: 'APPLY_FAILED', detail: r.error });
   const cfg = { enabled, url } satisfies NetworkProxyState;
   saveNetworkProxyConfig(cfg);
-  console.log(`[yuedu] 系统代理${enabled ? `开启：${url || '(环境变量)'}` : '关闭'}`);
+  console.log(`[yuedu] 系统代理${enabled ? `开启：${url ? maskUrlQuery(url) : '(环境变量)'}` : '关闭'}`);
   return cfg;
 });
 

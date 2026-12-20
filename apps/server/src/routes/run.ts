@@ -25,6 +25,8 @@ import { classifyFail, isSourceHealthDeadActive, probeEnter, probeLeave } from '
 import type { RunErrorPayload, RunRequest, RunResponse } from '@yuedu/core/contract';
 import type { EngineHub } from '@yuedu/facade';
 import { trackStart } from '../stall-watch';
+// `#R36`：源地址可能带 token（`?token=`）⇒ 日志里键名保留、值打码
+import { maskUrlQuery } from '../proxy-failure-log';
 import { getVerification, openVerification, verificationForSource } from '../verification';
 import type { createForegroundGate } from '../foreground-gate';
 import type { createSourceHealthStore } from '../source-health';
@@ -204,7 +206,7 @@ app.post<{ Body: RunRequest }>(
       const logKey = `${sourceId}|${act}`;
       if (!runErrLogged.has(logKey)) {
         runErrLogged.add(logKey);
-        console.error(`[run] 源 ${source.name || '(无名)'} · id=${source.id}${source.url ? ` · ${source.url}` : ''} · ${act} 失败：${msg}`);
+        console.error(`[run] 源 ${source.name || '(无名)'} · id=${source.id}${source.url ? ` · ${maskUrlQuery(String(source.url)).slice(0, 120)}` : ''} · ${act} 失败：${msg}`);
       }
       const need = await needVerification();
       // `satisfies`：失败响应也是契约的一部分（前端 `describeRunError` 按它取值）——

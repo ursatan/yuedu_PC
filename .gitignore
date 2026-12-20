@@ -60,8 +60,11 @@ data/yuedu.db-shm
 data/yuedu.db.*
 # 迁移前的旧数据留档（`#651` 备份，可能含用户私有源，绝不入库）
 data/backup-651/
-# 源语料（第三方转载集，公开仓库不携带；本地自备后由空库铺底使用）
+# 源语料（第三方转载集，公开仓库不携带）。`#1042`（2026-12-12）起**空库不再铺底**：
+# 语料只从 `data/yuedu.db` 的 `sources` 表读，`seed/` 仅是用户本机留档，任何代码都不读它。
 data/seed/
+# 源规则样例（原 `docs/rules/`，2026-12-20 移出 docs）：规则文件不属于文档，也不入库。
+data/rules/
 data/blobs/
 data/blobs-index.json
 # TVBox 参考语料（`#891`）：用户本地收集的多仓配置 / jar / js / py，含**真实影视源与线路**。

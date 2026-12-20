@@ -75,8 +75,8 @@ if (RELEASE) {
   /**
    * `#651` **开发模式也不再拷源目录**。
    *
-   * 源现在只有一处：`data/yuedu.db` 的 `sources` 表；空库时从 `data/seed/bookSource.json`
-   * （单个 Legado JSON 数组；**该语料不入库，仅本机自备**）自动铺底。继续拷「1 源 1 文件」目录，等于把已经退役的
+   * 源现在只有一处：`data/yuedu.db` 的 `sources` 表；`#1042` 起**空库不铺底**（`data/seed/` 已废弃，
+   * 任何代码都不读它）。继续拷「1 源 1 文件」目录，等于把已经退役的
    * **第二种存储形态**又带回产物里 —— 那正是「同一个源两处存、两套 id」的来源。
    */
   let cleaned = 0;
@@ -90,5 +90,5 @@ if (RELEASE) {
     '打包资源就绪（开发模式）：web-dist 已拷入；**不带任何源文件**' +
       (cleaned ? `（已清掉 ${cleaned} 处旧构建残留的源目录）` : ''),
   );
-  console.log('  源由 data/yuedu.db 提供；空库时若本机自备 data/seed/bookSource.json 则自动铺底。');
+  console.log('  源由 data/yuedu.db 提供；空库启动即为空书架，源须自行导入（不再从 data/seed/ 铺底）。');
 }

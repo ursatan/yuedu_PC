@@ -76,6 +76,13 @@ jobs:
       - name: pnpm --filter @yuedu/web build
         run: pnpm --filter @yuedu/web build
 
+      # R36：视觉回归**软门**（D-02 轻量版）。`continue-on-error` 的理由：跨平台差异只做「≤2% 宽松档」，
+      # 先跑两轮稳定再转硬门；本 job 不起服务、也不保证有 Chromium ⇒ 脚本自己 `[skip]` + exit 0，
+      # 不许因环境缺失判红（任务书 §2.2）。
+      - name: 视觉基线（Linux 宽松档）
+        continue-on-error: true
+        run: node apps/web/scripts/visual-baseline.mjs --compare --tolerance 0.02
+
       # R34：文档数字对账（判据「不一致 = 0」，SKIP 允许 >0：公开树只覆盖公开锚点）。
       # 放在 build 之后，首屏字节两条锚点才能取到真实值。
       # R35：挂载用例也先落 `tmp/mount-count.json`（docs 对账的 `test-mount` 锚点读它）
@@ -89,6 +96,11 @@ jobs:
       # 无参数 = 自检（正例 0 / 负例 1），CI 不依赖上一轮遗留的日志文件。
       - name: 日志 query 脱敏（scripts/check-log-query.mjs）
         run: node scripts/check-log-query.mjs
+
+      # R36：静态扫描 `apps/server/src/**` 里「把变量 URL 直接拼进日志」的调用点。
+      # 白名单为空（只许减不许增）⇒ 任何新增的 `${url}` 都会在这里红。
+      - name: 日志 URL 静态扫描（scripts/check-log-query.mjs --scan）
+        run: node scripts/check-log-query.mjs --scan
 
       - name: 性能基线（pageTableRebuilds 必须 = 16）
         shell: bash

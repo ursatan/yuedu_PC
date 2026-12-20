@@ -123,7 +123,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 
 - `data/` 是默认运行期数据目录（`YUEDU_DATA_DIR` 可覆盖），源库 `data/yuedu.db`、缓存、日志、Cookie 都在这里；`.gitignore` 已忽略 `data/*.json`、`data/yuedu.db*`、`data/blobs/`、`data/seed/` 等。
 - 仓库与发布包**不包含源**；启动时源库为空是预期状态（启动日志会打印「源库为空（…）：安装即空库是预期状态」）。
-- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（6 篇 + 索引）、`ref/`（1 篇评估），共 **13** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「13 个 .md；超标 0 个」）。
+- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（三册 + 索引）、`adr/`（6 篇 + 索引）、`ref/`（2 篇：入口 chunk 评估 + 视觉基线变更记录），共 **14** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「14 个 .md；超标 0 个」）。
 
 ### 2.5 公开快照裁剪说明（不是缺陷）
 
@@ -131,7 +131,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 16 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / R35 新增 `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 13 篇（README + 三册 + 2 个索引 + 6 篇 ADR + 1 篇 ref；连根目录 3 篇共 16 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 14 篇（README + 三册 + 2 个索引 + 6 篇 ADR + 2 篇 ref；连根目录 3 篇共 17 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -156,9 +156,32 @@ PP-03 的约束：UI/运行期/视觉三类数字**先落脚本、再引用**；
 - 假按钮：评估与脚本都是 **140**（同一正则 `<(div|span|li)\\b[^>]*?@click`）。
 - `@media`：评估 **22 块 / 15 个 `.vue`**，脚本 **25 块 / 16 个文件**（含 `styles/theme.css` 的 2 块，且按 `<style>` 块计）。
 - 运行期：`measure-firstscreen.mjs` 弱网口径 150 ms RTT / 400 kbps；本机对静态 `dist`（无 API）实测 LCP 中位数 **18,136 ms**，与评估 8,616 ms 不可直接比（评估未限速到 400 kbps，且服务端接口在场）。
-- 视觉：`visual-baseline.mjs` 3 页 × 3 视口 = 9 图，同机连跑两次 0 像素差；基线图入库按 PP-01 留到 R36。
+- 视觉：`visual-baseline.mjs` 3 页 × 3 视口 = 9 图，同机连跑**三次** 0 像素差；基线图已在 R36 入库（见 §2.7）。
 - FLK-01 取证：`node scripts/flk-probe.mjs --single 10 --full 10`（单跑/全量各 10 次，输出红率与失败日志）；R34 本机实测单跑 **0/10**、全量 **0/10**，未复现 ⇒ 按「没样本不许改」未动测试与产品代码。
 - 架构五条：`node scripts/check-arch.mjs` 实测 **5/5**——包内环 0、裸 `fetch` **8 处**（回环自调不计，R39 目标 0）、facade 无 `@yuedu/engine-`、reader store 导出冻结 6 个、Web 不跨层 import 服务端。
+
+### 2.7 视觉基线怎么用（R36 / B12 起）
+
+基线图在 **`apps/web/tests/visual/baseline/`**：`shelf` / `discover` / `settings` 三页 × `1440x900` / `1024x768` / `768x900` 三档 = **9 张**（共约 0.84 MB）。页面与视口的改名口径以脚本里的 `NAME` 表为准（路由是 hash 形态：`/shelf`、`/discovery/books`、`/settings`）。
+
+三条命令（复制即可执行；必须先有服务在跑，默认 `127.0.0.1:3000`）：
+
+```bash
+# ① 采集/更新基线 —— 人工动作，写完必须记 changelog（见下）
+node apps/web/scripts/visual-baseline.mjs --url http://127.0.0.1:3000 --update
+# ② 比对（本地硬判据：差异 >0 ⇒ exit 1；缺基线 ⇒ exit 2）
+node apps/web/scripts/visual-baseline.mjs --compare --url http://127.0.0.1:3000
+# ③ 跨平台宽松档（CI 用：允许 2% 像素差）
+node apps/web/scripts/visual-baseline.mjs --compare --tolerance 0.02
+```
+
+体积约束**写死为评审线**：单图 **≤300 kB**、9 张合计 **≤2 MB**；超了先查是不是把整页长截图或动图带进来了，不是抬上限。
+
+`--update` 的审批要求：只在**确认视觉变更是有意的**之后使用，并同步在 [`../ref/visual-baseline-changelog.md`](../ref/visual-baseline-changelog.md) 追加一行「日期 / 改了哪些图 / 为什么 / 谁批准」。为了让比对变绿去刷基线，等于把尺子折断。
+
+差异图落在 `tmp/visual-diff/<图名>.png`（红点 = 不同像素，控制台同时打印差异包围盒 `范围 WxH@x,y`）；`tmp/` 已被 `.gitignore` 忽略，所以「基线入库、差异图不脏工作区」。
+
+CI 是**软门**：`.github/workflows/ci.yml` 的 ubuntu job 在 `web build` 之后跑 `--compare --tolerance 0.02`，带 `continue-on-error: true`（先报警不拦，稳定两轮后转硬门）。该 job **不起服务、也不保证 runner 有 Chromium** ⇒ 脚本会打印 `[skip]` 并 `exit 0`，环境缺失不会让 CI 变红。
 
 ---
 
@@ -301,7 +324,7 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 
 未构建（没有 `dist/index.html`）时打 `dist 不存在，先 pnpm --filter @yuedu/web build` 并 `exit 2` —— 它和「超标 `exit 1`」是两种失败，别混。
 
-**R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **723.13 kB / gzip 255.81 kB**（740,489 B / 261,950 B），占门槛 **28.3% / 32.0%**；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
+**R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **723.13 kB / gzip 255.82 kB**（740,489 B / 261,957 B），占门槛 **28.3% / 32.0%**；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
 
 **R30 复算**（ElementPlus 按需落地后）：首屏的原值是 1,194,856 B / gzip 415,708 B（占门槛 45.6% / 50.7%），入口 chunk 814,935 B。那次降幅来自两件事（都是「按需」，不是挪 chunk）：`vendor-element-*.js` 939,407 → **195,428 B**（14 个组件深路径注册，不再整包 `import ElementPlus`），全量 CSS 735,431 → **451,805 B**（`vendor-element-*.css` 364,058 → 80,432 B，15 条组件 `style/css` 取代 `dist/index.css`）。改注册表时跑 `node apps/web/scripts/check-el-registry.mjs`。
 
@@ -378,8 +401,8 @@ node scripts/check-release-clean.mjs
 | **合计** | **4245** | **4243** | **0** | **2** |
 
 - `pnpm -r typecheck`：**11/11** 通过（11 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
-- `pnpm --filter @yuedu/web test:mount`：**152/152**，27 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R35 复算（数字只引脚本，不手抄）**：`test-count` **4,258**（4,253 通过 / 5 跳过，`node scripts/test-count.mjs`）· `entry-chunk` **360,568 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **152** 例（`node scripts/test-count.mjs --mount`）。
+- `pnpm --filter @yuedu/web test:mount`：**160/160**，31 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
+- **R36 复算（数字只引脚本，不手抄）**：`test-count` **4,258**（4,253 通过 / 5 跳过，`node scripts/test-count.mjs`）· `entry-chunk` **360,568 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **160** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -603,6 +626,19 @@ runtimeSourceCache.json  勾了源变量才有；同上
 - 勾选项与上游 Legado 12 项对齐，未支持项列在 `UNSUPPORTED_BACKUP_OPTIONS`。
 - 快照里写 `included: BackupOptionId[]`，恢复端只处理 included 字段；否则「没勾」和「勾了但为空」无法区分。
 - AES 实现在 `backup-aes.ts`，属敏感区，改动需专项评审。
+
+#### 6.8.1 恢复期写队列（R36 只评估，**未实现**）
+
+**问题**（R35 偏差 3）：`POST /api/backup/apply` 与 WebDAV 恢复都是「一个恢复事务里跨多个 `await`」——解压、写用户库、写源库、落 blobs / `kv.json`。事务挂起期间，别的请求（书架更新、阅读进度、源变量防抖 flush）仍会写入同一个 `yuedu.db`。结果有两种：恢复出来的快照里混进了「恢复期间的新写入」，或者这些新写入被覆盖后静默丢失。两者都不报错，只在用户发现「进度回退了」时才暴露。
+
+两种实现路线（**本轮都不做**，留给后续轮次拍板）：
+
+| 方案 | 做法 | 主要风险 |
+|---|---|---|
+| A 串行队列 | 恢复开始时把**所有写入口**排进一条内存队列（恢复完成再放行；等待超时回 409/503） | 长事务期间请求堆积、桌面端后台任务被卡；要覆盖**全部**写路由（漏一处等于没做）；前端得能解释 409，否则用户只看到「保存失败」 |
+| B 事务级锁 | 进程内一把写锁 + `BEGIN IMMEDIATE`，事务内所有写走同一连接；拿不到锁就带超时等待 | `node:sqlite` 是同步 API，长事务会把事件循环钉住；WAL 膨胀与锁顺序死锁要一起设计；恢复失败时**库外文件**（`blobs/`、`kv.json`）的回滚必须与库一致，否则状态更碎 |
+
+判断依据（下一轮直接可用）：先测「恢复 30 秒内有并发写入」这一场景的实际丢失率——没有样本就不该先写机制（与 FLK-01 同一纪律）。**本轮不实现、不加锁、不改恢复事务**，只把两种路线的代价写在这里，避免下次从零讨论。
 
 ### 6.9 TTS
 
@@ -836,7 +872,7 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 | 键盘 | `composables/useReaderKeyboard.ts` |
 | 听书 | `stores/read-aloud.ts` + `components/ReadAloudBar.vue` |
 
-改阅读器时优先改 composable；`ReaderOverlay.vue` 里的模板与样式改动要跑 mount 测试（**152** 例）。
+改阅读器时优先改 composable；`ReaderOverlay.vue` 里的模板与样式改动要跑 mount 测试（**160** 例）。
 
 ### 9.4 响应式与可访问性现状（量化）
 
@@ -924,7 +960,7 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 pnpm i                                   # 安装
 pnpm -r typecheck                         # 11 包类型检查
 pnpm -r test                              # 4,258 例（4,253 通过 / 5 跳过，R35 实测）
-pnpm --filter @yuedu/web test:mount       # 152 例挂载
+pnpm --filter @yuedu/web test:mount       # 160 例挂载
 pnpm check:docs                           # 文档体检
 node scripts/check-release-clean.mjs      # 发布自检
 pnpm --filter @yuedu/server dev           # 服务端 3000

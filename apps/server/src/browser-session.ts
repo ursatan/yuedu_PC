@@ -25,6 +25,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { findFullChromium, isChallengePage, MOBILE_UA } from '@yuedu/core';
 import { openJsonFile, sealJsonFile } from '@yuedu/facade';
+// `#R36`：章节页/正文页地址可能带 `?sign=` 等临时凭据 ⇒ 进日志前统一打码（键名保留）
+import { maskUrlQuery } from './proxy-failure-log';
 
 export interface BrowserSession {
   /** 会话键（`'src:' + sourceId`；匿名渲染为 `'anon'`） */
@@ -1493,7 +1495,7 @@ async function finishAcquire(
         if (created && !mobile) return;
         const nav = await cdp.send<{ errorText?: string }>('Page.navigate', { url }, sid);
         if (nav.errorText) {
-          console.warn(`[yuedu] 导航被拒（${nav.errorText}），改为新开标签打开：${url}`);
+          console.warn(`[yuedu] 导航被拒（${nav.errorText}），改为新开标签打开：${maskUrlQuery(url).slice(0, 100)}`);
           const c = await cdp.send<{ targetId: string }>('Target.createTarget', { url });
           s!.pageTargetId = c.targetId;
           return;
@@ -1935,7 +1937,7 @@ async function readVisiblePage(
     if (samePageUrl(href, url) && len >= 500) {
       html = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
       if (html.length >= 500 && !isChallengeHtml(html)) {
-        console.log(`[render] 复用可见标签页（已加载 ${html.length} 字节，免导航）：${url.slice(0, 100)}`);
+        console.log(`[render] 复用可见标签页（已加载 ${html.length} 字节，免导航）：${maskUrlQuery(url).slice(0, 100)}`);
         if (rawText) {
           const raw = await readRawTextDocument(cdp, sid);
           if (raw) return raw;
@@ -1944,7 +1946,7 @@ async function readVisiblePage(
       }
       if (isChallengeHtml(html)) {
         // 可见页自己就是挑战页 ⇒ 不能复用（否则上层把挑战页当真页，列表恒 0）
-        console.warn(`[render] 可见标签页仍是挑战页（${html.length} 字节）⇒ 不复用：${url.slice(0, 90)}`);
+        console.warn(`[render] 可见标签页仍是挑战页（${html.length} 字节）⇒ 不复用：${maskUrlQuery(url).slice(0, 90)}`);
       }
     }
     /**
@@ -1977,12 +1979,12 @@ async function readVisiblePage(
       out = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
       if (out.length >= 500 && !isChallengeHtml(out)) break;
       if (Date.now() >= settleDeadline) {
-        console.warn(`[render] 可见页导航后仍是挑战/空壳（${out.length} 字节）⇒ 放弃复用：${url.slice(0, 90)}`);
+        console.warn(`[render] 可见页导航后仍是挑战/空壳（${out.length} 字节）⇒ 放弃复用：${maskUrlQuery(url).slice(0, 90)}`);
         return '';
       }
       await sleep(700);
     }
-    console.log(`[render] 用可见标签页导航取页（${out.length} 字节，免开新 tab）：${url.slice(0, 100)}`);
+    console.log(`[render] 用可见标签页导航取页（${out.length} 字节，免开新 tab）：${maskUrlQuery(url).slice(0, 100)}`);
     if (rawText) {
       const raw = await readRawTextDocument(cdp, sid);
       if (raw) return raw;
@@ -2132,7 +2134,7 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
       if (opts.rawText) {
         const raw = await readRawTextDocument(cdp, sid);
         if (raw) {
-          console.log(`[render] 非 HTML 文档，返回响应原文（${raw.length} 字符）：${url.slice(0, 100)}`);
+          console.log(`[render] 非 HTML 文档，返回响应原文（${raw.length} 字符）：${maskUrlQuery(url).slice(0, 100)}`);
           return raw;
         }
       }
@@ -2161,7 +2163,7 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
         const again2 = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
         if (again2.length > out.length) out = again2;
         if (isChallengeHtml(out)) {
-          console.warn(`[render] 渲染 tab 只拿到挑战页（${out.length} 字节）⇒ 视为失败（避免二次渲染）：${url.slice(0, 90)}`);
+          console.warn(`[render] 渲染 tab 只拿到挑战页（${out.length} 字节）⇒ 视为失败（避免二次渲染）：${maskUrlQuery(url).slice(0, 90)}`);
           return '';
         }
       }
@@ -2170,14 +2172,14 @@ async function renderInSession(s: BrowserSession, url: string, opts: SessionRend
         const again = await runtimeEval(cdp, sid, 'document.documentElement.outerHTML');
         if (again.length > out.length) out = again;
         if (out.length < 500) {
-          console.warn(`[render] 渲染结果过短（${out.length} 字节，疑似空壳）⇒ 视为失败，交调用方重试：${url.slice(0, 90)}`);
+          console.warn(`[render] 渲染结果过短（${out.length} 字节，疑似空壳）⇒ 视为失败，交调用方重试：${maskUrlQuery(url).slice(0, 90)}`);
           return '';
         }
       }
       if (opts.rawText) {
         const raw = await readRawTextDocument(cdp, sid);
         if (raw) {
-          console.log(`[render] 非 HTML 文档，返回响应原文（${raw.length} 字符）：${url.slice(0, 100)}`);
+          console.log(`[render] 非 HTML 文档，返回响应原文（${raw.length} 字符）：${maskUrlQuery(url).slice(0, 100)}`);
           return raw;
         }
       }
