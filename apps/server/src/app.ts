@@ -33,6 +33,14 @@ import { registerSourceReviewRoutes } from './routes/sources/review';
 import { registerReviewFixtureRoutes } from './routes/review/fixture';
 import { registerDoctorGapRoutes } from './routes/doctor/gaps';
 import { registerDoctorPatrolStatusRoutes } from './routes/doctor/patrol-status';
+// R47：体检/批量校验**任务表 + 串行队列 + 4 段路由**（状态归属见 `verify-jobs.ts` 头注）
+import { createVerifyJobStore, publicHealthJob, registerVerifyRoutes } from './routes/sources/verify-jobs';
+// R47：5 处小路由簇（渲染桥 / 解析页直链 / 单源开关+校验 / 字典查词 / 站点定制）
+import { registerRendererBridgeRoute } from './routes/system/renderer-bridge';
+import { registerMediaResolveRoute } from './routes/media';
+import { registerSourceStateRoutes } from './routes/sources/state';
+import { registerDictRoute } from './routes/dict';
+import { registerSiteCustomizeRoutes } from './routes/site-customize';
 
 // `#919` 当前启用仓库台账：切换仓库时只清理上一仓导入且未被用户改过的源
 import { createCatvodModuleLoader } from './tvbox-catvod-modules';
@@ -70,13 +78,11 @@ import {
   // `#1028` RSS 列表/文章物料的形态判定（与「格式化」同一份判据）
   // `#651` 源库存储（SQLite）
   SourceDb,
-  // `B6` 质量分排序/_dead 跳过判定
-  isSourceHealthDeadActive,
   // `#943` 网盘 CDN 直链识别（缺 Cookie 会 412，必须服务端代取）
   // `#1050` 源身份（= bookSourceUrl / sourceUrl / apiUrl，唯一判据在 core）
   sourceIdentityOf,
 } from '@yuedu/core';
-import type { SiteCustomize, UnifiedDetail, SourceHealth } from '@yuedu/core';
+import type { UnifiedDetail } from '@yuedu/core';
 import { AssetStore, DEFAULT_ASSET_TTL_DAYS, ttlDaysToMs, ASSET_TTL_DAYS } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 // `#453`（D13 = A+B）：常驻浏览器会话（按 `src:<sourceId>` 隔离，登录窗与内容页渲染共用同一实例）
@@ -121,8 +127,7 @@ import { createUserDataRoutes } from './routes/user-data';
 import { parseLivePlaylist } from './live-playlist';
 // `B6` 书源体检结果（五态 + 质量分 + `dead` 3 天跳过）持久化
 import { createSourceHealthStore } from './source-health';
-// `#1069` 体检抽样（轮转）——纯函数单独成文件，便于单测（本文件有启动副作用）
-import { pickHealthTargets } from './health-pick';
+// `#1069` 体检抽样（轮转）已随两端点搬到 `routes/sources/verify-jobs.ts`
 // `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
 // 看门狗的**安装**已随 `createDeps()` 搬到 `app-deps.ts`；这里只剩请求级埋点 `trackStart`
 import { trackStart } from './stall-watch';
@@ -135,8 +140,7 @@ import { migrateLegacySources } from './source-migrate';
 import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasContentRule, computeHasStartPage, sourceTypeOf } from './source-caps';
 // 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
 import { serveWeb } from './static-serve';
-// `#394` 解析云二级解析（jx 播放页 → 可播直链）—— 可测模块，index 只做接线
-import { resolveMediaPage } from './media-resolve';
+// `#394` 解析云二级解析已随 `/api/media-resolve` 搬到 `routes/media.ts`
 // `#968`/`#967` 失败负缓存与主机短断路（`createFailureGate` 实例仍由本文件持有并注入 routes/proxy.ts）
 import { createFailureGate } from './proxy-guard';
 // `#R18-P0-2` 源侧请求头的 provenance：`declared` = 作者静态 header 里显式声明的凭据类键
@@ -180,13 +184,6 @@ import {
 import { deriveId } from '@yuedu/facade';
 // P0：`/api/*` 的响应结构唯一声明在契约层（前端 `apps/web/src/api.ts` 引用同一份）
 import type {
-  // `#1057` 健康检查 / 全链验证簇
-  HealthCheckOpts,
-  HealthCheckStartResult,
-  HealthJob,
-  VerifyLogLine,
-  VerifyOutcome,
-  VerifyStage,
   // `#1058` 源导入 / 导入预览任务 / 净化规则导入预览簇
   SourceInfo,
 } from '@yuedu/core/contract';
@@ -1033,11 +1030,11 @@ function publicSource(s: ReturnType<EngineHub['listSources']>[number]): SourceIn
 
 
 // 列出已注册引擎
-// 内部：桌面端注册/注销 WebViewProvider 渲染桥端口（本机 127.0.0.1，无鉴权）
-app.post<{ Body: { port?: number } }>('/api/internal/renderer', async (req, reply) => {
-  const port = Number(req.body?.port ?? 0);
-  renderBridgePort = port > 0 ? port : 0;
-  return reply.send({ ok: true, renderBridgePort });
+// R47：桌面端注册/注销 WebViewProvider 渲染桥端口（`/api/internal/renderer`）搬到
+// `routes/system/renderer-bridge.ts`；`let renderBridgePort` 仍住本文件，按 getter/setter 注入。
+registerRendererBridgeRoute(app, {
+  getPort: () => renderBridgePort,
+  setPort: (port) => { renderBridgePort = port; },
 });
 
 // R42：两条轻量探针（`/api/engines` / `/api/health`）搬到 `routes/system/probes.ts`；
@@ -1162,6 +1159,14 @@ registerSystemClusters(app, {
 
 // 批4 C4-5 / Task5：源库路由簇（`routes/sources/{crud,import,health,export}.ts`）。
 // 10 段注册在 `app.ts` 里本来就被其它簇隔开 ⇒ 调用点仍在原位置，保 printRoutes 顺序。
+/**
+ * R47：体检 / 批量校验的**任务表 + 串行队列**归 `routes/sources/verify-jobs.ts` 所有。
+ *
+ * 这里先建状态（只 `new Map()`，无副作用）；4 段任务路由仍在原行位置注册（`registerVerifyRoutes`），
+ * 轮询/中止路由（`routes/sources/health.ts`）经下面的 getter 读**同一份**表。
+ * 不能写成模块级单例：多个 `createApp()`（测试）会互相看见对方的任务。
+ */
+const verifyJobStore = createVerifyJobStore({ hub, sourceHealthStore, batchRunner, persistSource });
 const sourceClusters = createSourceClusters(app, {
   hub,
   sourceLayer,
@@ -1183,8 +1188,8 @@ const sourceClusters = createSourceClusters(app, {
   savePins,
   isPinned: (id: string) => isPinned(id),
   applyPinOrder,
-  getVerifyJobs: () => verifyJobs,
-  getHealthJobs: () => healthJobs,
+  getVerifyJobs: () => verifyJobStore.verifyJobs,
+  getHealthJobs: () => verifyJobStore.healthJobs,
   publicHealthJob,
   getShareDlConfig: () => shareDlConfig,
 });
@@ -2108,528 +2113,15 @@ const doctorPatrol = createDoctorPatrol({
 registerDoctorPatrolStatusRoutes(app, { dataDir: DATA_DIR, patrol: doctorPatrol });
 
 sourceClusters.variable();
-// `#692` Body 新增 `checkSearch` / `checkDiscovery`（二选一，一次只跑一条链）与 `explorePick`（指定发现分类）。
-type VerifyBody = {
-  keyword?: string;
-  checkDomain?: boolean;
-  checkContent?: boolean;
-  markOnError?: boolean;
-  checkDiscoveryDeep?: boolean;
-  checkSearch?: boolean;
-  checkDiscovery?: boolean;
-  explorePick?: { key: string; value: string; name?: string };
-};
-
-/**
- * `#695` 请求体 → `hub.verifySource` 选项（**一次性接口与流式接口共用一份映射**）。
- *
- * 抽出来的理由：两处如果各写一份，迟早出现「流式那版忘了透传 `explorePick.name`」这种
- * 只在某一个入口才看的 bug（`#694` 的 name 就是后补的）。
- */
-function verifyOptsFromBody(body: VerifyBody | undefined): Parameters<EngineHub['verifySource']>[1] {
-  const b = body ?? {};
-  return {
-    keyword: b.keyword,
-    checkDomain: b.checkDomain,
-    checkContent: b.checkContent,
-    markOnError: b.markOnError,
-    checkDiscoveryDeep: b.checkDiscoveryDeep,
-    /**
-     * `#692` 规则工坊「全链试跑」的三个开关：
-     *  · `checkSearch` / `checkDiscovery` 二选一 —— 搜索全链不跑发现、发现全链不跑搜索
-     *    （旧接口两者默认都开，一次请求打两条链，工坊里看不出到底哪条挂了）；
-     *  · `explorePick` 指定要跑的发现分类（点哪个胶囊跑哪条）。
-     */
-    ...(typeof b.checkSearch === 'boolean' ? { checkSearch: b.checkSearch } : {}),
-    ...(typeof b.checkDiscovery === 'boolean' ? { checkDiscovery: b.checkDiscovery } : {}),
-    ...(b.explorePick && typeof b.explorePick.key === 'string' && typeof b.explorePick.value === 'string'
-      /**
-       * `#694` `name` 透传：工坊时间轴要显示「分类「热血」」，而不是被截断的分类 URL。
-       * 只验 `key`/`value` 是字符串，`name` 可选（缺了后端退回「（指定）」）。
-       */
-      ? {
-          explorePick: {
-            key: b.explorePick.key,
-            value: b.explorePick.value,
-            ...(typeof b.explorePick.name === 'string' ? { name: b.explorePick.name } : {}),
-          },
-        }
-      : {}),
-  };
-}
-
-app.post<{
-  Params: { id: string };
-  Body: VerifyBody;
-}>(
-  '/api/sources/:id/verify',
-  async (req, reply) => {
-    try {
-      const r = await hub.verifySource(req.params.id, verifyOptsFromBody(req.body));
-      if (req.body?.markOnError) persistSource(req.params.id); // 打标/清标都落盘
-      // `#954` 体检/校验撞上 ARM 加固包 ⇒ 同样自动禁用 + 标注（与 /api/run 一致）
-      if (!r.ok && /ARM 加固包|wexguard/i.test(String(r.message ?? ''))) quarantineArmOnlySource(req.params.id);
-      /**
-       * `#947` **单条「检验」= 单条体检**（用户口径）。旧实现只回报 outcome，不落健康表 ⇒
-       * 列表里的五态/质量分不动，用户以为「检验」和「体检」是两码事。
-       * 这里与体检任务走**同一个** `sourceHealthStore.apply`，结果一致。
-       */
-      const health = sourceHealthStore.apply(req.params.id, r);
-      return { ...r, health } satisfies VerifyOutcome;
-    } catch (e) {
-      return reply.code(404).send({ error: String(e instanceof Error ? e.message : e) });
-    }
-  },
-);
-
-/**
- * `#695` **流式校验**（全链试跑逐段返回）。
- *
- * 为什么要有它：发现全链实测 10~21s，一次性接口在这段时间里前端只知道「正在跑…」，
- * 用户完全看不出卡在哪一段（`#692`/`#693` 的时间轴是跑完才一次性出现的）。
- * 这里把 `verifySource` 的 `onStage` 回调转成 SSE 帧，前端边跑边渲染。
- *
- * 帧格式（与 `/api/run/stream` 同一套纪律，见那里的长注释）：
- *   `event: log`   → `{ at, msg, level? }`（`#696` 调试信息流，逐行，对齐 Legado `Debug.log`）
- *   `event: stage` → `{ stage, ...VerifyStage }`（每段一帧，顺序即执行顺序）
- *   `event: done`  → 完整 `VerifyOutcome`（末帧必须 `end(frame)`，否则 Windows 下会丢）
- */
-app.post<{
-  Params: { id: string };
-  Body: VerifyBody;
-}>('/api/sources/:id/verify/stream', async (req, reply) => {
-  const res = reply.raw;
-  reply.hijack();
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache, no-transform',
-    Connection: 'keep-alive',
-  });
-  res.socket?.setNoDelay?.(true);
-  const send = (event: string, data: unknown): void => {
-    if (res.writableEnded) return;
-    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    if (event === 'done' || event === 'error') {
-      res.end(frame);
-      return;
-    }
-    // 配对 cork/uncork：只 write 会被攒批，单调 uncork 会补 0 长度块（客户端提前 EOF）
-    res.cork();
-    res.write(frame);
-    res.uncork();
-  };
-  /**
-   * `#697` 客户端断开（换源/关页/中途取消）⇒ **两层都要停**：
-   *  ① 不再往已关闭的 socket 写帧（`aborted`）；
-   *  ② `ac.abort()` 把中断信号透传到 `hub.verifySource` → 每次 `run` → `ctx.signal`
-   *     ⇒ 在途的抓取/渲染立即停止（`#480` 机制）。
-   * 旧实现只有第 ① 层：界面上的「正在跑」停了，引擎却在后台把整条链跑完，
-   * 白占流量槽与域名并发（用户实测「切了源，日志里还在跑上一个源的请求」）。
-   */
-  const ac = new AbortController();
-  let aborted = false;
-  res.on('close', () => {
-    if (res.writableEnded) return;
-    aborted = true;
-    ac.abort();
-  });
-  try {
-    const outcome = await hub.verifySource(req.params.id, {
-      ...verifyOptsFromBody(req.body),
-      onStage: (stage, stageResult) => {
-        if (aborted) return;
-        send('stage', { stage, ...stageResult } satisfies VerifyStage & { stage: string });
-      },
-      /**
-       * `#696` 调试信息流：引擎/门面每写一条回执就推一帧（`event: log`）。
-       * 前端按 `at` 自己算 `[mm:ss.mmm]` —— 时间戳在**服务端**打，比前端收到时刻更接近真实间隔。
-       */
-      onLog: (line) => {
-        if (aborted) return;
-        send('log', line satisfies VerifyLogLine);
-      },
-      signal: ac.signal,
-    });
-    if (req.body?.markOnError) persistSource(req.params.id);
-    send('done', outcome);
-  } catch (e) {
-    send('error', { message: String(e instanceof Error ? e.message : e) });
-  }
+// `#695` / `#200` / `B6`：单源校验 / 流式校验 / 批量校验队列 / 体检任务
+// R47 搬出为 `routes/sources/verify-jobs.ts`（注册顺序不变：verify → verify/stream → verify-batch → health/check）
+registerVerifyRoutes(app, {
+  store: verifyJobStore,
+  hub,
+  sourceHealthStore,
+  persistSource,
+  quarantineArmOnlySource,
 });
-/**
- * `#200` 批量校验的**异步任务队列**（参考设置第 5 条：「批量任务必须异步队列，
- * **不占用前端 HTTP 线程**」）。
- *
- * 语义三条：
- *  ① 所有批量校验**串行**（同一时刻只跑一个）—— 批量本身就是「后台」，
- *     再并发叠加只会把出口 IP 打得更凶；
- *  ② `wait=0` ⇒ **立即**返回 `jobId`，前端轮询 `/api/sources/verify-jobs/:id`，
- *     不再让一个 HTTP 连接挂着等几分钟（旧实现就是挂着的）；
- *  ③ 不传 `wait` 时保持**旧行为**（同步等结果），避免破坏既有前端调用。
- */
-interface VerifyJob {
-  id: string;
-  total: number;
-  done: number;
-  state: 'queued' | 'running' | 'done' | 'error';
-  results: unknown[];
-  error?: string;
-  startedAt: number;
-  endedAt?: number;
-}
-/**
- * `startBrowser*`（Legado 浏览器 API）必须由**主进程**执行：批处理子进程不注入
- * `webRenderer` / `verificationCode` / Cookie 收割（见 batch-child.ts 头注），
- * 规则里写 `startBrowserAwait(...)` 的源在子进程里只会被误判成 NETWORK。
- *
- * 判据用源 raw 的全文扫描（与 Legado 规则「任意位置出现即生效」同语义），
- * 只匹配 `startBrowser` 家族，不扩大到 webView —— 后者有静态回退，不强制上浏览器。
- */
-function isBrowserOnlySource(raw: unknown): boolean {
-  try {
-    return /startBrowser\w*\s*\(/.test(JSON.stringify(raw ?? ''));
-  } catch {
-    return false;
-  }
-}
-const verifyJobs = new Map<string, VerifyJob>();
-/** 串行队列尾（保证同一时刻只有一个批量任务在跑） */
-let verifyQueueTail: Promise<void> = Promise.resolve();
-let verifyJobSeq = 0;
-
-function enqueueVerifyJob(
-  ids: string[],
-  opts: { keyword?: string; concurrency?: number; markOnError?: boolean; checkDiscoveryDeep?: boolean },
-): VerifyJob {
-  const job: VerifyJob = {
-    id: `v${Date.now().toString(36)}${(verifyJobSeq++).toString(36)}`,
-    total: ids.length,
-    done: 0,
-    state: 'queued',
-    results: [],
-    startedAt: Date.now(),
-  };
-  verifyJobs.set(job.id, job);
-  // 只保留最近 20 个任务，防止内存无限增长
-  if (verifyJobs.size > 20) {
-    for (const k of verifyJobs.keys()) {
-      if (verifyJobs.size <= 20) break;
-      if (k !== job.id) verifyJobs.delete(k);
-    }
-  }
-  verifyQueueTail = verifyQueueTail.then(async () => {
-    job.state = 'running';
-    try {
-      /**
-       * `#746` B1：批量在线校验默认进子进程（它会跑源 JS + 同步 HTTP，正是主线程被按死的主因）。
-       * · 子进程**只读**源库；`markOnError` 的打标在子进程内存里算，回来通过 `changed`
-       *   （只含 `bookSourceComment` / `bookSourceGroup` 两字段）由**主进程**回放到自己的源表并落盘；
-       * · 子进程崩溃/超时 ⇒ 本任务置 `error`（**不**自动回落主进程 —— 回落等于把同样的重活再打一遍，
-       *   用户会看到双倍等待且仍无结果；下一次任务会自动重启子进程）。
-       */
-      /**
-       * `startBrowser*` 源分流到主进程（Chromium 只在主进程有）：
-       * 子进程负责其余源；浏览器源串行（concurrency=1），避免一次弹多个浏览器窗口。
-       * 结果仍按「子进程 + 主进程」合并回同一个 job，前端不需要区分。
-       */
-      const srcById = new Map(hub.listSources().map((s) => [s.id, s] as const));
-      const browserIds = ids.filter((id) => isBrowserOnlySource(srcById.get(id)?.raw));
-      const browserSet = new Set(browserIds);
-      const childIds = ids.filter((id) => !browserSet.has(id));
-      if (browserIds.length) {
-        console.log(`[verify-job] ${job.id} 浏览器源 ${browserIds.length} 个转主进程（子进程 ${childIds.length} 个）`);
-      }
-      /**
-       * **任务级超时**与「单源 60s」是两层预算，不能都用固定值：
-       * 子进程串行跑 N 个源（并发 = min(payload, 子进程自适应：B2 关时上限 2）），
-       * 固定 300s 在 ≥8 源时必然 SIGKILL 整批 —— 实测 18 源 303s 被杀，
-       * 连已转主进程的浏览器源结果也一起丢弃（job 只保留合并后的最终结果）。
-       * 按实际派发并发折算：每源 120s（60s 行动预算 + 外链脚本 HEAD/GET 与重试余量，
-       * 实测慢源单源 71~177s）+ 120s 装载余量。
-       */
-      const childConc = Math.max(1, Math.min(opts.concurrency ?? 3, b2ProcessEnabled() ? 4 : 2));
-      const childTimeoutMs = Math.max(300_000, Math.ceil(childIds.length / childConc) * 120_000 + 120_000);
-      let results: Array<{ id: string; outcome: unknown }>;
-      if (batchProcessEnabled()) {
-        const out = childIds.length
-          ? ((await batchRunner.verify({
-              ids: childIds,
-              opts: { keyword: opts.keyword, concurrency: opts.concurrency, markOnError: opts.markOnError },
-            }, childTimeoutMs)) as { results: Array<{ id: string; outcome: unknown }>; changed: Array<{ id: string; comment?: string; group?: string }> })
-          : { results: [] as Array<{ id: string; outcome: unknown }>, changed: [] as Array<{ id: string; comment?: string; group?: string }> };
-        for (const m of out.changed ?? []) {
-          const s = hub.sources.list().find((x) => x.id === m.id);
-          if (!s) continue;
-          const raw = { ...((s.raw ?? {}) as Record<string, unknown>) };
-          if (m.comment !== undefined) raw['bookSourceComment'] = m.comment;
-          if (m.group !== undefined) raw['bookSourceGroup'] = m.group;
-          try {
-            hub.replaceSource(m.id, raw);
-          } catch {
-            /* 回放失败保留主进程原 raw（与同进程打标失败同一口径） */
-          }
-        }
-        results = out.results;
-      } else {
-        results = await hub.verifySources(ids, {
-          keyword: opts.keyword,
-          concurrency: opts.concurrency,
-          markOnError: opts.markOnError,
-        });
-      }
-      if (batchProcessEnabled() && browserIds.length) {
-        const mainOut = await hub.verifySources(browserIds, {
-          keyword: opts.keyword,
-          concurrency: 1,
-          markOnError: opts.markOnError,
-        });
-        results = [...results, ...mainOut];
-      }
-      job.results = results;
-      job.done = results.length;
-      job.state = 'done';
-      if (opts.markOnError) for (const r of results) persistSource(r.id); // 打标/清标都落盘
-    } catch (e) {
-      job.state = 'error';
-      job.error = String(e instanceof Error ? e.message : e);
-      console.error(`[verify-job] ${job.id} 失败：${job.error}`);
-    } finally {
-      job.endedAt = Date.now();
-    }
-  });
-  return job;
-}
-
-// 批量在线校验（单批≤200；`ids` 可显式指定要校验的源；limit 控制抽样数量；markOnError=true 失败源自动写 //error 注释+分组标记并落盘）
-// `wait=0` ⇒ 异步：立即返回 jobId，用 /api/sources/verify-jobs/:id 轮询（不占 HTTP 线程）
-app.post<{
-  Querystring: { wait?: string };
-  Body: { ids?: string[]; limit?: number; concurrency?: number; keyword?: string; kind?: string; markOnError?: boolean; checkDiscoveryDeep?: boolean };
-}>('/api/sources/verify-batch', async (req) => {
-  const { ids: explicitIds, limit = 20, concurrency = 3, keyword, kind, markOnError, checkDiscoveryDeep } = req.body ?? {};
-  // `#800` 显式 ids：按调用方给的顺序校验（用于「只测这批图片源 / 这批浏览器源」），
-  // 不做 dead 跳过（显式点名就是要结果），仍限 200 个防止误传全库。
-  const enabledIds = new Set(hub.listSources({ kind, enabled: true }).map((s) => s.id));
-  // `B6`：`dead` 且未过跳过期 ⇒ 不再参与体检（3 天后自动回来；`includeDead` 不开放下不给口子）
-  const now = Date.now();
-  const ids = Array.isArray(explicitIds) && explicitIds.length
-    ? explicitIds.filter((id): id is string => typeof id === 'string' && enabledIds.has(id)).slice(0, 200)
-    : hub.listSources({ kind, enabled: true })
-        .filter((s) => !isSourceHealthDeadActive(sourceHealthStore.get(s.id), now))
-        .slice(0, Math.min(200, Math.max(1, limit)))
-        .map((s) => s.id);
-  if (req.query?.wait === '0') {
-    const job = enqueueVerifyJob(ids, { keyword, concurrency, markOnError, checkDiscoveryDeep });
-    return { total: ids.length, jobId: job.id, async: true };
-  }
-  const job = enqueueVerifyJob(ids, { keyword, concurrency, markOnError, checkDiscoveryDeep });
-  await verifyQueueTail;
-  return { total: ids.length, jobId: job.id, results: job.results, ...(job.error ? { error: job.error } : {}) };
-});
-
-/* ------------------------------------------------------------------ `B6` 书源体检 */
-
-/**
- * `B6` **体检任务**（与 `#200` 批量校验共用串行队列，避免两条任务同时把出口 IP 打爆）。
- *
- * 与旧批量校验的关键差异：
- *  ① **可中止**：`abort` 后不再取新条目，在途请求随 `signal` 立即停；**已完成条目保留**；
- *  ② **逐条落结果**：每完成一条立刻算五态/质量分并写 `source-health.json`（中止也不丢）；
- *  ③ **跳过 `dead`**：仍在 3 天跳过期的源默认不进任务，过期后自动回到候选。
- */
-/**
- * 体检任务的**内部**结构（带 `AbortController` / `startedAt` ⇒ 不能直接下发给前端）。
- * 对外投影见 `publicHealthJob`，形状是契约层的 `HealthJob`。
- */
-interface HealthJobInternal {
-  id: string;
-  total: number;
-  done: number;
-  state: 'queued' | 'running' | 'done' | 'cancelled' | 'error';
-  results: Array<{ id: string; health: SourceHealth }>;
-  error?: string;
-  startedAt: number;
-  endedAt?: number;
-  ac: AbortController;
-}
-const healthJobs = new Map<string, HealthJobInternal>();
-let healthJobSeq = 0;
-
-function enqueueHealthJob(
-  ids: string[],
-  opts: { keyword?: string; concurrency?: number },
-): HealthJobInternal {
-  const job: HealthJobInternal = {
-    id: `h${Date.now().toString(36)}${(healthJobSeq++).toString(36)}`,
-    total: ids.length,
-    done: 0,
-    state: 'queued',
-    results: [],
-    startedAt: Date.now(),
-    ac: new AbortController(),
-  };
-  healthJobs.set(job.id, job);
-  if (healthJobs.size > 20) {
-    for (const k of healthJobs.keys()) {
-      if (healthJobs.size <= 20) break;
-      // 只清理已结束的任务（正在跑的不动）
-      if (k !== job.id && healthJobs.get(k)?.state !== 'running' && healthJobs.get(k)?.state !== 'queued') {
-        healthJobs.delete(k);
-      }
-    }
-  }
-  const concurrency = Math.max(1, Math.min(6, opts.concurrency ?? 3));
-  verifyQueueTail = verifyQueueTail.then(async () => {
-    // `#952` 排队期间被取消 ⇒ 直接结束（旧实现要等队首，UI 上像「点了没反应」）
-    if (job.state === 'cancelled' || job.ac.signal.aborted) {
-      job.state = 'cancelled';
-      job.endedAt = Date.now();
-      return;
-    }
-    job.state = 'running';
-    try {
-      /**
-       * `#952` **体检也走批处理子进程**（用户实测：点体检 86s 仍「排队中 0/3」，
-       * 同时 `[stall]` 一直报 `sync-http t=67s` / `l1-eval t=30s`）。
-       *
-       * 真因：旧实现在**主进程**跑 `hub.verifySource`，而源 JS 的 `java.ajax` 是**同步 curl**
-       * （`#887` 同类）——一条 20s 的同步请求就把事件循环按死，3 个 worker 全推不动，
-       * UI 0 进度，`cancel` 请求也进不来。`/api/sources/verify-batch` 早为此外包了子进程
-       * （`#746` B1），体检这条链路漏了。
-       *
-       * 现在按 `chunk = concurrency` 分批交给 `batchRunner.verify`：主进程只做外呼与写库，
-       * 每批完成即更新 `done`（UI 有进度），取消在批间生效。
-       */
-      const useChild = batchProcessEnabled();
-      const chunkSize = Math.max(1, concurrency);
-      /**
-       * `#953` **完成一个回一个**：子进程每跑完一条就推 `item`，这里立刻写健康表并 `done++`，
-       * 不再等整批返回（用户要求，也是 20 条体检长时间 0 进度的观感问题）。
-       * `applied` 去重：批结束时子进程还会回整批结果，已应用的跳过。
-       */
-      const applied = new Set<string>();
-      const applyOne = (item: unknown): void => {
-        const it = item as { id?: string; outcome?: unknown } | null;
-        if (!it?.id || applied.has(it.id) || !it.outcome) return;
-        applied.add(it.id);
-        job.results.push({ id: it.id, health: sourceHealthStore.apply(it.id, it.outcome as never) });
-        job.done += 1;
-        // 展示序：按 ids 原序插位（避免「完成顺序」看起来乱）
-        const order = new Map(ids.map((x, idx) => [x, idx]));
-        job.results.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-      };
-      for (let i = 0; i < ids.length; i += chunkSize) {
-        // `job.state` 在本函数里被收窄成 'running'，取消是路由从外部改的 ⇒ 这里按字符串比较
-        if ((job.state as string) === 'cancelled' || job.ac.signal.aborted) break;
-        const chunk = ids.slice(i, i + chunkSize);
-        let out: Array<{ id: string; outcome: unknown }> = [];
-        if (useChild) {
-          try {
-            const r = (await batchRunner.verify(
-              { ids: chunk, opts: { ...(opts.keyword ? { keyword: opts.keyword } : {}), concurrency: chunk.length } },
-              10 * 60_000,
-              (item) => applyOne(item),
-            )) as { results: Array<{ id: string; outcome: unknown }>; changed?: Array<{ id: string; comment?: string; group?: string }> };
-            out = r.results ?? [];
-            // 打标在子进程内存里算，主进程按 `changed` 回放并落盘（与 verify-batch 同一口径）
-            for (const m of r.changed ?? []) {
-              const hit = hub.sources.list().find((x) => x.id === m.id);
-              if (!hit) continue;
-              const raw = { ...((hit.raw ?? {}) as Record<string, unknown>) };
-              if (m.comment !== undefined) raw['bookSourceComment'] = m.comment;
-              if (m.group !== undefined) raw['bookSourceGroup'] = m.group;
-              try { hub.replaceSource(m.id, raw); } catch { /* 回放失败保留主进程原 raw */ }
-            }
-          } catch (e) {
-            console.warn(`[health-job] ${job.id} 子进程批次失败，回退主进程：${e instanceof Error ? e.message : String(e)}`);
-            out = [];
-          }
-        }
-        if (!out.length) {
-          out = await Promise.all(
-            chunk.map(async (id) => {
-              try {
-                const outcome = await hub.verifySource(id, {
-                  ...(opts.keyword ? { keyword: opts.keyword } : {}),
-                  signal: job.ac.signal,
-                });
-                return { id, outcome };
-              } catch (e) {
-                if (job.ac.signal.aborted) return { id, outcome: null as unknown };
-                return { id, outcome: { ok: false, message: String(e instanceof Error ? e.message : e), respondTime: 0, stages: {} } };
-              }
-            }),
-          );
-        }
-        for (const r of out) {
-          if (!r.outcome) continue; // 中止产生的空结果不计入
-          applyOne(r); // 已由 item 流应用过的会被 `applied` 挡掉
-        }
-      }
-      /**
-       * `#946` **结果按「传入顺序」排**，不是按完成顺序。
-       *
-       * 用户看体检列表时希望它和源列表顺序一致（「不是按源列表顺序体检的么？」）。
-       * 并发 3 个 worker 必然乱序完成；这里在收尾时按 `ids` 的原序重排，
-       * 让「体检顺序」这件事对用户是**确定的**（跑的顺序仍是并发，展示顺序是列表序）。
-       */
-      const order = new Map(ids.map((id, i) => [id, i]));
-      job.results.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-      job.state = job.ac.signal.aborted ? 'cancelled' : 'done';
-    } catch (e) {
-      job.state = 'error';
-      job.error = String(e instanceof Error ? e.message : e);
-      console.error(`[health-job] ${job.id} 失败：${job.error}`);
-    } finally {
-      job.endedAt = Date.now();
-    }
-  });
-  return job;
-}
-
-function publicHealthJob(job: HealthJobInternal): HealthJob {
-  return {
-    id: job.id,
-    state: job.state,
-    total: job.total,
-    done: job.done,
-    elapsedMs: (job.endedAt ?? Date.now()) - job.startedAt,
-    ...(job.error ? { error: job.error } : {}),
-    // 中止后也返回已完成条目（「中止后已完成的条目结果要保留」）
-    results: job.results,
-  };
-}
-
-/**
- * 启动体检。`dead` 源默认跳过（3 天跳过期内）；候选按**轮转**抽取（`#1069`）：
- * ①最久没体检的优先（`checkedAt` 升序，从未体检 = 0）→ ②同久按有效质量分升序（差的先查）
- * → ③按 id 兜底。`ids` 显式给定也走同一过滤（除 `includeDead=true`）。
- */
-app.post<{
-  Body: HealthCheckOpts;
-}>('/api/sources/health/check', async (req): Promise<HealthCheckStartResult> => {
-  const b = req.body ?? {};
-  const now = Date.now();
-  const explicit = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === 'string' && !!x) : null;
-  let pool = hub.listSources({ kind: b.kind, enabled: true });
-  if (explicit) {
-    const wanted = new Set(explicit);
-    pool = pool.filter((s) => wanted.has(s.id));
-  }
-  if (!b.includeDead) pool = pool.filter((s) => !isSourceHealthDeadActive(sourceHealthStore.get(s.id), now));
-  /**
-   * `#1069` **轮转**抽样：`checkedAt` 升序优先于质量分（判据与单测在 `health-pick.ts`）。
-   *
-   * 只按质量分排（旧口径）的副作用：刚被判 34 分的源每轮都排在队首 ⇒ 抽样永远卡在同一批坏源，
-   * 后面几百个源永远轮不到（用户实测「前几条总是它们」）。轮转后本轮查过的 `checkedAt` 变新，
-   * 下一轮自然轮到别人，一圈走完再回来。
-   */
-  const limit = Math.max(1, Math.min(200, b.limit ?? 20));
-  const ids = pickHealthTargets(pool, (id) => sourceHealthStore.get(id), now, limit).map((s) => s.id);
-  const job = enqueueHealthJob(ids, { keyword: b.keyword, concurrency: b.concurrency });
-  return { jobId: job.id, total: ids.length, ids };
-});
-
 sourceClusters.health();
 sourceClusters.exportRoute();
 
@@ -2867,35 +2359,8 @@ const proxyClusters = createProxyClusters(app, {
 proxyClusters.get();
 proxyClusters.post();
 
-/**
- * `#394` **解析云二级解析**：把「解析页 URL」换成「可播直链」。
- *
- * 场景：AGE 等 RSS 源的选集 href 是 `https://jx…:8443/m3u8/?url=…`（解析云播放器页面，
- * 路径带 `/m3u8/` 骗过「像媒体」判据）⇒ 播放器直载一个 HTML 页 ⇒ `manifestParsingError`。
- * 判定逻辑全部住在 `media-resolve.ts`（可测模块，index 是单体导不出东西）。
- *
- * 请求：`GET /api/media-resolve?u=<encodeURIComponent(地址)>&r=<referer 可选>&sid=<源 id 可选>`
- * 响应：`resolveMediaPage` 的 JSON（`{ok,url,format?,kind,reason?}`；`ok:false` 也回 200 ——
- *       「这个解析页提不出直链」是**结果**不是服务端错误，前端按业务失败展示）。
- *
- * ⚠️ 无凭据只读端点（与 `/api/proxy` 同级；`sid` 只用来带源头 header），SSRF 面与 proxy 相同。
- */
-app.get<{ Querystring: { u?: string; r?: string; sid?: string } }>('/api/media-resolve', async (req, reply) => {
-  const raw = (req.query.u ?? '').trim();
-  if (!/^https?:\/\//i.test(raw)) return reply.code(400).send({ ok: false, url: '', kind: 'none', reason: 'BAD_URL' });
-  const srcHeaders = (await sourceProxyHeaders(req.query.sid)).headers;
-  const headers: Record<string, string> = {
-    // 桌面 UA：解析云页面按「桌面浏览器打开」渲染，直链提取不受 UA 分流影响（`#367` 的手机 UA 语义是给网盘类的）
-    'User-Agent': PROXY_UA_DESKTOP,
-    Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
-    ...srcHeaders,
-  };
-  if (req.query.r && /^https?:\/\//i.test(req.query.r)) headers['Referer'] = req.query.r;
-  const out = await resolveMediaPage({ url: raw, headers, timeoutMs: 20_000 }, (u, o) =>
-    proxyHttp.request(u, { ...o, responseType: 'text' as const, priority: 'low' }),
-  );
-  return reply.send(out);
-});
+// `#394` 解析云二级解析（`/api/media-resolve`）—— R47 搬出为 `routes/media.ts`（注册位置不变）
+registerMediaResolveRoute(app, { proxyHttp, sourceProxyHeaders, uaDesktop: PROXY_UA_DESKTOP });
 
 loginRoutes.registerCookiesClear();
 
@@ -2903,61 +2368,12 @@ loginRoutes.registerSourceCookies();
 
 loginRoutes.registerSourceLogin();
 
-// 修改单个源的开关（启用/禁用 · 搜索 · 发现）
-app.post<{
-  Params: { id: string };
-  // `#428`：`allowInsecureTls`（D12=A）与另三个开关同路 —— 关校验是**每源**的显式决定
-  Body: { enabled?: boolean; searchEnabled?: boolean; exploreEnabled?: boolean; allowInsecureTls?: boolean };
-}>(
-  '/api/sources/:id/state',
-  async (req, reply) => {
-    const s = hub.setSourceState(req.params.id, req.body);
-    if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
-    persistSource(req.params.id); // 开关也是源状态，重启要保留
-    markSourcesChanged('源开关');
-    return { id: s.id, state: s.state };
-  },
-);
+// 修改单个源的开关（启用/禁用 · 搜索 · 发现）+ 单源静态校验 —— R47 搬出为
+// `routes/sources/state.ts`（注册位置不变：loginRoutes 之后、字典查词之前）
+registerSourceStateRoutes(app, { hub, persistSource, markSourcesChanged });
 
-// 单源静态校验
-app.post<{ Params: { id: string } }>('/api/sources/:id/validate', async (req, reply) => {
-  const s = hub.sources.get(req.params.id);
-  if (!s) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
-  const engine = hub.registry.get(s.kind);
-  if (!engine) return reply.code(404).send({ error: 'ENGINE_MISSING' });
-  const issues = engine.validate?.(s.rule) ?? [];
-  return { id: s.id, kind: s.kind, ok: issues.every((i) => i.level !== 'error'), issues };
-});
-
-/**
- * 字典查词（用户 4-5）。
- *
- * 规则由**前端持有**（`yuedu-dict-rules`，见 `apps/web/src/stores/dict.ts`）：
- * 字典是纯客户端配置，且要支持「导入/新建/启停」即时生效 —— 先不落服务端库，
- * 与书架分组同一策略（Phase 1.4 用户数据迁移时再统一搬到 server 存储）。
- * 服务端只负责**执行**：`urlRule`（`{{key}}` 取词）→ `showRule` 在响应体上求值。
- */
-app.post<{ Body: { word?: string; urlRule?: string; showRule?: string; header?: string; baseUrl?: string } }>(
-  '/api/dict/query',
-  async (req, reply) => {
-    const { word, urlRule, showRule, header, baseUrl } = req.body ?? {};
-    if (!String(word ?? '').trim() || !String(urlRule ?? '').trim()) {
-      return reply.code(400).send({ error: 'BAD_BODY' });
-    }
-    try {
-      return await hub.dictLookup({
-        word: String(word),
-        urlRule: String(urlRule),
-        ...(showRule ? { showRule: String(showRule) } : {}),
-        ...(header ? { header: String(header) } : {}),
-        ...(baseUrl ? { baseUrl: String(baseUrl) } : {}),
-      });
-    } catch (e) {
-      const err = e as { code?: string; message?: string; detail?: unknown };
-      return reply.code(200).send({ error: err.code ?? 'DICT_FAILED', message: err.message ?? String(e), detail: err.detail });
-    }
-  },
-);
+// 字典查词（`/api/dict/query`）—— R47 搬出为 `routes/dict.ts`（注册位置不变）
+registerDictRoute(app, { hub });
 
 const runRoutes = createRunRoutes(app, {
   hub, foregroundGate, lastClientOf, lastOpenedVerify, verificationFingerprint, sourceHealthStore,
@@ -2995,32 +2411,8 @@ audioClusters.cache();
 audioClusters.jobs();
 audioClusters.admin();
 
-/**
- * `#568` **P3 站点定制配置 API**（本地独立配置，按域名）。
- *
- * 语义要点：
- *  · `GET` 不带 `url` = 设置页列表；带 `url` = 阅读器打开某页时**一次拿到命中规则**
- *    （前端不必自己拉全表再匹配 —— 匹配口径只在 core 一份）。
- *  · `PUT` 空内容 = **删除**（UI「清空并保存」与「恢复默认」同义，见 store 注释）。
- *  · 写入成功后**无需重启**：阅读壳每次打开页面都读这份表。
- */
-app.get<{ Querystring: { url?: string } }>('/api/site-customize', async (req) => {
-  const url = String(req.query?.url ?? '').trim();
-  return {
-    items: siteCustomizeStore.list(),
-    ...(url ? { match: siteCustomizeStore.match(url) } : {}),
-  };
-});
-app.put<{ Body: Partial<SiteCustomize> }>('/api/site-customize', async (req, reply) => {
-  const r = siteCustomizeStore.upsert(req.body ?? {});
-  if (!r.ok) return reply.code(400).send({ error: r.error });
-  console.log(`[yuedu] 站点定制已保存：${String(req.body?.host ?? '')}${r.item ? '' : '（空 ⇒ 已删除）'}`);
-  return { ok: true, item: r.item };
-});
-app.delete<{ Querystring: { host?: string } }>('/api/site-customize', async (req) => {
-  const ok = siteCustomizeStore.remove(req.query?.host);
-  return { ok };
-});
+// `#568` 站点定制配置（GET/PUT/DELETE `/api/site-customize`）—— R47 搬出为 `routes/site-customize.ts`
+registerSiteCustomizeRoutes(app, { store: siteCustomizeStore });
 
 // `#820` B2 第一批：HTTP TTS 路由（`/api/tts/*`）。UI（设置项/播放按钮）留给后续会话。
 // 复用 `proxyHttp`（同一个加固 HttpClient：超时/体积/重定向护栏都在这一层）。
