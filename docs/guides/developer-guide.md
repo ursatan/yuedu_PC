@@ -4,6 +4,7 @@
 > **读者**：第一次接触本仓库、需要把 Web / 服务端 / 桌面端跑起来并改代码的开发者。
 > **口径**：本文把「公开快照」与「内部仓库」分开写。快照裁剪造成的「脚本缺失 / docs 很少」不作为缺陷。
 > **配套**：架构决策见 [`../adr/README.md`](../adr/README.md)；书源写法见 [`source-authoring.md`](./source-authoring.md)。
+> **入口**：四册的选册入口见 [`README.md`](./README.md)；文案用词见 [`terminology.md`](./terminology.md)（11 组唯一叫法，改 UI 文案前先查）。
 
 ---
 
@@ -123,15 +124,15 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 
 - `data/` 是默认运行期数据目录（`YUEDU_DATA_DIR` 可覆盖），源库 `data/yuedu.db`、缓存、日志、Cookie 都在这里；`.gitignore` 已忽略 `data/*.json`、`data/yuedu.db*`、`data/blobs/`、`data/seed/` 等。
 - 仓库与发布包**不包含源**；启动时源库为空是预期状态（启动日志会打印「源库为空（…）：安装即空库是预期状态」）。
-- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（四册 + 索引）、`adr/`（6 篇 + 索引）、`ref/`（2 篇：入口 chunk 评估 + 视觉基线变更记录），共 **15** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「15 个 .md；超标 0 个」）。
+- 公开快照的 `docs/` 随附读者文档：`README.md`、`guides/`（四册 + 索引 + `images/README.md`）、`adr/`（6 篇 + 索引）、`ref/`（2 篇：入口 chunk 评估 + 视觉基线变更记录），共 **16** 篇 `.md`（`git ls-files 'docs' | grep -c '\.md$'`）；内部报告与历史归档不随快照发布。`pnpm check:docs` 只统计树内可见的篇数（`node scripts/docs-size.mjs` 实测「16 个 .md；超标 0 个」）。
 
 ### 2.5 公开快照裁剪说明（不是缺陷）
 
 | 现象 | 公开快照 | 内部仓库 | 结论 |
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
-| `scripts/` | 20 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / R35 新增 `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / R48 新增 `release-checksums.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 15 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref；连根目录 3 篇共 18 篇），`docs-size` 超标 0 | 841 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `scripts/` | 21 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | 841 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。

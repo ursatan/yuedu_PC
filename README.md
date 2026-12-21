@@ -8,6 +8,22 @@
 > **安装即空库**（不再有任何「种子铺底」），源列表为空、应用照常运行。请只导入你**拥有使用授权**的源。
 > 详见 [NOTICE.md](./NOTICE.md)。
 
+## 文档入口
+
+四册文档都从**同一页**进（R54 起固定，别再满仓库找）：
+
+| 想看什么 | 去哪 |
+|---|---|
+| **文档总入口 / 四册怎么读**（按角色：使用者 / 源作者 / 改代码的人） | [`docs/guides/README.md`](./docs/guides/README.md) |
+| 装、用、书架、阅读器、听书、源管理、FAQ | [`docs/guides/user-guide.md`](./docs/guides/user-guide.md)（用户手册） |
+| 写 / 改书源：选择器、`@js:`、常见误传、排障 | [`docs/guides/source-authoring.md`](./docs/guides/source-authoring.md)（书源编写指南） |
+| 结构、测试与门禁、服务端、代理安全、迭代 | [`docs/guides/developer-guide.md`](./docs/guides/developer-guide.md)（开发者文档） |
+| 同一事物的唯一叫法（源 / 书架 / 目录 / 选集 / 线路 / 小窗…） | [`docs/guides/terminology.md`](./docs/guides/terminology.md)（术语表） |
+| 全部文档目录（含 ADR、参考） | [`docs/README.md`](./docs/README.md) |
+
+> 手册配图在 [`docs/guides/images/`](./docs/guides/images/)，42 张 `01..42` 编号图，采集器见
+> [`scripts/capture-guide-shots.mjs`](./scripts/capture-guide-shots.mjs)（可复跑，不需要手截）。
+
 ## Clone 后如何自行构建
 
 仓库里**不提交**构建产物（`dist/`、`apps/desktop/server-bundle.mjs`、`apps/desktop/release-*/` 等），

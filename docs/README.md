@@ -8,6 +8,19 @@
 
 本仓库**不附带任何内置书源或 CMS 源规则**，所有源由使用者自行导入或新建。
 
+## 文档（四册 + 索引）
+
+**入口只有一个**：[`guides/README.md`](guides/README.md)（按角色选册；三分钟能判断该读哪本）。
+
+| 册 | 读者 | 管什么 |
+|---|---|---|
+| [用户手册](guides/user-guide.md) | 普通用户 | 安装、书架、阅读器、听书、源管理、FAQ（配 42 张界面图） |
+| [书源编写指南](guides/source-authoring.md) | 源作者、修源的人 | 选择器、`@js:`、常见误传反例、排障 |
+| [开发者文档](guides/developer-guide.md) | 改代码的人 | 结构、测试与门禁、服务端、代理安全、迭代 |
+| [术语表](guides/terminology.md) | 所有人（写文案前先查） | 11 组唯一叫法：源 / 书架 / 目录 / 选集 / 线路 / 小窗 … |
+
+> 配图索引见 [`guides/images/README.md`](guides/images/README.md)；图由脚本复跑，不手截。
+
 ## 安装（使用发布包）
 
 从 [Releases](https://github.com/ursatan/yuedu_PC/releases) 下载绿色 zip，解压后直接运行：
