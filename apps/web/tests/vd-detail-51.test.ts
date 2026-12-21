@@ -1,7 +1,8 @@
 /**
  * R51b（用户截图）**接线锁**：影视详情页三处显示问题。
  *
- *  ① 「▶ 播放」要与左侧封面**下边缘对齐**（`vd-hero` 等高拉伸 + `vd-act` `margin-top:auto`）；
+ *  ① 「▶ 播放」要与左侧封面**下边缘对齐**（R52 起改为「右栏最小高度 = 封面高度」+ `vd-act` `margin-top:auto`，
+ *     见 `vd-detail-52.test.ts`；此处只锁「按钮吸附在右栏底部」这一半）；
  *  ② 简介按**行**裁剪（3 行，切在行边界），且不再有覆盖式渐变（原来把第 2/3 行压暗）；
  *  ③ 简介溢出判定要**多处延时重测**（`RichIntro` 异步长高，容器盒子不变 ⇒ 只观察容器收不到）。
  */
@@ -14,8 +15,9 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = fs.readFileSync(path.join(HERE, '../src/components/VDetailOverlay.vue'), 'utf8');
 
-test('「▶ 播放」贴封面下边缘：hero 等高 + act 底部吸附', () => {
-  assert.match(SRC, /\.vd-hero \{[^}]*align-items: stretch/, 'hero 必须等高拉伸');
+test('「▶ 播放」贴封面下边缘：右栏最小高度取封面高度 + act 底部吸附', () => {
+  assert.match(SRC, /\.vd-hero \{[^}]*--vd-poster-h: 255px/, '封面高度是共享契约变量');
+  assert.match(SRC, /\.vd-info \{[^}]*min-height: var\(--vd-poster-h\)/, '右栏最小高度取封面高度');
   assert.match(SRC, /\.vd-info \{[^}]*display: flex; flex-direction: column/, '右栏是纵向 flex');
   assert.match(SRC, /\.vd-act \{[^}]*margin-top: auto/, '播放按钮吸附到右栏底部');
 });

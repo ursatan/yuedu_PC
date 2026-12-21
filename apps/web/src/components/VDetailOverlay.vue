@@ -534,13 +534,18 @@ const posterAutoStyle = computed(() => {
 }
 .vd-head .vd-kind { display: inline-flex; align-items: center; height: 32px; }
 .vd-body { padding: 14px 26px; overflow: auto; } /* #893v 左右 26px，与书籍详情页对齐 */
-/* R51b：封面与右栏**等高拉伸** ⇒ 「▶ 播放」用 `margin-top:auto` 贴到封面下边缘（用户截图：原来悬在半空） */
-.vd-hero { display: flex; gap: 18px; align-items: stretch; }
+/**
+ * R52（用户 2026-12-21）：**「▶ 播放」的定位契约**（三态全由 CSS 保证，不靠 JS 测量）：
+ *  ① 简介折叠 ⇒ 右栏内容矮于封面：`margin-top:auto` 把按钮下边缘压到**封面下边缘**；
+ *  ② 简介展开 ⇒ 内容把右栏撑高：`auto` 已无剩余空间，按钮**随内容下移**，不再贴封面底；
+ *  ③ 再折叠 ⇒ 回到 ①。
+ * 关键在「右栏最小高度 = 封面高度」（`--vd-poster-h`）：②③ 的撑高/回位都发生在右栏自身，
+ * 而不是靠 `align-items:stretch` 顺带撑出来的等高 —— 后者只要有人给右栏加
+ * `max-height`/`overflow`，按钮就永远停在封面底（用户报的正是这个观感）。
+ */
+.vd-hero { display: flex; gap: 18px; align-items: flex-start; --vd-poster-h: 255px; }
 .vd-poster {
-  width: 170px; aspect-ratio: 2 / 3; flex-shrink: 0;
-  /* #893f flex 子项默认 stretch：右栏简介长时封面被拉成细长条（截图实测）。 */
-  align-self: flex-start;
-  max-height: 255px;
+  width: 170px; height: var(--vd-poster-h); flex-shrink: 0; /* #893f 高宽比 2:3，且固定高度：简介再长也不把封面拉成细长条 */
   border-radius: 10px; overflow: hidden; background: var(--bg-3);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
 }
@@ -548,7 +553,7 @@ const posterAutoStyle = computed(() => {
 .vd-poster.ph { display: flex; align-items: center; justify-content: center; }
 .vd-ph-in .t { font-size: 38px; font-weight: 800; color: var(--text-0); }
 .vd-ph-in .s { font-size: 12px; color: var(--muted); text-align: center; }
-.vd-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.vd-info { flex: 1; min-width: 0; min-height: var(--vd-poster-h); display: flex; flex-direction: column; }
 .vd-title { margin: 0 0 8px; font-size: 19px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .vd-meta { font-size: 12.5px; color: var(--muted); line-height: 1.8; }
 .vd-act { display: flex; gap: 10px; margin-top: auto; padding-top: 14px; flex-wrap: wrap; }
@@ -612,7 +617,9 @@ const posterAutoStyle = computed(() => {
 }
 .vd-ep:hover { border-color: var(--brand); color: #fff; background: var(--brand-soft); }
 @media (max-width: 760px) {
-  .vd-hero { flex-direction: column; }
+  .vd-hero { flex-direction: column; --vd-poster-h: 210px; }
   .vd-poster { width: 140px; }
+  /* R52：单列时按钮本来就在封面下方，不能再吃「等高留白」（否则折叠态也会凭空多出一截空） */
+  .vd-info { min-height: 0; }
 }
 </style>
