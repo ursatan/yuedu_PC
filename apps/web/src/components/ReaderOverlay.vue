@@ -4328,13 +4328,14 @@ watch(
         @keydown.enter.prevent="revealHeadFromEntry()"
         @keydown.space.prevent="revealHeadFromEntry()"
       ></button>
-      <div ref="seHeadEl" class="se-head" :class="{ 'rd-head-hidden': headCollapsed }" :inert="headCollapsed ? true : undefined">
+      <div ref="seHeadEl" class="se-head" :class="{ 'rd-head-hidden': headCollapsed, 'head-detail': !r.chapter }" :inert="headCollapsed ? true : undefined">
         <!-- 顶部左上角：正文视图**不放章节标题**；详情视图用固定文案「书籍详情」
              （用户 2026-10-23：原「书名-作者」去掉，书名/作者在信息区各占一行）。 -->
         <template v-if="!r.chapter">
           <strong>书籍详情</strong>
         </template>
-        <!-- 5-4：书架里的书优先读**本地化**的详情/目录 ⇒ 明确告诉用户"这是本地数据、点刷新可重拉" -->
+        <!-- 5-4：书架里的书优先读**本地化**的详情/目录 ⇒ 明确告诉用户"这是本地数据、点刷新可重拉"
+             R50：紧贴左侧标题（`.head-detail` 让 strong 不再吃满整行），不再是漂在中间的孤儿标签。 -->
         <span v-if="r.detailFromCache" class="se-cachechip" title="详情与目录来自本地缓存；点「刷新」才会重新拉取">💾 本地数据</span>
         <!-- 加入书架：详情页已移到「分组」行（用户 2026-10-23）；正文页标题栏保留 -->
         <template v-if="r.chapter">
@@ -5868,6 +5869,32 @@ watch(
 /* 标题区与工具区之间的弹性留白：宽度够时把工具区推到右端，不够时它是第一个被压缩的 */
 .se-head .rd-head-spacer { flex: 1 1 auto; min-width: 0; }
 .se-head .btn { white-space: nowrap; }
+/**
+ * R50（用户 2026-12-21 实测）：「💾 本地数据 / 刷新 / 💾 42 章 · 255 KB / 🧹 清缓存 / ⤓ 导出 / 📝 备注 / 关闭」
+ * 与阅读页「移出书架 / ☰ 目录 / ⛶ 最大化 / ⋯ 更多 / 关闭」在标题栏里**高度参差**：
+ *  · `.btn.mini` 是 11px 字 + 2px 上下内距（≈18px）；
+ *  · 「💾 本地数据」是 10.5px 的胶囊（≈17px）；「42 章 · 255 KB」是 11.5px 胶囊（≈21px）。
+ * 这里把标题栏里的**按钮与状态条统一成 26px 高、8px 圆角、12px 字**（同一行基线），
+ * 只在 `.se-head` 作用域内生效 —— 不动全局 `.btn`，避免影响表格/弹窗里的紧密布局。
+ */
+.se-head .btn.mini,
+.se-head .se-cachechip,
+.se-head .rd-cachechip {
+  box-sizing: border-box;
+  height: 26px;
+  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 1;
+  border-radius: 8px;
+}
+.se-head .rd-cachechip { gap: 6px; }
+/* 详情页：标题不再吃满整行（原 `flex: 1 1 auto` 会把「💾 本地数据」推到很右边），
+   与芯片贴在一起成组；宽度上限防止长标题把工具区挤到第二行。 */
+.se-head.head-detail > strong { flex: 0 0 auto; max-width: 60%; }
 .rd-head-chapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .rd-pos { display: inline-flex; align-items: center; gap: 6px; min-width: 0; margin: 0 auto; font-family: var(--font); }
 .rd-pos-title { font-size: 13px; font-weight: 600; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
@@ -7487,6 +7514,13 @@ watch(
   margin-bottom: 4px !important;
   font-size: 16px !important;
   line-height: 1.3 !important;
+}
+
+/* R50：小窗两档里标题栏控件跟着缩（26px 在 240×180 里太高，会挤掉正文一行） */
+.se-mask.rd-small .se-head .btn.mini,
+.se-mask.rd-small .se-head .se-cachechip,
+.se-mask.rd-small .se-head .rd-cachechip {
+  height: 22px; min-height: 22px; padding: 0 6px;
 }
 
 /* Web 小窗阅读浮窗由 `ReaderMiniBar.vue` 自己定位（fixed + 分档几何落盘），这里不再需要容器样式 */

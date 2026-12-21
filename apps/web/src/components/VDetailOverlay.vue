@@ -9,7 +9,7 @@
  * 挂在 MainLayout 根部、显隐由 `stores/vod.ts` 的 `detailOpen` 控制，
  * 与 `ReaderOverlay` / `PlayerOverlay` / `AudioPlayer` 同一形态。
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { runAction, runDetailStream } from '../api';
 import { useVodStore } from '../stores/vod';
 import { usePlayerStore, type PlayItem } from '../stores/player';
@@ -158,6 +158,39 @@ const needsNetDiskCookie = computed(() => /网盘|cookie|夸克|百度|UC|登录
 /** `#893t` 简介是否超长（>180 字才给展开按钮，短简介不占位置） */
 const introExpanded = ref(false);
 const introLong = computed(() => String(detail.value?.summary ?? '').length > 180);
+/**
+ * R50（用户 2026-12-21：「简介过多时折叠只显示一部分，找不到展开」）：
+ * 字数阈值判不了**真实溢出** —— 窄屏/长英文/富文本在 180 字以内同样会被 92px 限高裁掉。
+ * 所以再按**布局事实**判一次：折叠态下 `scrollHeight - clientHeight > 4` 才算出溢出。
+ * 用 ResizeObserver 跟住图片/字体延迟加载导致的二次排版（`RichIntro` 可能是 iframe）。
+ */
+const introEl = ref<HTMLElement | null>(null);
+const introOverflow = ref(false);
+let introObserver: ResizeObserver | null = null;
+function measureIntro(): void {
+  const el = introEl.value;
+  if (!el || introExpanded.value) return; // 展开态不判（否则按钮会被判没，收不回去）
+  introOverflow.value = el.scrollHeight - el.clientHeight > 4;
+}
+onMounted(() => {
+  measureIntro();
+  if (typeof ResizeObserver !== 'undefined') {
+    introObserver = new ResizeObserver(() => measureIntro());
+    if (introEl.value) introObserver.observe(introEl.value);
+  }
+});
+onBeforeUnmount(() => { introObserver?.disconnect(); introObserver = null; });
+watch(
+  () => detail.value?.summary,
+  () => {
+    // 详情替换后 DOM 才更新（flush: 'post'）⇒ 重新挂观察者再量一次
+    introObserver?.disconnect();
+    if (introEl.value && introObserver) introObserver.observe(introEl.value);
+    measureIntro();
+  },
+  { flush: 'post' },
+);
+const canToggleIntro = computed(() => introLong.value || introOverflow.value);
 /** 展开前的滚动位置：收起时回到这里（用户实测：收起后停在下方，看不见头部） */
 let introScrollAnchor = 0;
 function toggleIntro(): void {
@@ -170,6 +203,7 @@ function toggleIntro(): void {
   introExpanded.value = false;
   requestAnimationFrame(() => {
     if (body) body.scrollTop = Math.min(introScrollAnchor, body.scrollHeight);
+    measureIntro();
   });
 }
 
@@ -365,11 +399,11 @@ const posterAutoStyle = computed(() => {
                 `#893t` 简介限高（用户实测：音乐/MV 源简介很长，全展开把封面和按钮挤走）。
                 默认 3 行左右，点「展开」看全文；`introExpanded` 只影响这一个浮层。
               -->
-              <div class="vd-intro" :class="{ open: introExpanded }">
+              <div ref="introEl" class="vd-intro" :class="{ open: introExpanded }">
                 <RichIntro :text="detail?.summary" fallback="暂无简介。" />
               </div>
               <button
-                v-if="introLong" type="button" class="vd-intro-toggle"
+                v-if="canToggleIntro" type="button" class="vd-intro-toggle" data-intro-toggle
                 @click="toggleIntro"
               >{{ introExpanded ? '收起简介' : '展开简介' }}</button>
               <div class="vd-act">
@@ -477,6 +511,13 @@ const posterAutoStyle = computed(() => {
 }
 .vd-kind { font-size: 12px; color: var(--muted); flex: 0 0 auto; white-space: nowrap; }
 .vd-head .btn { flex: 0 0 auto; white-space: nowrap; }
+/* R50（用户 2026-12-21）：标题栏三枚按钮与集数标签**统一高度/圆角/字号**（原来 2px 内距的 mini 与纯文本混排，基线不齐） */
+.vd-head .btn.mini {
+  box-sizing: border-box; height: 26px; min-height: 26px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0 10px; font-size: 12px; line-height: 1; border-radius: 8px;
+}
+.vd-head .vd-kind { display: inline-flex; align-items: center; height: 26px; }
 .vd-body { padding: 14px 26px; overflow: auto; } /* #893v 左右 26px，与书籍详情页对齐 */
 .vd-hero { display: flex; gap: 18px; align-items: flex-start; }
 .vd-poster {
@@ -536,9 +577,10 @@ const posterAutoStyle = computed(() => {
   background: linear-gradient(to bottom, transparent, var(--bg-1, #141414));
 }
 .vd-intro-toggle {
-  margin-top: 4px; padding: 0; border: 0; background: none; cursor: pointer;
-  font-size: 12px; color: var(--acc);
+  align-self: flex-start; margin-top: 6px; padding: 0 2px; border: 0; background: none; cursor: pointer;
+  font-size: 12px; color: var(--acc); height: 22px; line-height: 22px;
 }
+.vd-intro-toggle:hover { text-decoration: underline; }
 /* 「没有匹配」提示要占满整行（否则会被当成一个网格单元挤在角落） */
 .vd-eps .empty { grid-column: 1 / -1; }
 .vd-ep {

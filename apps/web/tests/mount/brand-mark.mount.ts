@@ -53,10 +53,12 @@ describe('R49 品牌标（简约「悦」）', () => {
     }
   });
 
-  test('首页统计：TVBox 单列一项（旧版只有 MacCMS，用户报的漏项）', () => {
+  test('首页统计：影院源一张卡 = MacCMS + TVBox 全部影视源（R50 用户口径）', () => {
     const src = read('src/views/DashboardView.vue');
+    expect(src).toMatch(/kind === 'maccms'/);
     expect(src).toMatch(/kind === 'tvbox'/);
-    expect(src).toContain('站点源 · TVBox');
-    expect(src).toContain('影视源 · MacCMS');
+    expect(src).toContain("videoCount.value + tvboxCount.value");
+    expect(src).toContain('影院源 · MacCMS/TVBox');
+    expect(src, 'R49 的独立 TVBox 卡已被用户否掉').not.toContain('站点源 · TVBox');
   });
 });

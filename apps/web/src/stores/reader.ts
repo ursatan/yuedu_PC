@@ -3159,6 +3159,15 @@ export const useReaderStore = defineStore('reader', () => {
     rssArticle.value = false; // `#399` 换书后不再处于「RSS 文章直达」会话
     chapterIdx.value = -1;
     lastReadIdx.value = -1; // `#294` 换书必须一并清（否则目录高亮串到上一本的进度章）
+    /**
+     * R50（用户 2026-12-21 实测）：「关闭」正文回详情后，按钮退回「开始阅读」、目录也不高亮当前章。
+     *
+     * 根因：`reset()` 把 `lastReadIdx` 清成 -1，而它只会在**详情重新加载**时重算（`syncLastReadIdx`）；
+     * 回详情走的正是 `reset()`（`ReaderOverlay.closeTopLayer`），于是详情层拿着 -1 去渲染。
+     * 进度事实存在**书架记录**里（`lastChapter/lastIdx`），与正文状态无关 ⇒ 详情/目录还在就重算一次。
+     * 从书架卡片直接进「详情」之所以正常，是因为那条路会重新走一遍详情加载。
+     */
+    if (detail.value?.chapters?.length) syncLastReadIdx();
   }
   function close() {
     /**

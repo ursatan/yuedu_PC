@@ -376,6 +376,25 @@ const coverAutoStyle = computed(() => {
 .pl-titlewrap { min-width: 0; flex: 1 1 auto; overflow: hidden; }
 /* 用户 2026-12-06：长标题把右侧按钮挤到换行 ⇒ 标题只占剩余空间、按钮一律不换行不收缩 */
 .pl-head .btn { flex: none; white-space: nowrap; }
+/**
+ * R50（用户 2026-12-21）：播放页标题栏按钮高度不齐 —— 「关闭」被 R37 撑到 32×32，
+ * 其余 `.btn.mini` 还是 11px 字 + 2px 内距（≈18px）。这里**统一为 32px**：
+ * 既对齐，又不破坏 R37 的「触控目标 ≥32」判据（比把它压到 26 更稳）。
+ */
+.pl-head .btn.mini,
+.pl-head .pl-close {
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 11px;
+  font-size: 12px;
+  line-height: 1;
+  border-radius: 8px;
+}
+.pl-head .pl-close { min-width: 32px; padding: 0 9px; }
 .pl-head > span[style*="flex: 1"] { flex: 0 0 8px !important; }
 .pl-title { font-size: 14.5px; font-weight: 700; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .pl-sub { display: flex; gap: 6px; align-items: center; margin-top: 3px; flex-wrap: wrap; }
@@ -448,8 +467,7 @@ const coverAutoStyle = computed(() => {
 .pl-li.on { background: var(--brand-soft); border-color: var(--brand); color: #fff; }
 .pl-list-empty { font-size: 12px; color: var(--muted); padding: 10px 4px; }
 .btn.on { background: var(--brand-soft); color: #fff; }
-/* R37 / B8-1：浮层关闭按钮的触控目标 ≥32×32（只加 min-size，不改布局结构） */
-.pl-head .pl-close { min-width: 32px; min-height: 32px; }
+/* R37 / B8-1：关闭按钮触控目标 ≥32×32 —— R50 起**整条标题栏**都按 32px 对齐（见 `.pl-head .btn.mini`） */
 @media (max-width: 860px) {
   .pl-stage { padding-bottom: 14px; }
   .pl-list { width: min(280px, 88%); }
