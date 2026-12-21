@@ -14,16 +14,15 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://toc.test';
 
 /** 记录请求次数的 mock http（用于验证「卷章节不发请求」） */
-function makeCtx(pages: Record<string, string>, counter?: { n: number }): EngineContext {
-  return {
+const makeCtx = (pages: Record<string, string>, counter?: { n: number }): EngineContext =>
+  createEngineCtx({
     reqId: 'toc-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         if (counter) counter.n++;
@@ -32,11 +31,7 @@ function makeCtx(pages: Record<string, string>, counter?: { n: number }): Engine
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 function makeSrc(over: Record<string, unknown> = {}) {
   const raw = {

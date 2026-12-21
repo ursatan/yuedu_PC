@@ -35,7 +35,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createMemoryKeyValueStore, createTraceSink, createVariableStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
@@ -52,14 +52,10 @@ const DETAIL_HTML = '<html><body><div property="og:novel:read_url" content="/boo
 
 function makeHarness(detailBody = DETAIL_BODY) {
   const requested: string[] = [];
-  const variables = createVariableStore();
-  // 模拟「上一阶段 put 过 bid」：咪咕阅读 `ruleSearch.wordCount = '@put:{bid:$.bookId}'`
-  variables.set('bid', '354235511');
 
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'bs-test',
     sourceId: BASE,
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         requested.push(url);
@@ -68,10 +64,9 @@ function makeHarness(detailBody = DETAIL_BODY) {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables,
-    storage: createMemoryKeyValueStore(),
-  };
+    // 模拟「上一阶段 put 过 bid」：咪咕阅读 `ruleSearch.wordCount = '@put:{bid:$.bookId}'`
+    variables: { bid: '354235511' },
+  });
   return { ctx, requested };
 }
 

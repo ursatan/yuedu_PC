@@ -15,25 +15,21 @@ import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import { classifyLoginUrl, extractInlineJs } from '../model/login';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://lg.test';
 
 function makeCtx(loginInfo?: Record<string, string>): { ctx: EngineContext; jar: Record<string, string> } {
   const jar: Record<string, string> = {};
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'lg-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         return { status: 200, headers: {}, body: '<html></html>', url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
     cookies: {
       get: (k) => jar[k] ?? '',
       set: (k, v) => {
@@ -45,7 +41,7 @@ function makeCtx(loginInfo?: Record<string, string>): { ctx: EngineContext; jar:
       header: () => Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; '),
     },
     ...(loginInfo ? { loginInfo: new Map(Object.entries(loginInfo)) } : {}),
-  };
+  });
   return { ctx, jar };
 }
 

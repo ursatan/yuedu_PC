@@ -14,13 +14,12 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
-function makeCtx(body: string): EngineContext {
-  return {
+const makeCtx = (body: string): EngineContext =>
+  createEngineCtx({
     reqId: 'img-tail-744',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         const isChapter = /\/ch\//.test(url);
@@ -33,11 +32,7 @@ function makeCtx(body: string): EngineContext {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 async function runContent(body: string) {
   const out = compileBookSource({

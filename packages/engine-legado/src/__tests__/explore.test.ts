@@ -10,9 +10,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LegadoEngine } from '../index';
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   type EngineContext,
   type HttpClient,
   type JsSandboxPool,
@@ -20,6 +17,9 @@ import {
   EXPLORE_INPUT_KEY,
   EXPLORE_ACTION_KEY,
 } from '@yuedu/core';
+// 两处「跨 ctx 复用同一 storage 实例」需要真实 KV 实现（testkit 的 storage 是每个 ctx 独立的内存表）
+import { createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const noopSandbox: JsSandboxPool = { async eval() { throw new Error('no sandbox'); } };
 
@@ -37,13 +37,8 @@ function mockHttp(map: Record<string, { body: string; status?: number }>): HttpC
   };
 }
 
-function makeCtx(http: HttpClient): EngineContext {
-  return {
-    reqId: 't', sourceId: 'src', signal: new AbortController().signal,
-    http, sandbox: noopSandbox, trace: createTraceSink(),
-    variables: createVariableStore(), storage: createMemoryKeyValueStore(),
-  };
-}
+const makeCtx = (http: HttpClient): EngineContext =>
+  createEngineCtx({ reqId: 't', sourceId: 'src', http, sandbox: noopSandbox });
 
 const engine = new LegadoEngine();
 

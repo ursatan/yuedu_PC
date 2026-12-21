@@ -29,7 +29,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createMemoryKeyValueStore, createTraceSink, createVariableStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
@@ -54,22 +54,17 @@ const BODIES: Record<string, string> = {
   }),
 };
 
-function makeCtx(): EngineContext {
-  return {
+const makeCtx = (): EngineContext =>
+  createEngineCtx({
     reqId: 'tocurl-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         return { status: 200, headers: { 'content-type': 'application/json' }, body: BODIES[url] ?? '{}', url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 function makeRule() {
   const out = compileBookSource({

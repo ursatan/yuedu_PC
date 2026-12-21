@@ -14,16 +14,15 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse, TraceEntry } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx, memoryTraceSink } from '@yuedu/testkit';
 
 const BASE = 'https://lc.test';
 
 function makeCtx(pages: Record<string, string>, headers: Record<string, string> = {}): { ctx: EngineContext; traces: TraceEntry[] } {
   const traces: TraceEntry[] = [];
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'lc-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         const body = pages[url] ?? pages['*'] ?? '<html><body></body></html>';
@@ -31,10 +30,8 @@ function makeCtx(pages: Record<string, string>, headers: Record<string, string> 
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink({ onEntry: (e) => traces.push(e) }),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+    trace: memoryTraceSink((e) => traces.push(e)),
+  });
   return { ctx, traces };
 }
 

@@ -14,15 +14,14 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://toc-init.test';
 
-function makeCtx(pages: Record<string, string>): EngineContext {
-  return {
+const makeCtx = (pages: Record<string, string>): EngineContext =>
+  createEngineCtx({
     reqId: 'toc-init',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         const body = pages[url] ?? pages['*'] ?? '{}';
@@ -30,11 +29,7 @@ function makeCtx(pages: Record<string, string>): EngineContext {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 function makeSrc(over: Record<string, unknown> = {}) {
   const raw = {

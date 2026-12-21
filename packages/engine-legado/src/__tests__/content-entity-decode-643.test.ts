@@ -22,8 +22,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
-import type { EngineContext, HttpRequestOptions, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import type { EngineContext, HttpResponse } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://e643.test';
 
@@ -41,22 +41,17 @@ function makeSrc(content: string) {
   return out.rule!;
 }
 
-function makeCtx(body: string): EngineContext {
-  return {
+const makeCtx = (body: string): EngineContext =>
+  createEngineCtx({
     reqId: 'e643',
     sourceId: 'test643',
-    signal: new AbortController().signal,
     http: {
-      async request(url: string, _o?: HttpRequestOptions): Promise<HttpResponse> {
+      async request(url: string): Promise<HttpResponse> {
         return { status: 200, headers: { 'content-type': 'text/html' }, body, url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 async function paragraphsOf(html: string): Promise<string[]> {
   const rule = makeSrc(`@js: ${JSON.stringify(html)}`);

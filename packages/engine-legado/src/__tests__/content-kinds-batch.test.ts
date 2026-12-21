@@ -8,25 +8,20 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 // 单 HTML 同时承载「目录链接(.ch a@href)」与「正文内容」，对任意 URL 都返回它
-function makeCtx(html: string): EngineContext {
-  return {
+const makeCtx = (html: string): EngineContext =>
+  createEngineCtx({
     reqId: 'kinds-batch',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         return { status: 200, headers: { 'content-type': 'text/html' }, body: html, url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 function makeSrc(bookSourceType: number, contentRule: string) {
   const raw = {

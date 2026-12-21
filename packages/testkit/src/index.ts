@@ -8,6 +8,6 @@
  * 依赖方向：只允许 `core` / `engine-*` / `apps/server` 以 **devDependency** 引它；
  * 本包**不 import 任何运行时业务代码**（`@yuedu/core/contract` 仅 `import type`，编译期擦除）。
  */
-export { createEngineCtx, type CtxOverrides } from './ctx';
+export { createEngineCtx, memoryTraceSink, type CtxOverrides } from './ctx';
 export { withTempDir, makeTempScript } from './temp';
 export { fakeHttp, type FakeRoute } from './fake-http';

@@ -28,26 +28,21 @@ import { createCipheriv } from 'node:crypto';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://pic.test';
 
-function makeCtx(): EngineContext {
-  return {
+const makeCtx = (): EngineContext =>
+  createEngineCtx({
     reqId: 'cover-690',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         return { status: 200, headers: { 'content-type': 'text/html' }, body: '<html></html>', url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 /** 黄果短剧 / 橙果短剧共用的 key/iv（源规则里的字面量） */
 const KEY = 'f5d965df75336270';

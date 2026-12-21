@@ -22,7 +22,7 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpRequestOptions, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://qm.test';
 /** data URI 里承载的内容：`<chapterId>/<content_md5>`（七猫真实形态） */
@@ -45,10 +45,9 @@ function makeSrc(over: Record<string, unknown> = {}) {
 
 function makeCtx(respond: (n: number) => HttpResponse | Error) {
   const reqs: Array<{ url: string; responseType?: string }> = [];
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'type-hex',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string, o?: HttpRequestOptions): Promise<HttpResponse> {
         reqs.push({ url, ...(o?.responseType ? { responseType: o.responseType } : {}) });
@@ -58,10 +57,7 @@ function makeCtx(respond: (n: number) => HttpResponse | Error) {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
   return { ctx, reqs };
 }
 

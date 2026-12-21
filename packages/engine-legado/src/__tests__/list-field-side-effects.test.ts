@@ -17,20 +17,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createMemoryKeyValueStore, createTraceSink, createVariableStore } from '@yuedu/core';
+import type { EngineContext, HttpResponse, VariableStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 
 const BASE = 'https://list.test';
 
-function makeCtx(): { ctx: EngineContext; variables: ReturnType<typeof createVariableStore> } {
-  const variables = createVariableStore();
-  const ctx: EngineContext = {
+function makeCtx(): { ctx: EngineContext; variables: VariableStore } {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'list-fields',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         return {
@@ -42,11 +40,8 @@ function makeCtx(): { ctx: EngineContext; variables: ReturnType<typeof createVar
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables,
-    storage: createMemoryKeyValueStore(),
-  };
-  return { ctx, variables };
+  });
+  return { ctx, variables: ctx.variables };
 }
 
 test('列表阶段必须求值 lastChapter：副作用（java.put）要发生，且值回落 subtitle', async () => {

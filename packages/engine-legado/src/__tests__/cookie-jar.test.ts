@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://ck.test';
 
@@ -21,12 +21,11 @@ interface CtxOpts {
   seenCookies?: Array<string | undefined>; // 每次请求的 Cookie 头快照
 }
 
-function makeCtx(o: CtxOpts): EngineContext {
+const makeCtx = (o: CtxOpts): EngineContext => {
   const jar = o.jar ?? {};
-  return {
+  return createEngineCtx({
     reqId: 'ck-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     cookies: {
       get: (k) => jar[k] ?? '',
       set: (k, v) => {
@@ -47,11 +46,8 @@ function makeCtx(o: CtxOpts): EngineContext {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
+};
 
 function makeSrc(over: Record<string, unknown> = {}) {
   const out = compileBookSource({

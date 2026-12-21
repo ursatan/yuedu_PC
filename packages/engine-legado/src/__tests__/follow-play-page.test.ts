@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createMemoryKeyValueStore, createTraceSink, createVariableStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
@@ -53,13 +53,11 @@ interface CtxOpts {
   cancelled?: string[];
 }
 
-function makeCtx(opts: CtxOpts = {}): EngineContext {
-  const variables = createVariableStore();
-  if (opts.browserUrls) variables.set('__browserUrls', opts.browserUrls);
-  return {
+const makeCtx = (opts: CtxOpts = {}): EngineContext =>
+  createEngineCtx({
     reqId: 'follow-play-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
+    variables: opts.browserUrls ? { __browserUrls: opts.browserUrls } : {},
     http: {
       async request(url: string, reqOpts?: { responseType?: string }): Promise<HttpResponse> {
         opts.hits?.push(url);
@@ -83,11 +81,7 @@ function makeCtx(opts: CtxOpts = {}): EngineContext {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables,
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 /** 视频源（type=4，content 规则产出提示文案） */
 function makeRule(contentHtml = CHAPTER_HTML) {

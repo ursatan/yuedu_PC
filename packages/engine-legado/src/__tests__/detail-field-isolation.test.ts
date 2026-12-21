@@ -16,13 +16,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   type EngineContext,
   type HttpClient,
   type JsSandboxPool,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { LegadoEngine } from '../engine';
 
 const noopSandbox: JsSandboxPool = {
@@ -42,18 +40,8 @@ function mockHttp(map: Record<string, string>): HttpClient {
   };
 }
 
-function makeCtx(http: HttpClient): EngineContext {
-  return {
-    reqId: 't',
-    sourceId: 'field-isolation',
-    signal: new AbortController().signal,
-    http,
-    sandbox: noopSandbox,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+const makeCtx = (http: HttpClient): EngineContext =>
+  createEngineCtx({ reqId: 't', sourceId: 'field-isolation', http, sandbox: noopSandbox });
 
 const engine = new LegadoEngine();
 const compile = (raw: Record<string, unknown>) => {

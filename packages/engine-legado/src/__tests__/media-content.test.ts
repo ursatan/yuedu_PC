@@ -7,15 +7,14 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const DETAIL_HTML = '<html><body><h1>测试有声书</h1><div class="ch"><a href="/ch/1">第1集</a></div></body></html>';
 
-function makeCtx(responses: Record<string, string>): EngineContext {
-  return {
+const makeCtx = (responses: Record<string, string>): EngineContext =>
+  createEngineCtx({
     reqId: 'media-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         const body = responses[url] ?? responses['*'] ?? DETAIL_HTML;
@@ -23,11 +22,7 @@ function makeCtx(responses: Record<string, string>): EngineContext {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 function makeSrc(contentRule: string, bookSourceType: number = 1): { rule: NonNullable<ReturnType<typeof compileBookSource>['rule']> } {
   const raw = {

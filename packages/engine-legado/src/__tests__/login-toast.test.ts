@@ -14,24 +14,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LegadoEngine } from '../index';
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   type EngineContext,
   type HttpClient,
   type JsSandboxPool,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const noopSandbox: JsSandboxPool = { async eval() { throw new Error('no sandbox'); } };
 const noopHttp: HttpClient = { async request() { throw new Error('no network in test'); } };
 
-function makeCtx(): EngineContext {
-  return {
-    reqId: 't', sourceId: 'src', signal: new AbortController().signal,
-    http: noopHttp, sandbox: noopSandbox, trace: createTraceSink(),
-    variables: createVariableStore(), storage: createMemoryKeyValueStore(),
-  };
-}
+const makeCtx = (): EngineContext =>
+  createEngineCtx({ reqId: 't', sourceId: 'src', http: noopHttp, sandbox: noopSandbox });
 
 const engine = new LegadoEngine();
 

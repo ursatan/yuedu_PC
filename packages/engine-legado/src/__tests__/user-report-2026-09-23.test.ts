@@ -23,7 +23,7 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpRequestOptions, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://d.test';
 
@@ -42,10 +42,9 @@ function makeSrc(over: Record<string, unknown> = {}) {
 
 function makeCtx(body = '{"bookName":"书名","author":"作者"}') {
   const reqs: Array<{ url: string; method: string; body?: string }> = [];
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'tail',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string, opts?: HttpRequestOptions): Promise<HttpResponse> {
         const b = typeof opts?.body === 'string' ? opts.body : undefined;
@@ -54,10 +53,7 @@ function makeCtx(body = '{"bookName":"书名","author":"作者"}') {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
   return { ctx, reqs };
 }
 

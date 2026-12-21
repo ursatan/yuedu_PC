@@ -11,14 +11,12 @@ import { LegadoEngine } from '../src/index';
 import { loadCorpusFromDb } from '@yuedu/core/source-corpus';
 import { detectBookSource, compileBookSource } from '../src/model/book-source';
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   createHttpClient,
   type EngineContext,
   type JsSandboxPool,
   type UnifiedRequest,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 /** `#1042` 语料只从源库读（`data/yuedu.db`）；`data/seed/` 已废弃 */
@@ -50,11 +48,10 @@ async function worker() {
     if (!compiled.ok || !compiled.rule) continue;
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), 8000);
-    const ctx: EngineContext = {
+    const ctx: EngineContext = createEngineCtx({
       reqId: `${name}@d`, sourceId: String(s.bookSourceUrl || name), signal: ac.signal,
-      http, sandbox: noopSandbox, trace: createTraceSink(),
-      variables: createVariableStore(), storage: createMemoryKeyValueStore(),
-    };
+      http, sandbox: noopSandbox,
+    });
     try {
       const res = await engine.search(compiled.rule, { action: 'search', keyword: '武侠', page: 1 }, ctx);
       if (res.items.length > 0) { console.log(`[OK ${res.items.length}] ${name}`); continue; }

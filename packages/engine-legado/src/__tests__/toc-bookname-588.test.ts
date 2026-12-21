@@ -22,7 +22,7 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpRequestOptions, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://hc.test';
 const HREF = '/image/test-book-1/';
@@ -59,10 +59,9 @@ function makeSrc() {
 /** mock：data URL 按 Node fetch 语义解 base64（type 分支引擎会要 arraybuffer） */
 function makeCtx() {
   const reqs: Array<{ url: string; responseType?: string }> = [];
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'hc-588',
     sourceId: 'hc-588',
-    signal: new AbortController().signal,
     http: {
       async request(url: string, o: HttpRequestOptions = {}): Promise<HttpResponse> {
         reqs.push({ url, ...(o.responseType ? { responseType: o.responseType } : {}) });
@@ -83,10 +82,7 @@ function makeCtx() {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
   return { ctx, reqs };
 }
 

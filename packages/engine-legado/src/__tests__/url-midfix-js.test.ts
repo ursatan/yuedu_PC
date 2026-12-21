@@ -22,7 +22,7 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpRequestOptions, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://d.test';
 
@@ -40,10 +40,9 @@ function makeSrc(over: Record<string, unknown> = {}) {
 /** 记录每次请求的 url / method；sandbox.eval 用一个最简 JS 求值器（剥反引号 + 拼 result） */
 function makeCtx() {
   const reqs: Array<{ url: string; method: string; body?: string }> = [];
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'midfix',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string, opts?: HttpRequestOptions): Promise<HttpResponse> {
         const body = typeof opts?.body === 'string' ? opts.body : undefined;
@@ -63,10 +62,7 @@ function makeCtx() {
         return code.trim();
       },
     } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
   return { ctx, reqs };
 }
 

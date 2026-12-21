@@ -16,13 +16,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LegadoEngine } from '../index';
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   createWorkerSandboxPool,
   type EngineContext,
   type HttpClient,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = (name: string): string => fs.readFileSync(path.join(here, 'fixtures', name), 'utf8');
@@ -38,13 +36,13 @@ const http: HttpClient = {
   },
 };
 
-function makeCtx(h: HttpClient): EngineContext {
-  return {
-    reqId: 't', sourceId: 'src', signal: new AbortController().signal,
-    http: h, sandbox: { async eval() { throw new Error('no sandbox'); } }, trace: createTraceSink(),
-    variables: createVariableStore(), storage: createMemoryKeyValueStore(),
-  };
-}
+const makeCtx = (h: HttpClient): EngineContext =>
+  createEngineCtx({
+    reqId: 't',
+    sourceId: 'src',
+    http: h,
+    sandbox: { async eval() { throw new Error('no sandbox'); } } as never,
+  });
 
 test('引擎 category（mock 页面 = 合成夹具里的榜单页）应命中 30 项', async () => {
   const engine = new LegadoEngine();

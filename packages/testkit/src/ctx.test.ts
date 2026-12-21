@@ -26,6 +26,54 @@ describe('testkit · createEngineCtx', () => {
   });
 });
 
+describe('testkit · 契约完整替身（R44）', () => {
+  it('trace 有 push/begin/tail/all —— 引擎内部那三处调用不会 TypeError', () => {
+    const ctx = createEngineCtx();
+    const timer = ctx.trace.begin('parse', 'rule-x', { a: 1 });
+    timer.end('out');
+    ctx.trace.push({ stage: 'parse', msg: 'hello' });
+    const tail = ctx.trace.tail(1);
+    assert.equal(tail.length, 1);
+    assert.equal(tail[0]?.msg, 'hello');
+    assert.equal(ctx.trace.all().length, 2);
+    assert.deepEqual(ctx.trace.tail(0), []);
+  });
+
+  it('trace 单值超 2000 字符被截断（与 core/trace 同口径）', () => {
+    const ctx = createEngineCtx();
+    ctx.trace.push({ stage: 'parse', output: 'x'.repeat(2100) });
+    const out = ctx.trace.tail(1)[0]?.output as string;
+    assert.ok(out.endsWith('…(截断 2100 字符)'));
+    assert.equal(out.indexOf('…'), 2000);
+  });
+
+  it('variables 是完整 VariableStore：has/dump/load 都在', () => {
+    const ctx = createEngineCtx({ variables: [['k', 1]] });
+    assert.equal(ctx.variables.get('k'), 1);
+    assert.equal(ctx.variables.has('k'), true);
+    ctx.variables.set('j', 2);
+    assert.deepEqual(ctx.variables.dump(), { k: 1, j: 2 });
+    ctx.variables.load({ m: 3 });
+    assert.equal(ctx.variables.has('m'), true);
+    ctx.variables.delete('k');
+    assert.equal(ctx.variables.has('k'), false);
+  });
+
+  it('cookies 不传时字段不存在（与 hub 未挂 cookie 的分支一致）', () => {
+    assert.equal('cookies' in createEngineCtx(), false);
+    const jar: Record<string, string> = {};
+    const ctx = createEngineCtx({
+      cookies: {
+        get: (k) => jar[k] ?? '',
+        set: (k, v) => void (jar[k] = v),
+        header: () => Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; '),
+      },
+    });
+    ctx.cookies?.set('a', '1');
+    assert.equal(ctx.cookies?.header(), 'a=1');
+  });
+});
+
 describe('testkit · fakeHttp', () => {
   it('未命中路由返回 404 且不抛错，并记录 URL', async () => {
     const http = fakeHttp([{ match: /a\.test/ }]);

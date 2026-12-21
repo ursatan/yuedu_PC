@@ -8,11 +8,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  createTraceSink,
-  createVariableStore,
   type EngineContext,
   type HttpClient,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 import { LegadoEngine } from './engine';
 import { jsSourceCapabilities } from './js-source';
@@ -50,16 +49,12 @@ function ctx(): EngineContext {
       throw new Error(`JS 源不应触发 HTTP：${url}`);
     },
   };
-  return {
+  return createEngineCtx({
     reqId: 't',
     sourceId: 'https://js.example',
-    signal: new AbortController().signal,
     http,
-    sandbox: { async eval<T = unknown>() { return undefined as T; } },
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: { async get() { return null; }, async set() {}, async delete() {} },
-  };
+    sandbox: { async eval<T = unknown>() { return undefined as T; } } as never,
+  });
 }
 
 const source: CompiledBookSource = {

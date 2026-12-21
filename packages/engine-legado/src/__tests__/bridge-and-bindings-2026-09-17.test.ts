@@ -23,7 +23,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AnalyzeRule } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+// `bridgedRoot()` 造的是 AnalyzeRule 的 env（不是 EngineContext），变量存储必须是 core 真实实现
+import { createVariableStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
@@ -98,12 +100,11 @@ function makeSrc(over: Record<string, unknown> = {}) {
   return out.rule!;
 }
 
-function makeCtx(): { ctx: EngineContext; reqs: Array<{ url: string; headers: Record<string, string> }> } {
+const makeCtx = (): { ctx: EngineContext; reqs: Array<{ url: string; headers: Record<string, string> }> } => {
   const reqs: Array<{ url: string; headers: Record<string, string> }> = [];
-  const ctx: EngineContext = {
+  const ctx = createEngineCtx({
     reqId: 'bind',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string, opts?: { headers?: Record<string, string> }): Promise<HttpResponse> {
         reqs.push({ url, headers: { ...(opts?.headers ?? {}) } });
@@ -112,12 +113,9 @@ function makeCtx(): { ctx: EngineContext; reqs: Array<{ url: string; headers: Re
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
   return { ctx, reqs };
-}
+};
 
 test('类2 源 header 规则必须拿到真实 source（签名头不得静默丢失）', async () => {
   // 复刻 星空小说 header 的**真实形态**：隐式全局赋值 + 依赖 source.getKey()

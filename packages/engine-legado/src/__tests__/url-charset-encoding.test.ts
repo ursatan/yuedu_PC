@@ -19,8 +19,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
-import type { EngineContext, HttpRequestOptions, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import type { EngineContext, HttpResponse } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://d.test';
 const GBK_WO_DE = '%CE%D2%B5%C4'; // 「我的」的 GBK
@@ -41,21 +41,17 @@ function makeSrc(searchUrl: string) {
 
 function makeCtx() {
   const reqs: string[] = [];
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'charset',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
-      async request(url: string, _opts?: HttpRequestOptions): Promise<HttpResponse> {
+      async request(url: string): Promise<HttpResponse> {
         reqs.push(url);
         return { status: 200, headers: { 'content-type': 'text/html' }, body: '<i></i>', url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
   return { ctx, reqs };
 }
 

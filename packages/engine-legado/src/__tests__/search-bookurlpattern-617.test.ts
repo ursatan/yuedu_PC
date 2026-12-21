@@ -22,14 +22,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   type EngineContext,
   type HttpClient,
   type JsSandboxPool,
   type UnifiedRequest,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { LegadoEngine } from '../engine';
 
 const noopSandbox: JsSandboxPool = {
@@ -48,18 +46,8 @@ function mockHttp(body: string, respUrl: string, seen: string[] = []): HttpClien
   };
 }
 
-function makeCtx(http: HttpClient, sourceId = 'bup-617'): EngineContext {
-  return {
-    reqId: 't',
-    sourceId,
-    signal: new AbortController().signal,
-    http,
-    sandbox: noopSandbox,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+const makeCtx = (http: HttpClient, sourceId = 'bup-617'): EngineContext =>
+  createEngineCtx({ reqId: 't', sourceId, http, sandbox: noopSandbox });
 
 const engine = new LegadoEngine();
 const compile = (raw: Record<string, unknown>) => {

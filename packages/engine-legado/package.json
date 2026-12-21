@@ -16,5 +16,8 @@
   "dependencies": {
     "@yuedu/core": "workspace:*",
     "iconv-lite": "^0.7.3"
+  },
+  "devDependencies": {
+    "@yuedu/testkit": "workspace:*"
   }
 }

@@ -13,7 +13,7 @@ import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import { classifyLoginUrl } from '../model/login';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://lgv2.test';
 
@@ -39,23 +39,18 @@ function loginAction(action, state, form) {
 }
 `;
 
-function makeCtx(): EngineContext {
-  return {
+const makeCtx = (): EngineContext =>
+  createEngineCtx({
     reqId: 'lgv2-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         return { status: 200, headers: {}, body: '<html></html>', url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
     cookies: { get: () => '', set: () => undefined, remove: () => undefined, header: () => '' },
-  };
-}
+  });
 
 function makeSrc(over: Record<string, unknown> = {}) {
   const out = compileBookSource({

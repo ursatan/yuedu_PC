@@ -22,7 +22,7 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 /** 目录页：章节链接由 CHAPTER_URL 注入（见 makeSrc） */
 let chapterUrl = 'http://cdn.media.test/a1.mp3';
@@ -31,12 +31,11 @@ const detailHtml = () =>
 
 let httpCalls: string[] = [];
 
-function makeCtx(): EngineContext {
+const makeCtx = (): EngineContext => {
   httpCalls = [];
-  return {
+  return createEngineCtx({
     reqId: 'empty-content-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         httpCalls.push(url);
@@ -44,11 +43,8 @@ function makeCtx(): EngineContext {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
+};
 
 /** `content` 传 undefined = 源根本没写 ruleContent；传 '' = 写了但空串 */
 function makeSrc(content: string | undefined, bookSourceType: number) {

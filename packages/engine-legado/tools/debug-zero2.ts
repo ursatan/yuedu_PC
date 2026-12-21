@@ -5,14 +5,12 @@
 import { LegadoEngine } from '../src/index';
 import { compileBookSource } from '../src/model/book-source';
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   createHttpClient,
   type EngineContext,
   type JsSandboxPool,
   type HttpClient,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -54,16 +52,13 @@ for (const id of zeroIds) {
     continue;
   }
   const s: any = JSON.parse(fs.readFileSync(file, 'utf-8'));
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'd',
     sourceId: id,
     signal: AbortSignal.timeout(15000),
     http: makeLoggingHttp(createHttpClient({ 'User-Agent': 'test' })),
     sandbox: noop,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
   const eng = new LegadoEngine();
   const compiled = compileBookSource(s);
   if (!compiled.ok) {

@@ -16,12 +16,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  createTraceSink,
-  createVariableStore,
   type EngineContext,
   type HttpClient,
   type HttpResponse,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { LegadoEngine, type CompiledBookSource } from './index';
 
 const CHAPTER_URL = 'https://site.test/ch/1.html';
@@ -51,15 +50,11 @@ function makeCtx(opts: { render?: (url: string, o?: { js?: string; sourceRegex?:
       return { status: 200, headers: {}, body: CONTENT_HTML, url };
     },
   };
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 't',
     sourceId: 'site.test',
-    signal: new AbortController().signal,
     http,
-    sandbox: { async eval<T = unknown>() { return undefined as T; } },
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: { async get() { return null; }, async set() {}, async delete() {} },
+    sandbox: { async eval<T = unknown>() { return undefined as T; } } as never,
     ...(opts.render
       ? {
           webRenderer: async (url: string, o?: { js?: string; sourceRegex?: string }) => {
@@ -68,7 +63,7 @@ function makeCtx(opts: { render?: (url: string, o?: { js?: string; sourceRegex?:
           },
         }
       : {}),
-  };
+  });
   return { ctx, httpCalls, renderCalls };
 }
 

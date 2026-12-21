@@ -12,15 +12,13 @@ import { LegadoEngine } from '../src/index';
 import { loadCorpusFromDb } from '@yuedu/core/source-corpus';
 import { detectBookSource, compileBookSource } from '../src/model/book-source';
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   createHttpClient,
   EngineError,
   type EngineContext,
   type JsSandboxPool,
   type UnifiedRequest,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 /**
@@ -33,18 +31,8 @@ const COUNT = Number(process.argv[3] ?? 30);
 
 const noopSandbox: JsSandboxPool = { async eval() { throw new Error('no sandbox'); } };
 
-function makeCtx(sourceId: string, signal: AbortSignal, http: ReturnType<typeof createHttpClient>): EngineContext {
-  return {
-    reqId: `${sourceId}@${Date.now()}`,
-    sourceId,
-    signal,
-    http,
-    sandbox: noopSandbox,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+const makeCtx = (sourceId: string, signal: AbortSignal, http: ReturnType<typeof createHttpClient>): EngineContext =>
+  createEngineCtx({ reqId: `${sourceId}@${Date.now()}`, sourceId, signal, http, sandbox: noopSandbox });
 
 const raws: Record<string, unknown>[] = loadCorpusFromDb(CORPUS_DB, 'legado').sources;
 

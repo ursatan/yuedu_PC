@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 
 import { primeJsLibCached, jsLibFailuresOf } from './engine';
 import type { EngineContext } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const md5 = (s: string): string => createHash('md5').update(s, 'utf-8').digest('hex');
 
@@ -27,10 +28,9 @@ function makeCtx(opts: {
   onRequest: (url: string) => { status: number; body: string };
   requestCount: { n: number };
 }): EngineContext {
-  return {
+  return createEngineCtx({
     reqId: `req-${opts.sourceId}`,
     sourceId: opts.sourceId,
-    signal: new AbortController().signal,
     deadlineAt: Date.now() + 60_000,
     http: {
       request: async (url: string) => {
@@ -38,11 +38,9 @@ function makeCtx(opts: {
         const r = opts.onRequest(String(url));
         return { status: r.status, headers: {}, body: r.body };
       },
-    },
+    } as never,
     sandbox: {} as never,
-    trace: { push() {}, tail: () => [] } as never,
-    variables: { get: () => undefined, set: () => {}, delete: () => {}, keys: () => [] } as never,
-    storage: {
+    storageStore: {
       get: async (k: string) => opts.storage.get(k) ?? null,
       set: async (k: string, v: string) => {
         opts.storage.set(k, v);
@@ -50,8 +48,8 @@ function makeCtx(opts: {
       delete: async (k: string) => {
         opts.storage.delete(k);
       },
-    } as never,
-  } as unknown as EngineContext;
+    },
+  });
 }
 
 test('首次：走网络并写磁盘（键 jslib:<md5(url)>，与上游 ACache 同算法）', async () => {

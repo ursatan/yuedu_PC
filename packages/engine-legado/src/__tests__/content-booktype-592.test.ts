@@ -27,7 +27,7 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 /** 脚本里的固定偏移：`pathStart = idx("<amp-img") + 8 + 25` ⇒ 属性段必须正好 25 字符 */
 const PAD = ' data-x="123456789" src="';
@@ -80,22 +80,17 @@ function makeSrc(bookSourceType: number, contentRule: string, tocRule?: string) 
   return out.rule!;
 }
 
-function makeCtx(): EngineContext {
-  return {
+const makeCtx = (): EngineContext =>
+  createEngineCtx({
     reqId: 'bt',
     sourceId: 'bt',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         return { status: 200, headers: { 'content-type': 'text/html' }, body: PAGE, url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 async function runContent(type: number, contentRule: string) {
   const rule = makeSrc(type, contentRule);

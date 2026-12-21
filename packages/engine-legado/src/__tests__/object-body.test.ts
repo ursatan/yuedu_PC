@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpRequestOptions, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 /** 记录每一次出站请求的 (url, method, body, headers) */
 let sent: Array<{ url: string; method?: string; body?: string; headers?: Record<string, string> }> = [];
@@ -28,10 +28,9 @@ const CONTENT_JSON =
 
 function makeCtx(): EngineContext {
   sent = [];
-  return {
+  return createEngineCtx({
     reqId: 'object-body-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string, opts: HttpRequestOptions = {}): Promise<HttpResponse> {
         sent.push({
@@ -52,10 +51,7 @@ function makeCtx(): EngineContext {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
 }
 
 /** 章节链接 = 「对象体」POST 端点（与 QB女生 同形态：`method`/`body`/`headers` 三个选项） */

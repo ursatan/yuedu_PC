@@ -27,7 +27,7 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpRequestOptions, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://retry.test';
 
@@ -51,10 +51,9 @@ function makeCtx(opts: {
   deadlineAt?: number;
 } = {}) {
   const reqs: Array<{ url: string; method: string; timeout?: number }> = [];
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'retry',
     sourceId: 'test',
-    signal: new AbortController().signal,
     ...(opts.deadlineAt ? { deadlineAt: opts.deadlineAt } : {}),
     http: {
       async request(url: string, o?: HttpRequestOptions): Promise<HttpResponse> {
@@ -65,10 +64,7 @@ function makeCtx(opts: {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
   return { ctx, reqs };
 }
 

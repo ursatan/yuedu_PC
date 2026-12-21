@@ -12,12 +12,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  createTraceSink,
-  createVariableStore,
   type EngineContext,
   type HttpClient,
   type HttpResponse,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { LegadoEngine, type CompiledBookSource } from './index';
 
 const PAGE1 = `<!DOCTYPE html><html><body>
@@ -44,18 +43,13 @@ function makeHttp(): { http: HttpClient; calls: string[] } {
   };
 }
 
-function makeCtx(http: HttpClient): EngineContext {
-  return {
+const makeCtx = (http: HttpClient): EngineContext =>
+  createEngineCtx({
     reqId: 't',
     sourceId: 'fake.test',
-    signal: new AbortController().signal,
     http,
-    sandbox: { async eval<T = unknown>() { return undefined as T; } },
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: { async get() { return null; }, async set() {}, async delete() {} },
-  };
-}
+    sandbox: { async eval<T = unknown>() { return undefined as T; } } as never,
+  });
 
 function base(ruleSearch: CompiledBookSource['ruleSearch']): CompiledBookSource {
   return {

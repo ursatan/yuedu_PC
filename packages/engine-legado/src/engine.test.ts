@@ -19,13 +19,13 @@ import {
   AnalyzeRule,
   parseHtml,
   createVariableStore,
-  createTraceSink,
   createJsEvaluator,
   type AnalyzeEnv,
   type EngineContext,
   type HttpClient,
   type HttpResponse,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 import { LegadoEngine, type CompiledBookSource } from './index';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -59,18 +59,13 @@ function makeHttp(): HttpClient {
   };
 }
 
-function makeCtx(http: HttpClient): EngineContext {
-  return {
+const makeCtx = (http: HttpClient): EngineContext =>
+  createEngineCtx({
     reqId: 't',
     sourceId: 'fake.test',
-    signal: new AbortController().signal,
     http,
-    sandbox: { async eval<T = unknown>() { return undefined as T; } },
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: { async get() { return null; }, async set() {}, async delete() {} },
-  };
-}
+    sandbox: { async eval<T = unknown>() { return undefined as T; } } as never,
+  });
 
 const source: CompiledBookSource = {
   bookSourceName: '测试书源',

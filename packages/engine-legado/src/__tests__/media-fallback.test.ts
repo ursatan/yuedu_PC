@@ -20,29 +20,24 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createMemoryKeyValueStore, createTraceSink, createVariableStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 
 const BASE = 'https://media.test';
 
-function makeCtx(): EngineContext {
-  return {
+const makeCtx = (): EngineContext =>
+  createEngineCtx({
     reqId: 'media-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         return { status: 200, headers: { 'content-type': 'text/html' }, body: '<html><body>play</body></html>', url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 /** 视频源（type=4）；`content` 规则直接产出给定 HTML（用 JS 字面量，避免额外依赖选择器） */
 function makeRule(html: string) {

@@ -207,6 +207,10 @@ importers:
       iconv-lite:
         specifier: ^0.7.3
         version: 0.7.3
+    devDependencies:
+      '@yuedu/testkit':
+        specifier: workspace:*
+        version: link:../testkit
 
   packages/engine-maccms:
     dependencies:

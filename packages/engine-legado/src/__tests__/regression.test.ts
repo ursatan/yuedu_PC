@@ -27,14 +27,12 @@ import { LegadoEngine } from '../index';
 import { loadCorpusFromDb } from '@yuedu/core/source-corpus';
 import { detectBookSource, compileBookSource } from '../model/book-source';
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   createHttpClient,
   type EngineContext,
   type JsSandboxPool,
   type UnifiedRequest,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 /**
@@ -61,18 +59,8 @@ function loadBookSources(): Record<string, unknown>[] {
 
 const sources = loadBookSources();
 
-function makeCtx(sourceId: string, signal: AbortSignal, http = createHttpClient()): EngineContext {
-  return {
-    reqId: 'regression',
-    sourceId,
-    signal,
-    http,
-    sandbox: noopSandbox,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+const makeCtx = (sourceId: string, signal: AbortSignal, http = createHttpClient()): EngineContext =>
+  createEngineCtx({ reqId: 'regression', sourceId, signal, http, sandbox: noopSandbox });
 
 // ───────────────────────── Phase A ─────────────────────────
 test(

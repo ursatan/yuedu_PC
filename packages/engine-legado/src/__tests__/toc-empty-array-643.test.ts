@@ -17,8 +17,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
-import type { EngineContext, HttpRequestOptions, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import type { EngineContext, HttpResponse } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://toc643.test';
 const PAGE = '<html><body><ul class="chapter_list"><li><a href="/c1">第1章</a></li></ul></body></html>';
@@ -37,22 +37,17 @@ function makeSrc(toc: Record<string, unknown> | undefined) {
   return out.rule!;
 }
 
-function makeCtx(): EngineContext {
-  return {
+const makeCtx = (): EngineContext =>
+  createEngineCtx({
     reqId: 'toc643',
     sourceId: 'toc643',
-    signal: new AbortController().signal,
     http: {
-      async request(url: string, _o?: HttpRequestOptions): Promise<HttpResponse> {
+      async request(url: string): Promise<HttpResponse> {
         return { status: 200, headers: { 'content-type': 'text/html' }, body: PAGE, url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 async function detailOf(toc: Record<string, unknown> | undefined) {
   const det = (await new LegadoEngine().detail(

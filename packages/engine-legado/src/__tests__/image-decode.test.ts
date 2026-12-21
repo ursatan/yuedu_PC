@@ -13,20 +13,15 @@ import { createCipheriv } from 'node:crypto';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
-  createWorkerSandboxPool,
-} from '@yuedu/core';
+import { createWorkerSandboxPool } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://img.test';
 
-function makeCtx(pages: Record<string, string> = {}): EngineContext {
-  return {
+const makeCtx = (pages: Record<string, string> = {}): EngineContext =>
+  createEngineCtx({
     reqId: 'img-test',
     sourceId: 'test',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         const body = pages[url] ?? pages['*'] ?? '<html><body></body></html>';
@@ -34,11 +29,7 @@ function makeCtx(pages: Record<string, string> = {}): EngineContext {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+  });
 
 /** 与源脚本同构的 key（102_53_... → 'f5d9...'） */
 const KEY51 = '102_53_100_57_54_53_100_102_55_53_51_51_54_50_55_48'

@@ -9,39 +9,32 @@ import { test } from 'node:test';
 import { LegadoEngine } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   type EngineContext,
   type HttpResponse,
   type UnifiedRequest,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const BASE = 'https://wv.test';
 
 const LIST_BODY = '<html><body><ul class="list"><li><a href="/b/1">书</a></li></ul></body></html>';
 
-function makeCtx(renders: string[], body = LIST_BODY): EngineContext {
-  return {
+const makeCtx = (renders: string[], body = LIST_BODY): EngineContext =>
+  createEngineCtx({
     reqId: 'wv',
     sourceId: 'wv-src',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         return { status: 200, headers: {}, body, url };
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
     // 记录渲染调用（含 js 参数）
     webRenderer: async (url: string, opts?: { js?: string }) => {
       renders.push(opts?.js ? `${url} +js:${opts.js}` : url);
       return '<html><body><ul class="list"><li><a href="/b/render">渲染书</a></li></ul></body></html>';
     },
-  };
-}
+  });
 
 function makeRule(searchUrl: string) {
   const r = compileBookSource({
@@ -111,10 +104,9 @@ test('播放①: 视频源 play = 复用正文管线取 m3u8 直链（Legado：�
   assert.ok(rule.ok && rule.rule);
   // 播放页：player_aaaa 配置里带 m3u8
   const page = '<html><body><script>var player_aaaa={"url":"https://cdn.test/a/index.m3u8","encrypt":0};</script></body></html>';
-  const ctx: EngineContext = {
+  const ctx: EngineContext = createEngineCtx({
     reqId: 'p',
     sourceId: 'v',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         if (url.includes('/play/')) return { status: 200, headers: {}, body: page, url };
@@ -123,10 +115,7 @@ test('播放①: 视频源 play = 复用正文管线取 m3u8 直链（Legado：�
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
+  });
   const engine = new LegadoEngine();
   const play = await engine.play(rule.rule as never, { action: 'play', id: JSON.stringify({ chapterUrl: `${BASE}/play/1-1-1.html`, title: 'HD' }) }, ctx);
   assert.equal(play.format, 'm3u8');
@@ -151,7 +140,7 @@ var items = (map[group] || []).map(function (n) { return {title: n + '(' + sub +
     ruleExplore: { bookList: '.list > li', name: 'a@text', bookUrl: 'a@href' },
   });
   assert.ok(rule.ok && rule.rule);
-  const st = createMemoryKeyValueStore();
+  const st = createEngineCtx().storage;
   const ctx: EngineContext = { ...makeCtx([]), storage: st };
 
   const first = await new LegadoEngine().home(rule.rule as never, { action: 'home' }, ctx);

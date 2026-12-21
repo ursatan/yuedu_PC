@@ -14,7 +14,7 @@ import test from 'node:test';
 import { LegadoEngine, parseOptionImageSrc } from '../engine';
 import { compileBookSource } from '../model/book-source';
 import type { EngineContext, HttpResponse } from '@yuedu/core';
-import { createTraceSink, createVariableStore, createMemoryKeyValueStore } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 /** 段评气泡（行内小图） */
 const BUBBLE =
@@ -23,11 +23,10 @@ const BUBBLE =
 const CHAPTER_BAR =
   '<img src="data:image/svg+xml;base64,QkFSLQ==,{"style":"FULL","type":"qmpl-chapter-preview","click":"qmC_OpenComment(\\"chapter\\",\\"1\\",\\"2\\",\\"\\")"}">';
 
-function makeCtx(body: string): EngineContext {
-  return {
+const makeCtx = (body: string): EngineContext =>
+  createEngineCtx({
     reqId: 'ui-583',
     sourceId: 'https://api-bc.h5120db.test#测试',
-    signal: new AbortController().signal,
     http: {
       async request(url: string): Promise<HttpResponse> {
         // 目录页/正文页同一个假服务：/ch/ 走正文，其余走「详情页」
@@ -41,12 +40,8 @@ function makeCtx(body: string): EngineContext {
       },
     },
     sandbox: { async eval() { return ''; } } as never,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-    toastSink: [],
-  };
-}
+    extra: { toastSink: [] },
+  });
 
 function compile(raw: Record<string, unknown>) {
   const out = compileBookSource(raw);

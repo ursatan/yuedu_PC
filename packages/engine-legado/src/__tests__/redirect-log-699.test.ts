@@ -33,14 +33,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  createMemoryKeyValueStore,
-  createTraceSink,
-  createVariableStore,
   type EngineContext,
   type HttpClient,
   type HttpResponse,
   type JsSandboxPool,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 import { LegadoEngine } from '../index';
 
@@ -62,18 +60,8 @@ const RAW = {
   ruleSearch: { bookList: '.list > li', name: 'h3 > a@text', bookUrl: 'h3 > a@href', author: '.author@text' },
 };
 
-function makeCtx(http: HttpClient): EngineContext {
-  return {
-    reqId: 'r699',
-    sourceId: 'src',
-    signal: new AbortController().signal,
-    http,
-    sandbox: noopSandbox,
-    trace: createTraceSink(),
-    variables: createVariableStore(),
-    storage: createMemoryKeyValueStore(),
-  };
-}
+const makeCtx = (http: HttpClient): EngineContext =>
+  createEngineCtx({ reqId: 'r699', sourceId: 'src', http, sandbox: noopSandbox });
 
 /** 把 trace 里带 msg 的条目取出来（顺序即发生顺序） */
 function msgs(ctx: EngineContext): string[] {

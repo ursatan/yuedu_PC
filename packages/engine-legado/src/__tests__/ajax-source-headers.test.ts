@@ -16,25 +16,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LegadoEngine } from '../index';
 import {
-  createTraceSink,
-  createVariableStore,
-  createMemoryKeyValueStore,
   type EngineContext,
   type HttpClient,
   type JsSandboxPool,
 } from '@yuedu/core';
+import { createEngineCtx } from '@yuedu/testkit';
 
 const noopSandbox: JsSandboxPool = { async eval() { throw new Error('no sandbox'); } };
 /** 引擎正常请求走 mock；本测试只关心 java.ajax（走 curl），不应触碰它 */
 const noopHttp: HttpClient = { async request() { throw new Error('正常请求通道不应用于本测试'); } };
 
-function makeCtx(): EngineContext {
-  return {
-    reqId: 't', sourceId: 'src', signal: new AbortController().signal,
-    http: noopHttp, sandbox: noopSandbox, trace: createTraceSink(),
-    variables: createVariableStore(), storage: createMemoryKeyValueStore(),
-  };
-}
+const makeCtx = (): EngineContext =>
+  createEngineCtx({ reqId: 't', sourceId: 'src', http: noopHttp, sandbox: noopSandbox });
 
 const ECHO_SRC = `
 import { createServer } from 'node:http';
