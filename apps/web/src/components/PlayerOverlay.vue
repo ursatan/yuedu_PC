@@ -55,6 +55,33 @@ function openSourceWorkshop(): void {
 }
 /** 播放器自身报错（与 store 的解析错误分开显示，便于定位是「拿不到地址」还是「地址放不出来」） */
 const playerErr = computed(() => p.err);
+/**
+ * R51（B10）：**错误优先于空态** —— 有错误时一律走「播放失败」面板（含三枚可执行按钮），
+ * 不再先渲染「未取到媒体地址」这类空态文案；解析中（`p.loading`）不显示错误（避免上一集的旧错）。
+ */
+const failText = computed(() => (p.loading ? '' : String(p.err || '').trim()));
+/** 「复制错误」的短暂反馈（不引 toast：本浮层只做就地反馈） */
+const failCopied = ref(false);
+let failCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+function copyFail(): void {
+  const s = p.session;
+  const text = `【${s?.title ?? '播放'}】${failText.value || '未取到媒体地址'}${p.url ? `\n${p.url}` : ''}`;
+  const done = (): void => {
+    failCopied.value = true;
+    if (failCopiedTimer) clearTimeout(failCopiedTimer);
+    failCopiedTimer = setTimeout(() => { failCopied.value = false; }, 1600);
+  };
+  try {
+    void navigator.clipboard?.writeText(text).then(done, done);
+  } catch {
+    done();
+  }
+}
+function retryPlay(): void {
+  const s = p.session;
+  if (!s) return;
+  void p.playAt(s.index);
+}
 
 /**
  * **选集浮层的筛选 / 正倒序**（用户 B：与书源目录同一套交互）。
@@ -184,6 +211,9 @@ function onProgress(sec: number, dur: number): void {
   reader.recordProgress(s.sourceId, s.vodPayload, sec, dur);
 }
 
+onBeforeUnmount(() => {
+  if (failCopiedTimer) clearTimeout(failCopiedTimer);
+});
 /**
  * Esc 关闭 —— `#459` 改走**共享 Esc 栈**（`utils/esc-layer`）。
  *
@@ -286,12 +316,26 @@ const coverAutoStyle = computed(() => {
             @progress="onProgress"
             @ended="onEnded"
           />
-          <div v-else class="pl-hint">
-            <span v-if="p.loading">🔍 解析播放地址中…</span>
-            <span v-else-if="p.err" class="err-text">{{ p.err }}</span>
-            <span v-else class="err-text">未取到媒体地址</span>
+          <!-- R51：有错误时**不渲染空态文案**（错误面板独占），避免「未取到媒体地址」盖住真实原因 -->
+          <div v-else-if="!failText" class="pl-hint">
+            <!-- R51：解析中给**骨架条**（原来只有一行「解析播放地址中…」，看不出还要多久） -->
+            <template v-if="p.loading">
+              <div class="pl-skel" data-pl-skel aria-hidden="true"><i></i><i></i><i></i></div>
+              <span class="pl-hint-text">解析播放地址中…</span>
+            </template>
+            <span v-else class="pl-hint-text">未取到媒体地址</span>
           </div>
-          <div v-if="p.url && playerErr" class="pl-err">{{ playerErr }}</div>
+          <!-- R51（B10）：播放失败三按钮 —— 重新解析 / 换个线路·选集 / 复制错误。
+               错误优先于空态：只要 `p.err` 有值就走这里，不再让「未取到媒体地址」盖住真实原因。 -->
+          <div v-if="failText" class="pl-fail" data-pl-fail role="alert">
+            <div class="pl-fail-t">播放失败</div>
+            <div class="pl-fail-m" :title="failText">{{ failText }}</div>
+            <div class="pl-fail-actions">
+              <button class="btn sm primary" data-pl-retry @click="retryPlay()">↻ 重新解析</button>
+              <button class="btn sm" data-pl-switch :disabled="!p.total" @click="toggleList()">☰ 换个线路 / 选集</button>
+              <button class="btn sm" data-pl-copy @click="copyFail()">{{ failCopied ? '✓ 已复制' : '⧉ 复制错误' }}</button>
+            </div>
+          </div>
         </div>
 
         <!-- 选集浮层（用户 B）：**浮在播放区右侧**，不再当 flex 兄弟挤窄视频。
@@ -404,11 +448,32 @@ const coverAutoStyle = computed(() => {
 /* `#684` 舞台**居中**：视频盒子现在由 MediaPlayer 按内容比例算出（不再是 100% 宽），
    不居中就会贴在左边、右边空一块。padding 保留，`clientHeight` 才是可用高度。 */
 .pl-stage {
+  position: relative; /* R51：失败面板以播放区为定位上下文 */
   flex: 1; min-width: 0; padding: 12px 14px 14px;
   display: flex; align-items: center; justify-content: center;
 }
-.pl-hint { display: flex; align-items: center; justify-content: center; min-height: 220px; font-size: 13px; color: var(--muted); }
-.pl-err { margin-top: 8px; font-size: 12px; color: var(--red); line-height: 1.6; }
+.pl-hint { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 220px; font-size: 13px; color: var(--muted); }
+.pl-hint-text { font-size: 13px; color: var(--muted); }
+/* R51：解析骨架（三条灰条渐进高亮；减少动效偏好下静止） */
+.pl-skel { display: flex; flex-direction: column; gap: 8px; width: min(260px, 60%); }
+.pl-skel i { display: block; height: 10px; border-radius: 6px; background: var(--bg-3); animation: pl-skel 1.2s ease-in-out infinite; }
+.pl-skel i:nth-child(2) { width: 78%; animation-delay: 0.15s; }
+.pl-skel i:nth-child(3) { width: 56%; animation-delay: 0.3s; }
+@keyframes pl-skel { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .pl-skel i { animation: none; opacity: 0.7; } }
+/* R51：播放失败面板（盖在播放区上，错误优先于空态） */
+.pl-fail {
+  position: absolute; inset: 0; z-index: 2;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  padding: 18px; text-align: center; background: rgba(0, 0, 0, 0.62);
+}
+.pl-fail-t { font-size: 15px; font-weight: 700; color: var(--text-0); }
+.pl-fail-m {
+  max-width: min(680px, 92%); max-height: 4.8em; overflow: auto;
+  font-size: 12px; line-height: 1.6; color: var(--red); white-space: pre-wrap; word-break: break-word;
+}
+.pl-fail-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.pl-fail-actions .btn.sm { height: 30px; display: inline-flex; align-items: center; }
 /* 选集浮层：绝对定位盖在播放区右侧（视频宽度不变）。
    ⚠️ z-index 必须**高于 artplayer 内部层级**（它自己的浮层用到 90，见 dist 里的 `.art-settings`），
    否则播放器控制条会画在列表上面（实拍可见：右下角几个按钮压在列表背景上）。

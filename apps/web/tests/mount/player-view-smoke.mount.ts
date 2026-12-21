@@ -74,8 +74,14 @@ describe('PlayerView（PlayerOverlay）挂载基线', () => {
     expect(p.url).toBe('');
 
     expect(w.find('.pl-mask').exists()).toBe(true);
-    // 失败态是**有文案的**（不是空面板）
-    expect(w.find('.pl-hint').text()).toContain('该源没有可播放的选集');
+    // R51：错误**优先于空态** —— 真实原因进「播放失败」面板，空态文案（未取到媒体地址）不再盖住它
+    expect(w.find('[data-pl-fail]').exists()).toBe(true);
+    expect(w.find('[data-pl-fail]').text()).toContain('该源没有可播放的选集');
+    expect(w.find('.pl-hint').exists()).toBe(false);
+    // 三按钮在（无选集）：「换个线路」置灰，其余可用
+    expect(w.find('[data-pl-retry]').exists()).toBe(true);
+    expect(w.find('[data-pl-switch]').attributes('disabled')).toBeDefined();
+    expect(w.find('[data-pl-copy]').exists()).toBe(true);
     // 不自动播放：媒体元素一个都不该出现，解析动作也不该被调用
     expect(w.element.querySelector('video,audio')).toBeNull();
     expect(api.runAction).not.toHaveBeenCalled();

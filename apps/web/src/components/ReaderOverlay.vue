@@ -5874,15 +5874,17 @@ watch(
  * 与阅读页「移出书架 / ☰ 目录 / ⛶ 最大化 / ⋯ 更多 / 关闭」在标题栏里**高度参差**：
  *  · `.btn.mini` 是 11px 字 + 2px 上下内距（≈18px）；
  *  · 「💾 本地数据」是 10.5px 的胶囊（≈17px）；「42 章 · 255 KB」是 11.5px 胶囊（≈21px）。
- * 这里把标题栏里的**按钮与状态条统一成 26px 高、8px 圆角、12px 字**（同一行基线），
+ * 这里把标题栏里的**按钮与状态条统一成 32px 高、8px 圆角、12px 字**（同一行基线），
  * 只在 `.se-head` 作用域内生效 —— 不动全局 `.btn`，避免影响表格/弹窗里的紧密布局。
+ * R50b（用户 2026-12-21 追加）：原来「关闭」被 R37 的触控判据撑到 32px，其余 26px ⇒ 关闭显著更高；
+ * 现在**整条都按 32px**（同时满足 R37「触控目标 ≥32」），小窗两档仍单独降到 22px（见文件末尾）。
  */
 .se-head .btn.mini,
 .se-head .se-cachechip,
 .se-head .rd-cachechip {
   box-sizing: border-box;
-  height: 26px;
-  min-height: 26px;
+  height: 32px;
+  min-height: 32px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -7559,5 +7561,6 @@ watch(
 .rd-rv-tip.err { color: var(--bad, #e5534b); }
 /* R37 / B8-1：浮层关闭按钮的触控目标 ≥32×32。小窗档（`rd-small`）除外 —— 那边标题栏只有 12px 高，
    塞 32px 会顶出浮层；只加 min-size，不动布局结构。 */
+/* R37：非小窗形态下关闭按钮的触控目标 ≥32×32；R50b 起整条标题栏都是 32px，这条只作显式声明保留 */
 .se-mask:not(.rd-small) .se-head .btn[data-small-close] { min-width: 32px; min-height: 32px; }
 </style>
