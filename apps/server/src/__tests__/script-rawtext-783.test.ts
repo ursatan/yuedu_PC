@@ -12,10 +12,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { isNonHtmlTextContentType } from '../browser-session';
+import { makeAntibotFake } from './helpers/antibot-fakes';
 
 const SRC = readFileSync(join(process.cwd(), 'src/browser-session.ts'), 'utf8');
-// 批3：路由装配已搬到 app.ts（index.ts 只剩启动）—— 断言位置随之改，判据不变
-const APP_SRC = readFileSync(join(process.cwd(), 'src/app.ts'), 'utf8');
 
 test('内容类型判据：脚本 / JSON 取原文；HTML 页面维持 DOM 语义', () => {
   assert.equal(isNonHtmlTextContentType('text/plain'), true);
@@ -30,13 +29,21 @@ test('内容类型判据：脚本 / JSON 取原文；HTML 页面维持 DOM 语�
   assert.equal(isNonHtmlTextContentType(''), false);
 });
 
-test('antibotPassPage 的三次取页都必须要求响应原文（否则 jsLib 还是拿到阅读器 DOM）', () => {
-  const start = APP_SRC.indexOf('async function antibotPassPage');
-  assert.ok(start >= 0, '找不到 antibotPassPage');
-  const body = APP_SRC.slice(start, start + 8000);
-  const calls = body.match(/renderWithSession\(url, \{[^}]*\}\)/g) ?? [];
-  assert.ok(calls.length >= 3, `antibotPassPage 应有 3 次取页，实际 ${calls.length}`);
-  assert.equal(calls.filter((c) => c.includes('rawText: true')).length, 3, '三次取页都要 rawText: true');
+test('antibotPassPage 的三次取页都必须要求响应原文（否则 jsLib 还是拿到阅读器 DOM）', async () => {
+  /**
+   * R45：源码正则 → **行为断言**。`antibotPassPage` 已搬到 `antibot-pass.ts`，
+   * 「读 `src/app.ts` 找函数体」会直接假红（找不到函数），而判据本身不该依赖文件位置。
+   * 判据不变：取回的是半截页（`<500` 字符，`#565` 的同一条判据）⇒ 连取三次，每次都要 `rawText`。
+   */
+  const fake = makeAntibotFake({ html: '<html><body>半截</body></html>' });
+  const r = await fake.pass.passPage('https://a.com/dy/js/sortUrl.js', 'src-1');
+  assert.equal(r.html, '', '三次都拿不到完整正文 ⇒ 交回空串，由调用方降级');
+  assert.equal(fake.log.renders.length, 3, `antibotPassPage 应有 3 次取页，实际 ${fake.log.renders.length}`);
+  assert.equal(
+    fake.log.renders.filter((c) => c.opts['rawText'] === true).length,
+    3,
+    '三次取页都要 rawText: true',
+  );
 });
 
 test('只有非 HTML 文本资源才用 fetch().text() 取原文（普通页面不走这条）', () => {

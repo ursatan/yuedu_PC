@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import { domainToUnicode } from 'node:url';
 import Fastify from 'fastify';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
-import { EngineHub, createVaultStore, sealJsonFile, openJsonFile } from '@yuedu/facade';
+import { EngineHub, createVaultStore } from '@yuedu/facade';
 import { createDoctorPatrol, type PatrolCollectRow } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
 // `#756` C：交互优先级闸（前台在飞计数 + 图片解密让路 + `/api/diag.priority` 计数）
 import { createForegroundGate } from './foreground-gate';
@@ -79,30 +79,20 @@ import type { SiteCustomize, UnifiedDetail, SourceHealth } from '@yuedu/core';
 import { AssetStore, DEFAULT_ASSET_TTL_DAYS, ttlDaysToMs, ASSET_TTL_DAYS } from '@yuedu/core';
 import { DemoEngine } from './demo-engine';
 // `#453`（D13 = A+B）：常驻浏览器会话（按 `src:<sourceId>` 隔离，登录窗与内容页渲染共用同一实例）
-import {
-  closeBlankTabs,
-  getSession,
-  acquire as acquireSession,
-  moveWindowOffscreen,
-  readCookiesViaCdp,
-  touchSession,
-  render as renderWithSession,
-  sessionKeyOf,
-  renderHtmlScript,
-} from './browser-session';
+import { renderHtmlScript } from './browser-session';
 // `#482` Web 端内嵌验证窗（服务端半边：screencast 帧 + 输入回灌 + 清关判据）
-import {
-  openVerification,
-  setVerifyCookieSink,
-  setVerifyUaSink,
-} from './verification';
+import { setVerifyCookieSink, setVerifyUaSink } from './verification';
+// R45：有头过盾（`#564`，唯一实现）搬出为工厂 —— 装配只传 hub / 会话 / 落盘 / 指纹
+import { createAntibotPass } from './antibot-pass';
+// R45：源级 Cookie（加密落盘 / Set-Cookie 回收 / 启动恢复）搬出为工厂
+import { createSourceCookies } from './source-cookies';
+// R45：`#747` 图片解密的串行闸 + 前台让路搬出为工厂
+import { createImageDecodeQueue } from './image-decode-queue';
 // `#727` java.getVerificationCode：人工输入验证码 + Cookie 回收（桌面端内置窗口）
 import {
   requestVerificationCode,
   setVerificationCodeSink,
 } from './verification-code';
-// `#731` 导航 URL 的**唯一清洗入口**（复合键 `sourceKey|`url`` → 纯 URL；非法直接抛）
-import { normalizeNavUrl } from './nav-url';
 // Task D：12 个路由簇的**注册装配**（import + 依赖字面量 + 注册映射）已集中到 `routes/index.ts`。
 // 本文件只在原来的行位置调用各「簇族」方法 —— 注册顺序 = `printRoutes` 契约，不许合并或挪位。
 import {
@@ -160,8 +150,6 @@ import {
   createWorkerSandboxPool,
   createFileKeyValueStore,
   harvestHosts,
-  // `#456` 内嵌真浏览器回传 cookie 的域过滤（与登录窗 harvest 用同一份，别重写）
-  pickLoginCookies,
   // `#743` P0：三个盲区阻塞埋点之一 —— `/api/proxy` 文本通道（解码/补丁/重写）
   lintSource, // #550 源医生·编辑器内联诊断（与 #542 同一判据）
   sourceKindOf, // #552 源形态判定的唯一实现（inspect 与离线巡检共用）
@@ -178,8 +166,8 @@ import {
   isScriptSourceHeader,
   // `#551` 源医生 v2-B/C：单字段试跑 + 选择器探针（复用引擎同一份 AnalyzeRule）
   // `#559` 自取数列表判定（`<js>` + java.ajax）：决定「页面 404」是正常形态还是真故障
-  // `#561`/`#562` 自取数占位内容 + 挑战页判定（与字段试跑/物料链同一份判据）
-  isChallengePage,
+  // `#561`/`#562` 自取数占位内容 + 挑战页判定（与字段试跑/物料链同一份判据）——
+  // R45 起 `isChallengePage` 只在 `antibot-pass.ts` 里用（`looksLikeChallengePage` 随之搬走）
   // `#555` 试跑前置判定：搜索关键词口径（URL 求值已改为 `#557` 的 `evalUrlTemplate`）
   // `#556` 发现规则探针：形态判定 / 真跑分类表 / 语法自动纠正（纯逻辑在 core，端点只做取页）
   // `#557` URL 模板求值（引擎同一套求值器）+ loginUi 规则校验
@@ -224,7 +212,6 @@ import {
   REPO_EXPANSION_MAX,
   REPO_EXPANSION_TTL_MS,
   TVBOX_REPO_CONCURRENCY,
-  VERIFY_POPUP_COOLDOWN_MS,
 } from './app.constants';
 // R42：`AppHandle` / `fetchImportOnce` 随启动期基础设施搬到 `app.bootstrap.ts`；这里 re-export，
 // 保持 `from '../app'` 的既有引用（测试与 `index.ts`）不变。
@@ -333,32 +320,6 @@ const lastClientOf = new Map<string, { ua: string; ref: string; act: string; at:
  */
 
 /**
- * `#667` 挑战页判据**统一到 core 的 `isChallengePage`**（本文件原有一份「只扫前 2KB」的副本）。
- *
- * 副本的问题正是 `#662` 那一类假阳性：它把 `challenge-platform` 当硬特征、又不看体积，
- * 而大页面的 `<head>` 里就有 CF/Turnstile 脚本 ⇒ 真页被判「仍是挑战页」⇒ 多走一轮重放/弹窗。
- * core 那份带体积门（泛化特征只在 ≤20KB 时算），语义唯一。性能上多扫几百 KB 可以忽略（毫秒级）。
- */
-const looksLikeChallengePage = (h: string): boolean => isChallengePage(String(h ?? '')).challenge;
-
-/**
- * `#564` **有头浏览器过盾（唯一实现）** —— 引擎的 antibot 重放与试跑探针共用这一份。
- *
- * ★ 为什么必须**有头**（`acquireSession` 默认 `headless:false` + `findFullChromium()`）：
- *   用户实测（138阅读网🌟，2026-10-22）：无头（`chrome-headless-shell` 的 `--dump-dom`）
- *   拿回来永远是被 CF 认出来的挑战页；**有头完整 Chrome** 才能跑完 CF 的 JS 挑战拿到正文。
- *   窗口用 `--window-position=-3200,-2400` 挪到屏幕外 + `bringToFront:false` + `activate:false`
- *   ⇒ 用户全程看不到窗口（`#488` 实测口径），看得见的是真正需要人工时的**内嵌验证窗**浮层。
- *
- * 流程：拉起/接管该源的常驻有头会话 → 同一次渲染里 `delayMs` 等挑战跑完（CF 的定时器挑战
- *   在 load 之后还要 3~8s；分两次渲染无效，每次都是新 tab 从头开始）→ 仍是挑战页 ⇒ 冷启动
- *   再等一轮 → 成功则回收会话 cookie 进源 CookieJar → 仍失败则（可选）开内嵌验证窗让用户人工过。
- */
-/**
- * `#658` 验证窗**按源冷却**：同一源 2 分钟内不重复开窗（详见调用点注释）。
- * 用户实测 138阅读网：详情/目录/正文三个不同 URL 轮流撞盾 ⇒ 按 URL 去重等于没去重。
- */
-/**
  * `#967` 代理失败负缓存：同 URL 15 分钟内不再重试、同 host 60 秒内失败 3 次则短路 5 分钟。
  * `#1009` 封面收紧：连续失败 3 次 ⇒ 该图床短路 **2 分钟**（避免慢图床在整个刷图窗口反复排队）；
  * URL 负缓存 5 分钟。只影响封面（非封面失败不进这个 gate）。
@@ -370,7 +331,6 @@ const proxyFailureGate = createFailureGate({
   hostBlockMs: 2 * 60_000,
 });
 
-const verificationPopupAt = new Map<string, number>();
 /**
  * `#675` **最近一次为某源开出来的验证窗**（sourceId → 会话）。
  *
@@ -385,168 +345,6 @@ const verificationPopupAt = new Map<string, number>();
  * 这里多记一份「刚开过的窗」，作为兜底：只要它不是 closed，就照样把 sessionId 交回前端。
  */
 const lastOpenedVerify = new Map<string, { id: string; url: string; phase: string }>();
-/** `#669` 每个源最近一次「从浏览器收割 Cookie」的时间（节流，见 antibotPassPage） */
-const lastCookieHarvestAt = new Map<string, number>();
-
-async function antibotPassPage(
-  url: string,
-  sourceId: string,
-  opts: { openVerification?: boolean; background?: boolean } = {},
-): Promise<{ html: string; via?: string; cleared?: boolean }> {
-  if (opts.background) return { html: '', via: '后台任务（不起有头）' };
-  /**
-   * `#731` 这一层是「有头过盾」的唯一入口，上游既有纯 URL 也有**缓存键**
-   * （`hub.renderChallenge` 曾经把 `${sourceId}|${url}` 传进来）⇒ 先归一化再渲染/导航。
-   * 非法串在这里抛，日志能直接看到原始串，不会再变成 Chromium 的英文 `Cannot navigate to invalid URL`。
-   */
-  url = normalizeNavUrl(url);
-  await acquireSession(sessionKeyOf(sourceId), {
-    // `#488` 带上要渲染的 URL：不传 ⇒ `finishAcquire` 不会建/不导航 pageTarget ⇒ 窗口里只剩 about:blank
-    url,
-    extraArgs: ['--window-position=-3200,-2400'],
-    pinned: true,
-    bringToFront: false,
-  });
-  // 接管旧进程也要立刻挪出屏幕（启动参数传不进已存在的进程，用 CDP 兜底挪一次）
-  try {
-    const sOff = await getSession(sessionKeyOf(sourceId));
-    if (sOff) await moveWindowOffscreen(sOff);
-  } catch {
-    /* 挪不动不影响结果 */
-  }
-  touchSession(sessionKeyOf(sourceId)); // `#490` 重放不经过 acquire ⇒ 手动续期
-  {
-    const c = lastClientOf.get(String(sourceId));
-    if (c) {
-      console.warn(`[hub] antibot 触发来源：${sourceId} · act=${c.act} · ua=${c.ua || '(无)'} · ref=${c.ref || '(无)'}`);
-    }
-  }
-  const warm = hub.isClearedFor(url);
-  const waitMs = warm ? 1200 : 6500;
-  let html = await renderWithSession(url, { sourceId, delayMs: waitMs, timeoutMs: warm ? 12_000 : 20_000, activate: false, preferVisible: true, settleMs: warm ? 6_000 : 12_000, rawText: true });
-  const tooSmall = (h: string): boolean => !h || h.length < 500;
-  /**
-   * `#565` **「太短」也是没渲出来**（判据与引擎 antibot 同一条：`!h || h.length < 500`）：
-   * 清关会话的 1.2s 快路径实测会取到 **39 字节的半截 DOM**（`<html><head></head><body></body></html>`）
-   * —— 它不是挑战页（没有盾方特征词）⇒ 只按特征复查就会**把半截页当成功**：
-   * 前端拿到 0 卡物料、搜索试跑「过了盾」却列不出东西（黄金屋实测踩到）。
-   * 旧代码只在 warm 时重试；冷路径同样可能半截 ⇒ 一并重试一轮再判。
-   */
-  if (html && (looksLikeChallengePage(html) || tooSmall(html))) {
-    await new Promise((r2) => setTimeout(r2, warm ? 3000 : 6000));
-    html = await renderWithSession(url, { sourceId, delayMs: 6500, timeoutMs: 20_000, activate: false, preferVisible: true, settleMs: warm ? 6_000 : 12_000, rawText: true });
-  }
-  /**
-   * `#664` **第三次机会**：实测「瞬时限流」的挑战常在 3~8s 内自己过去，
-   * 而两次取不到就判「需人工」→ 弹窗 → 用户被挡（日志里同一 URL 几秒后又成功）。
-   * 多给一轮（不再加长等待，只多一次取页），成本约 0.5~2s。
-   */
-  if (html && (looksLikeChallengePage(html) || tooSmall(html))) {
-    await new Promise((r3) => setTimeout(r3, 1500));
-    html = await renderWithSession(url, { sourceId, delayMs: 4000, timeoutMs: 15_000, activate: false, preferVisible: true, settleMs: 6_000, rawText: true });
-  }
-  try {
-    const sBlank = await getSession(sessionKeyOf(sourceId));
-    if (sBlank) await closeBlankTabs(sBlank);
-  } catch {
-    /* 收不收都不影响结果 */
-  }
-  if (!html || looksLikeChallengePage(html) || tooSmall(html)) {
-    /**
-     * `#664` **已清关的 host 本次失败按「瞬时被限流」处理：不弹窗、不清清关标记。**
-     *
-     * 用户实测 138阅读网：同一 URL 先报 `渲染后仍是挑战页（需人工过验证）` → 弹窗 → `渲染返回空`，
-     * 几秒后**同样的 URL 又成功了**（`133508650` 失败，`133508655/657/659` 之后都取到）。
-     * 也就是说这批失败是「快速连续翻章触发 CF 限流」，不是闸真的重新立起来 ——
-     * 而弹一次窗就把用户正在读的页面盖住，反而更难受。
-     *
-     * 判据：该 host 在 `CLEARED_TTL_MS`（30min）内渲染成功过 ⇒ 不再弹窗；
-     * 也不删 `clearedHosts`（否则预检失效，后面每个请求又要先吃一次 403）。
-     */
-    const hostFresh = hub.isClearedFor(url);
-    if (hostFresh) {
-      console.warn(
-        `[hub] antibot-replay 本次未取到（疑似瞬时限流）⇒ 已清关 host 不再弹窗：${sourceId} · ${maskUrlQuery(String(url)).slice(0, 100)}`,
-      );
-      return { html: '', via: '本次未取到（已清关 host，不弹窗）' };
-    }
-    // `#668` 不清清关记忆：瞬时失败不代表闸重新立起来（清了会让后续每个请求白吃一次 403）
-    console.warn(`[hub] antibot-replay 渲染后仍是挑战页（需人工过验证）：${sourceId} · ${maskUrlQuery(String(url)).slice(0, 100)}`);
-    /**
-     * `#668` **弹窗判定收敛成单一入口 + 显式优先级**（此前三条抑制规则散落在两处，难推理）：
-     *   ① 该 URL 族已清关（`hub.isClearedFor`）⇒ **绝不弹**（本次按瞬时失败处理，上面已 return）；
-     *   ② 该源 2 分钟内弹过 ⇒ 不弹（防「详情/目录/正文」三个 URL 轮流弹出盖住页面）；
-     *   ③ 其余才弹。
-     * 返回值里带上原因，日志与调用方都能直接看出是哪一条生效。
-     */
-    if (opts.openVerification) {
-      /**
-       * `#658` **同一源 2 分钟内只弹一次浮层**（用户实测 138阅读网：点内容卡片弹一次、
-       * 点目录又弹一次、每次都要等一轮渲染 —— 页面被反复盖住，反而进不去详情页）。
-       *
-       * 为什么按源而不是按 URL：用户看到的「弹窗风暴」是**一本书的不同请求轮流撞盾**
-       * （详情页 / 章节目录 / 正文各一个 URL），按 URL 去重等于没去重。
-       * 冷却期内仍然返回空 HTML（调用方照旧降级），只是不再抢焦点开新窗。
-       */
-      const lastPop = verificationPopupAt.get(sourceId) ?? 0;
-      if (Date.now() - lastPop < VERIFY_POPUP_COOLDOWN_MS) {
-        const left = Math.ceil((VERIFY_POPUP_COOLDOWN_MS - (Date.now() - lastPop)) / 1000);
-        console.warn(`[hub] 验证窗冷却中（${left}s 内不重复弹）⇒ 本次不再开窗：${sourceId} · ${maskUrlQuery(String(url)).slice(0, 90)}`);
-      } else {
-        verificationPopupAt.set(sourceId, Date.now());
-        try {
-          const v = await openVerification({ sourceId, url, ...(await verificationFingerprint(sourceId)) });
-          lastOpenedVerify.set(sourceId, { id: v.id, url: v.url, phase: v.phase });
-          console.warn(`[hub] antibot-replay ⇒ 已开内嵌验证窗 ${v.id}（前端弹浮层让用户在页内过验证）`);
-        } catch (e) {
-          console.warn(`[hub] antibot-replay ⇒ 开内嵌验证窗失败：${e instanceof Error ? e.message : String(e)}`);
-        }
-      }
-    }
-    return { html: '', via: '有头也未过盾' };
-  }
-  hub.markCleared(url);
-  /**
-   * `#669` **Cookie 回收节流**（用户问：「每次都回收么？不是过闸时拿到就一直用么？」）。
-   *
-   * 事实：过闸拿到 clearance 后，后续请求确实一直带着同一批 Cookie 在用；
-   * 每章都 `Network.getAllCookies` 再 merge 一遍是**多余的往返**（一次 CDP 调用 + 一次落盘）。
-   * 现在只在三种情况收：① 该源还从没收到过；② 距上次收割 > 90s；③ 本次是「刚清关」（`warm=false`，
-   * 通常正是 clearance 刚拿到那一刻）。
-   */
-  const lastHarvest = lastCookieHarvestAt.get(sourceId) ?? 0;
-  const shouldHarvest = !warm || Date.now() - lastHarvest > 90_000;
-  // 只要这一轮决定收割就登记时间（无论 warm 与否）——否则 warm 路径永远不更新，
-  // 下一章又会因为「距上次 >90s」再收一次，节流形同虚设。
-  if (shouldHarvest) lastCookieHarvestAt.set(sourceId, Date.now());
-  try {
-    const s = shouldHarvest ? await getSession(sessionKeyOf(sourceId)) : null;
-    if (s) {
-      const all = await readCookiesViaCdp(s);
-      const src = hub.sources.get(sourceId);
-      const siteRoot = String((src?.raw as Record<string, unknown> | undefined)?.['bookSourceUrl'] ?? '').split('#')[0] ?? url;
-      const hosts = harvestHosts([siteRoot, url]).filter(Boolean);
-      const { picked } = pickLoginCookies(
-        all.map((c) => ({ name: String(c.name ?? '').trim(), value: String(c.value ?? ''), domain: String(c.domain ?? ''), path: '/' })),
-        hosts,
-      );
-      const map: Record<string, string> = {};
-      for (const c of picked) map[c.name] = c.value;
-      if (Object.keys(map).length) {
-        hub.mergeSourceCookies(sourceId, map);
-        try {
-          persistSourceCookies();
-        } catch {
-          /* 落盘失败不影响 */
-        }
-        console.log(`[hub] antibot-replay 回收 cookie ${Object.keys(map).length} 条 → ${sourceId}`);
-      }
-    }
-  } catch {
-    /* 回收失败不影响 */
-  }
-  return { html, via: warm ? '有头会话（已清关快路径）' : '有头 Chromium 过盾', cleared: true };
-}
 
 /**
  * `#658` **过闸会话的 UA**（sourceId → UA；验证清关时由 `setVerifyUaSink` 写入）。
@@ -772,139 +570,37 @@ hub.importSource(
   { id: 'demo', preferred: 'demo', state: { enabled: true, searchEnabled: true, exploreEnabled: true } },
 );
 
-const COOKIES_FILE = process.env.YUEDU_COOKIES_FILE ?? path.join(DATA_DIR, 'cookies.json');
-
+// ---------------------------------------------------------------------------
+// R45：源级 Cookie（加密落盘 / Set-Cookie 回收 / 启动恢复）与有头过盾
+// ---------------------------------------------------------------------------
 /**
  * `#616` **Cookie 落盘加密**：`cookies.json` 里是 `cf_clearance` / 登录 session，
  * 价值等同密码，明文落盘等于「把钥匙放在门垫下」（备份/分享/目录拷贝一次就漏）。
- *
- * 统一收口到这两个函数 —— 之前有 **9 处** `writeFileSync(COOKIES_FILE, JSON.stringify(...))`
- * 散在各端点，逐处改必漏；现在所有写路径都走 `persistSourceCookies()`。
- *
- * 兼容：读到**旧明文文件**时原样返回并就地加密回写一次（迁移），不丢登录态。
+ * 实现已原样搬到 `source-cookies.ts`（R45）：`persist()` 是唯一写入口，`read()` 兼容旧明文
+ * 就地加密、解不开则改名留档。
  */
-function persistSourceCookies(): void {
-  try {
-    fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
-    fs.writeFileSync(COOKIES_FILE, sealJsonFile(hub.exportSourceCookies()));
-  } catch {
-    /* 持久化失败不影响内存态 */
-  }
-}
+const sourceCookies = createSourceCookies({ hub, dataDir: DATA_DIR });
+const {
+  file: COOKIES_FILE,
+  persist: persistSourceCookies,
+  mergeSetCookie: mergeSetCookieIntoSource,
+  restore: restoreSourceCookies,
+} = sourceCookies;
 
 /**
- * 把响应的 `Set-Cookie` 合并进源 Cookie 串（2026-12-10）。
+ * `#564` 有头过盾（唯一实现）已原样搬到 `antibot-pass.ts`（R45）。
  *
- * 为什么必须有：/api/proxy（GET/POST 两条半边）此前**只发 Cookie、不回收 Set-Cookie** ⇒
- * 「先 bootstrap 拿会话、再 playback」这类站内 API 流程必失效：
- * 实测 🍊柚子短剧，代理 POST `/api/account/bootstrap` 拿到 `Set-Cookie` 但没落进源 CookieStore，
- * 紧接着 POST `/api/playback/...` 仍 401「请刷新页面以恢复账户」⇒ 播放页一直转圈。
- *
- * 语义按 Cookie 名覆盖（同名替换、其余保留）；`Max-Age=0`/过期直接删。
+ * `popupCooldownAt` 单独暴露：删源级联要清掉该源的弹窗冷却时间戳（`#668`），
+ * 否则新导入的同 id 源 2 分钟内点不开验证窗。
  */
-function mergeSetCookieIntoSource(sid: string | undefined, setCookie: unknown): void {
-  if (!sid) return;
-  const list = Array.isArray(setCookie) ? setCookie : typeof setCookie === 'string' ? [setCookie] : [];
-  if (!list.length) return;
-  const jar = new Map<string, string>();
-  for (const pair of String(hub.getSourceCookies(sid) ?? '').split(';')) {
-    const k = pair.split('=')[0]?.trim();
-    if (!k) continue;
-    jar.set(k, pair.trim());
-  }
-  let changed = false;
-  for (const raw of list) {
-    const first = String(raw ?? '').split(';')[0] ?? '';
-    const eq = first.indexOf('=');
-    if (eq <= 0) continue;
-    const name = first.slice(0, eq).trim();
-    const value = first.slice(eq + 1).trim();
-    const expired = /max-age\s*=\s*0\b/i.test(String(raw)) || value === '';
-    if (expired) {
-      if (jar.delete(name)) changed = true;
-      continue;
-    }
-    const next = `${name}=${value}`;
-    if (jar.get(name) !== next) {
-      jar.set(name, next);
-      changed = true;
-    }
-  }
-  if (!changed) return;
-  hub.setSourceCookies(sid, [...jar.values()].join('; '));
-  persistSourceCookies();
-}
-function readSourceCookies(): Record<string, string> {
-  try {
-    const text = fs.readFileSync(COOKIES_FILE, 'utf-8');
-    const { data, sealed, failed } = openJsonFile<Record<string, string>>(text);
-    if (failed) {
-      /**
-       * 换机 / `data/vault.key` 丢失：登录态解不开，只能按没有处理 —— 但**必须留痕**（铁律 3）。
-       *
-       * **不能就这么放着**（2026-10-26 实测踩到）：`persistSourceCookies()` 会在下一次写 Cookie 时**直接覆盖**
-       * 这个文件 ⇒ 万一密钥还在别处（备份 / 另一台机 / 旧 `data/` 拷贝），连找回的机会都没了。
-       * 所以这里把它**改名留档**（`cookies.json.bad-<时间戳>`），再按空登录态继续。
-       * 同时把两边的 mtime 打出来 —— 「密钥比 Cookie 文件新」就是最直接的判据
-       * （2026-10-26 实测：cookies 10-25 11:30 / vault.key 10-25 18:59 ⇒ 密钥被重建过）。
-       */
-      const keyFile = process.env['YUEDU_VAULT_KEY_FILE'] ?? path.join(DATA_DIR, 'vault.key');
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19);
-      const bad = `${COOKIES_FILE}.bad-${stamp}`;
-      try {
-        fs.renameSync(COOKIES_FILE, bad);
-      } catch {
-        /* 改名失败也不阻断启动 */
-      }
-      const mt = (p: string): string => {
-        try {
-          return new Date(fs.statSync(p).mtimeMs).toISOString().replace('T', ' ').slice(0, 19);
-        } catch {
-          return '(缺失)';
-        }
-      };
-      console.warn(
-        `[yuedu] Cookie 文件解密失败（密钥不匹配？）⇒ 按空登录态启动；` +
-          `原文件已留档为 ${bad}\n` +
-          `         判据：Cookie 文件 ${mt(bad)} · 密钥文件 ${mt(keyFile)}` +
-          `（密钥比 Cookie 新 ⇒ 密钥被重建过，旧登录态无法找回，需重新登录相关源）`,
-      );
-      return {};
-    }
-    if (!data) return {};
-    if (!sealed) {
-      // 旧明文 ⇒ 迁移：加密回写一次
-      fs.writeFileSync(COOKIES_FILE, sealJsonFile(data));
-    }
-    return data;
-  } catch {
-    return {};
-  }
-}
-
-/**
- * ★★ `#483`：**Cookie 恢复必须排在源加载之后**（原来在 `hub.loadDir` 之前 ⇒ 全军覆没）。
- *
- * `hub.setSourceCookies()` 的第一行是 `if (!this.sources.has(sourceId)) return false` —— 源还没
- * 注册时它**静默失败**。实测（138阅读网）：`cookies.json` 里明明存着 `cf_clearance`，重启后
- * 每一个 URL 依旧撞 CF 挑战页 ⇒ 又走一遍反爬重放（每切一次分类弹一次浏览器）。
- * 现在挪到 `overlay.apply()` 之后，并给「源不存在」补一条 warn（铁律 3：兜底必须留痕）。
- */
-function restoreSourceCookies(): void {
-  if (!fs.existsSync(COOKIES_FILE)) return;
-  try {
-    const saved = readSourceCookies();
-    let ok = 0;
-    let missed = 0;
-    for (const [id, cookie] of Object.entries(saved)) {
-      if (hub.setSourceCookies(id, cookie)) ok += 1;
-      else missed += 1;
-    }
-    console.log(`[yuedu] 已恢复 ${ok} 个源的登录 Cookie${missed ? `（${missed} 个源未注册，已跳过）` : ''}`);
-  } catch {
-    console.warn(`[yuedu] Cookie 文件解析失败，已跳过恢复：${COOKIES_FILE}`);
-  }
-}
+const antibot = createAntibotPass({
+  hub,
+  persistSourceCookies,
+  lastClientOf,
+  lastOpenedVerify,
+  verificationFingerprint,
+});
+const antibotPassPage = antibot.passPage;
 
 // `#386` 引擎系统代理：独立文件持久化（`#238` 纪律——配置不进 300ms 防抖 KV），启动即恢复
 const NETWORK_PROXY_FILE = process.env.YUEDU_NETWORK_PROXY_FILE ?? path.join(DATA_DIR, 'network-proxy.json');
@@ -1437,6 +1133,15 @@ userDataRoutes.registerUserData();
  * 以便把它**按值**注入 `routes/system.ts`（`/api/diag` 的 `priority` 段与 `?reset=1` 要读同一实例）。
  */
 const foregroundGate = createForegroundGate({ yieldMaxMs: 5_000 });
+
+/**
+ * `#747` 图片解密的串行闸 + 前台让路（实现已原样搬到 `image-decode-queue.ts`，R45）。
+ * 三条交互路径在飞时解密整体暂停（最长 5s），交互跑完再继续 ⇒ 图片变慢、API 不受拖。
+ */
+const queuedDecodeImage = createImageDecodeQueue({
+  gate: foregroundGate,
+  decodeImage: (sid, opts) => hub.decodeImage(sid, opts),
+});
 
 // 批4 C4-7 / Task5：运维 / 诊断 / 资源缓存 / 书架路由簇（`routes/system/*`）。
 // Task D：四段原本连续注册 ⇒ 交给 `routes/index.ts` 的 `registerSystemClusters` 一次装配（顺序不变）。
@@ -2533,10 +2238,10 @@ async function deleteSourceCascade(id: string): Promise<{ ok: boolean; clearedKe
    * `#668` **一起清掉两处「过闸记忆」**（此前删源只清 Cookie/变量）：
    *  · `sessionUaBySource`：该源过闸那只浏览器的 UA —— 留着会让**重新导入的同 id 源**
    *    带着上一只浏览器的 UA 去请求（`cf_clearance` 早已失效，反而更容易被判定异常）；
-   *  · `verificationPopupAt`：弹窗冷却时间戳 —— 留着会让新导入的源 2 分钟内点不开验证窗。
+   *  · `antibot.popupCooldownAt`：弹窗冷却时间戳 —— 留着会让新导入的源 2 分钟内点不开验证窗。
    */
   sessionUaBySource.delete(id);
-  verificationPopupAt.delete(id);
+  antibot.popupCooldownAt.delete(id);
   return { ok: true, clearedKeys: cleared };
 }
 
@@ -3434,48 +3139,6 @@ function isMangaSource(sid: string): boolean {
   return Number(raw['bookSourceType']) === 2;
 }
 
-/**
- * `#747` **图片解密的串行闸**（同一时刻只跑一张，且每张之前让出一拍事件循环）。
- *
- * 证据（`data/stall-report.log`，2026-11-03 19:58）：
- *   `cover-decode n=87 t=9371ms max=3268ms`、`l1-eval n=53 t=13649ms max=3454ms`，
- *   并伴随 `[stall] recover ms=21351`（事件循环被占死）。
- * 受控实验（本地 1612 章目录 + 本地图床，无公网噪声）：detail 基线 3338ms →
- *   并发 8 张「300ms 同步解密」图 5398ms → 24 张 7595ms → 40 张 7038ms。
- * 对照项：40 张**真实封面**并发时七猫 detail 只从 3477ms 涨到 3530ms（+53ms）⇒
- *   排队不是连接池/调度问题（`/api/proxy` 按 `#424` 收响应头即释放槽，且图片域名与
- *   API 域名不同 origin，undici 池不共享），而是**主线程同步 JS**。
- *
- * 为什么串行 + `setImmediate`：解密脚本在 L1 主线程同步求值，8 张并发就是 8 个
- * 同步块连续占满一拍；串行化把「同时 8 个块」变成「一个块 + 一次让出」。
- * 但**实测只串行还不够**（受控实验：8 张 300ms 解密图时 detail 仍从 1600ms 涨到 3883ms）——
- * 因为队列会在每个块之间立刻接上下一个，只留一个宏任务 tick，目录解析需要很多 tick
- * 才能推进。所以再加一层**前台优先级**：交互请求（`/api/run`、`/api/run/stream`、
- * `/api/aggregate/search`）在飞时解密整体**暂停**（最长 5s，避免图片被彻底饿死），
- * 交互跑完再继续 ⇒ 图片变慢、API 不受拖。
- * 代价是图片更慢（可接受：慢图走占位图），换 API 不再被拖住。失败不阻断后续（`catch` 保证链继续）。
- */
-let imageDecodeChain: Promise<unknown> = Promise.resolve();
-function queuedDecodeImage(
-  sid: string,
-  opts: { url: string; bytes: Uint8Array; isCover?: boolean },
-): Promise<Uint8Array | null> {
-  foregroundGate.noteDecodeQueued();
-  const run = imageDecodeChain
-    .then(() =>
-      foregroundGate.waitIdle().then((waitedMs) => {
-        foregroundGate.noteDecodeDeferred(waitedMs);
-      }),
-    )
-    .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
-    .then(() => {
-      foregroundGate.noteDecodeRun();
-      return hub.decodeImage(sid, opts);
-    })
-    .finally(() => foregroundGate.noteDecodeDone());
-  imageDecodeChain = run.catch(() => {});
-  return run;
-}
 
 // 批4 C4-1 / Task5：`/api/proxy`（GET + POST）拆到 `routes/proxy/{guard,get,post,doc-patch,range-hls,upstream}.ts`
 // （注册顺序与原位置一致：GET 先、POST 后，中间不插别的路由）

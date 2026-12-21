@@ -10,7 +10,9 @@
  *   · 闸本身的行为（忙碌等待/封顶/计数）；
  *   · 路由接线（三条交互路径都必须成对 enter/leave，`/api/diag` 必须暴露 priority）。
  *
- * R40：`/api/diag` 那部分已换成**行为断言**（起 app → 打 `/api/diag` → 看 `priority` 字段）；
+ * R40：`/api/diag` 那部分已换成**行为断言**（起 app → 打 `/api/diag` → 看 `priority` 字段）。
+ * R45：「图片解密让路」那一条也从「读 `src/app.ts` 找 `foregroundGate.waitIdle()`」换成
+ * **行为断言**（`createImageDecodeQueue` 已搬到独立模块：前台在飞 ⇒ 解密不开始，leave 后才执行）。
  * 剩下的 `/api/run`、`/api/run/stream`、`/api/aggregate/search` 仍是**源码层锁** ——
  * 要行为断言得先有能跑起来的真源（本仓不带源，测试里只能造假引擎），而假引擎跑不出
  * 「8~9s 的图片解密挤占」这个现场；换成空转断言反而会丢掉这条锁的意图，故保留并注明。
@@ -21,9 +23,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { startServerApp } from './helpers/ctx';
 import { createForegroundGate } from '../foreground-gate';
+import { createImageDecodeQueue } from '../image-decode-queue';
 
-// 批3：路由装配已搬到 app.ts（index.ts 只剩启动）—— 断言位置随之改，判据不变
-const APP = readFileSync(join(process.cwd(), 'src/app.ts'), 'utf8');
 // 批4 C4-11：/api/run、/api/run/stream、/api/aggregate/search 已原样搬到 routes/run.ts
 // —— 只改断言位置，判据（正则）一字不动
 const RUN = readFileSync(join(process.cwd(), 'src/routes/run.ts'), 'utf8');
@@ -114,9 +115,33 @@ test('#756 接线（行为）：/api/diag 暴露 priority 快照，?reset=1 清�
   }
 });
 
-test('#756 接线：聚合搜索登记前台；图片解密走 waitIdle（源码层锁，保留理由见文件头）', () => {
+test('#756 接线：聚合搜索登记前台（源码层锁，保留理由见文件头）', () => {
   const agg = routeBlock(RUN, "'/api/aggregate/search'", 'return { registerRun, registerRunStream, registerAggregate };');
   assert.match(agg, /foregroundGate\.enter\(\)/);
   assert.match(agg, /foregroundGate\.leave\(\)/);
-  assert.match(APP, /foregroundGate\.waitIdle\(\)/, '图片解密必须先等前台空闲');
+});
+
+test('#756 接线（行为）：前台在飞时图片解密不开始；leave 后才执行，并记下让路时长', async () => {
+  // R45：原判据是 `assert.match(APP, /foregroundGate\.waitIdle\(\)/)`（读 src/app.ts 的正则）。
+  // 解密队列已搬到 `image-decode-queue.ts`，改成真跑一遍：前台忙 ⇒ 解密必须排队等着。
+  const gate = createForegroundGate({ pollMs: 5, yieldMaxMs: 2_000 });
+  let decoded = 0;
+  const queued = createImageDecodeQueue({
+    gate,
+    decodeImage: async () => {
+      decoded += 1;
+      return new Uint8Array([1]);
+    },
+  });
+  gate.enter();
+  const pending = queued('sid', { url: 'https://img.example/a.jpg', bytes: new Uint8Array([0]) });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(decoded, 0, '前台在飞时不许开始解密（否则又回到「图像同步块挤占交互」）');
+  gate.leave();
+  await pending;
+  assert.equal(decoded, 1, '前台空闲后必须继续执行（不能把图片永久饿死）');
+  const s = gate.snapshot().decode;
+  assert.equal(s.runs, 1);
+  assert.ok(s.deferred >= 1 && s.deferredMs >= 20, `应记下让路时长，实际 deferred=${s.deferred} ms=${s.deferredMs}`);
+  assert.equal(s.queue, 0, '执行完必须归零（否则 /api/diag 的 queue 会一直涨）');
 });

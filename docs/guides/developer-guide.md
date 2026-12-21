@@ -438,7 +438,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**170/170**，35 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R44 复算（数字只引脚本，不手抄）**：`test-count` **4,275**（4,273 通过 / 2 跳过；Windows 本机串行实测，0 fail —— 比 R43 多的 4 条全是 `packages/testkit` 新自测）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
+- **R45 复算（数字只引脚本，不手抄）**：`test-count` **4,281**（4,279 通过 / 2 跳过；Windows 本机串行实测，0 fail —— 比 R44 多的 6 条全是本轮新增的行为断言）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -945,7 +945,7 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 
 ```bash
 node apps/web/scripts/audit-ui.mjs --json        # focus.outlineNone / touch.smallTargets / reducedMotion
-node scripts/test-count.mjs --mount             # 168 例，含 a11y-* 三个新挂载用例
+node scripts/test-count.mjs --mount             # 170 例，含 a11y-* 三个新挂载用例
 node apps/web/scripts/visual-baseline.mjs --compare --url http://127.0.0.1:<临时端口>
 ```
 
