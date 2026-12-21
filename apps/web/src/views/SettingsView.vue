@@ -3683,7 +3683,7 @@ watch(section, (s) => {
 }
 .settings-nav-item {
   padding: 10px 14px; border-radius: 8px; cursor: pointer;
-  font-size: 13px; color: var(--text-1); transition: all 0.15s;
+  font-size: 13px; color: var(--text-1); transition: all var(--dur-2);
   /* R38 / P2-06：div → <button>（键盘可 Tab/Enter），复位默认外观；块级撑满左栏宽度 */
   appearance: none; border: 0; background: none; font-family: var(--font);
   text-align: left; width: 100%;

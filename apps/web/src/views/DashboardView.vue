@@ -175,7 +175,7 @@ function whenLabel(ts?: number): string {
 .hstat i { font-style: normal; font-size: 11px; color: var(--muted); }
 /* R50：回到 4 张卡（影院源把 MacCMS + TVBox 合在一张，数字是全部影视源） */
 .mini-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 22px; }
-.mstat { padding: 16px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; transition: all 0.18s; }
+.mstat { padding: 16px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; transition: all var(--dur-2); }
 .mstat:hover { background: var(--bg-2); filter: brightness(1.06); }
 .mstat b { font-size: 22px; font-family: var(--mono); }
 .mstat span { font-size: 12px; color: var(--muted); }
@@ -193,7 +193,7 @@ function whenLabel(ts?: number): string {
 .poster-wrap { min-width: 0; }
 /* ★ `#186` 用 `background-color` 长写：`background` 简写会重置 `background-size`，
    盖掉 CoverImage 里 `.cv-gen { background-size: cover }` ⇒ 默认封面只显示左上角 */
-.poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform 0.2s; background-color: var(--bg-3); }
+.poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform var(--dur-2); background-color: var(--bg-3); }
 .poster:hover { transform: translateY(-4px); }
 .poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 /* 下方信息行（`#163`：`.ph` 覆盖层已撤，信息不再画在封面上，改为封面下方常驻三行。
@@ -205,7 +205,7 @@ function whenLabel(ts?: number): string {
 .play-overlay {
   position: absolute; inset: 0; display: flex; flex-direction: column; gap: 4px;
   align-items: center; justify-content: center;
-  background: rgba(0, 0, 0, 0.45); opacity: 0; transition: opacity 0.18s;
+  background: rgba(0, 0, 0, 0.45); opacity: 0; transition: opacity var(--dur-2);
 }
 .poster:hover .play-overlay { opacity: 1; }
 .p-ic { font-size: 26px; color: #fff; }

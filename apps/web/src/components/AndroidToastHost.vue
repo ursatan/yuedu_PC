@@ -71,11 +71,11 @@ const { items, dismiss } = useAndroidToasts();
 
 /* 入场：轻微上浮 + 淡入（Android 11+ 的 Toast 动效） */
 .at-enter-active {
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  transition: opacity var(--dur-2) ease, transform var(--dur-2) ease;
 }
 /* 退场：**向下渐隐**（用户明确要求的形态） */
 .at-leave-active {
-  transition: opacity 0.34s ease, transform 0.34s ease;
+  transition: opacity var(--dur-3) ease, transform var(--dur-3) ease;
 }
 .at-enter-from {
   opacity: 0;
@@ -87,6 +87,6 @@ const { items, dismiss } = useAndroidToasts();
 }
 /* 多条堆叠时让被顶下去的那条平滑移动 */
 .at-move {
-  transition: transform 0.22s ease;
+  transition: transform var(--dur-2) ease;
 }
 </style>

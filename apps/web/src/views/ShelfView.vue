@@ -1097,7 +1097,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
   padding: 15px 12px; border-radius: 8px; cursor: pointer; text-align: center;
   border: 1px dashed var(--border-strong); background: transparent; color: var(--text-1);
-  transition: border-color .15s, background .15s;
+  transition: border-color var(--dur-2), background var(--dur-2);
   /* R38 / P2-03：div(role=button) → <button>，复位默认外观并撑满弹层宽度 */
   appearance: none; font-family: var(--font); width: 100%;
 }
@@ -1183,7 +1183,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .book-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 14px; }
 .book-card { min-width: 0; }
 /* ★ `#186` 用 `background-color` 长写（理由同 DashboardView：简写会重置 background-size） */
-.book-card .poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform 0.2s; background-color: var(--bg-3); }
+.book-card .poster { position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; cursor: pointer; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); transition: transform var(--dur-2); background-color: var(--bg-3); }
 .book-card .poster:hover { transform: translateY(-4px); }
 .poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 /* `#163`：`.book-card .poster .ph` 整组已删 —— 模板里的覆盖层节点同一轮移除，
@@ -1192,7 +1192,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   position: absolute; left: 0; right: 0; bottom: 0;
   display: flex; gap: 4px; padding: 8px;
   background: linear-gradient(0deg, rgba(0, 0, 0, 0.72), transparent);
-  opacity: 0; transition: opacity 0.18s;
+  opacity: 0; transition: opacity var(--dur-2);
 }
 .book-card .poster:hover .cover-actions { opacity: 1; }
 .cover-btn { flex: 1; padding: 5px 0; border-radius: 7px; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.12); color: #fff; font-size: 11px; cursor: pointer; backdrop-filter: blur(4px); white-space: nowrap; }
@@ -1226,7 +1226,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
   background: rgba(0, 0, 0, 0.45); border-radius: 0 0 8px 8px; overflow: hidden;
 }
-.pc-prog i { display: block; height: 100%; background: var(--acc); transition: width 0.2s; }
+.pc-prog i { display: block; height: 100%; background: var(--acc); transition: width var(--dur-2); }
 /* 未开始 ⇒ 0% 空槽：给一层内描边，浅色封面上也能看出「槽」在哪 */
 .pc-prog.zero { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
 .pc-unread {
@@ -1289,7 +1289,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   backdrop-filter: blur(4px);
   /* 与 .cover-actions 同一套「hover 渐现」：默认透明 + 不可点，hover 封面才浮现 */
   opacity: 0; pointer-events: none;
-  transition: opacity 0.18s;
+  transition: opacity var(--dur-2);
 }
 .book-card .poster:hover .cover-edit-btn { opacity: 1; pointer-events: auto; }
 .cover-edit-btn:hover { background: var(--brand); border-color: var(--brand); }

@@ -630,7 +630,7 @@ function close(): void {
 .msv-line-mark { background: rgba(255, 214, 0, 0.18); }
 .msv-line-hit { background: rgba(255, 170, 0, 0.4); }
 /* `#677` 点结果跳过去的行闪一下（否则用户看不出到底跳没跳） */
-.msv-line-flash { background: rgba(43, 108, 176, 0.28); transition: background 0.2s; }
+.msv-line-flash { background: rgba(43, 108, 176, 0.28); transition: background var(--dur-2); }
 .msv-ln {
   flex: 0 0 3.6em;
   text-align: right;

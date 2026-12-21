@@ -143,7 +143,7 @@ const summaryText = computed(() => {
 }
 .health-hud::before {
   content: ''; position: absolute; inset: 0; background: var(--bg-3);
-  opacity: .78; transition: opacity .18s ease; pointer-events: none;
+  opacity: .78; transition: opacity var(--dur-2) ease; pointer-events: none;
 }
 /* 鼠标移入 ⇒ 不透明（要读文字时看得清）*/
 .health-hud:hover::before { opacity: 1; }
@@ -198,10 +198,10 @@ const summaryText = computed(() => {
 @keyframes hud-spin { to { transform: rotate(360deg); } }
 /* 最新条目替换：旧的向上滑出，新的从下滑入（竖向 ticker） */
 .hud-tick-enter-from { opacity: 0; transform: translateY(14px); }
-.hud-tick-enter-active { transition: opacity .18s ease, transform .18s ease; }
+.hud-tick-enter-active { transition: opacity var(--dur-2) ease, transform var(--dur-2) ease; }
 .hud-tick-leave-to { opacity: 0; transform: translateY(-14px); }
-.hud-tick-leave-active { transition: opacity .14s ease, transform .14s ease; }
+.hud-tick-leave-active { transition: opacity var(--dur-2) ease, transform var(--dur-2) ease; }
 /* 整块淡出（结束后 2s 由 store 置 visible=false，这里给出过程） */
 .hud-fade-leave-to { opacity: 0; transform: translateX(-50%) translateY(8px); }
-.hud-fade-leave-active { transition: opacity .3s ease, transform .3s ease; }
+.hud-fade-leave-active { transition: opacity var(--dur-3) ease, transform var(--dur-3) ease; }
 </style>

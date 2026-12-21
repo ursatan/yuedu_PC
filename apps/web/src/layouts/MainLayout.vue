@@ -723,7 +723,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 .skip-link {
   position: fixed; top: 8px; left: 8px; z-index: 20000; padding: 8px 14px; border-radius: 8px;
   background: var(--bg-2, #171b25); color: var(--text-0, #e8ecf1); border: 1px solid var(--acc-dim, #4d5cd6);
-  font-size: 13px; text-decoration: none; transform: translateY(-200%); transition: transform 120ms ease;
+  font-size: 13px; text-decoration: none; transform: translateY(-200%); transition: transform var(--dur-1) ease;
 }
 .skip-link:focus { transform: none; }
 /* R24：浮层 chunk 未就绪时的提示（R33 起播放器与阅读器共用；轻量，不依赖 element-plus 的 MessageBox） */
@@ -749,7 +749,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   display: flex;
   flex-direction: column;
   min-width: 0;
-  transition: width 0.18s ease;
+  transition: width var(--dur-2) ease;
 }
 .omni-nav.nav-hidden { display: none !important; }
 
@@ -769,7 +769,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 .menu-item {
   display: flex; align-items: center; box-sizing: border-box; height: 40px; line-height: 40px; padding: 0 10px;
   margin-bottom: 2px; border-radius: 8px; color: var(--text-1); font-size: 14px; text-decoration: none;
-  cursor: pointer; white-space: nowrap; transition: background-color 0.3s, color 0.3s;
+  cursor: pointer; white-space: nowrap; transition: background-color var(--dur-3), color var(--dur-3);
 }
 .menu-item:hover { background: var(--bg-3); }
 .menu-item[aria-current='page'] { background: var(--brand-soft); color: var(--brand); }
@@ -860,7 +860,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   background: linear-gradient(180deg, var(--bg-3), var(--bg-2));
   cursor: pointer; color: var(--text-1);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  padding: 4px 0; transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+  padding: 4px 0; transition: background var(--dur-2) ease, color var(--dur-2) ease, border-color var(--dur-2) ease;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
 }
 .nav-toggle-strip:hover {
@@ -884,7 +884,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 }
 .hidden-ctx-menu li { padding: 7px 12px; cursor: pointer; font-size: 13px; color: var(--text-1); }
 .hidden-ctx-menu li:hover, .hidden-ctx-menu li.on { background: var(--brand-soft); color: var(--brand); }
-.fade-enter-active, .fade-leave-active { transition: opacity 120ms ease; }
+.fade-enter-active, .fade-leave-active { transition: opacity var(--dur-1) ease; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
 
 /* 主区 */

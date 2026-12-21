@@ -1300,7 +1300,7 @@ function onColorInput(k: string, e: Event): void {
   display: flex; align-items: center; justify-content: center;
   font-size: 11px; line-height: 1; color: var(--fg-muted);
   background: var(--bg-1); border: 1px solid var(--border);
-  opacity: 0; transition: opacity 0.12s;
+  opacity: 0; transition: opacity var(--dur-1);
 }
 .rsp-preset:hover .rsp-preset-del { opacity: 1; }
 .rsp-preset-del:hover { color: var(--danger, #e53935); border-color: var(--danger, #e53935); }
@@ -1376,7 +1376,7 @@ function onColorInput(k: string, e: Event): void {
 .rsp-vm { display: flex; align-items: center; gap: 8px; }
 .rsp-vm-cap {
   font-size: 12px; color: var(--muted); cursor: default;
-  transition: color 0.12s, font-weight 0.12s;
+  transition: color var(--dur-1), font-weight var(--dur-1);
 }
 .rsp-vm-cap.on { color: var(--brand); font-weight: 700; }
 .rsp-vm-track {
@@ -1384,14 +1384,14 @@ function onColorInput(k: string, e: Event): void {
   width: 44px; height: 24px; padding: 0;
   border-radius: 999px; border: 1px solid var(--border-strong);
   background: var(--bg-3); cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background var(--dur-2), border-color var(--dur-2);
 }
 .rsp-vm-track.on { background: var(--brand); border-color: var(--brand); }
 .rsp-vm-knob {
   position: absolute; top: 2px; left: 2px;
   width: 18px; height: 18px; border-radius: 999px;
   background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-  transition: transform 0.15s;
+  transition: transform var(--dur-2);
 }
 .rsp-vm-track.on .rsp-vm-knob { transform: translateX(20px); }
 .rsp-cats {
@@ -1403,7 +1403,7 @@ function onColorInput(k: string, e: Event): void {
 .rsp-cat {
   border: 1px solid var(--border); background: var(--bg-2); color: var(--text-0);
   border-radius: 6px; padding: 5px 12px; font-size: 12.5px; cursor: pointer;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background var(--dur-1), border-color var(--dur-1);
 }
 .rsp-cat:hover:not(:disabled) { background: var(--bg-3); }
 .rsp-cat.on { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); font-weight: 700; }

@@ -402,11 +402,11 @@ function move(r: ReplaceRule, dir: -1 | 1) {
 .rr-sw input { position: absolute; opacity: 0; pointer-events: none; }
 .rr-sw-track {
   width: 34px; height: 18px; border-radius: 999px; background: var(--bg-3, #334155);
-  position: relative; transition: background 0.15s;
+  position: relative; transition: background var(--dur-2);
 }
 .rr-sw-knob {
   position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
-  background: #fff; transition: transform 0.15s;
+  background: #fff; transition: transform var(--dur-2);
 }
 .rr-sw input:checked + .rr-sw-track { background: var(--ok, #22c55e); }
 .rr-sw input:checked + .rr-sw-track .rr-sw-knob { transform: translateX(16px); }

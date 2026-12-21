@@ -187,11 +187,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .sgm-switch {
   flex: none; width: 36px; height: 20px; border-radius: 999px; padding: 2px;
   border: 1px solid var(--line); background: var(--bg-3); cursor: pointer;
-  display: inline-flex; align-items: center; transition: background 0.16s, border-color 0.16s;
+  display: inline-flex; align-items: center; transition: background var(--dur-2), border-color var(--dur-2);
 }
 .sgm-switch .sgm-knob {
   width: 14px; height: 14px; border-radius: 50%; background: var(--muted);
-  transition: transform 0.16s, background 0.16s;
+  transition: transform var(--dur-2), background var(--dur-2);
 }
 .sgm-switch.on { background: var(--brand-soft); border-color: var(--brand); }
 .sgm-switch.on .sgm-knob { background: var(--brand); transform: translateX(16px); }

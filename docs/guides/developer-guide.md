@@ -348,7 +348,7 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 
 **R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后）：当轮 raw / gzip 为 740,489 B / 261,957 B（占门槛 28.3% / 32.0%；已被上条 R37 取代，数字仅存档）；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
 
-**R53 复算**（`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **726.61 kB / gzip 257.66 kB**（744,048 B / 263,842 B，R52 +2.24 kB：错误码码表 + 五处失败面接线进了首屏路径）；入口 chunk `assets/index-*.js` **361,326 B**（R52 361,838，**−512 B**：证书解释那一段字符串从 `api.ts` 下沉到契约层后，入口里只剩下对码表的调用）。**R37 基线**（base `e478928`）是 723.03 kB / 255.84 kB、入口 **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
+**R55 复算**（`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **726.61 kB / gzip 257.63 kB**（744,048 B / 263,818 B）；入口 chunk `assets/index-*.js` **361,326 B**（R55 把 115 处 `transition` 时长换成 `var(--dur-*)`，与裸值等长 ⇒ **净增 0 B**）。**R37 基线**（base `e478928`）是 723.03 kB / 255.84 kB、入口 **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
 
 **R30 复算**（ElementPlus 按需落地后）：首屏的原值是 1,194,856 B / gzip 415,708 B（占门槛 45.6% / 50.7%），入口 chunk 814,935 B。那次降幅来自两件事（都是「按需」，不是挪 chunk）：`vendor-element-*.js` 939,407 → **195,428 B**（14 个组件深路径注册，不再整包 `import ElementPlus`），全量 CSS 735,431 → **451,805 B**（`vendor-element-*.css` 364,058 → 80,432 B，15 条组件 `style/css` 取代 `dist/index.css`）。改注册表时跑 `node apps/web/scripts/check-el-registry.mjs`。
 
@@ -457,7 +457,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R53 复算（数字只引脚本，不手抄）**：`test-count` **4,322**（4,320 通过 / 2 跳过；Windows 本机串行实测，0 fail；R50 +2、R51 +3、R51b +4、R52 +4、R53 +15）· `entry-chunk` **361,326 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **175** 例（`node scripts/test-count.mjs --mount`）。
+- **R55 复算（数字只引脚本，不手抄）**：`test-count` **4,328**（4,326 通过 / 2 跳过；Windows 本机串行实测，0 fail；R50 +2、R51 +3、R51b +4、R52 +4、R53 +15、R55 +6）· `entry-chunk` **361,326 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **175** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -1004,6 +1004,29 @@ node apps/web/scripts/audit-ui.mjs --selftest        # 6/6：证明阈值与过�
 - **对比度 72 → 0**：判据是 `audit-ui` 的自足对（`pairs` 243 不减）。`--muted` 在 `--bg-3` 上只有 3.44:1（AA 需 4.5）⇒ 失败节点改用 `--fg-muted`；实心底 `#fff` 改用 `--on-brand`（`contrastOn()` 改成黑白两档各算一次 WCAG 比值取大者：#4F8CFF 上白字 3.22、深字 5.88）；`color-mix()` 半透明底在静态口径里会被当成实色 ⇒ 改成 `--surface-raised` + `--state-*` 文字。
 - **假按钮 140 → 119**：21 处 `div/span/li + @click` 换成 `<button type="button">`（源管理开关带 `role="switch"`/`aria-checked`），复位外观写在各自类里；每个批次 ≤5 处一个 commit（首页那批因入口字节回退，改在懒加载视图补 6 处）。
 - **`:focus-within` 与 200% 缩放**：`.item-card`/`.card`/`.tbl tr`/`.setting-row`/`.settings-nav` 在子元素聚焦时给容器态；`≤900px` 断点下设置页 15 个分区从「横向滚动条」改 **4 列网格**（720×450 下 `.settings-nav` 无横向溢出，15 项全部可 Tab）。
+
+### 9.4.3 R55 / B11-2 设计档位（字号 6+3 / 断点 5 / 动效 3 / 按钮 3）
+
+档位表落在 `apps/web/src/styles/theme.css` 的 `:root` 注释里（唯一口径），**新代码只许用令牌**：
+
+| 组 | 档位 | 令牌 |
+|---|---|---|
+| 正文六档 | 10.5 / 11 / 11.5 / 12 / 12.5 / 13 px | `--fs-1` … `--fs-6` |
+| 标题三档 | 15 / 19 / 26 px | `--fs-title` / `--fs-h1` / `--fs-display` |
+| 装饰字 | ≥29px（图标字、封面占位、品牌字形）单列 | `--fs-display-sm` 38 / `--fs-display-lg` 60 |
+| 断点五档 | 1280 / 1100 / 1024 / 860 / 760 px（`@media` 里必须写死：CSS 变量进不去媒体查询） | — |
+| 动效三档 | 120 / 160 / 240 ms | `--dur-1` / `--dur-2` / `--dur-3` |
+| 按钮三档 | 22 / 26 / 32 px（触控目标 ≥32） | `--btn-h-1` / `--btn-h-2` / `--btn-h-3` |
+
+守卫：`node apps/web/scripts/check-design-scale.mjs [--json|--update]`
+
+- 判据四类：字号不在六档 + 三标题档（且 <29）⇒ 越档；`@media` 宽度不在五档 ⇒ 越档；
+  `transition` 里出现裸时长（`1ms` 兜底除外）⇒ 越档；`.btn*` 的 `height/min-height` 不在三档 ⇒ 越档。
+- **存量按文件登记**在 `apps/web/scripts/design-scale-baseline.json`，**只许减少**：新增一处就红；
+  收缩后跑 `--update` 把基线一起改小（diff 里能看见）。
+- 本轮实测：**动效 115 处 → 0 越档**（`transition` 时长全部换成 `--dur-*`，`animation` 的循环时长不动）、
+  **按钮 30px → 32（档 3）**；字号越档 **117**、断点越档 **11** 属存量，按基线锁定，后续逐轮收敛。
+- 回归锁：`apps/web/tests/design-scale-55.test.ts`（令牌在册 / 动效与按钮 0 越档 / 字号与断点等于基线）。
 
 ### 9.5 前端测试
 

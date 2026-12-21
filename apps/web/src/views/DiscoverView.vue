@@ -1650,7 +1650,7 @@ watch(
   width: 100%; padding: 8px 10px; margin-bottom: 10px;
   background: transparent; border: 1px dashed var(--border-strong); border-radius: 9px;
   color: var(--text-1); font-size: 12.5px; cursor: pointer; font-family: var(--font);
-  transition: all 0.16s;
+  transition: all var(--dur-2);
 }
 .cat-sync:hover:not(:disabled) { border-color: var(--acc-dim); color: var(--text-0); }
 .cat-sync:disabled { opacity: 0.5; cursor: default; }
@@ -1687,7 +1687,7 @@ watch(
 .src-row .pin {
   flex: none; border: none; background: none; color: var(--faint);
   cursor: pointer; font-size: 13px; line-height: 1; padding: 0 2px;
-  opacity: 0; transition: opacity .12s;
+  opacity: 0; transition: opacity var(--dur-1);
 }
 .src-row:hover .pin, .src-row.on .pin { opacity: 1; }
 .src-row .pin:hover { color: var(--brand); }
@@ -1752,14 +1752,14 @@ watch(
   border-radius: 10px; border: 1px solid var(--border-strong);
   background: linear-gradient(180deg, var(--bg-3), var(--bg-2));
   color: var(--text-1); font-size: 12.5px; font-family: var(--font); cursor: pointer;
-  transition: all 0.15s;
+  transition: all var(--dur-2);
 }
 .filter-toggle:hover { color: var(--text-0); border-color: rgba(79, 140, 255, 0.5); }
 .filter-toggle.on {
   color: #fff; border-color: rgba(79, 140, 255, 0.5);
   background: linear-gradient(135deg, rgba(79, 140, 255, 0.22), rgba(160, 112, 255, 0.22));
 }
-.filter-toggle .caret { font-style: normal; font-size: 10px; opacity: 0.75; transition: transform 0.16s; }
+.filter-toggle .caret { font-style: normal; font-size: 10px; opacity: 0.75; transition: transform var(--dur-2); }
 .filter-toggle.on .caret { transform: rotate(180deg); }
 /* 收起时也能看出「筛选正生效」：已选条件数角标 */
 .filter-toggle .n {
@@ -1808,7 +1808,7 @@ watch(
   border-radius: 10px;
   overflow: hidden;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-  transition: transform 0.2s;
+  transition: transform var(--dur-2);
   cursor: pointer;
 }
 .poster-wrap:hover { transform: translateY(-4px); }
@@ -1825,7 +1825,7 @@ watch(
   position: absolute; left: 0; right: 0; bottom: 0;
   display: flex; gap: 6px; padding: 8px;
   background: linear-gradient(0deg, rgba(0, 0, 0, 0.72), transparent);
-  opacity: 0; transition: opacity 0.18s;
+  opacity: 0; transition: opacity var(--dur-2);
 }
 .pcard:hover .cover-actions { opacity: 1; }
 /* `#434` **列表布局**：按钮浮到封面底部（与多列/横屏同款浮层）。

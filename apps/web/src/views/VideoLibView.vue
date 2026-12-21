@@ -223,7 +223,7 @@ function removeRow(c: Card): void {
 .vl-tab {
   display: flex; align-items: center; gap: 8px; padding: 7px 14px;
   border-radius: 999px; border: 1px solid var(--line); background: var(--bg-3);
-  color: var(--fg-muted); cursor: pointer; font-size: 13px; transition: all 0.15s;
+  color: var(--fg-muted); cursor: pointer; font-size: 13px; transition: all var(--dur-2);
 }
 .vl-tab em { font-family: var(--mono); font-style: normal; font-size: 11px; padding: 0 7px; border-radius: 10px; background: var(--bg-2); color: var(--fg-muted); }
 .vl-tab:hover { color: var(--text-0); }
@@ -252,7 +252,7 @@ function removeRow(c: Card): void {
 /* `#163`：`.ph` / `.ph .t` 已删 —— 覆盖层节点同一轮从模板移除，文字改由封面下方 `.nm/.au/.lc` 常驻承担。 */
 .cover-actions {
   position: absolute; inset: auto 0 0 0; display: flex; gap: 6px;
-  padding: 8px; opacity: 0; transform: translateY(4px); transition: all 0.18s ease;
+  padding: 8px; opacity: 0; transform: translateY(4px); transition: all var(--dur-2) ease;
   background: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.7) 100%);
 }
 .vl-card:hover .cover-actions { opacity: 1; transform: translateY(0); }

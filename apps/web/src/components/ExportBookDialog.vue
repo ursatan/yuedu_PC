@@ -306,7 +306,7 @@ const fmtBytes = (n: number): string => (n < 1024 ? `${n} B` : n < 1048576 ? `${
 .ex-tip { margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--muted); }
 .ex-progress { display: flex; align-items: center; gap: 10px; }
 .ex-bar { flex: 1; height: 6px; border-radius: 3px; background: var(--bg-3); overflow: hidden; }
-.ex-bar-in { height: 100%; background: var(--acc); transition: width 0.2s ease; }
+.ex-bar-in { height: 100%; background: var(--acc); transition: width var(--dur-2) ease; }
 .ex-err { color: var(--red); font-size: 12px; }
 .ex-done { font-size: 12px; line-height: 1.6; color: var(--text-1); background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .ex-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 11px 14px; border-top: 1px solid var(--border); }

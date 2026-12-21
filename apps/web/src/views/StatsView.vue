@@ -879,7 +879,7 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   width: 100%;
   border-radius: 6px 6px 3px 3px;
   background: color-mix(in srgb, var(--brand) 42%, transparent);
-  transition: height 0.18s ease;
+  transition: height var(--dur-2) ease;
 }
 .st-bar.valid {
   background: var(--brand);

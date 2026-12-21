@@ -5857,7 +5857,7 @@ watch(
   flex-wrap: wrap;
   min-width: 0;
   padding: 12px 16px; border-bottom: 1px solid var(--border);
-  transition: opacity 0.22s ease;
+  transition: opacity var(--dur-2) ease;
 }
 .se-head.rd-head-hidden { opacity: 0; pointer-events: none; }
 /* 工具区：按钮/状态条一律按内容宽，不参与压缩（压缩会把 11px 文字压成两行 ⇒ 基线错位） */
@@ -6211,7 +6211,7 @@ watch(
   color: #e8eaed;
   font-size: 12.5px;
   transform-origin: right center;
-  transition: background 0.28s ease, padding 0.28s ease, transform 0.28s ease;
+  transition: background var(--dur-3) ease, padding var(--dur-3) ease, transform var(--dur-3) ease;
 }
 .rd-sniff-dock.collapsed {
   padding: 0;
@@ -6459,8 +6459,8 @@ watch(
    滚动匀速、**纵向从下往上**，见脚本 `pagedVertical`）。
    `#848` 滑动时长在原来 0.26s 基础上 +20% 后取整为 **0.33s**（用户要求不留三位小数）；
    与 `FLIP_MS[1]` 必须同步。 */
-.se-paged-1 .se-paged-page { transition: transform 0.33s cubic-bezier(0.22, 0.61, 0.36, 1); }
-.se-paged-3 .se-paged-page { transition: transform 0.3s linear; }
+.se-paged-1 .se-paged-page { transition: transform var(--dur-3) cubic-bezier(0.22, 0.61, 0.36, 1); }
+.se-paged-3 .se-paged-page { transition: transform var(--dur-3) linear; }
 
 /* 覆盖：**上游几何**（`withClip` + `withTranslation(distanceX-width)`）——
  *  旧页滑走、新页固定被「揭开」；移动页抬到上层，页边挂 ~30px 阴影。
@@ -6469,13 +6469,13 @@ watch(
 .se-paged-0.se-flip-fwd .se-paged-page.se-pg-out {
   z-index: 2;
   box-shadow: 30px 0 30px rgba(0, 0, 0, 0.28);
-  transition: transform 0.24s ease-out;
+  transition: transform var(--dur-3) ease-out;
 }
 .se-paged-0.se-flip-fwd .se-paged-page.se-pg-in { transition: none; }
 .se-paged-0.se-flip-back .se-paged-page.se-pg-in {
   z-index: 2;
   box-shadow: 30px 0 30px rgba(0, 0, 0, 0.28);
-  transition: transform 0.24s ease-out;
+  transition: transform var(--dur-3) ease-out;
 }
 .se-paged-0.se-flip-back .se-paged-page.se-pg-out { animation: rd-cover-hold 0.24s linear both; }
 @keyframes rd-cover-hold {
@@ -6868,9 +6868,9 @@ watch(
 .rd-switch {
   width: 34px; height: 18px; border-radius: 999px; padding: 2px; flex: none;
   border: 1px solid var(--line); background: var(--bg-3); cursor: pointer;
-  display: inline-flex; align-items: center; transition: background 0.16s, border-color 0.16s;
+  display: inline-flex; align-items: center; transition: background var(--dur-2), border-color var(--dur-2);
 }
-.rd-knob { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: transform 0.16s, background 0.16s; }
+.rd-knob { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: transform var(--dur-2), background var(--dur-2); }
 .rd-switch.on { background: var(--brand-soft); border-color: var(--brand); }
 .rd-switch.on .rd-knob { background: var(--brand); transform: translateX(16px); }
 .rd-ch:disabled { opacity: 0.6; }
@@ -6924,7 +6924,7 @@ watch(
   background: var(--brand-soft);
   box-shadow: inset 3px 0 0 var(--brand);
   border-radius: 2px;
-  transition: background 0.2s, box-shadow 0.2s;
+  transition: background var(--dur-2), box-shadow var(--dur-2);
 }
 
 /* ============ 4-3 缓存进度 / 侧滑目录 / 缓存对话框 ============ */

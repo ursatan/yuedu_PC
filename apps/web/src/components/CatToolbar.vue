@@ -202,7 +202,7 @@ const showGroups = computed(() => props.groups.length > 1);
   background: var(--bg-3);
   border: 1px solid var(--border-strong);
   cursor: pointer;
-  transition: all 150ms ease;
+  transition: all var(--dur-2) ease;
   font-family: inherit;
 }
 .tb-chip:hover { color: var(--text-0); border-color: rgba(79, 140, 255, 0.5); }

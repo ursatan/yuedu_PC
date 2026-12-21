@@ -194,7 +194,7 @@ function openBook(key: string): void {
 .dl-bar {
   margin-top: 6px; height: 4px; border-radius: 2px; background: var(--bg-soft); overflow: hidden;
 }
-.dl-bar-in { height: 100%; background: var(--accent, #4fc3f7); transition: width .2s linear; }
+.dl-bar-in { height: 100%; background: var(--accent, #4fc3f7); transition: width var(--dur-2) linear; }
 .dl-row.st-done .dl-bar-in { background: #66bb6a; }
 .dl-row.st-error .dl-bar-in { background: #ef5350; }
 .dl-err {

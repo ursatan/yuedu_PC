@@ -593,7 +593,7 @@ function readMergedFirst(hit: MergedHit): void {
   display: flex; gap: 6px; justify-content: center;
   padding: 22px 4px 6px; border-radius: 0 0 8px 8px;
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.65));
-  opacity: 0; transition: opacity 0.15s ease;
+  opacity: 0; transition: opacity var(--dur-2) ease;
 }
 .poster-wrap:hover .cover-actions { opacity: 1; }
 .cover-btn {

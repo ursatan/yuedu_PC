@@ -29,6 +29,7 @@ test('错误优先于空态：`failText` 有值就渲染失败面板，空态文
   assert.match(SRC, /v-if="p\.loading"[\s\S]*?pl-skel/, '解析中要有骨架');
 });
 
-test('三枚按钮的触控高度 ≥30px（与 R37 的浮层控件口径一致）', () => {
-  assert.match(SRC, /\.pl-fail-actions \.btn\.sm \{[^}]*height: 30px/, '失败按钮不能是 2px 内距的迷你按钮');
+test('三枚按钮的触控高度 ≥32px（R55 起走按钮档 3：`--btn-h-3`）', () => {
+  // R51 原来断言的是写死的 30px；R55 把按钮高度收敛成三档（22/26/32），30 不在档内 ⇒ 改 32（更合触控口径）
+  assert.match(SRC, /\.pl-fail-actions \.btn\.sm \{[^}]*height: var\(--btn-h-3\)/, '失败按钮走按钮档 3（32px）');
 });

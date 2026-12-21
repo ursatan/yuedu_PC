@@ -1569,7 +1569,7 @@ async function copyImgRule(): Promise<void> {
   font-family: var(--font); font-size: 12.5px; cursor: pointer; padding: 10px 14px; text-align: left;
 }
 .recon-head:hover { color: #fff; }
-.recon-caret { display: inline-block; transition: transform 0.16s; color: var(--muted); font-size: 10px; }
+.recon-caret { display: inline-block; transition: transform var(--dur-2); color: var(--muted); font-size: 10px; }
 .recon-caret.on { transform: rotate(90deg); }
 .recon-hint { margin-left: auto; font-size: 10.5px; color: var(--faint); }
 .recon-body { padding: 0 14px 12px; display: flex; flex-direction: column; gap: 8px; }

@@ -473,7 +473,7 @@ const coverAutoStyle = computed(() => {
   font-size: 12px; line-height: 1.6; color: var(--red); white-space: pre-wrap; word-break: break-word;
 }
 .pl-fail-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-.pl-fail-actions .btn.sm { height: 30px; display: inline-flex; align-items: center; }
+.pl-fail-actions .btn.sm { height: var(--btn-h-3); display: inline-flex; align-items: center; } /* R55：30 → 按钮档 3（32，触控目标） */
 /* 选集浮层：绝对定位盖在播放区右侧（视频宽度不变）。
    ⚠️ z-index 必须**高于 artplayer 内部层级**（它自己的浮层用到 90，见 dist 里的 `.art-settings`），
    否则播放器控制条会画在列表上面（实拍可见：右下角几个按钮压在列表背景上）。
@@ -486,7 +486,7 @@ const coverAutoStyle = computed(() => {
   background: var(--bg-1); border-left: 1px solid var(--border-strong);
   box-shadow: -8px 0 24px rgba(0, 0, 0, 0.3);
 }
-.pl-slide-enter-active, .pl-slide-leave-active { transition: transform 0.16s ease, opacity 0.16s ease; }
+.pl-slide-enter-active, .pl-slide-leave-active { transition: transform var(--dur-2) ease, opacity var(--dur-2) ease; }
 .pl-slide-enter-from, .pl-slide-leave-to { transform: translateX(16px); opacity: 0.4; }
 .pl-list-head {
   display: flex; align-items: center; gap: 8px;
@@ -512,7 +512,7 @@ const coverAutoStyle = computed(() => {
 .pl-switch.on { background: var(--brand); border-color: var(--brand); }
 .pl-knob {
   position: absolute; top: 1px; left: 1px; width: 14px; height: 14px;
-  border-radius: 50%; background: #fff; transition: left 0.16s;
+  border-radius: 50%; background: #fff; transition: left var(--dur-2);
 }
 .pl-switch.on .pl-knob { left: 17px; }
 /* `#440` ⚠️ **必须 `position: relative`**：`scrollListToCurrent()` 用 `cur.offsetTop` 定位当前集，

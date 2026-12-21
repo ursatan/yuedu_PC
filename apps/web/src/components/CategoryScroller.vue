@@ -358,7 +358,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   background: linear-gradient(180deg, var(--bg-2), var(--bg-1));
   border: 1px solid var(--border);
   user-select: none;
-  transition: box-shadow 160ms ease;
+  transition: box-shadow var(--dur-2) ease;
 }
 .cs-track::before, .cs-track::after {
   content: '';
@@ -367,7 +367,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   width: 36px;
   z-index: 1;
   pointer-events: none;
-  transition: opacity 150ms ease;
+  transition: opacity var(--dur-2) ease;
 }
 .cs-track::before {
   left: 0;
@@ -390,7 +390,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   white-space: nowrap;
   will-change: transform;
 }
-.cs-track:not(.dragging) .cs-inner { transition: transform 160ms ease; }
+.cs-track:not(.dragging) .cs-inner { transition: transform var(--dur-2) ease; }
 .cs-chip {
   flex-shrink: 0;
   padding: 5px 13px;
@@ -400,7 +400,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   background: transparent;
   border: 1px solid transparent;
   cursor: pointer;
-  transition: all 150ms ease;
+  transition: all var(--dur-2) ease;
 }
 .cs-chip:hover {
   background: var(--bg-3);
@@ -430,7 +430,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: all 150ms ease;
+  transition: all var(--dur-2) ease;
 }
 .cs-pop-btn::after {
   content: '';
@@ -524,7 +524,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   font-size: 13px;
   color: var(--text-1);
   cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
+  transition: background var(--dur-1) ease, color var(--dur-1) ease;
 }
 .pop-row:hover { background: var(--bg-2); color: var(--text-0); }
 .pop-row .r-idx {
@@ -563,6 +563,6 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   padding: 18px 10px;
   font-size: 12px;
 }
-.fade-enter-active, .fade-leave-active { transition: opacity 120ms ease, transform 120ms ease; }
+.fade-enter-active, .fade-leave-active { transition: opacity var(--dur-1) ease, transform var(--dur-1) ease; }
 .fade-enter-from, .fade-leave-to { opacity: 0; transform: translateY(-4px); }
 </style>

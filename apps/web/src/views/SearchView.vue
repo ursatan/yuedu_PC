@@ -630,7 +630,7 @@ onBeforeUnmount(() => io?.disconnect());
   position: absolute; right: 0; bottom: 0;
   display: flex; flex-direction: column; gap: 5px; padding: 8px;
   background: linear-gradient(0deg, rgba(0, 0, 0, 0.72), transparent);
-  opacity: 0; transition: opacity 0.18s;
+  opacity: 0; transition: opacity var(--dur-2);
 }
 .item-card:hover .cover-actions { opacity: 1; }
 .cover-btn {
@@ -716,6 +716,6 @@ onBeforeUnmount(() => io?.disconnect());
 /* R38 / P2-03：结果卡书名 div → <button>（字号/加粗/省略号仍由 theme.css 的 .item-card .title 给），
    这里只复位按钮默认外观；scoped 属性选择器特异性高于全局那条，不会覆盖字号。 */
 .item-card .title { appearance: none; background: none; border: 0; padding: 0; font-family: var(--font); text-align: left; color: inherit; }
-.fade-enter-active, .fade-leave-active { transition: opacity 120ms ease; }
+.fade-enter-active, .fade-leave-active { transition: opacity var(--dur-1) ease; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
 </style>

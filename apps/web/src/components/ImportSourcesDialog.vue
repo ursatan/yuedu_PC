@@ -776,7 +776,7 @@ onBeforeUnmount(() => {
 .job-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
 .job-stage { color: var(--text-1); }
 .job-bar { height: 6px; border-radius: 999px; background: var(--bg-0); border: 1px solid var(--border); overflow: hidden; }
-.job-bar i { display: block; height: 100%; background: var(--acc); transition: width 0.2s ease; }
+.job-bar i { display: block; height: 100%; background: var(--acc); transition: width var(--dur-2) ease; }
 .job-fail { margin-top: 10px; }
 .job-fail-head { font-size: 12px; color: var(--red); margin-bottom: 4px; }
 .job-fail .errs { color: var(--red); max-height: 140px; }

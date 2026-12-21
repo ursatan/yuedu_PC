@@ -156,7 +156,14 @@ export function guardProxyRequest(
 ): ProxyGuardOutcome {
   const guard = guardProxyUrl(raw);
   if (!guard.ok) {
-    console.warn(`[proxy] 源规则 URL 非法（${guard.reason}）：${String(raw).slice(0, 120)}`);
+    /**
+     * R55 **内联图片不走代理、也不打警告**：`data:` / `blob:` 是页面内直接渲染的占位图
+     * （内置演示源的封面就是 `data:image/gif;base64,…`），前端 `<img src>` 本来就不需要代理。
+     * 而它们每被代理一次就打一行 `[proxy] 源规则 URL 非法`，会把日志刷满、掩盖真正该看的失败。
+     * 行为不变（仍是 400：非法地址就是不代理），只把这类噪声静音。
+     */
+    const inline = /^(data:|blob:)/i.test(String(raw ?? '').trim());
+    if (!inline) console.warn(`[proxy] 源规则 URL 非法（${guard.reason}）：${String(raw).slice(0, 120)}`);
     reply.code(400).send({ error: `URL 非法：${guard.reason}`, url: String(raw).slice(0, 200) });
     return { ok: false };
   }

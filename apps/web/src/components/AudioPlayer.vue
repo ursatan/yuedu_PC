@@ -821,7 +821,7 @@ watch(() => a.index, () => {
   display: inline-flex; align-items: center; justify-content: center;
   width: 30px; height: 30px; border-radius: 50%;
   background: transparent; border: none; color: var(--ink-2);
-  cursor: pointer; transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease;
+  cursor: pointer; transition: background var(--dur-2) ease, color var(--dur-2) ease, transform var(--dur-2) ease;
 }
 .mp-hbtn:hover { background: rgba(255, 255, 255, 0.6); color: var(--ink); transform: scale(1.06); }
 
@@ -864,7 +864,7 @@ watch(() => a.index, () => {
 .wbar {
   flex: 1 1 0; min-width: 2px;
   display: flex; align-items: center; justify-content: center;
-  transition: height 0.45s ease;
+  transition: height var(--dur-3) ease;
 }
 .wbar-i {
   display: block; width: 100%; height: 100%;
@@ -923,7 +923,7 @@ watch(() => a.index, () => {
   width: 50px; height: 50px; border-radius: 50%;
   background: transparent; border: none; color: var(--ink);
   cursor: pointer;
-  transition: transform 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+  transition: transform var(--dur-2) ease, background var(--dur-2) ease, box-shadow var(--dur-2) ease;
 }
 .mp-tbtn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.62);
@@ -956,7 +956,7 @@ watch(() => a.index, () => {
   background: transparent; border: none; border-radius: 13px;
   color: var(--ink-2); cursor: pointer;
   font-family: var(--font);
-  transition: transform 0.18s ease, background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+  transition: transform var(--dur-2) ease, background var(--dur-2) ease, color var(--dur-2) ease, box-shadow var(--dur-2) ease;
 }
 .mp-tool:hover {
   background: rgba(255, 255, 255, 0.9);
@@ -1009,7 +1009,7 @@ watch(() => a.index, () => {
 .mp-opt:hover { border-color: var(--accent); color: var(--accent); }
 .mp-opt.wide { width: 100%; margin-top: 2px; }
 
-.mp-fade-enter-active, .mp-fade-leave-active { transition: opacity 0.14s ease, transform 0.14s ease; }
+.mp-fade-enter-active, .mp-fade-leave-active { transition: opacity var(--dur-2) ease, transform var(--dur-2) ease; }
 .mp-fade-enter-from, .mp-fade-leave-to { opacity: 0; transform: translateY(4px); }
 
 /* ============================================================
@@ -1033,7 +1033,7 @@ watch(() => a.index, () => {
   --mp-accent-soft: var(--accent-soft);
 
   position: fixed; right: 18px; bottom: 18px;
-  transition: transform 0.18s ease;
+  transition: transform var(--dur-2) ease;
   touch-action: none;
   color: var(--ink);
 }
@@ -1157,7 +1157,7 @@ watch(() => a.index, () => {
   background: transparent; border: 1px solid transparent; border-radius: 50%;
   color: var(--ink-2); cursor: pointer; padding: 0;
   font-family: var(--font); line-height: 1;
-  transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease;
+  transition: background var(--dur-2) ease, color var(--dur-2) ease, transform var(--dur-2) ease;
 }
 .mp-ibtn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.72); color: var(--ink); transform: scale(1.06); }
 .mp-ibtn:disabled { opacity: 0.35; cursor: default; }
