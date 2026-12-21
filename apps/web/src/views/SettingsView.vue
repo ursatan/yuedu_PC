@@ -11,6 +11,8 @@ import { themeBundleFileName, parseThemeInput } from '../utils/theme-transfer';
 import { UI_THEME_PRESETS } from '@yuedu/core/contract';
 // `#144`：用户全局净化（替换）规则面板
 import ReplaceRulesPanel from '../components/ReplaceRulesPanel.vue';
+// R49：品牌标（与侧栏 / favicon 同一份「悦」字形）
+import BrandMark from '../components/BrandMark.vue';
 // `#574` 站点定制批量管理：与阅读器/内置浏览器用**同一个编辑器**、**同一份本地配置**
 import SiteCustomizeDialog from '../components/SiteCustomizeDialog.vue';
 // `#816` B5 六类缓存治理（分类占用 / 单类清理 / 配额可调）
@@ -3530,10 +3532,10 @@ watch(section, (s) => {
       <template v-else>
         <!-- 产品身份证：名称 / 版本 / 一句话定位 / 规模 -->
         <div class="about-head">
-          <div class="about-logo">阅</div>
+          <BrandMark :size="54" />
           <div class="about-id">
             <div class="about-name">
-              阅读 YueDu
+              悦读 YueDu
               <span class="about-ver" data-about-version>v{{ APP_VERSION }}</span>
             </div>
             <div class="about-slogan">插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / TVBox 站点源 / RSS 订阅</div>
@@ -3741,13 +3743,6 @@ watch(section, (s) => {
   padding: 18px 20px; margin-bottom: 22px;
   background: linear-gradient(120deg, var(--brand-soft), transparent 70%), var(--bg-2);
   border: 1px solid var(--border); border-radius: 12px;
-}
-.about-logo {
-  width: 54px; height: 54px; border-radius: 15px; flex-shrink: 0;
-  background: linear-gradient(135deg, var(--brand), var(--accent));
-  display: flex; align-items: center; justify-content: center;
-  font-size: 25px; font-weight: 800; color: #fff;
-  box-shadow: 0 6px 16px rgba(79, 140, 255, 0.28);
 }
 .about-id { min-width: 0; }
 .about-name { font-size: 18px; font-weight: 800; color: var(--text-0); display: flex; align-items: center; gap: 8px; }

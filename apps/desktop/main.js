@@ -1057,7 +1057,7 @@ function createTray() {
     tray = null;
     return null;
   }
-  tray.setToolTip(SERVER_ONLY ? '悦读服务 · YueDu' : '阅读 YueDu');
+  tray.setToolTip(SERVER_ONLY ? '悦读服务 · YueDu' : '悦读 YueDu');
   /**
    * ★ 刻意**不绑单击 `click`**：Windows 上带 `setContextMenu` 的托盘图标，左键常常
    *   直接弹菜单（并可能同时派发 `click`）⇒ 绑了就会出现「点一下既弹菜单又切显隐」。
@@ -1127,7 +1127,7 @@ function hideMainWindow(hint) {
     savePrefs();
     try {
       tray.displayBalloon({
-        title: '阅读 YueDu 仍在运行',
+        title: '悦读 YueDu 仍在运行',
         content: '窗口已收进托盘：双击托盘图标可以再打开，右键托盘图标可以退出。',
       });
     } catch (e) { log('[tray] 气泡提示失败：', msg(e)); }
@@ -1195,7 +1195,7 @@ async function applyFileAssoc(enable) {
   const blocked = packagedOnlyGuard('文件关联');
   if (blocked) return { ok: false, supported: false, error: blocked };
   const exePath = realExePath();
-  const plan = lib.planFileAssoc({ exePath, appName: '阅读 YueDu' });
+  const plan = lib.planFileAssoc({ exePath, appName: '悦读 YueDu' });
   const ops = enable ? plan.install : plan.uninstall;
   const results = [];
   for (const op of ops) {
@@ -1242,7 +1242,7 @@ async function applyProtocolAssoc(enable) {
   const blocked = packagedOnlyGuard('导入链接协议');
   if (blocked) return { ok: false, supported: false, error: blocked };
   const exePath = realExePath();
-  const plan = lib.planProtocolAssoc({ exePath, appName: '阅读 YueDu' });
+  const plan = lib.planProtocolAssoc({ exePath, appName: '悦读 YueDu' });
   const ops = enable ? plan.install : plan.uninstall;
   const results = [];
   for (const op of ops) {

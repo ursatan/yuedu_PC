@@ -14,6 +14,8 @@ import NavIcon from '../components/NavIcon.vue';
 // 影视链浮窗（原 VDetailView / PlayerView 整页跳转的浮窗化 —— 见 stores/vod.ts 注释）
 import VDetailOverlay from '../components/VDetailOverlay.vue';
 import SchemeImportHost from '../components/SchemeImportHost.vue';
+// R49：品牌标（简约「悦」）—— 与 `public/favicon.svg`、设置「关于」同一份字形
+import BrandMark from '../components/BrandMark.vue';
 /**
  * R24 首屏预算：播放器浮窗改**懒加载**（artplayer + hls.js ≈ 719 kB 移出首屏）。
  *
@@ -298,7 +300,7 @@ const groups: Array<{ title: string; items: NavItem[] }> = [
   },
 ];
 const flat = groups.flatMap((g) => g.items);
-const currentTitle = computed(() => flat.find((i) => i.path === route.path)?.label ?? '阅读 YueDu');
+const currentTitle = computed(() => flat.find((i) => i.path === route.path)?.label ?? '悦读 YueDu');
 
 /** R37 / B8-1：整屏浮层（阅读器 / 播放器）打开时把背景从交互与无障碍树里摘掉。用原生 `inert`，
  *  **不是**半透明遮罩 —— 遮罩只「视觉挡住」，读屏与 Tab 照样能到背后的书架卡片。 */
@@ -481,13 +483,13 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
     <el-aside :width="navWidth" :class="['omni-nav', 'nav-' + navMode]" :inert="covered || null">
       <!-- 品牌（YueDu 保留） -->
       <div class="brand" :class="['brand-' + navMode]" @click="router.push('/')">
-        <span class="logo-dot"><span class="logo-y">阅</span></span>
+        <BrandMark :size="34" />
         <div v-if="navMode === 'wide'" class="brand-text">
-          <div class="name">阅读 YueDu</div>
+          <div class="name">悦读 YueDu</div>
           <div class="sub">插件式解析引擎聚合</div>
         </div>
         <div v-else-if="navMode === 'narrow'" class="brand-text narrow">
-          <div class="name">阅读</div>
+          <div class="name">悦读</div>
         </div>
       </div>
 
@@ -754,13 +756,6 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 .brand { padding: 16px 14px 10px; display: flex; align-items: center; gap: 10px; cursor: pointer; overflow: hidden; }
 .brand-narrow { flex-direction: column; padding: 14px 4px 8px; }
 .brand-icon { justify-content: center; padding: 12px 0 8px; }
-.logo-dot {
-  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-  width: 34px; height: 34px; border-radius: 9px;
-  background: linear-gradient(135deg, var(--brand), var(--accent));
-  box-shadow: 0 4px 10px rgba(79, 140, 255, 0.35);
-}
-.logo-y { color: #fff; font-weight: 800; font-size: 16px; }
 .brand-text { line-height: 1.2; overflow: hidden; white-space: nowrap; }
 .brand-text .name { font-weight: 700; font-size: 15px; }
 .brand-text .sub { color: var(--muted); font-size: 11px; margin-top: 3px; }

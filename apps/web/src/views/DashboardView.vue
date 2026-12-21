@@ -26,6 +26,9 @@ const enabledCount = computed(() => st.realSources.filter((s) => s.state.enabled
 const demoSources = computed(() => st.sources.filter((s) => s.kind === 'demo'));
 const bookCount = computed(() => st.sources.filter((s) => s.kind === 'legado').length);
 const videoCount = computed(() => st.sources.filter((s) => s.kind === 'maccms').length);
+// R49：影视是两个引擎（MacCMS + TVBox），旧卡片只数 maccms ⇒ 用户看到「54 影视源·MacCMS」时
+// 库里其实还有 TVBox 站点源没被计入。两列分开显示（数字各自可核对），不再合成一个含糊的总数。
+const tvboxCount = computed(() => st.sources.filter((s) => s.kind === 'tvbox').length);
 const rssCount = computed(() => st.sources.filter((s) => s.kind === 'rss').length);
 const errorCount = computed(() => st.sources.filter((s) => (s.comment ?? '').includes('//error')).length);
 
@@ -56,7 +59,7 @@ function whenLabel(ts?: number): string {
     <!-- Hero -->
     <div class="hero">
       <div class="in">
-        <h2>阅读 YueDu</h2>
+        <h2>悦读 YueDu</h2>
         <p>插件式解析引擎聚合 · Legado 书源 / MacCMS（苹果CMS）影视 / TVBox 站点源 / RSS 订阅</p>
         <div class="hstats">
           <div class="hstat" title="你自己导入的源（不含内置演示源）"><b>{{ st.realSources.length }}</b><i>已导入源</i></div>
@@ -77,6 +80,12 @@ function whenLabel(ts?: number): string {
       <div class="card mstat" @click="router.push('/discovery/video')">
         <b style="color: var(--cy)">{{ videoCount }}</b><span>影视源 · MacCMS</span>
         <span v-if="videoCount" class="trend" style="color: var(--green)">↗ 已就绪</span>
+        <span v-else class="trend" style="color: var(--muted)">待导入</span>
+      </div>
+      <!-- R49：TVBox 是另一个影视引擎，单独一项 + 自己的数目（旧版漏了它） -->
+      <div class="card mstat" @click="router.push('/discovery/video')">
+        <b style="color: var(--brand)">{{ tvboxCount }}</b><span>站点源 · TVBox</span>
+        <span v-if="tvboxCount" class="trend" style="color: var(--green)">↗ 已就绪</span>
         <span v-else class="trend" style="color: var(--muted)">待导入</span>
       </div>
       <div class="card mstat" @click="router.push('/discovery/books')">
@@ -166,7 +175,10 @@ function whenLabel(ts?: number): string {
 .hstats { display: flex; gap: 26px; margin-top: 18px; }
 .hstat b { font-size: 20px; font-family: var(--mono); color: var(--cy); display: block; }
 .hstat i { font-style: normal; font-size: 11px; color: var(--muted); }
-.mini-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 22px; }
+/* R49：5 项（MacCMS / TVBox / 书源 / 书架 / RSS）—— 窄屏按 3 / 2 列折行，不挤成一排 */
+.mini-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-bottom: 22px; }
+@media (max-width: 1180px) { .mini-stats { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 760px) { .mini-stats { grid-template-columns: repeat(2, 1fr); } }
 .mstat { padding: 16px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; transition: all 0.18s; }
 .mstat:hover { background: var(--bg-2); filter: brightness(1.06); }
 .mstat b { font-size: 22px; font-family: var(--mono); }

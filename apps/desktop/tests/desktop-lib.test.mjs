@@ -172,7 +172,7 @@ test('bookFilesFromArgv：`file://` 与整体带引号的路径都要认', () =>
 
 /* ---------------- 文件关联计划 ---------------- */
 
-const PLAN = planFileAssoc({ exePath: 'D:\\soft\\YueDu-portable.exe', appName: '阅读 YueDu' });
+const PLAN = planFileAssoc({ exePath: 'D:\\soft\\YueDu-portable.exe', appName: '悦读 YueDu' });
 
 test('planFileAssoc：★★ 绝不劫持 .txt/.epub 的默认打开程序', () => {
   const hijack = PLAN.install.filter((o) => /^HKCU\\Software\\Classes\\\.(txt|epub)$/i.test(o.key));
@@ -191,7 +191,7 @@ test('planFileAssoc：install 覆盖四类键（Applications / SupportedTypes / 
   const exePath = IS_WIN ? 'D:\\soft\\YueDu-portable.exe' : path.posix.join('/opt', 'soft', 'YueDu-portable.exe');
   const exeName = IS_WIN ? path.win32.basename(exePath) : path.posix.basename(exePath);
   assert.equal(exeName, 'YueDu-portable.exe', 'Applications 键的末段只能是文件名');
-  const plan = IS_WIN ? PLAN : planFileAssoc({ exePath, appName: '阅读 YueDu' });
+  const plan = IS_WIN ? PLAN : planFileAssoc({ exePath, appName: '悦读 YueDu' });
   const keys = plan.install.map((o) => o.key);
   assert.ok(keys.some((k) => k === `HKCU\\Software\\Classes\\Applications\\${exeName}`));
   assert.ok(!keys.some((k) => k === `HKCU\\Software\\Classes\\Applications\\${exePath}`), '键名里不许出现整条路径');
@@ -266,7 +266,7 @@ test('parseRegQueryValue：中/英两种报错文案下都不误判，成功时�
   // 成功：默认值
   assert.equal(parseRegQueryValue('\r\nHKEY_CURRENT_USER\\K\r\n    (默认)    REG_SZ    hello\r\n\r\n', null), 'hello');
   // 成功：命名值（英文系统显示 (Default)）
-  assert.equal(parseRegQueryValue('\r\nHKEY_CURRENT_USER\\K\r\n    (Default)    REG_SZ    x\r\n    FriendlyAppName    REG_SZ    阅读 YueDu\r\n\r\n', 'FriendlyAppName'), '阅读 YueDu');
+  assert.equal(parseRegQueryValue('\r\nHKEY_CURRENT_USER\\K\r\n    (Default)    REG_SZ    x\r\n    FriendlyAppName    REG_SZ    悦读 YueDu\r\n\r\n', 'FriendlyAppName'), '悦读 YueDu');
   assert.equal(parseRegQueryValue('    (默认)    REG_SZ    \r\n', null), '', '空数据要返回空串，不能当成「没找到」');
 });
 
@@ -428,7 +428,7 @@ test('schemeUrlsFromArgv：从 argv 挑出深链（剥离 Windows 偶发包裹�
 });
 
 test('planProtocolAssoc：两个 scheme 各写 4 条，**必须**含判据值 URL Protocol', () => {
-  const plan = planProtocolAssoc({ exePath: 'C://App//YueDu.exe', appName: '阅读 YueDu' });
+  const plan = planProtocolAssoc({ exePath: 'C://App//YueDu.exe', appName: '悦读 YueDu' });
   assert.deepEqual(plan.schemes, ['yuedu', 'legado'], '两 scheme 等价（Manifest 406-407）');
   assert.equal(plan.install.length, 8, '2 scheme × 4 条');
   assert.equal(plan.uninstall.length, 2);

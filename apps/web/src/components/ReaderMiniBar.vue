@@ -88,7 +88,7 @@ const paragraphs = computed<string[]>(() => (r.displayParagraphs ?? r.chapter?.p
  */
 const chapterTitle = computed(() => al.chapterTitle);
 const chapterLabel = computed(() => {
-  const title = r.detail?.title || '阅读';
+  const title = r.detail?.title || '悦读';
   return chapterTitle.value ? `${title} · ${chapterTitle.value}` : title;
 });
 

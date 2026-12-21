@@ -506,7 +506,7 @@ function schemeUrlsFromArgv(argv) {
 function planProtocolAssoc(opt) {
   const exePath = String(opt.exePath || '');
   if (!exePath) throw new Error('planProtocolAssoc: exePath 不能为空');
-  const appName = String(opt.appName || '阅读 YueDu');
+  const appName = String(opt.appName || '悦读 YueDu');
   const schemes = (opt.schemes && opt.schemes.length ? opt.schemes : IMPORT_SCHEMES).map((s) =>
     String(s).replace(/:.*$/, '').replace(/^\/+/, '').toLowerCase(),
   );
@@ -562,7 +562,7 @@ function planProtocolAssoc(opt) {
 function planFileAssoc(opt) {
   const exePath = String(opt.exePath || '');
   if (!exePath) throw new Error('planFileAssoc: exePath 不能为空');
-  const appName = String(opt.appName || '阅读 YueDu');
+  const appName = String(opt.appName || '悦读 YueDu');
   const exts = (opt.exts && opt.exts.length ? opt.exts : BOOK_EXTS).map((e) => String(e).replace(/^\./, '').toLowerCase());
   const exeName = path.basename(exePath);
   const root = 'HKCU\\Software\\Classes';
@@ -1000,7 +1000,7 @@ function trayMenuSpec(state) {
     // R48：升级入口（同上：默认不出现，只有明确传 updater=true 才渲染）
     ...(s.updater === true ? [{ id: 'check-update', label: '检查更新…' }] : []),
     { type: 'separator' },
-    { id: 'quit', label: '退出阅读' },
+    { id: 'quit', label: '退出悦读' },
   );
   return [...versionItem(s), ...items];
 }

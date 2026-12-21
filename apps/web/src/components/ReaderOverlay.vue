@@ -222,7 +222,7 @@ const syncTrap = (): void => (r.open ? trap.activate() : trap.deactivate());
 watch(() => r.open, syncTrap, { flush: 'post' });
 onMounted(syncTrap);
 /** 浮层的可访问名：当前书名（详情/正文都是这本）；没读到书名时给「阅读」 */
-const overlayLabel = computed(() => r.detail?.title || '阅读');
+const overlayLabel = computed(() => r.detail?.title || '悦读');
 /**
  * `#513` **当前书源名称**（详情页 / 正文页 / 播放页展示，点击跳规则工坊）。
  *

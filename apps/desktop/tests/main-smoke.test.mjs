@@ -385,7 +385,7 @@ test('启动链走到了开窗（`registerRenderer` 那类「打断启动」的�
 test('★ 桌面能力真的被建起来：托盘 + 全局快捷键', async () => {
   await waitFor(() => ctx.trayCreated === true, 3000, '托盘未创建（assets/tray.png 存在吗？）');
   assert.match(String(ctx.trayImage?.__path ?? ''), /assets[\\/]tray\.png$/);
-  assert.equal(ctx.trayTooltip, '阅读 YueDu');
+  assert.equal(ctx.trayTooltip, '悦读 YueDu');
   assert.equal(ctx.shortcutRegistered, 'CommandOrControl+Shift+Y', '默认快捷键应来自 desktop-lib 的 DEFAULT_PREFS');
 });
 

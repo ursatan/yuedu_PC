@@ -642,7 +642,7 @@ function initFloatReadingPublisher(b: YueduBridge): void {
     lastKey = key;
     lastIdx = idx;
     publishBarReading({
-      title: r.detail?.title || '阅读',
+      title: r.detail?.title || '悦读',
       chapterLabel: chapters.length ? `${idx + 1}/${chapters.length}` : '',
       chapterTitle: r.displayTitle || '',
       paragraphs: paragraphs.slice(0, 600).map((s) => String(s || '').slice(0, 2000)),

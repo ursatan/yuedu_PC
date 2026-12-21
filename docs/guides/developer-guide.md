@@ -142,10 +142,10 @@ PP-03 的约束：UI/运行期/视觉三类数字**先落脚本、再引用**；
 
 | 指标 | 当前值 | 取数命令 |
 |---|---:|---|
-| 对比度失败（`audit-contrast`，自足对） | 失败 **0** 处（R37 起点 72；`pairs` 243 未减） | `node apps/web/scripts/audit-ui.mjs --json` |
+| 对比度失败（`audit-contrast`，自足对） | 失败 **0** 处（R37 起点 72；`pairs` 242 —— R49 品牌标拆成「容器 + 字形」少 1 对，见 §5.2 注） | `node apps/web/scripts/audit-ui.mjs --json` |
 | 小字号（`audit-font-11`） | ≤11px **288** 处（≤11.5px 438） | 同上 |
-| 假按钮（`audit-fake-button`） | `@click` **119** 处（R37 起点 140，R38 改 21 处） | 同上 |
-| `@media`（`audit-media`） | **26** 块 / 16 个文件（R37 加 1 块全局减少动效兜底） | 同上 |
+| 假按钮（`audit-fake-button`） | `@click` **120** 处（R37 起点 140，R38 改 21 处，R49 首页多一张统计卡 +1） | 同上 |
+| `@media`（`audit-media`） | **28** 块 / 16 个文件（R37 加 1 块全局减少动效兜底；R49 首页 5 卡折行 +2） | 同上 |
 | `outline: none\|0`（`audit-focus`） | **35** 处（R37 未增减；焦点改用 `:focus-visible` 补环，不靠删 `outline`） | 同上 → `focus.outlineNone` |
 | 触控目标 <32px（`audit-touch`） | 交互选择器里显式写死高度 **<32px 1 处**（下界口径，padding 撑出来的高度静态算不出） | 同上 → `touch.smallTargets` |
 | 减少动效兜底（`audit-reduced-motion`） | 组件级 2 个 `.vue`（`CoverImage` / `ReaderOverlay`）+ 全局 1 处 `styles/theme.css` | 同上 → `reducedMotion.files` |
@@ -344,7 +344,7 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 
 **R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后）：当轮 raw / gzip 为 740,489 B / 261,957 B（占门槛 28.3% / 32.0%；已被上条 R37 取代，数字仅存档）；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
 
-**R37 复算**（base `e478928`；`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **723.03 kB / gzip 255.84 kB**（740,380 B / 261,983 B）；入口 chunk `assets/index-*.js` **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以本轮任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
+**R49 复算**（`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **723.79 kB / gzip 256.07 kB**（约 741,161 B / 262,216 B）；入口 chunk `assets/index-*.js` **361,239 B**（R49 品牌标组件 + 首页多一张「TVBox」统计卡 +~780 B；仍 ≤500,000）。**R37 基线**（base `e478928`）是 723.03 kB / 255.84 kB、入口 **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
 
 **R30 复算**（ElementPlus 按需落地后）：首屏的原值是 1,194,856 B / gzip 415,708 B（占门槛 45.6% / 50.7%），入口 chunk 814,935 B。那次降幅来自两件事（都是「按需」，不是挪 chunk）：`vendor-element-*.js` 939,407 → **195,428 B**（14 个组件深路径注册，不再整包 `import ElementPlus`），全量 CSS 735,431 → **451,805 B**（`vendor-element-*.css` 364,058 → 80,432 B，15 条组件 `style/css` 取代 `dist/index.css`）。改注册表时跑 `node apps/web/scripts/check-el-registry.mjs`。
 
@@ -452,8 +452,8 @@ node scripts/check-release-clean.mjs
 | **合计** | **4245** | **4243** | **0** | **2** |
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
-- `pnpm --filter @yuedu/web test:mount`：**170/170**，35 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R48 复算（数字只引脚本，不手抄）**：`test-count` **4,294**（4,292 通过 / 2 跳过；Windows 本机串行实测，0 fail —— 比 R45 多的 13 条全是 R48 桌面端升级用例：`apps/desktop/tests/updater.test.mjs`）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
+- `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
+- **R49 复算（数字只引脚本，不手抄）**：`test-count` **4,294**（4,292 通过 / 2 跳过；Windows 本机串行实测，0 fail —— R48 的 13 条桌面升级用例仍在，R49 只加了挂载用例，不进全量）· `entry-chunk` **361,239 B**（R49 品牌标 + 首页多一张统计卡，`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **175** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -960,7 +960,7 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 
 ```bash
 node apps/web/scripts/audit-ui.mjs --json        # focus.outlineNone / touch.smallTargets / reducedMotion
-node scripts/test-count.mjs --mount             # 170 例，含 a11y-* 三个新挂载用例
+node scripts/test-count.mjs --mount             # 175 例（含 a11y-* 与 R49 品牌标 5 例）
 node apps/web/scripts/visual-baseline.mjs --compare --url http://127.0.0.1:<临时端口>
 ```
 
@@ -1070,7 +1070,7 @@ node apps/web/scripts/audit-ui.mjs --selftest        # 6/6：证明阈值与过�
 pnpm i                                   # 安装
 pnpm -r typecheck                         # 11 包类型检查
 pnpm -r test                              # 4,258 例（4,253 通过 / 5 跳过，R35 实测）
-pnpm --filter @yuedu/web test:mount       # 160 例挂载
+pnpm --filter @yuedu/web test:mount       # 175 例挂载
 pnpm check:docs                           # 文档体检
 node scripts/check-release-clean.mjs      # 发布自检
 pnpm --filter @yuedu/server dev           # 服务端 3000

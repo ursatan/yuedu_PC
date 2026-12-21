@@ -61,7 +61,7 @@ const router = createRouter({
 
 router.afterEach((to) => {
   const t = (to.meta?.title as string) || 'YueDu';
-  document.title = `${t} · 阅读 YueDu`;
+  document.title = `${t} · 悦读 YueDu`;
 });
 
 /**
