@@ -40,7 +40,9 @@ const FETCH_WHITELIST = {};
  * 新增文件或同文件处数上涨 ⇒ `external-url` 红。
  */
 const URL_LITERAL_WHITELIST = {
-  'apps/server/src/app.ts': 2,
+  // R46：段评那两条「回环自调 `/api/proxy`」的 `http://127.0.0.1:${PORT}` 随路由搬到簇文件
+  // （总数不变、只换文件：app.ts 的 2 处已归零，故原 `apps/server/src/app.ts: 2` 一并删掉）
+  'apps/server/src/routes/sources/review.ts': 2,
   'apps/server/src/browser-session.ts': 1,
   'apps/server/src/cors.ts': 2,
   'apps/server/src/demo-engine.ts': 5,

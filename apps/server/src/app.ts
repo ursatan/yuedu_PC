@@ -26,8 +26,13 @@ import { createBatchRunner, batchProcessEnabled, b2ProcessEnabled, type BatchRun
 import { createDeps } from './app-deps';
 // `D5` 导入分片执行 + 失败聚合（纯逻辑在 import-job.ts，便于单测）
 // `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
-import { FIXTURE_HTML, FIXTURE_RULE, reviewDetailOf, reviewDetailUrlOf, reviewSummaryOf, runFixture } from './review';
 import { closeAllSessions } from './remote-browser';
+// R46：4 个原先内联在装配层的路由簇（顺序 = 原注册位置，逐段调用）
+import { registerSourceSubscriptionRoutes } from './routes/sources/subscriptions';
+import { registerSourceReviewRoutes } from './routes/sources/review';
+import { registerReviewFixtureRoutes } from './routes/review/fixture';
+import { registerDoctorGapRoutes } from './routes/doctor/gaps';
+import { registerDoctorPatrolStatusRoutes } from './routes/doctor/patrol-status';
 
 // `#919` 当前启用仓库台账：切换仓库时只清理上一仓导入且未被用户改过的源
 import { createCatvodModuleLoader } from './tvbox-catvod-modules';
@@ -43,13 +48,9 @@ import { BODY_LIMIT_DEFAULT } from './body-limits';
 import { BROWSER_UA, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
 // `#1087` 在线 JS 蜘蛛：导入期下载规则并注入 `_ruleText`（只 http(s)、≤2MB、不自动随远端更新）
 import { pruneSpiderCache } from './tvbox-online-js';
-// `#558` 巡检间隔可配（24h/3天/7天/30天，默认 7 天）
-import { patrolHours, setPatrolHours, PATROL_HOUR_OPTIONS, PATROL_DEFAULT_HOURS } from './doctor-patrol';
 import { LegadoEngine } from '@yuedu/engine-legado';
 import { classifyLoginUrl } from '@yuedu/engine-legado';
 import { sourceStorageKeys } from '@yuedu/engine-legado';
-/** `#1080` 段评补丁判定（与引擎同一份实现，避免路由/引擎两套判据漂移） */
-import { hasReviewPatch } from '@yuedu/engine-legado';
 import { MacCmsEngine } from '@yuedu/engine-maccms';
 import { RssEngine } from '@yuedu/engine-rss';
 import {
@@ -153,8 +154,6 @@ import {
   // `#743` P0：三个盲区阻塞埋点之一 —— `/api/proxy` 文本通道（解码/补丁/重写）
   lintSource, // #550 源医生·编辑器内联诊断（与 #542 同一判据）
   sourceKindOf, // #552 源形态判定的唯一实现（inspect 与离线巡检共用）
-  // `#1041` 工坊「能力缺口」面板：与源医生 CLI 同一份聚合（判据仍是 L131 的 `missingJavaUsages`）
-  summarizeJavaGaps,
   type ValidationIssue,
   // `#386` 引擎接入系统代理（运行期开关，设置页「服务与网络」）
   applySystemProxy,
@@ -181,8 +180,6 @@ import {
 import { deriveId } from '@yuedu/facade';
 // P0：`/api/*` 的响应结构唯一声明在契约层（前端 `apps/web/src/api.ts` 引用同一份）
 import type {
-  // `#1055` 源订阅簇
-  SourceSubscriptionsPayload,
   // `#1057` 健康检查 / 全链验证簇
   HealthCheckOpts,
   HealthCheckStartResult,
@@ -1418,22 +1415,8 @@ async function resolveImportInput(
 }
 
 sourceClusters.import();
-/**
- * `B21` 源订阅地址簿：GET 列表 / PUT 整体替换。
- *
- * ★ 「更新」**不在服务端做静默拉取/写入**：前端拿这里的 url 打开「导入源」，
- * 走同一套抓取 → 预览 → 勾选 → 确认。这样可更新和可新增条目都会出现在预览里，
- * 用户不确认就什么都不写。
- */
-app.get('/api/source-subscriptions', async (): Promise<SourceSubscriptionsPayload> => ({ items: sourceSubsStore.list() }));
-
-app.put<{ Body: { items?: unknown } }>('/api/source-subscriptions', async (req, reply) => {
-  try {
-    return { items: sourceSubsStore.replace(req.body?.items ?? []) } satisfies SourceSubscriptionsPayload;
-  } catch (e) {
-    return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
-  }
-});
+// `B21` 源订阅地址簿（GET 列表 / PUT 整体替换）—— R46 搬出为簇文件（注册位置不变）
+registerSourceSubscriptionRoutes(app, { store: sourceSubsStore });
 
 // 批4 C4-8 / Task5：TVBox 路由簇（`routes/tvbox/{subscriptions,cookies,parse,jar-proxy,assets}.ts`）。
 // 9 段注册在 `app.ts` 里本来就被其它簇隔开 ⇒ 逐个注册函数，调用点留在原位置，保 printRoutes 顺序。
@@ -1463,232 +1446,13 @@ const remoteBrowserRoutes = createRemoteBrowserRoutes(app, { dataDir: DATA_DIR }
 remoteBrowserRoutes.registerRemoteBrowser();
 
 /**
- * **段评（fixture 先行）** —— 用户 2026-12-08：源库 944 条里 `reviewRule` 为 0，
- * 先用内置 fixture 把「统计 → 气泡 → 详情」链路跑通；真实源到位后走 `/api/sources/:id/review/*`。
+ * **段评（fixture 先行）** —— R46 三条路由搬出为 `routes/review/fixture.ts`（注册位置不变）。
+ * 用户 2026-12-08：源库 944 条里 `reviewRule` 为 0，先用内置 fixture 把链路跑通。
  */
-app.get('/api/review/fixture/chapter', async (_req, reply) => {
-  return reply.header('content-type', 'text/html; charset=utf-8').send(FIXTURE_HTML);
-});
+registerReviewFixtureRoutes(app);
 
-app.post('/api/review/fixture/run', async () => ({ ok: true, ...(await runFixture()) }));
-
-app.get('/api/review/fixture/rule', async () => ({ ok: true, rule: FIXTURE_RULE }));
-
-/**
- * `#1079` 源是否声明了某个可选能力函数（`mainJs` 或 `jsLib` 任一）。
- *
- * 段评历史上只认 JS 源（`mainJs`）；但七猫这类**规则源**把公共脚本放 `jsLib`，
- * 规则引擎本来就把 jsLib 注入同一求值作用域（`<js>` 规则可直接调用）。
- * 判据与引擎 `jsSource.sourceHasFunction` 一致，这里为路由做同一份判定。
- *
- * `#1080` 再加一条：**引擎内置补丁**也算（函数收在 `review-patches.ts`，源包升级覆盖 jsLib 也不丢）。
- */
-function sourceDeclaresFn(
-  raw: { mainJs?: unknown; jsLib?: unknown; bookSourceUrl?: unknown; bookSourceName?: unknown } | undefined,
-  fn: string,
-): boolean {
-  const re = new RegExp(`function\\s+${fn}\\s*\\(`);
-  if (re.test(String(raw?.mainJs ?? '')) || re.test(String(raw?.jsLib ?? ''))) return true;
-  return hasReviewPatch(
-    { bookSourceUrl: String(raw?.bookSourceUrl ?? ''), bookSourceName: String(raw?.bookSourceName ?? '') },
-    fn,
-  );
-}
-
-app.post<{ Params: { id: string }; Body: { url?: string; chapterUrl?: string; title?: string } }>(
-  '/api/sources/:id/review/summary',
-  async (req, reply) => {
-    const sid = String(req.params.id ?? '');
-    const url = String(req.body?.chapterUrl ?? req.body?.url ?? '');
-    if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: 'BAD_URL' });
-    const src = hub.sources.get(sid) as { raw?: unknown } | undefined;
-    const raw = (src?.raw ?? {}) as {
-      ruleReview?: unknown; mainJs?: string; jsLib?: string;
-      bookSourceUrl?: string; bookSourceName?: string;
-    };
-    /**
-     * **JS 源优先**（`#979`）：单文件 JS 源用 `getReviewSummary(chapter, book)`，
-     * 结果形状由引擎统一成 `{counts,keys}`；没有该函数的 JS 源再退回规则路（`ruleReview`）。
-     * `#1079`：`jsLib` 里声明同名函数也算（七猫=规则源+jsLib）。
-     */
-    const isJs = sourceDeclaresFn(raw, 'getReviewSummary');
-    if (isJs) {
-      try {
-        const out = await hub.run(
-          'reviewSummary',
-          sid,
-          { action: 'reviewSummary', id: JSON.stringify({ chapterUrl: url, bookUrl: req.body?.url ?? url }) },
-        );
-        return { ok: true, summary: out };
-      } catch (e) {
-        return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
-      }
-    }
-    const rules = raw.ruleReview;
-    if (!rules) return reply.code(400).send({ error: '该源没有段评规则（ruleReview / getReviewSummary）' });
-    try {
-      const port = process.env.PORT || '3100';
-      /**
-       * `#1078` 统计页的取法按上游 `ReadBookActivity`（L2661）：有 `reviewSummaryUrl` 就抓它
-       * （相对章节地址解析）；**没有**则退回「引擎正文的原始产物」——
-       * 有的聚合站把段评注释塞在渲染后的正文里（`<!--comment ident="…" count="N"-->`），
-       * 抓章节 URL 拿不到，只有 `content` 动作按 `wantRaw` 吐的 `rawHtml` 才有。
-       */
-      const sumRule = String((rules as { reviewSummaryUrl?: string | null }).reviewSummaryUrl ?? '').trim();
-      let sumUrl = '';
-      if (sumRule) {
-        try {
-          sumUrl = new URL(sumRule, url).toString();
-        } catch {
-          sumUrl = '';
-        }
-      }
-      let html = '';
-      let base = url;
-      if (sumUrl) {
-        const r = await fetch(`http://127.0.0.1:${port}/api/proxy?u=${encodeURIComponent(sumUrl)}&sid=${encodeURIComponent(sid)}`);
-        if (!r.ok) throw new Error(`取页失败 HTTP ${r.status}`);
-        html = await r.text();
-        base = sumUrl;
-      } else {
-        const out = (await hub.run('content', sid, {
-          action: 'content',
-          id: JSON.stringify({
-            chapterUrl: url,
-            title: String(req.body?.title ?? ''),
-            wantRaw: true,
-          }),
-        })) as { rawHtml?: string };
-        html = String(out?.rawHtml ?? '');
-        if (!html) throw new Error('取不到含段评的正文（该源未返回 rawHtml，且没有 reviewSummaryUrl）');
-      }
-      return { ok: true, ...(await reviewSummaryOf(html, rules as never, base)) };
-    } catch (e) {
-      return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
-    }
-  },
-);
-
-/**
- * **批量正文**（`#979` 收尾）：仅单文件 JS 源（`getContentBatch`）支持；
- * 其它引擎返回 501，调用方据此退回「逐章 content」。
- */
-app.post<{
-  Params: { id: string };
-  Body: { bookUrl?: string; name?: string; chapters?: Array<{ url: string; title?: string; index?: number }> };
-}>('/api/sources/:id/content-batch', async (req, reply) => {
-  const sid = String(req.params.id ?? '');
-  const src = hub.sources.get(sid) as { raw?: unknown } | undefined;
-  const raw = (src?.raw ?? {}) as { mainJs?: string };
-  if (typeof raw.mainJs !== 'string' || !/function\s+getContentBatch\s*\(/.test(raw.mainJs)) {
-    return reply.code(501).send({ error: '该源不支持批量正文（getContentBatch）' });
-  }
-  try {
-    const out = await hub.run('contentBatch', sid, {
-      action: 'contentBatch',
-      id: JSON.stringify({
-        bookUrl: String(req.body?.bookUrl ?? ''),
-        name: String(req.body?.name ?? ''),
-        chapters: Array.isArray(req.body?.chapters) ? req.body!.chapters : [],
-      }),
-    });
-    return { ok: true, ...(out as unknown as Record<string, unknown>) };
-  } catch (e) {
-    return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
-  }
-});
-
-app.post<{
-  Params: { id: string };
-  Body: { chapterUrl?: string; paraIndex?: number; paraData?: string; reviewId?: string; page?: number };
-}>('/api/sources/:id/review/replies', async (req, reply) => {
-  const sid = String(req.params.id ?? '');
-  const src = hub.sources.get(sid) as { raw?: unknown } | undefined;
-  const raw = (src?.raw ?? {}) as {
-    mainJs?: string; jsLib?: string; bookSourceUrl?: string; bookSourceName?: string;
-  };
-  if (!sourceDeclaresFn(raw, 'getReviewReplies')) {
-    return { ok: true, replies: { items: [] } }; // 可选能力：没有就空，不报错
-  }
-  try {
-    const out = await hub.run('reviewReplies', sid, {
-      action: 'reviewReplies',
-      id: JSON.stringify({
-        chapterUrl: String(req.body?.chapterUrl ?? ''),
-        paraIndex: Number(req.body?.paraIndex ?? 1) || 1,
-        paraData: String(req.body?.paraData ?? ''),
-        reviewId: String(req.body?.reviewId ?? ''),
-        page: Number(req.body?.page ?? 1) || 1,
-      }),
-    });
-    return { ok: true, replies: out };
-  } catch (e) {
-    return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
-  }
-});
-
-app.post<{
-  Params: { id: string };
-  Body: { url?: string; chapterUrl?: string; paraIndex?: number; paraData?: string; page?: number };
-}>(
-  '/api/sources/:id/review/detail',
-  async (req, reply) => {
-    const sid = String(req.params.id ?? '');
-    const url = String(req.body?.chapterUrl ?? req.body?.url ?? '');
-    if (!/^https?:\/\//i.test(url)) return reply.code(400).send({ error: 'BAD_URL' });
-    const src = hub.sources.get(sid) as { raw?: unknown } | undefined;
-    const raw = (src?.raw ?? {}) as {
-      ruleReview?: unknown; mainJs?: string; jsLib?: string;
-      bookSourceUrl?: string; bookSourceName?: string;
-    };
-    const isJs = sourceDeclaresFn(raw, 'getReviewDetail');
-    if (isJs) {
-      try {
-        const out = await hub.run(
-          'reviewDetail',
-          sid,
-          {
-            action: 'reviewDetail',
-            id: JSON.stringify({
-              chapterUrl: url,
-              paraIndex: Number(req.body?.paraIndex ?? 1) || 1,
-              paraData: req.body?.paraData ?? '',
-              page: Number(req.body?.page ?? 1) || 1,
-            }),
-          },
-        );
-        return { ok: true, detail: out };
-      } catch (e) {
-        return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
-      }
-    }
-    const rules = raw.ruleReview;
-    if (!rules) return reply.code(400).send({ error: '该源没有段评规则（ruleReview / getReviewDetail）' });
-    try {
-      const paraIndex = Number(req.body?.paraIndex ?? 1) || 1;
-      const page = Number(req.body?.page ?? 1) || 1;
-      /**
-       * `#1077` 详情地址按段落键拼（`{{paraData}}` / `{{paraIndex}}` / `{{page}}`，见 core
-       * `reviewDetailUrlOf`）。配了 `reviewDetailUrl` 的源，详情**不在章节页**——此前固定抓
-       * 章节 URL，这类源永远拿不到详情；没配则回落章节 URL（老行为不变）。
-       */
-      const target =
-        reviewDetailUrlOf(rules as never, {
-          chapterUrl: url,
-          key: String(req.body?.paraData ?? ''),
-          paraIndex,
-          page,
-        }) || url;
-      const port = process.env.PORT || '3100';
-      const r = await fetch(`http://127.0.0.1:${port}/api/proxy?u=${encodeURIComponent(target)}&sid=${encodeURIComponent(sid)}`);
-      if (!r.ok) throw new Error(`取页失败 HTTP ${r.status}`);
-      const html = await r.text();
-      return { ok: true, ...(await reviewDetailOf(html, rules as never, target)) };
-    } catch (e) {
-      return reply.code(500).send({ error: e instanceof Error ? e.message : String(e) });
-    }
-  },
-);
+// R46：段评（真实源）四条路由 + sourceDeclaresFn 判定搬到 routes/sources/review.ts（注册位置不变）
+registerSourceReviewRoutes(app, { hub });
 
 remoteBrowserRoutes.registerRemoteBrowserStatus();
 
@@ -2286,23 +2050,8 @@ app.post<{ Body: { raw?: Record<string, unknown> } }>('/api/doctor/inspect', asy
   return { ok: true, kind, counts, findings };
 });
 
-/**
- * `#1041` **工坊「能力缺口」面板**：按「方法 × 源数」聚合全量源的 L131 缺口。
- *
- * 与 `scripts/source-doctor.mts` 读**同一份判据**（core `summarizeJavaGaps` → L131 `missingJavaUsages`），
- * 这里只负责给语料：当前源库的全部源（与 CLI 默认口径一致），`refs` 给全（源 × 字段）⇒ 点一条能定位。
- *
- * ⚠️ 产品输出**不脱敏**：源名/字段路径照实给（用户本地独立使用，信息必须准确）。
- * 与「入库文件脱敏」是两件事，别互相串（见 `docs/ref/privacy-inventory-2026-12-12.md` §8）。
- */
-app.get('/api/doctor/java-gaps', async () => {
-  const rows = hub.sources.list().map((s) => ({
-    id: s.id,
-    name: s.name ?? s.id,
-    raw: (s.raw ?? {}) as Record<string, unknown>,
-  }));
-  return { ok: true, ...summarizeJavaGaps(rows) };
-});
+// `#1041` 工坊「能力缺口」面板 —— R46 搬出为 `routes/doctor/gaps.ts`（注册位置不变）
+registerDoctorGapRoutes(app, { hub });
 
 /* ------------------------------------------------------------------ */
 /* `#552` 源医生 v2-F：离线巡检（定时 + 落盘 + 播报出口）                */
@@ -2353,52 +2102,10 @@ const doctorPatrol = createDoctorPatrol({
 });
 
 /**
- * **巡检结果出口**（前端轮询用）。
- *
- * `?since=<ms>` = 前端「已消费到哪一轮」的游标 ⇒ 只有 `at > since` 才带 `toast`，
- * 否则同一条播报会每 5 分钟弹一次（这正是「轮询方案」必须解决的唯一问题）。
- * 关掉开关时显式回 `disabled` —— 「没有数据」不能看起来像「坏了」。
+ * `#552`/`#558` 巡检**状态出口 + 间隔配置**（4 条路由）—— R46 搬出为
+ * `routes/doctor/patrol-status.ts`（注册位置不变：巡检实例构造之后、源变量簇之前）。
  */
-app.get<{ Querystring: { since?: string } }>('/api/doctor/patrol', async (req) => {
-  const n = Number(req.query.since ?? '');
-  return doctorPatrol.view(Number.isFinite(n) && n > 0 ? n : undefined);
-});
-
-/** 手动触发一轮（用户不想等下一个间隔；也用于验证巡检本身有没有在工作） */
-app.post('/api/doctor/patrol/run', async () => {
-  const snap = await doctorPatrol.run();
-  if (!snap) return { ok: false, error: 'PATROL_FAILED（看服务端日志）' };
-  return { ok: true, ...doctorPatrol.view() };
-});
-
-/**
- * `#558` **巡检间隔**（用户：「巡检频率太高，设置页提供接口」）。
- *
- * 只给四档：24h / 3天 / 7天 / 30天，默认 7 天。取回的值里同时带「当前生效」与「选项」，
- * 前端不必自己算 —— 也避免前端硬编码一份档位、后端另一份（两处漂移）。
- */
-app.get('/api/doctor/patrol/config', async () => ({
-  hours: patrolHours(DATA_DIR),
-  options: PATROL_HOUR_OPTIONS,
-  defaultHours: PATROL_DEFAULT_HOURS,
-  everyMs: doctorPatrol.everyMs(),
-  /** 环境变量钉死了就不让改（改了也不生效，说清楚比让人白点一次好） */
-  pinned: Number(process.env['YUEDU_DOCTOR_PATROL_EVERY_MS'] ?? '') > 0,
-}));
-
-app.post<{ Body: { hours?: number } }>('/api/doctor/patrol/config', async (req, reply) => {
-  if (Number(process.env['YUEDU_DOCTOR_PATROL_EVERY_MS'] ?? '') > 0) {
-    return reply.code(409).send({
-      error: 'PINNED_BY_ENV',
-      detail: '巡检间隔被环境变量 YUEDU_DOCTOR_PATROL_EVERY_MS 钉住了，改设置不会生效',
-    });
-  }
-  const hours = Number(req.body?.hours);
-  const w = setPatrolHours(DATA_DIR, hours);
-  if (!w.ok) return reply.code(400).send({ error: 'BAD_HOURS', detail: w.error });
-  const ms = doctorPatrol.setEveryMs(hours * 3_600_000);
-  return { ok: true, hours, options: PATROL_HOUR_OPTIONS, everyMs: ms };
-});
+registerDoctorPatrolStatusRoutes(app, { dataDir: DATA_DIR, patrol: doctorPatrol });
 
 sourceClusters.variable();
 // `#692` Body 新增 `checkSearch` / `checkDiscovery`（二选一，一次只跑一条链）与 `explorePick`（指定发现分类）。
