@@ -33,6 +33,11 @@ export * from './login-v2';
 export * from './types';
 export * from './user-data';
 
+// ── R53 放行：错误码 → 人话（唯一实现，只 `import type`，无运行时依赖）─────────
+//   为什么放契约层：服务端（日志/回执）与 Web（toast/错误面板）必须说同一句话；
+//   而 Web 只能从这里取实现型模块（见文件头「已知的放行」的同一套自证标准）。
+export * from './human-error';
+
 // ── P0（解耦加固）：`/api/*` 的请求/响应 DTO ────────────────────────────────
 //   为什么在这里：那一层通道的两端（`apps/server` 与 `apps/web`）都要拿同一份声明，
 //   否则改字段名编译器不知道（见 `../../../../docs/ref/engine-frontend-decoupling-2026-12-12.md` §2.1）。

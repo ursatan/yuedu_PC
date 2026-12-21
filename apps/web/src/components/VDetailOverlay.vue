@@ -22,6 +22,8 @@ import RichIntro from './RichIntro.vue';
 import { useReaderStore, itemKey } from '../stores/reader';
 import { imgSrc } from '../utils/img';
 import { pushEscLayer } from '../utils/esc-layer';
+// R53（B10）：详情失败文案走「错误码 → 人话」，不再直接把 `NETWORK@request` 丢给用户
+import { humanizeThrown } from '@yuedu/core/contract';
 
 const vod = useVodStore();
 const player = usePlayerStore();
@@ -110,7 +112,7 @@ async function load(): Promise<void> {
       playAt(li, ei < 0 ? 0 : ei);
     }
   } catch (e) {
-    errMsg.value = '详情加载失败：' + String(e instanceof Error ? e.message : e);
+    errMsg.value = '详情加载失败：' + humanizeThrown(e);
   } finally {
     loading.value = false;
   }

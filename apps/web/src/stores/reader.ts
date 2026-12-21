@@ -39,6 +39,8 @@ import {
 } from '../utils/user-map';
 // `#750` 详情合并语义抽成纯函数（含回归锁），语义说明见 utils/detail-merge.ts 文件头
 import { mergeDetail } from '../utils/detail-merge';
+// R53（B10）：详情/正文/换源失败统一「错误码 → 人话」（唯一实现：`@yuedu/core/contract`）
+import { humanizeThrown } from '@yuedu/core/contract';
 import {
   getPrefs as getPrefsRemote,
   patchPrefs as patchPrefsRemote,
@@ -2381,7 +2383,7 @@ export const useReaderStore = defineStore('reader', () => {
       // 影视：**不**在详情打开时写观影历史 —— 只有真正起播才记录（`stores/player.ts#playAt`）。
       // 否则「删掉的观影历史」会在用户再打开一次详情时被无条件重建。
     } catch (e) {
-      detailErr.value = '详情加载失败：' + String(e instanceof Error ? e.message : e);
+      detailErr.value = '详情加载失败：' + humanizeThrown(e);
     } finally {
       detailLoading.value = false;
       // `#294` 目录到位 ⇒ 同步「上次读到哪」，详情页的目录据此高亮 + 滚到该章
@@ -2640,7 +2642,7 @@ export const useReaderStore = defineStore('reader', () => {
        * `#667` 提示里写明「已自动重试」——否则用户只会看到一句技术错误，
        * 误以为「快捷键坏了 / 卡在上一章」。
        */
-      detailErr.value = '正文加载失败（已自动重试一次）：' + String(e instanceof Error ? e.message : e);
+      detailErr.value = '正文加载失败（已自动重试一次）：' + humanizeThrown(e);
     } finally {
       // `#674` 只有「最新那次」才有资格结束 loading（否则旧请求一结束就把转圈关掉，新章还在路上）
       if (!stale()) contentLoading.value = false;
@@ -3293,7 +3295,7 @@ export const useReaderStore = defineStore('reader', () => {
     } catch (e) {
       // 兜底必须留痕（铁律 3）：取页失败要给可见原因，不能留一片空白
       chapter.value = { title, paragraphs: [] };
-      detailErr.value = String(e instanceof Error ? e.message : e);
+      detailErr.value = humanizeThrown(e);
     } finally {
       contentLoading.value = false;
     }
@@ -3451,7 +3453,7 @@ export const useReaderStore = defineStore('reader', () => {
       if (read && lastIdx0 >= 0) void openChapter(chs[lastIdx0]!);
     } catch (e) {
       // 本地有数据时网络失败不该把已有目录抹掉（离线也能继续读）
-      detailErr.value = detailFromCache.value ? '' : '详情加载失败：' + String(e instanceof Error ? e.message : e);
+      detailErr.value = detailFromCache.value ? '' : '详情加载失败：' + humanizeThrown(e);
     } finally {
       detailLoading.value = false;
       // `#294` 异常路径也同步一次（本地有缓存时 detail 仍可用）
@@ -3624,7 +3626,7 @@ export const useReaderStore = defineStore('reader', () => {
       }
       if (target) await openChapter(target);
     } catch (e) {
-      detailErr.value = '换源失败：' + String(e instanceof Error ? e.message : e);
+      detailErr.value = '换源失败：' + humanizeThrown(e);
     } finally {
       detailLoading.value = false;
     }

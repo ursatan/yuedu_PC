@@ -117,7 +117,8 @@ describe('第 2 组 目录（useReaderChapters）基线', () => {
       store.chapter = { title: '第一章', paragraphs: ['正文'] };
       store.detail = { id: 'book-1', title: '测试书', chapters: [], tocError: 'RULE_PARSE' };
     });
-    expect(w.find('.rd-toc .empty').text()).toBe('目录解析失败：RULE_PARSE');
+    // R53：`tocError` 里的引擎码要先翻人话（用户 2026-12-21：界面不许出现 `RULE_PARSE@parse` 这类内部串）
+    expect(w.find('.rd-toc .empty').text()).toBe('目录解析失败：规则解析失败');
   });
 
   test('5) `tocError` + 有章节 ⇒ 一行轻提示「目录可能不全」，不占空态（`#769`）', async () => {

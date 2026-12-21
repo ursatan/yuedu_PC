@@ -5,6 +5,8 @@ import { androidToast } from './android-toast';
 import { requestVerification } from './utils/verification-gate';
 // `#208` ⑤ UI 集成：口令解码与直链规则类型来自契约层（深路径入口，见 `core/contract/index.ts` 的「两处放行」）
 import type { DirectLinkUploadRule, SourceHealth } from '@yuedu/core/contract';
+// R53：错误码 → 人话的唯一实现也在契约层（纯函数，无 node: 依赖，放行依据见 `contract/index.ts`）
+import { humanizeErrorText } from '@yuedu/core/contract';
 // P0（解耦加固）：`/api/*` 的请求/响应 DTO 已收进契约层（`@yuedu/core/contract/api`）。
 // 这里**原样 re-export** ⇒ 调用方（views/stores）继续从 `../api` 取类型，import 路径不必改；
 // 服务端用的是同一份声明，改字段名两侧会一起报错（此前只有跑起来才知道）。
@@ -843,12 +845,13 @@ export async function verifyCodeRefresh(id: string): Promise<boolean> {
 
 
 /**
- * **`#226`：把 `/api/run` 失败的「人话原因」拼进错误文本**（此前整条链路都丢掉了它）。
+ * **`#226`**：把 `/api/run` 失败的「人话原因」拼进错误文本；**R53** 起统一走 core 的码表。
  *
- * 服务端已经给出了可读原因（`detail.input`，如「TLS 证书链无法验证（站点证书问题）」），
- * 但 `runAction` 只抛 `j.error`（形如 `NETWORK@request`）⇒ 界面上只剩一串标签，
- * 用户分不清是「域名失效」「超时」还是「证书链不完整」—— 而**后者浏览器能开、引擎打不开**，
- * 差别全在 `detail.input` 里。这条对**所有错误类别**生效（不是给某一个源打补丁）。
+ * 服务端给出可读原因（`detail.input`，如「TLS 证书链无法验证（站点证书问题）」），
+ * 而 `runAction` 曾只抛 `j.error`（形如 `NETWORK@request`）⇒ 界面上只剩一串标签。
+ * R53 起：**标签先翻成人话**（`humanizeErrorText`，唯一实现在 `@yuedu/core/contract`），
+ * 用户不再看到 `@request` 这类内部阶段名；证书/DNS/超时/拒连的解释也由码表给，
+ * 这里不再各写一份（原先那句证书说明已下沉到 `contract/human-error.ts` 的 `NETWORK_HINTS`）。
  */
 /** 导出只为可测（纯函数，无副作用）；调用方仍走 `runAction` */
 export function describeRunError(j: unknown, status: number): string {
@@ -856,13 +859,9 @@ export function describeRunError(j: unknown, status: number): string {
   const tag = String(obj.error ?? status);
   const detail = (obj.detail ?? {}) as Record<string, unknown>;
   const reason = typeof detail.input === 'string' ? detail.input.trim() : '';
-  if (!reason || tag.includes(reason)) return tag;
-  // 证书类：补一句用户能懂的解释。★ 不做「忽略证书校验」的开关 —— 那是安全妥协
-  // （Legado 上游也没有），站点自己在 nginx 上补中间证书才是正解。
-  const hint = /证书|certificate|TLS|SSL/i.test(reason)
-    ? '（站点证书链不完整：浏览器会自动补全缺失的中间证书，引擎不做补全 ⇒ 浏览器能开、这里打不开。属站点侧问题）'
-    : '';
-  return `${tag} · ${reason}${hint}`;
+  if (!reason || tag.includes(reason)) return humanizeErrorText(tag);
+  // 把原因并进标签再翻译：`CODE@stage：原因` ⇒ core 据此补「多半是…」的可行动解释
+  return humanizeErrorText(`${tag}：${reason}`);
 }
 
 /**

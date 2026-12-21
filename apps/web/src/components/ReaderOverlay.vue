@@ -1,6 +1,8 @@
 ﻿<script setup lang="ts">
 import { onBeforeUnmount, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
+// R53（B10）：目录/正文的失败原因走「错误码 → 人话」（唯一实现：`@yuedu/core/contract`）
+import { humanizeErrorText } from '@yuedu/core/contract';
 import { useReaderSheet } from '../composables/useReaderSheet';
 // 批5 P2 第 2 组：目录派生（筛选 / 正倒序 / 当前章）
 import { useReaderChapters } from '../composables/useReaderChapters';
@@ -1438,7 +1440,7 @@ const tocLoadingNow = computed(() => r.contentLoading || r.detailLoading);
 const tocEmptyHint = computed(() => {
   if (tocFilter.value.trim()) return `没有匹配「${tocFilter.value}」的章节`;
   const err = r.detail?.tocError;
-  if (err) return `目录解析失败：${err}`;
+  if (err) return `目录解析失败：${humanizeErrorText(err)}`;
   // `#152`：详情/目录请求期间有文本响应被体积护栏截断 ⇒ 目录可能「少了一截」甚至整个取不到。
   //  这与「站点返回空 / 源失效」是两回事（前者调大 YUEDU_NET_MAX_BODY_MB 就能好），必须分开说。
   const nt = r.detail?.netTruncated;

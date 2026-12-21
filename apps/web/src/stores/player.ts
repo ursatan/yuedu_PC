@@ -22,6 +22,8 @@ import { runAction, resolveMediaPage } from '../api';
 import { MEDIA_EXT_RE } from '@yuedu/core/media-shape';
 // `#433` 播放 API 边界的「播放器页包直链」解包 + 格式推断（与引擎共用 core 唯一实现）
 import { inferPlayFormat, unwrapPlayerUrl } from '@yuedu/core/media-extract';
+// R53（B10）：失败文案统一走 core 的「错误码 → 人话」，界面不再出现 `NETWORK@request` 之类内部串
+import { humanizeThrown } from '@yuedu/core/contract';
 import { useReaderStore } from './reader';
 
 /** 一集 / 一章 */
@@ -219,7 +221,7 @@ export const usePlayerStore = defineStore('player', () => {
       }
     } catch (e) {
       if (my !== seq) return;
-      err.value = '播放失败：' + String(e instanceof Error ? e.message : e).slice(0, 120);
+      err.value = '播放失败：' + humanizeThrown(e).slice(0, 160);
     } finally {
       if (my === seq) loading.value = false;
     }
@@ -327,7 +329,7 @@ export const usePlayerStore = defineStore('player', () => {
         })
         .catch((e) => {
           if (my !== seq || !open.value) return;
-          err.value = '播放失败：' + String(e instanceof Error ? e.message : e).slice(0, 120);
+          err.value = '播放失败：' + humanizeThrown(e).slice(0, 160);
         })
         .finally(() => {
           if (my === seq) loading.value = false;
@@ -365,7 +367,7 @@ export const usePlayerStore = defineStore('player', () => {
       })
       .catch((e) => {
         if (my !== seq || !open.value) return;
-        err.value = '播放失败：' + String(e instanceof Error ? e.message : e).slice(0, 120);
+        err.value = '播放失败：' + humanizeThrown(e).slice(0, 160);
       })
       .finally(() => {
         if (my === seq) loading.value = false;
