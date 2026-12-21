@@ -42,6 +42,8 @@ const {
 } = require('electron');
 const lib = require('./desktop-lib');
 const viewpoolLib = require('./lib-webview-pool');
+// R48：升级 MVP（清单/版本比较/sha256 校验/换名脚本）—— 设计与边界见 docs/ref/R48-release-trust-review.md
+const updater = require('./updater');
 // 启动期崩溃落盘（桌面端黑屏时排查用）
 process.on('uncaughtException', (e) => {
   try { require('node:fs').appendFileSync(path.join(os.tmpdir(), 'yuedu-main-crash.log'), new Date().toISOString() + ' ' + String(e && e.stack || e) + String.fromCharCode(10)); } catch { /* ignore */ }
@@ -865,6 +867,8 @@ const TRAY_ACTIONS = {
     rebuildTrayMenu();
   },
   settings: () => openSettingsWindow(),
+  // R48：检查更新（`YUEDU_UPDATER=0` 时连菜单项都不出现，见 rebuildTrayMenu 的 updater 位）
+  'check-update': () => { void checkForUpdate(); },
   quit: () => quitApp(),
 };
 
@@ -879,6 +883,8 @@ function rebuildTrayMenu() {
     autoLaunch: autoLaunchState().openAtLogin,
     // 用户 2026-12-07：托盘菜单显示版本号（与「设置 · 关于」同源 = app.getVersion()）
     version: (() => { try { return app.getVersion(); } catch { return ''; } })(),
+    // R48：升级入口是否可见（opt-out 用 `YUEDU_UPDATER=0`，不是点进去才报错）
+    updater: updater.updaterEnabled(process.env),
   });
   const template = spec.map((it) => {
     if (it.type === 'separator') return { type: 'separator' };
@@ -897,6 +903,134 @@ function notifyTray(title, content) {
   log('[tray]', title, '·', content);
   if (!tray) return;
   try { tray.displayBalloon({ title, content }); } catch (e) { log('[tray] 气泡提示失败：', msg(e)); }
+}
+
+/**
+ * R48 **检查更新**（托盘菜单手动触发；设计见 `docs/ref/R48-release-trust-review.md`）。
+ *
+ * 四道闸，缺一不可：
+ *  ① `YUEDU_UPDATER=0` ⇒ 直接不执行（菜单项本来也不渲染）；
+ *  ② 清单与 sha256 都拿到才下载（`loadManifest` 会在缺校验和时抛 `MANIFEST_NO_CHECKSUM`）；
+ *  ③ `stageUpdate` 校验失败 ⇒ **丢弃下载包**，当前版本一个字节都不动；
+ *  ④ 安装目录不可写（装在 Program Files）⇒ 提示手动下载，不生成换名脚本。
+ *
+ * 替换动作**不在主进程里做**：exe 正在运行改不了自己的目录，且马上要 `app.quit()`；
+ * 由 PowerShell 脚本在退出后接手（备份 → 解压 → 失败回滚 → 启动新版）。
+ */
+async function checkForUpdate() {
+  if (!updater.updaterEnabled(process.env)) {
+    notifyTray('自动更新已关闭', 'YUEDU_UPDATER=0 ⇒ 请到发布页手动下载');
+    return;
+  }
+  if (!app.isPackaged) {
+    dialog.showMessageBoxSync({
+      type: 'info',
+      title: '检查更新',
+      message: '开发态不执行升级',
+      detail: '请用打包版（release 目录里的 YueDu.exe）验证更新链路；开发树里的 exe 路径不是发布形态。',
+    });
+    return;
+  }
+  const current = (() => { try { return app.getVersion(); } catch { return ''; } })();
+  let manifest;
+  try {
+    manifest = await updater.loadManifest({ manifestUrl: updater.manifestUrl(process.env) });
+  } catch (e) {
+    log('[update] 取清单失败：', msg(e));
+    dialog.showMessageBoxSync({
+      type: 'warning',
+      title: '检查更新失败',
+      message: '取不到更新清单',
+      detail: `${msg(e)}\n（可用 YUEDU_UPDATE_MANIFEST 指向自建镜像；YUEDU_UPDATER=0 可完全关闭更新）`,
+    });
+    return;
+  }
+  if (!updater.isNewer(manifest.version, current)) {
+    dialog.showMessageBoxSync({
+      type: 'info',
+      title: '检查更新',
+      message: '已是最新版本',
+      detail: `当前 ${current} · 最新 ${manifest.version}`,
+    });
+    return;
+  }
+  const asset = updater.pickAsset(manifest);
+  const agree = dialog.showMessageBoxSync(mainWindow || undefined, {
+    type: 'question',
+    title: '发现新版本',
+    buttons: ['下载并安装', '稍后'],
+    defaultId: 0,
+    cancelId: 1,
+    message: `发现新版本 ${manifest.version}（当前 ${current}）`,
+    detail: `将下载 ${asset ? asset.name : '安装包'} 并校验 sha256；校验不通过会丢弃下载包，当前版本不受影响。安装时应用会重启一次。`,
+  });
+  if (agree !== 0) return;
+
+  const destDir = path.join(app.getPath('userData'), 'updates', manifest.version);
+  let staged;
+  try {
+    staged = await updater.stageUpdate({ manifest, destDir, currentVersion: current });
+  } catch (e) {
+    staged = { ok: false, reason: 'STAGE_FAILED', error: msg(e) };
+  }
+  if (!staged.ok) {
+    const why =
+      staged.reason === 'SHA256_MISMATCH'
+        ? `校验和不匹配，已丢弃下载包（清单 ${String(staged.expected || '').slice(0, 12)}… / 实际 ${String(staged.actual || '').slice(0, 12)}…）`
+        : staged.reason === 'UP_TO_DATE'
+          ? '已是最新版本'
+          : `${staged.reason || '更新失败'}${staged.error ? '：' + staged.error : ''}`;
+    log('[update] 未执行：', why);
+    dialog.showMessageBoxSync({ type: 'warning', title: '更新未执行', message: why, detail: '当前版本未被改动。' });
+    return;
+  }
+
+  const installDir = path.dirname(process.execPath);
+  if (!updater.writableDir(installDir)) {
+    dialog.showMessageBoxSync({
+      type: 'warning',
+      title: '无法自动更新',
+      message: '安装目录不可写',
+      detail: `${installDir}\n请到发布页手动下载 zip 覆盖解压（自动更新只支持绿色 zip 解压目录）。`,
+    });
+    return;
+  }
+  let script;
+  try {
+    script = updater.writeApplyScript(path.join(path.dirname(staged.file), 'apply-update.ps1'), {
+      target: installDir,
+      zipPath: staged.file,
+      exeName: path.basename(process.execPath),
+      pid: process.pid,
+    });
+  } catch (e) {
+    dialog.showMessageBoxSync({ type: 'error', title: '准备更新失败', message: msg(e), detail: '已下载的包保留在更新目录，可稍后重试。' });
+    return;
+  }
+  const go = dialog.showMessageBoxSync(mainWindow || undefined, {
+    type: 'question',
+    title: '准备就绪',
+    buttons: ['立即重启并更新', '稍后'],
+    defaultId: 0,
+    cancelId: 1,
+    message: `新版本 ${staged.version} 已下载并通过校验`,
+    detail: '点「立即重启并更新」后应用会关闭，由系统脚本完成替换并自动启动新版；失败会自动还原旧版。',
+  });
+  if (go !== 0) return;
+  try {
+    const p = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    p.unref();
+  } catch (e) {
+    dialog.showMessageBoxSync({ type: 'error', title: '启动更新失败', message: msg(e), detail: `可手动运行：${script}` });
+    return;
+  }
+  log('[update] 交给换名脚本，退出主进程：', script);
+  quitting = true;
+  app.quit();
 }
 
 /**

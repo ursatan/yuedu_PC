@@ -33,6 +33,7 @@
       "main.js",
       "preload.js",
       "desktop-lib.js",
+      "updater.js",
       "float-geometry.json",
       "lib-webview-pool.js",
       "lyrics.html",

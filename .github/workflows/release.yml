@@ -76,6 +76,11 @@ jobs:
           YUEDU_RELEASE: '1'
         run: node apps/desktop/prepare-dist.mjs
 
+      # R48（B3）：发版也要过首屏字节门 —— 手工打 tag 时不再需要「记得另跑一次 pnpm build」。
+      # `prepare-dist.mjs` 刚重建过 `apps/web/dist`，这里跑的是同一份产物（与 `pnpm --filter @yuedu/web build` 同口径）。
+      - name: Gate — 首屏字节预算（入口 / vendor-element 不许回涨）
+        run: node apps/web/scripts/check-bundle-budget.mjs
+
       - name: Guard — 产物不得包含源
         run: node scripts/check-release-clean.mjs apps/desktop/web-dist apps/desktop
 
@@ -83,17 +88,45 @@ jobs:
         working-directory: apps/desktop
         run: npx --yes electron-builder --win --config.directories.output=release-ci
 
+      # R48（B3）：校验和与更新清单**一次生成、同一份哈希**（桌面端「检查更新」只读 update.json）。
+      # 生成后立刻自校（清单 ↔ SHA256SUMS ↔ 磁盘三方逐条比对）⇒ 发布前就拦住漂移。
+      - name: Generate SHA256SUMS.txt + update.json（校验和 / 更新清单）
+        shell: bash
+        run: |
+          node scripts/release-checksums.mjs --dir apps/desktop/release-ci --version "$VERSION" \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v$VERSION"
+          node scripts/release-checksums.mjs --check apps/desktop/release-ci
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: yuedu-${{ env.VERSION }}-win
-          path: apps/desktop/release-ci/*.zip
+          path: |
+            apps/desktop/release-ci/*.zip
+            apps/desktop/release-ci/SHA256SUMS.txt
+            apps/desktop/release-ci/update.json
           retention-days: 7
 
       # 用户 2026-12-08：Release 正文必须有「本版要点（日期）」，且**单一来源** = CHANGELOG.public.md
       - name: Generate release body（本版要点 + 说明）
         shell: bash
         run: node scripts/release-notes.mjs "${{ env.VERSION }}"
+
+      # R48：正文末尾附校验和（用户拿到 zip 就能自校，不必再翻附件列表）
+      - name: Append checksums to release body
+        shell: bash
+        run: |
+          {
+            echo ""
+            echo "## 校验和（SHA256）"
+            echo ""
+            echo '```'
+            cat apps/desktop/release-ci/SHA256SUMS.txt
+            echo '```'
+            echo ""
+            echo "自校：Windows PowerShell \`Get-FileHash .\\YueDu-*.zip -Algorithm SHA256\`，与上面逐字比对。"
+            echo "桌面端「检查更新…」会读同一次发布里的 \`update.json\` 并做同样的校验。"
+          } >> release-body.md
 
       - name: Publish GitHub Release
         # 只有「推 tag」或「手动跑且 dry_run=false」才发布；测试跑只留 artifact
@@ -102,7 +135,10 @@ jobs:
         with:
           tag_name: v${{ env.VERSION }}
           name: YueDu ${{ env.VERSION }}
-          files: apps/desktop/release-ci/*.zip
+          files: |
+            apps/desktop/release-ci/*.zip
+            apps/desktop/release-ci/SHA256SUMS.txt
+            apps/desktop/release-ci/update.json
           draft: false
           prerelease: false
           # 正文来自 `scripts/release-notes.mjs`（抽 CHANGELOG.public.md 的对应小节）；

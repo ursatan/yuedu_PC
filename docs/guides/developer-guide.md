@@ -130,7 +130,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 | 现象 | 公开快照 | 内部仓库 | 结论 |
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
-| `scripts/` | 19 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / R35 新增 `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
+| `scripts/` | 20 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / R35 新增 `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / R48 新增 `release-checksums.mjs`） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
 | `docs/` | 14 篇（README + 三册 + 2 个索引 + 6 篇 ADR + 2 篇 ref；连根目录 3 篇共 17 篇），`docs-size` 超标 0 | 802 篇（含内部报告与归档），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
@@ -291,14 +291,29 @@ pnpm --filter @yuedu/desktop dist
 3. 校验 tag 与 `apps/desktop/package.json` 的 `version` 一致。
 4. `node apps/desktop/build-server.mjs`。
 5. `YUEDU_RELEASE=1 node apps/desktop/prepare-dist.mjs`。
-6. `node scripts/check-release-clean.mjs apps/desktop/web-dist apps/desktop`。
-7. `electron-builder --win --config.directories.output=release-ci`。
-8. `node scripts/release-notes.mjs` 生成 `release-body.md`。
-9. `softprops/action-gh-release` 发布 zip。
+6. `node apps/web/scripts/check-bundle-budget.mjs`（R48：发版也过首屏字节门，产物就是上一步刚重建的 `dist`）。
+7. `node scripts/check-release-clean.mjs apps/desktop/web-dist apps/desktop`。
+8. `electron-builder --win --config.directories.output=release-ci`。
+9. `node scripts/release-checksums.mjs --dir apps/desktop/release-ci --version "$VERSION" --base-url …`
+   生成 `SHA256SUMS.txt` + `update.json`，随后同脚本 `--check` 自校（清单 ↔ 校验和 ↔ 磁盘三方一致）。
+10. `node scripts/release-notes.mjs` 生成 `release-body.md`，并把校验和附在正文末尾。
+11. `softprops/action-gh-release` 发布 **zip + `SHA256SUMS.txt` + `update.json`** 三个附件。
 
 版本号规则：`1.0.<YYMMDD><两位序号>`，三处一致（`apps/desktop/package.json`、关于页、zip 名）。当前 Web 包版本 `1.0.26122001`。
 
 > 待实机验证：本轮是 Linux，没有执行 electron-builder 打包与 Windows 绿色包验证；发布工作流在 CI 的 `windows-latest` 上成立。
+
+### 4.3.1 桌面端「检查更新…」（R48 MVP）
+
+托盘菜单 → `检查更新…` → 读 `releases/latest`（或 `YUEDU_UPDATE_MANIFEST` 指向的清单）→ 比版本
+→ 确认后下载 zip 并校验 sha256 → **校验不通过直接丢弃下载包**（当前版本零改动）
+→ 确认重启后生成 `apply-update.ps1`（备份安装目录 → 解压 → 失败回滚 → 启动新版）。
+
+- 只支持**绿色 zip 解压目录**（安装目录不可写时提示手动下载，不动任何文件）；
+- `YUEDU_UPDATER=0|false|off|no` ⇒ 菜单项**不渲染**（不是点进去才报错）；
+- 未签名 exe 更新后首次启动仍可能被 SAC 拦：这不是更新链路能解决的，需要代码签名。
+
+设计与边界（含为什么不用 `electron-updater`）见 `docs/ref/R48-release-trust-review.md`。
 
 ### 4.4 发布前自检
 
@@ -438,7 +453,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**170/170**，35 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R45 复算（数字只引脚本，不手抄）**：`test-count` **4,281**（4,279 通过 / 2 跳过；Windows 本机串行实测，0 fail —— 比 R44 多的 6 条全是本轮新增的行为断言）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
+- **R48 复算（数字只引脚本，不手抄）**：`test-count` **4,294**（4,292 通过 / 2 跳过；Windows 本机串行实测，0 fail —— 比 R45 多的 13 条全是 R48 桌面端升级用例：`apps/desktop/tests/updater.test.mjs`）· `entry-chunk` **360,459 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **170** 例（`node scripts/test-count.mjs --mount`）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。

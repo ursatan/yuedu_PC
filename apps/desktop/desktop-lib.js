@@ -974,6 +974,8 @@ function trayMenuSpec(state) {
       { id: 'open-ui', label: '打开界面' },
       { id: 'restart-server', label: '重启服务' },
       { id: 'settings', label: '服务设置…' },
+      // R48：升级入口（`YUEDU_UPDATER=0` 时传 updater=false ⇒ 整条不出现）
+      ...(s.updater === true ? [{ id: 'check-update', label: '检查更新…' }] : []),
       { id: 'open-data-dir', label: '打开数据目录' },
       { id: 'auto-launch', label: '开机自启', type: 'checkbox', checked: !!s.autoLaunch },
       { type: 'separator' },
@@ -995,6 +997,8 @@ function trayMenuSpec(state) {
     { id: 'open-data-dir', label: '打开数据目录' },
     { id: 'auto-launch', label: '开机自启', type: 'checkbox', checked: !!s.autoLaunch },
     { id: 'settings', label: '桌面端设置…' },
+    // R48：升级入口（同上：默认不出现，只有明确传 updater=true 才渲染）
+    ...(s.updater === true ? [{ id: 'check-update', label: '检查更新…' }] : []),
     { type: 'separator' },
     { id: 'quit', label: '退出阅读' },
   );
