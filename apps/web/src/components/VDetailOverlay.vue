@@ -167,26 +167,41 @@ const introLong = computed(() => String(detail.value?.summary ?? '').length > 18
 const introEl = ref<HTMLElement | null>(null);
 const introOverflow = ref(false);
 let introObserver: ResizeObserver | null = null;
+let introTimers: Array<ReturnType<typeof setTimeout>> = [];
 function measureIntro(): void {
   const el = introEl.value;
   if (!el || introExpanded.value) return; // 展开态不判（否则按钮会被判没，收不回去）
   introOverflow.value = el.scrollHeight - el.clientHeight > 4;
 }
+/**
+ * 多处延时重测：`RichIntro` 的图片/iframe/字体是**异步**长高的，容器自身盒子不变 ⇒
+ * 只观察容器收不到通知（R50 的漏判就出在这里：用户截图里简介被裁但没按钮）。
+ * 这里同时观察**第一个子元素**（内容盒子），并在 0/80/300/900ms 各补一次。
+ */
+function scheduleIntroMeasure(): void {
+  for (const t of introTimers) clearTimeout(t);
+  introTimers = [0, 80, 300, 900].map((ms) => setTimeout(measureIntro, ms));
+}
 onMounted(() => {
   measureIntro();
   if (typeof ResizeObserver !== 'undefined') {
     introObserver = new ResizeObserver(() => measureIntro());
-    if (introEl.value) introObserver.observe(introEl.value);
+    if (introEl.value?.firstElementChild) introObserver.observe(introEl.value.firstElementChild);
   }
+  scheduleIntroMeasure();
 });
-onBeforeUnmount(() => { introObserver?.disconnect(); introObserver = null; });
+onBeforeUnmount(() => {
+  introObserver?.disconnect();
+  introObserver = null;
+  for (const t of introTimers) clearTimeout(t);
+  introTimers = [];
+});
 watch(
   () => detail.value?.summary,
   () => {
-    // 详情替换后 DOM 才更新（flush: 'post'）⇒ 重新挂观察者再量一次
     introObserver?.disconnect();
-    if (introEl.value && introObserver) introObserver.observe(introEl.value);
-    measureIntro();
+    if (introEl.value?.firstElementChild && introObserver) introObserver.observe(introEl.value.firstElementChild);
+    scheduleIntroMeasure();
   },
   { flush: 'post' },
 );
@@ -513,13 +528,14 @@ const posterAutoStyle = computed(() => {
 .vd-head .btn { flex: 0 0 auto; white-space: nowrap; }
 /* R50（用户 2026-12-21）：标题栏三枚按钮与集数标签**统一高度/圆角/字号**（原来 2px 内距的 mini 与纯文本混排，基线不齐） */
 .vd-head .btn.mini {
-  box-sizing: border-box; height: 26px; min-height: 26px;
+  box-sizing: border-box; height: 32px; min-height: 32px;
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 0 10px; font-size: 12px; line-height: 1; border-radius: 8px;
+  padding: 0 11px; font-size: 12px; line-height: 1; border-radius: 8px;
 }
-.vd-head .vd-kind { display: inline-flex; align-items: center; height: 26px; }
+.vd-head .vd-kind { display: inline-flex; align-items: center; height: 32px; }
 .vd-body { padding: 14px 26px; overflow: auto; } /* #893v 左右 26px，与书籍详情页对齐 */
-.vd-hero { display: flex; gap: 18px; align-items: flex-start; }
+/* R51b：封面与右栏**等高拉伸** ⇒ 「▶ 播放」用 `margin-top:auto` 贴到封面下边缘（用户截图：原来悬在半空） */
+.vd-hero { display: flex; gap: 18px; align-items: stretch; }
 .vd-poster {
   width: 170px; aspect-ratio: 2 / 3; flex-shrink: 0;
   /* #893f flex 子项默认 stretch：右栏简介长时封面被拉成细长条（截图实测）。 */
@@ -532,10 +548,10 @@ const posterAutoStyle = computed(() => {
 .vd-poster.ph { display: flex; align-items: center; justify-content: center; }
 .vd-ph-in .t { font-size: 38px; font-weight: 800; color: var(--text-0); }
 .vd-ph-in .s { font-size: 12px; color: var(--muted); text-align: center; }
-.vd-info { flex: 1; min-width: 0; }
+.vd-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .vd-title { margin: 0 0 8px; font-size: 19px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .vd-meta { font-size: 12.5px; color: var(--muted); line-height: 1.8; }
-.vd-act { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+.vd-act { display: flex; gap: 10px; margin-top: auto; padding-top: 14px; flex-wrap: wrap; }
 .vd-sec-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 8px; }
 .vd-sec-head h3 { margin: 0; font-size: 15px; }
 /* ③-1 选集筛选 + 正序/倒序（右侧） */
@@ -569,13 +585,17 @@ const posterAutoStyle = computed(() => {
 /* `#893t` 影视详情目录固定 **5 列**（用户要求；此前 auto-fill 110px 在宽浮层下成了 7 列） */
 .vd-eps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
 @media (max-width: 760px) { .vd-eps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-/* 简介限高：默认约 4 行，超出截断渐隐 + 展开按钮 */
-.vd-intro { position: relative; max-height: 92px; overflow: hidden; }
-.vd-intro.open { max-height: none; }
-.vd-intro:not(.open)::after {
-  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 28px;
-  background: linear-gradient(to bottom, transparent, var(--bg-1, #141414));
+/**
+ * R51b（用户截图）：简介**按行裁剪**（3 行，切在行边界），并**去掉覆盖式渐变** ——
+ * 原来 `max-height:92px` + 底部 28px 渐变会把第 2/3 行文字压暗，看起来「显示不清」。
+ * 溢出判定见脚本里的 `measureIntro()`（`scrollHeight - clientHeight`，行裁剪同样成立）。
+ */
+.vd-intro {
+  position: relative;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  overflow: hidden;
 }
+.vd-intro.open { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .vd-intro-toggle {
   align-self: flex-start; margin-top: 6px; padding: 0 2px; border: 0; background: none; cursor: pointer;
   font-size: 12px; color: var(--acc); height: 22px; line-height: 22px;
