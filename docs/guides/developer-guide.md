@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 21 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **855** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **857** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -341,6 +341,11 @@ node scripts/check-release-clean.mjs
 
 判定口径是「JSON 能解析出 `bookSourceName`」或存在 `book-482/`、`cms/` 目录，不是全文 grep（`scripts/check-release-clean.mjs:11-27`）。公开快照实测：`已解析 2 个 JSON；硬证据 0 处；提示 0 处`，退出码 0。
 
+**R66 追加（B3 闭环口径）**：发版可信的判据是「Release 附件 / `SHA256SUMS.txt` / `update.json` 三方证明是同一个包」，
+加上「替换失败旧版还能起」。本地可复算的部分已自动化（`apps/desktop/tests/release-closure-66.test.mjs`：两份 zip 同批生成、
+改一个字节自校必红、空目录退出码 2、workflow 附件名与脚本常量同名）；**真机两步**（旧版落地 → 检查更新替换 → 坏 sha 拒收）
+仍需真发一次版，执行清单见内部文档 `docs/ref/R66-release-closure-checklist.md`（不随公开快照发布）。
+
 ### 4.5 首屏预算
 
 R24 起，Web 构建挂了**首屏字节门槛**：`pnpm --filter @yuedu/web build` = `vite build && node scripts/check-bundle-budget.mjs`（cwd 是 `apps/web`），超标直接 `exit 1`，不允许「顺手加个依赖」把首屏悄悄推大。
@@ -471,7 +476,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R65 复算（数字只引脚本，不手抄）**：`test-count` **4,383**（4,381 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4、R64 +9、R65 +7）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R64 时为 4,376 / 364,620 B / 181 例（数字存档）。
+- **R66 复算（数字只引脚本，不手抄）**：`test-count` **4,387**（4,385 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4、R64 +9、R65 +7、R66 +4）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R65 时为 4,383 / 364,620 B / 181 例（数字存档）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
