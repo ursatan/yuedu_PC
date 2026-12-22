@@ -65,6 +65,8 @@ export function createRouter(options) {
   globalThis.__ROUTES__ = options.routes;
   globalThis.__ROUTER_HOOKS__ = {};
   return {
+    // R57：路由进度细条用 beforeEach 起表（见 src/route-progress.ts），替身也要有这条钩子
+    beforeEach(fn) { globalThis.__ROUTER_HOOKS__.beforeEach = fn; },
     afterEach(fn) { globalThis.__ROUTER_HOOKS__.afterEach = fn; },
     onError(fn) { globalThis.__ROUTER_HOOKS__.onError = fn; },
     push() { return Promise.resolve(); },

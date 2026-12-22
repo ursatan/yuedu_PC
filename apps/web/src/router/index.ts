@@ -2,6 +2,7 @@ import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-rou
 import MainLayout from '../layouts/MainLayout.vue';
 import DashboardView from '../views/DashboardView.vue';
 import { toast } from '../toast';
+import { routeDone, routeStart } from '../route-progress';
 
 /**
  * 路由表（对齐 OmniFlow，含 `#914` 直播）：
@@ -59,7 +60,18 @@ const router = createRouter({
   },
 });
 
+/**
+ * R57（B9）路由进度：懒加载 chunk 的真实等待时间才显示细条（延迟 160ms，见 `route-progress.ts`）。
+ * 结束时**归零**而不是减法：重定向会让 `beforeEach` 多跑一次（`afterEach` 只来一次），
+ * 减法会攒出永远收不掉的计数（细条卡在顶部）。
+ */
+router.beforeEach(() => {
+  routeStart();
+  return true;
+});
+
 router.afterEach((to) => {
+  routeDone();
   const t = (to.meta?.title as string) || 'YueDu';
   document.title = `${t} · 悦读 YueDu`;
 });
@@ -91,6 +103,8 @@ function flagOf(): 'yes' | 'no' | 'unknown' {
 }
 
 router.onError((err, to) => {
+  // R57：导航失败了也要收细条（否则 chunk 拉取失败时细条会一直挂在顶部）
+  routeDone();
   const message = String((err as Error | undefined)?.message ?? err ?? '');
   if (!CHUNK_ERROR_RE.test(message)) {
     console.error('[router] 导航失败：', to?.fullPath ?? '', err);

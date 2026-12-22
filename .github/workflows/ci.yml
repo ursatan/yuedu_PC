@@ -76,6 +76,12 @@ jobs:
       - name: pnpm --filter @yuedu/web build
         run: pnpm --filter @yuedu/web build
 
+      # R57（B12 接线）：**视觉检测器的负例自证** —— 改一个 CSS 变量必须被逐像素比对看见。
+      # 与下面的软门互补：软门是「有没有变化」，这条是「这个检测器到底会不会红」。
+      # 自起静态服务（dist + 随机端口，零依赖），无 Chrome / 未构建时脚本自己 `[skip]` exit 0。
+      - name: 视觉检测器自证（改一个 CSS 变量必须被拦）
+        run: node apps/web/scripts/visual-guard-selftest.mjs
+
       # R36：视觉回归**软门**（D-02 轻量版）。`continue-on-error` 的理由：跨平台差异只做「≤2% 宽松档」，
       # 先跑两轮稳定再转硬门；本 job 不起服务、也不保证有 Chromium ⇒ 脚本自己 `[skip]` + exit 0，
       # 不许因环境缺失判红（任务书 §2.2）。

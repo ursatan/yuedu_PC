@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 21 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | 841 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **846** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -143,12 +143,12 @@ PP-03 的约束：UI/运行期/视觉三类数字**先落脚本、再引用**；
 
 | 指标 | 当前值 | 取数命令 |
 |---|---:|---|
-| 对比度失败（`audit-contrast`，自足对） | 失败 **0** 处（R37 起点 72；`pairs` 242 —— R49 品牌标拆成「容器 + 字形」少 1 对，见 §5.2 注） | `node apps/web/scripts/audit-ui.mjs --json` |
+| 对比度失败（`audit-contrast`，自足对） | 失败 **0** 处（R37 起点 72；`pairs` **243** —— R49 品牌标拆成「容器 + 字形」少 1 对，R57 新增 `.toast-more` 的「底 + 字」自足对 +1，见 §5.2 注） | `node apps/web/scripts/audit-ui.mjs --json` |
 | 小字号（`audit-font-11`） | ≤11px **288** 处（≤11.5px 438） | 同上 |
 | 假按钮（`audit-fake-button`） | `@click` **119** 处（R37 起点 140，R38 改 21 处；R50 首页统计回到 4 卡 = 回到 R38 之后的数） | 同上 |
 | `@media`（`audit-media`） | **27** 块 / 16 个文件（R37 加 1 块全局减少动效兜底；R50 撤掉 R49 首页 5 卡的 2 条折行；R51 播放失败骨架加 1 条 `prefers-reduced-motion`） | 同上 |
 | `outline: none\|0`（`audit-focus`） | **35** 处（R37 未增减；焦点改用 `:focus-visible` 补环，不靠删 `outline`） | 同上 → `focus.outlineNone` |
-| 触控目标 <32px（`audit-touch`） | 交互选择器里显式写死高度 **<32px 1 处**（下界口径，padding 撑出来的高度静态算不出） | 同上 → `touch.smallTargets` |
+| 触控目标 <32px（`audit-touch`） | 交互选择器里显式写死高度 **<32px 2 处**（阅读浮层小窗的 22px 控件与源管理器 `.src-ops > .btn.mini`；下界口径，padding 撑出来的高度静态算不出） | 同上 → `touch.smallTargets` |
 | 减少动效兜底（`audit-reduced-motion`） | 组件级 2 个 `.vue`（`CoverImage` / `ReaderOverlay`）+ 全局 1 处 `styles/theme.css` | 同上 → `reducedMotion.files` |
 | 侧车包内环（`scc-sidecar-jvm`） | 包内环 **0** 个 | `node scripts/cycle-check.mjs packages/sidecar-jvm` |
 | bat 写死路径（`bat-abs-path`） | 写死本机绝对路径 **0** 处 | `grep -nE '[A-Za-z]:\\\\' start-server.bat` |
@@ -189,6 +189,20 @@ node apps/web/scripts/visual-baseline.mjs --compare --tolerance 0.02
 差异图落在 `tmp/visual-diff/<图名>.png`（红点 = 不同像素，控制台同时打印差异包围盒 `范围 WxH@x,y`）；`tmp/` 已被 `.gitignore` 忽略，所以「基线入库、差异图不脏工作区」。
 
 CI 是**软门**：`.github/workflows/ci.yml` 的 ubuntu job 在 `web build` 之后跑 `--compare --tolerance 0.02`，带 `continue-on-error: true`（先报警不拦，稳定两轮后转硬门）。该 job **不起服务、也不保证 runner 有 Chromium** ⇒ 脚本会打印 `[skip]` 并 `exit 0`，环境缺失不会让 CI 变红。
+
+**R57 / B12 接线：检测器的负例自证。** 软门回答「有没有变化」，但没有任何东西验证过「真改了样式它会红」——一个永远绿的检测器等于没有检测器。所以补一条**硬步骤**（CI 已接，无 Chrome / 未构建时自己 `[skip]` exit 0）：
+
+```bash
+node apps/web/scripts/visual-guard-selftest.mjs          # 自起 dist 静态服务（随机端口，零依赖）
+node apps/web/scripts/visual-guard-selftest.mjs --json --route /settings --var --bg-1
+```
+
+判据是「自身对照」，不依赖基线图：截 A → 注入 `--bg-1` 覆盖 → 截 B → 撤销覆盖 → 截 C。
+① A vs B **≥ 2%**（连 CI 的 2% 宽松档都能拦住）；② A vs C **≤ 0.1%**（同屏重截不抖，否则自证结论不可信）。
+R57 实测：**58.238% / 0.000%**。
+
+⚠️ `--chrome` 要与基线**同一个浏览器**：本机基线用 Edge，而 Chrome 与 Edge 的原生 `<input type=file>` 文案不同（「未选择任何文件」vs「未选择文件」），
+混用会在 `settings-1440x900` 上出现 0.028% 的假差异（远小于 2% 软门，但本地硬判据会红）。
 
 ---
 
@@ -348,7 +362,7 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 
 **R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后）：当轮 raw / gzip 为 740,489 B / 261,957 B（占门槛 28.3% / 32.0%；已被上条 R37 取代，数字仅存档）；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
 
-**R55 复算**（`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **726.61 kB / gzip 257.63 kB**（744,048 B / 263,818 B）；入口 chunk `assets/index-*.js` **361,326 B**（R55 把 115 处 `transition` 时长换成 `var(--dur-*)`，与裸值等长 ⇒ **净增 0 B**）。**R37 基线**（base `e478928`）是 723.03 kB / 255.84 kB、入口 **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
+**R57 复算**（`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **729.53 kB / gzip 258.82 kB**（747,043 B / 265,031 B）；入口 chunk `assets/index-*.js` **364,321 B**（R56 361,326 → +2,995：路由进度 `route-progress` + 浮层历史 `overlay-history` + `RouteProgress.vue` 进 entry，Toast 折叠与悬停走已有宿主；三项都是 B9 反馈层）。**R55 复算**（上一条被本条取代，数字存档）：726.61 kB / 257.63 kB（744,048 B / 263,818 B）、入口 **361,326 B**（115 处 `transition` 时长换成 `var(--dur-*)`，与裸值等长 ⇒ 净增 0 B）。**R37 基线**（base `e478928`）是 723.03 kB / 255.84 kB、入口 **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
 
 **R30 复算**（ElementPlus 按需落地后）：首屏的原值是 1,194,856 B / gzip 415,708 B（占门槛 45.6% / 50.7%），入口 chunk 814,935 B。那次降幅来自两件事（都是「按需」，不是挪 chunk）：`vendor-element-*.js` 939,407 → **195,428 B**（14 个组件深路径注册，不再整包 `import ElementPlus`），全量 CSS 735,431 → **451,805 B**（`vendor-element-*.css` 364,058 → 80,432 B，15 条组件 `style/css` 取代 `dist/index.css`）。改注册表时跑 `node apps/web/scripts/check-el-registry.mjs`。
 
@@ -457,7 +471,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R55 复算（数字只引脚本，不手抄）**：`test-count` **4,328**（4,326 通过 / 2 跳过；Windows 本机串行实测，0 fail；R50 +2、R51 +3、R51b +4、R52 +4、R53 +15、R55 +6）· `entry-chunk` **361,326 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **175** 例（`node scripts/test-count.mjs --mount`）。
+- **R57 复算（数字只引脚本，不手抄）**：`test-count` **4,338**（4,336 通过 / 2 跳过；Windows 本机串行实测，0 fail；R50 +2、R51 +3、R51b +4、R52 +4、R53 +15、R55 +6、R57 +10）· `entry-chunk` **364,321 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **177** 例（`node scripts/test-count.mjs --mount`；R57 +2 条 Toast 宿主）。R55 时为 4,328 / 361,326 B / 175 例（数字存档）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -964,7 +978,7 @@ Element Plus 组件面（取数 `node apps/web/scripts/check-el-registry.mjs`，
 
 ```bash
 node apps/web/scripts/audit-ui.mjs --json        # focus.outlineNone / touch.smallTargets / reducedMotion
-node scripts/test-count.mjs --mount             # 175 例（含 a11y-* 与 R49 品牌标 5 例）
+node scripts/test-count.mjs --mount             # 177 例（含 a11y-*、R49 品牌标 5 例、R57 Toast 宿主 2 例）
 node apps/web/scripts/visual-baseline.mjs --compare --url http://127.0.0.1:<临时端口>
 ```
 
@@ -1028,6 +1042,29 @@ node apps/web/scripts/audit-ui.mjs --selftest        # 6/6：证明阈值与过�
   基线文件随之归零（从「只许减少」升级为「一律为 0」）。
 - 改字号/断点必须同时做三件事：`check-design-scale` 为 0、重采 9 张视觉基线、在 `docs/ref/visual-baseline-changelog.md` 记一行。
 - 回归锁：`apps/web/tests/design-scale-55.test.ts`（令牌在册 / 动效与按钮 0 越档 / 字号与断点等于基线）。
+
+### 9.4.4 R57 / B9 反馈与长任务（三件，都已接上宿主）
+
+**① Toast 的三条规则**（`src/toast.ts` + `src/components/ToastHost.vue`）：
+
+| 规则 | 口径 | 为什么 |
+|---|---|---|
+| 计时用 `realTtl` | 带 `action` 的 toast 停留 ≥8s，**定时器与展示时长必须同一个值** | R50 只抬了展示时长、定时器仍用 4.2s ⇒ 带「详情」的巡检播报还没点到就消失（R57 修） |
+| 悬停暂停 | `mouseenter` 停表并记剩余时间，`mouseleave` 按剩余时间续上 | 要读那条播报时不该被倒计时抢走 |
+| 折叠不静默 | 同屏 6 条，超出计数进 `dropped`，宿主显示「+N 条更早」，点击清零 | 原来超限直接 `splice`，脚本循环 toast 时用户完全不知道反馈被吞 |
+
+**② 路由进度细条**（`src/route-progress.ts` + `src/components/RouteProgress.vue`）：
+`router.beforeEach` 起表、`afterEach`/`onError` **归零**（不做减法：重定向会让 `beforeEach` 多跑一次）；
+**延迟 160ms 才显示**（chunk 命中缓存时闪一下比不显示更糟）；只反映真实等待，不做假进度。
+`prefers-reduced-motion` 下换静态满条（否则全局兜底把动画压成 1ms ⇒ 变成闪）。
+
+**③ 浮层入历史**（`src/overlay-history.ts` + `MainLayout.vue` 接线）：
+书籍详情 / 阅读器 / 影视详情 / 播放器都是 `MainLayout` 根部的浮层，开浮层时 `history.pushState` 压**一条同 URL** 的记录（合并原 state，不覆盖 vue-router 的 `current/back/forward`），
+浏览器后退 = 关**最上层**一层，**hash 不变**；用户点 ✕ 关闭时收掉多压的那条。
+层序（从底到顶）：影视详情 → 播放器 → 阅读器。栈顶已被导航覆盖时**绝不** `back()`（否则会把整页退掉）。
+
+回归锁：`tests/toast-57.test.ts`（realTtl / 悬停 / 折叠计数）、`tests/route-progress-57.test.ts`（快导航不闪、慢导航显示且必收）、
+`tests/overlay-history-57.test.ts`（四条历史语义）、`tests/mount/toast-fold.mount.ts`（宿主真的画了 6 条 +「+4」、悬停真的停表）。
 
 ### 9.5 前端测试
 

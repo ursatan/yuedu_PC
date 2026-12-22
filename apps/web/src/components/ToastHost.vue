@@ -2,11 +2,16 @@
 /**
  * 全局 Toast 宿主（挂在 App.vue 根部）。
  * 样式贴齐应用主题变量，右上角堆叠，点击即关。
+ *
+ * R57（B9）两处补：
+ *  · **悬停暂停** —— 鼠标进入某条时停表、移开续上（要读带「详情」的播报时不会被倒计时抢走）；
+ *  · **折叠不静默** —— 超出同屏 6 条时显示「+N 条更早」（原来是直接丢掉最早的几条，
+ *    用户完全不知道有反馈被吞）。
  */
 import { useRouter } from 'vue-router';
 import { useToasts } from '../toast';
 
-const { items, dismiss } = useToasts();
+const { items, dropped, dismiss, pauseToast, resumeToast, clearDropped } = useToasts();
 const router = useRouter();
 
 /**
@@ -24,6 +29,8 @@ function go(t: { id: number; action?: { to: string | Record<string, unknown> } }
 
 <template>
   <div class="toast-host" aria-live="polite">
+    <!-- R57：被折叠的更早条目（点击即「我知道了」，把计数清掉） -->
+    <button v-if="dropped > 0" class="toast-more" @click="clearDropped">+{{ dropped }} 条更早</button>
     <div
       v-for="t in items"
       :key="t.id"
@@ -31,6 +38,8 @@ function go(t: { id: number; action?: { to: string | Record<string, unknown> } }
       :class="t.level"
       :title="t.text"
       @click="dismiss(t.id)"
+      @mouseenter="pauseToast(t.id)"
+      @mouseleave="resumeToast(t.id)"
     >
       <span class="txt">{{ t.text }}</span>
       <!-- `#552`：巡检播报的「详情」（没有 action 的 toast 不显示这个按钮） -->
@@ -79,6 +88,19 @@ function go(t: { id: number; action?: { to: string | Record<string, unknown> } }
 .toast.ok { border-color: var(--green, #3fb950); }
 .toast.warn { border-color: var(--orange, #d29922); }
 .toast.error { border-color: var(--red, #f85149); }
+/**
+ * R57：折叠计数条。**必须匹配 `.toast` 的形态**（同一列、同一宽度起点），
+ * 但用虚线/弱色区分「这不是一条新消息」；点击即清掉计数。
+ */
+.toast-more {
+  pointer-events: auto; cursor: pointer;
+  align-self: flex-start;
+  padding: 3px 10px; border-radius: 7px;
+  background: var(--bg-2, #22252e); color: var(--fg-secondary, #b7bfcc);
+  border: 1px dashed var(--border-strong, #444);
+  font-size: 12px; font-family: var(--font);
+}
+.toast-more:hover { color: var(--fg-primary); }
 @keyframes toast-in {
   from { opacity: 0; transform: translateY(-6px); }
   to { opacity: 1; transform: none; }

@@ -29,6 +29,11 @@ import BrandMark from '../components/BrandMark.vue';
  */
 import { usePlayerStore } from '../stores/player';
 import { toast } from '../toast';
+// R57（B9）：浮层入历史（后退先关浮层，hash 不变）—— 实现与口径见 src/overlay-history.ts
+import { useOverlayHistory } from '../overlay-history';
+import { useVodStore } from '../stores/vod';
+// R57（B9）：懒加载路由的真实等待细条（逻辑在 src/route-progress.ts）
+import RouteProgress from '../components/RouteProgress.vue';
 // `#1067` 书源体检 HUD：跨页面常显（任务持有在 `stores/health.ts`，这里只挂一次）
 import HealthHud from '../components/HealthHud.vue';
 import { useHealthStore } from '../stores/health';
@@ -40,6 +45,9 @@ const router = useRouter();
 const st = useSourcesStore();
 /** 服务可达性 + 待同步（阶段 1.5 / `#143`）——**唯一实现**在 stores/sync.ts，这里只是显示 */
 const sync = useSyncStore();
+const vod = useVodStore();
+
+
 
 /* ---------------- R24：播放器浮窗懒加载（见上方 import 处的三条约束） ---------------- */
 const player = usePlayerStore();
@@ -116,6 +124,15 @@ onBeforeUnmount(clearPlayerHint);
  *  ③ 真没命中时给可读提示，`onError` 自动重试一次，仍失败给可读错误 —— 不许「点了开书白屏」。
  */
 const r = useReaderStore();
+/**
+ * R57（B9）：把三个全局浮层接进浏览器历史（从底到顶：影视详情 → 播放器 → 阅读器）。
+ * 打开任一浮层时压一条**同 URL** 的历史项，后退先关最上面那层；hash 不变（URL 一个字都不改）。
+ */
+useOverlayHistory([
+  { name: 'vod-detail', isOpen: () => vod.detailOpen, close: () => vod.closeDetail() },
+  { name: 'player', isOpen: () => player.open, close: () => player.close() },
+  { name: 'reader', isOpen: () => r.open, close: () => r.close() },
+]);
 const readerChunk = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
 const readerSlow = ref(false);
 let readerHintTimer: ReturnType<typeof setTimeout> | null = null;
@@ -477,6 +494,8 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 
 <template>
   <el-container class="omni-root">
+    <!-- R57 / B9：懒加载路由的真实等待细条（延迟 160ms 才出现，见 src/route-progress.ts） -->
+    <RouteProgress />
     <!-- R37 / B8-1：skip link —— Tab 第一个可聚焦元素，回车把焦点交给 <main>（见 style 块） -->
     <a class="skip-link" href="#main" @click.prevent="toMain()">跳到主内容</a>
     <!-- 左侧导航 -->
