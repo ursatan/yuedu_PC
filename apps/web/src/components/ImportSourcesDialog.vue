@@ -683,7 +683,7 @@ onBeforeUnmount(() => {
 .dlg { width: min(760px, 96vw); display: flex; flex-direction: column; box-shadow: var(--shadow); }
 .dlg-head {
   display: flex; align-items: center; gap: 10px;
-  padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 14px;
+  padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 15px;
 }
 .dlg-head .sub { color: var(--muted); font-size: 12px; }
 /* R37 / B8-1：关闭按钮（✕）触控目标 ≥32×32 —— 只加 min-size，不改布局结构 */
@@ -739,7 +739,7 @@ onBeforeUnmount(() => {
 .pv-snip { color: var(--muted); font-family: var(--mono); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
 /* `#920` 直播清单预览：一条源，不显示站点三分类 */
 .live-pv { display: flex; align-items: center; gap: 12px; margin: 10px 0 8px; padding: 10px 12px; border-radius: 8px; background: var(--bg-2); border: 1px solid var(--border); }
-.live-pv-icon { font-size: 22px; }
+.live-pv-icon { font-size: 19px; }
 .stats { display: flex; gap: 10px; margin: 10px 0 8px; }
 .stat {
   flex: 1; text-align: center; padding: 7px 0; border-radius: 8px;

@@ -527,7 +527,7 @@ function readMergedFirst(hit: MergedHit): void {
 .dlg { width: min(920px, 96vw); display: flex; flex-direction: column; box-shadow: var(--shadow); }
 .dlg-head {
   display: flex; align-items: center; gap: 10px;
-  padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 14px;
+  padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 15px;
 }
 .dlg-head .sub { color: var(--muted); font-size: 12px; }
 .ss-bar { display: flex; gap: 8px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--border); }

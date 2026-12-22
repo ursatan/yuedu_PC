@@ -187,7 +187,7 @@ const summaryText = computed(() => {
 /* 结束统计（同样只占一行） */
 .hud-sum { flex: none; font-weight: 700; }
 .hud-sum-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11.5px; }
-.hud-min { flex: none; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 6px; }
+.hud-min { flex: none; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 6px; }
 .hud-min:hover { color: var(--text-0); }
 /* 运行中的小转圈（纯 CSS） */
 .hud-spin {

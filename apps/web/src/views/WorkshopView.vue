@@ -1439,7 +1439,7 @@ async function copyImgRule(): Promise<void> {
 .ws-item.on { background: var(--brand-soft); color: #fff; }
 .ws-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-head { display: flex; align-items: center; gap: 8px; }
-.ws-head b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-head b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .mono { font-family: var(--mono); color: var(--cy); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sec-label { font-size: 11px; color: var(--faint); letter-spacing: 1px; padding: 2px 6px; }
@@ -1529,7 +1529,7 @@ async function copyImgRule(): Promise<void> {
 }
 .try-head { flex: none; display: flex; align-items: baseline; gap: 8px; }
 .try-title { font-size: 11.5px; font-weight: 600; color: var(--text-0); }
-.try-meta { margin-left: auto; font-size: 10px; color: var(--muted); font-family: var(--mono); }
+.try-meta { margin-left: auto; font-size: 10.5px; color: var(--muted); font-family: var(--mono); }
 .chain-msg-inline { margin-left: 6px; font-size: 10.5px; font-weight: 400; color: var(--muted); }
 .chain-timeline { flex: none; }
 /* 逐行回执：等宽、可滚、`[mm:ss.mmm]` 灰掉不抢戏 */
@@ -1548,7 +1548,7 @@ async function copyImgRule(): Promise<void> {
 /* 长行折叠（简介/正文）：3 行封顶 + 「展开 N 字」 */
 .cl-msg.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .cl-more {
-  flex: none; align-self: flex-start; margin-left: 4px; padding: 0 4px; font-size: 9.5px;
+  flex: none; align-self: flex-start; margin-left: 4px; padding: 0 4px; font-size: 10.5px;
   background: transparent; border: 1px solid var(--line); border-radius: 4px;
   color: var(--muted); cursor: pointer; font-family: var(--font);
 }
@@ -1569,7 +1569,7 @@ async function copyImgRule(): Promise<void> {
   font-family: var(--font); font-size: 12.5px; cursor: pointer; padding: 10px 14px; text-align: left;
 }
 .recon-head:hover { color: #fff; }
-.recon-caret { display: inline-block; transition: transform var(--dur-2); color: var(--muted); font-size: 10px; }
+.recon-caret { display: inline-block; transition: transform var(--dur-2); color: var(--muted); font-size: 10.5px; }
 .recon-caret.on { transform: rotate(90deg); }
 .recon-hint { margin-left: auto; font-size: 10.5px; color: var(--faint); }
 .recon-body { padding: 0 14px 12px; display: flex; flex-direction: column; gap: 8px; }
@@ -1641,7 +1641,7 @@ textarea.recon-in { resize: vertical; line-height: 1.4; }
   border-top: 1px dashed var(--line2); margin-top: 6px; padding-top: 8px;
   display: flex; flex-direction: column; gap: 6px;
 }
-@media (max-width: 1400px) {
+@media (max-width: 1280px) {
   .workshop { grid-template-columns: 220px minmax(0, 1fr); }
   .ws-right { grid-column: 1 / -1; position: static; max-height: none; }
 }
@@ -1694,7 +1694,7 @@ textarea.recon-in { resize: vertical; line-height: 1.4; }
   font-size: 12px; color: var(--text-0);
 }
 .gap-row:hover { background: var(--bg-2); }
-.gap-chev { flex: none; width: 10px; font-size: 10px; color: var(--muted); }
+.gap-chev { flex: none; width: 10px; font-size: 10.5px; color: var(--muted); }
 .gap-method { font-family: var(--mono); font-size: 12px; color: var(--cy, #67e8f9); flex: none; }
 .gap-n { flex: none; font-size: 11px; color: var(--acc); }
 .gap-row-fill { flex: 1; }

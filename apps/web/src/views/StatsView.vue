@@ -822,7 +822,7 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
 .st-chart-head h2,
 .st-panel h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
 .st-dim {
@@ -1046,7 +1046,7 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   color: var(--muted);
 }
 .st-compare-main {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--text-0);
@@ -1163,7 +1163,7 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   flex: none;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--brand);
   background: var(--brand-soft);
 }
@@ -1222,7 +1222,7 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   justify-self: start;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--text-1);
   background: var(--bg-3);
 }
@@ -1289,7 +1289,7 @@ const hasPeriodData = computed(() => periodRows.value.some((p) => p.ms > 0));
   border-color: var(--brand);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 760px) {
   .st-cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

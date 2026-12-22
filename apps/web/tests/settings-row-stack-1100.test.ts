@@ -1,4 +1,4 @@
-/**
+﻿/**
  * R17 P0-1：`设置 › 外观 › 颜色` 行在 1024 / 1100 宽不再崩坏的**样式静态锁**。
  *
  * ## 为什么锁在样式文本上
@@ -7,7 +7,7 @@
  * 唯一能跨平台、无浏览器依赖地防回归的，是把「必须存在的布局契约」钉在源码上。
  *
  * ## 锁什么（只锁契约，不锁像素值）
- *  · 必须存在 `@media (max-width: 1200px)` 断点（1024/1100 落在它里面才会堆叠）；
+ *  · 必须存在 `@media (max-width: 1100px)` 断点（1024/1100 落在它里面才会堆叠）；
  *  · 该断点下 `.setting-row` 上下堆叠（`flex-direction: column`）；
  *  · `.setting-info` 带 `min-width: 0` + `flex: 1 1 auto`（flex 子项能真收缩的前提）；
  *  · 色板降级成 4 列网格（7 个色块 = 4 + 3 两行）。
@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const src = readFileSync(fileURLToPath(new URL('../src/views/SettingsView.vue', import.meta.url)), 'utf8');
 
-/** 取 `@media (max-width: 1200px) { ... }` 的块内文本（按花括号配平，避免只匹配到第一层） */
+/** 取 `@media (max-width: 1100px) { ... }` 的块内文本（按花括号配平，避免只匹配到第一层） */
 function mediaBlock(css: string, query: RegExp): string | null {
   const m = query.exec(css);
   if (!m) return null;
@@ -45,13 +45,13 @@ function ruleBody(css: string, selector: string): string | null {
   return m ? m[1]! : null;
 }
 
-test('R17 P0-1 必须存在 `@media (max-width: 1200px)` 断点', () => {
-  assert.ok(mediaBlock(src, /@media\s*\(max-width:\s*1200px\)/), '缺 ≤1200 断点 ⇒ 1024/1100 落在「既不换列也不堆叠」的空档');
+test('R17 P0-1 必须存在 `@media (max-width: 1100px)` 断点', () => {
+  assert.ok(mediaBlock(src, /@media\s*\(max-width:\s*1100px\)/), '缺 ≤1100 断点 ⇒ 1024/1100 落在「既不换列也不堆叠」的空档');
 });
 
-test('R17 P0-1 ≤1200 时 `.setting-row` 上下堆叠、`.setting-info` 可收缩', () => {
-  const block = mediaBlock(src, /@media\s*\(max-width:\s*1200px\)/);
-  assert.ok(block, '应有 ≤1200 断点');
+test('R17 P0-1 ≤1100 时 `.setting-row` 上下堆叠、`.setting-info` 可收缩', () => {
+  const block = mediaBlock(src, /@media\s*\(max-width:\s*1100px\)/);
+  assert.ok(block, '应有 ≤1100 断点');
   const row = ruleBody(block!, '.setting-row');
   assert.ok(row, '断点内必须重写 `.setting-row`');
   assert.match(row!, /flex-direction:\s*column/, '窄宽度下说明在上、控件在下');
@@ -71,9 +71,9 @@ test('R17 P0-1 基础样式：`.setting-info` 带 min-width:0 / flex:1 1 auto，
   assert.match(info!, /flex:\s*1 1 auto/);
 });
 
-test('R17 P0-1 色板 ≤1200 降级成 4 列网格（7 色块 = 4+3）', () => {
-  const block = mediaBlock(src, /@media\s*\(max-width:\s*1200px\)/);
-  assert.ok(block, '应有 ≤1200 断点');
+test('R17 P0-1 色板 ≤1100 降级成 4 列网格（7 色块 = 4+3）', () => {
+  const block = mediaBlock(src, /@media\s*\(max-width:\s*1100px\)/);
+  assert.ok(block, '应有 ≤1100 断点');
   const row = ruleBody(block!, '.color-row');
   assert.ok(row, '断点内必须重写 `.color-row`');
   assert.match(row!, /display:\s*grid/);

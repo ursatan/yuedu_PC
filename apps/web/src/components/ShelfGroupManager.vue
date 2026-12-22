@@ -155,7 +155,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .sgm-head {
   display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
   padding: 12px 14px; border-bottom: 1px solid var(--border);
-  color: var(--text-0); font-size: 14px;
+  color: var(--text-0); font-size: 15px;
 }
 .sgm-sub { font-size: 11.5px; color: var(--muted); }
 .sgm-toolbar {
@@ -174,7 +174,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .sgm-arrow {
   width: 22px; height: 16px; line-height: 1; padding: 0;
   border: 1px solid var(--line); border-radius: 5px;
-  background: var(--bg-3); color: var(--text-1); font-size: 10px; cursor: pointer;
+  background: var(--bg-3); color: var(--text-1); font-size: 10.5px; cursor: pointer;
 }
 .sgm-arrow:disabled { opacity: 0.35; cursor: default; }
 .sgm-main { flex: 1; min-width: 0; }

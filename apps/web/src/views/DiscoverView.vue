@@ -1633,7 +1633,7 @@ watch(
 /* 左栏：与书架左栏同高（撑满 `.disc-page`），组/源多时只在这段滚
    （`min-height:0` + `overflow:hidden`：flex 子项默认 `min-height:auto` 会把面板撑破） */
 .left-panel { padding: 14px 12px; max-height: 100%; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
-.lp-title { font-size: 14px; font-weight: 700; padding: 0 4px; margin-bottom: 10px; }
+.lp-title { font-size: 15px; font-weight: 700; padding: 0 4px; margin-bottom: 10px; }
 /* `#156`：RSS 没有引擎时的如实说明（见模板里的 .rss-note 注释） */
 .rss-note {
   display: flex; flex-direction: column; gap: 4px;
@@ -1694,7 +1694,7 @@ watch(
 .avatar {
   width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: center;
-  font-weight: 800; font-size: 14px; color: #fff;
+  font-weight: 800; font-size: 15px; color: #fff;
 }
 /* `#307` 源图标态：同尺寸同圆角，只换「内容」—— 白底兜住透明/浅色图标，避免与深色行融在一起 */
 .avatar-img { object-fit: contain; background: #fff; padding: 2px; }
@@ -1707,7 +1707,7 @@ watch(
 .row-main { flex: 1; min-width: 0; }
 .nm { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host { font-size: 11px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cnt { font-size: 10px; color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 2px 7px; flex-shrink: 0; }
+.cnt { font-size: 10.5px; color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 2px 7px; flex-shrink: 0; }
 
 /* 右栏：圆角外边框 + 14/16 内边距（与书架右栏 `.bs-main` 同口径，卡片尺寸才能逐值对齐） */
 .right-col {
@@ -1727,7 +1727,7 @@ watch(
 /* `#404` RSS 启动页 iframe：填满内容区（自身的滚动交给 iframe 内部） */
 .rss-start-frame { width: 100%; height: 100%; min-height: 480px; border: 0; display: block; background: #fff; }
 .right-head { display: flex; align-items: center; gap: 10px; padding: 0 2px; }
-.right-head h3 { margin: 0; font-size: 16px; font-weight: 700; flex: 1; min-width: 0; }
+.right-head h3 { margin: 0; font-size: 15px; font-weight: 700; flex: 1; min-width: 0; }
 /* 登录按钮：源名称标签后、分类条上方 */
 .login-btn { flex: 0 0 auto; }
 .login-btn.acc { color: var(--green); border-color: var(--green); }
@@ -1759,11 +1759,11 @@ watch(
   color: #fff; border-color: rgba(79, 140, 255, 0.5);
   background: linear-gradient(135deg, rgba(79, 140, 255, 0.22), rgba(160, 112, 255, 0.22));
 }
-.filter-toggle .caret { font-style: normal; font-size: 10px; opacity: 0.75; transition: transform var(--dur-2); }
+.filter-toggle .caret { font-style: normal; font-size: 10.5px; opacity: 0.75; transition: transform var(--dur-2); }
 .filter-toggle.on .caret { transform: rotate(180deg); }
 /* 收起时也能看出「筛选正生效」：已选条件数角标 */
 .filter-toggle .n {
-  font-style: normal; font-size: 10px; font-weight: 700; line-height: 1;
+  font-style: normal; font-size: 10.5px; font-weight: 700; line-height: 1;
   padding: 2px 6px; border-radius: 999px; background: var(--brand); color: var(--on-brand);
 }
 

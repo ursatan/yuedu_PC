@@ -168,8 +168,8 @@ async function clear(): Promise<void> {
   display: flex; align-items: center; justify-content: space-between;
   padding: 12px 14px; border-bottom: 1px solid var(--line);
 }
-.ce-head strong { font-size: 14px; }
-.ce-x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; }
+.ce-head strong { font-size: 15px; }
+.ce-x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; }
 .ce-x:hover { color: var(--fg); }
 .ce-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; overflow: auto; flex: 1; min-height: 0; }
 .ce-book { margin: 0; font-size: 13px; font-weight: 600; }

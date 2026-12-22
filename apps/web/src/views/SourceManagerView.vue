@@ -1211,7 +1211,7 @@ function startEdit(s: SourceInfo) {
   border: 1px dashed var(--border-strong); border-radius: 10px; background: var(--bg-1);
 }
 .empty-guide .eg-ic { font-size: 30px; line-height: 1; margin-bottom: 8px; }
-.empty-guide .eg-t { font-size: 14px; font-weight: 700; color: var(--text-0); margin-bottom: 8px; }
+.empty-guide .eg-t { font-size: 15px; font-weight: 700; color: var(--text-0); margin-bottom: 8px; }
 .empty-guide .eg-p { font-size: 12.5px; line-height: 1.75; margin: 0 0 6px; }
 .empty-guide .eg-p code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); word-break: break-all; }
 .empty-guide .eg-p strong { color: var(--text-0); }

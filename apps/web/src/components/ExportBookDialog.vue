@@ -293,7 +293,7 @@ const fmtBytes = (n: number): string => (n < 1024 ? `${n} B` : n < 1048576 ? `${
 <style scoped>
 .ex-mask { position: fixed; inset: 0; z-index: 1040; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .ex-panel { width: min(520px, 100%); background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); box-shadow: var(--shadow); animation: fadein 0.16s ease; }
-.ex-head { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--border); color: var(--text-0); font-size: 14px; min-width: 0; }
+.ex-head { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-bottom: 1px solid var(--border); color: var(--text-0); font-size: 15px; min-width: 0; }
 .ex-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ex-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .ex-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

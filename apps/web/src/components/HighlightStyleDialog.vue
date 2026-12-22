@@ -447,7 +447,7 @@ const isEmpty = computed(() => isHighlightStyleEmpty(draft.value));
   background: none; border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; cursor: pointer;
 }
 .hls-preset:hover { border-color: var(--brand); }
-.hls-preset-dot { font-size: 14px; padding: 1px 4px; }
+.hls-preset-dot { font-size: 15px; padding: 1px 4px; }
 .hls-preset-name { font-size: 11px; color: var(--muted); }
 .hls-swatch {
   width: 24px; height: 24px; border-radius: 6px; cursor: pointer;

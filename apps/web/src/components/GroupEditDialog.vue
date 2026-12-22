@@ -106,7 +106,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .ged-head {
   display: flex; align-items: center; gap: 8px;
   padding: 11px 14px; border-bottom: 1px solid var(--border);
-  color: var(--text-0); font-size: 14px;
+  color: var(--text-0); font-size: 15px;
 }
 .ged-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 .ged-row { display: flex; align-items: center; gap: 10px; }

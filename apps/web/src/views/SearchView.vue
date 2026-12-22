@@ -604,7 +604,7 @@ onBeforeUnmount(() => io?.disconnect());
   background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px;
   position: sticky; top: 0; z-index: 2;
 }
-.grp-head b { font-size: 14px; }
+.grp-head b { font-size: 15px; }
 .gh-n { font-size: 12px; color: var(--muted); }
 
 /* `#279` a1：结果类型 tab（书籍/漫画/影视…），只渲染有结果的类型 */

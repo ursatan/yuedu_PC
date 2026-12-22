@@ -1850,7 +1850,7 @@ onUnmounted(() => {
 }
 .side-head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 10px; }
 .side-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.side-title b { font-size: 16px; }
+.side-title b { font-size: 15px; }
 .side-count { font-size: 11px; color: var(--muted); }
 .side-actions { margin-left: auto; display: flex; gap: 4px; }
 .icon-btn {
@@ -1872,7 +1872,7 @@ onUnmounted(() => {
 .source-select { width: 100%; margin-bottom: 8px; }
 .opt-name { margin-right: 6px; }
 .opt-local, .local-badge {
-  font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
   color: var(--brand); background: var(--brand-soft); border: 1px solid var(--acc-dim);
 }
 /* `#940` 当前源的加载方式（本地文件 / 本地副本 + 保存时间 / 在线拉取） */
@@ -1881,12 +1881,12 @@ onUnmounted(() => {
   margin: -2px 2px 8px; font-size: 11px; color: var(--muted);
 }
 .mode-pill {
-  padding: 1px 7px; border-radius: 999px; font-size: 10px;
+  padding: 1px 7px; border-radius: 999px; font-size: 10.5px;
   border: 1px solid var(--line2); background: var(--bg-3); color: var(--fg-muted);
 }
 .mode-pill.local { color: var(--brand); background: var(--brand-soft); border-color: var(--acc-dim); }
 .mode-pill.online { color: var(--faint); }
-.mode-time { font-family: var(--mono); font-size: 10px; color: var(--faint); }
+.mode-time { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
 .mode-btn {
   margin-left: auto; padding: 2px 8px; border-radius: 999px; cursor: pointer;
   border: 1px solid var(--line2); background: transparent; color: var(--muted);
@@ -1912,7 +1912,7 @@ onUnmounted(() => {
 }
 .side-tabs button.on { color: var(--text-0); border-bottom-color: var(--brand); font-weight: 600; }
 .tab-n {
-  margin-left: 4px; font-family: var(--mono); font-size: 10px; padding: 0 5px;
+  margin-left: 4px; font-family: var(--mono); font-size: 10.5px; padding: 0 5px;
   border-radius: 999px; background: var(--bg-3); color: var(--fg-muted);
 }
 .refresh-btn {
@@ -1938,10 +1938,10 @@ onUnmounted(() => {
 }
 .group-head:hover { color: var(--text-1); }
 .group-head.static { cursor: default; }
-.group-caret { flex: none; width: 10px; font-size: 10px; color: var(--faint); }
+.group-caret { flex: none; width: 10px; font-size: 10.5px; color: var(--faint); }
 .group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-n {
-  margin-left: auto; font-family: var(--mono); font-size: 10px;
+  margin-left: auto; font-family: var(--mono); font-size: 10.5px;
   padding: 0 6px; border-radius: 999px; background: var(--bg-3); color: var(--fg-muted);
 }
 .channel {
@@ -1979,7 +1979,7 @@ onUnmounted(() => {
 }
 .ch-fav:hover { color: var(--brand); }
 .ch-fav.on { color: #f0a020; }
-.ch-playing { margin-left: auto; flex: none; font-size: 10px; opacity: 0.8; }
+.ch-playing { margin-left: auto; flex: none; font-size: 10.5px; opacity: 0.8; }
 
 .side-err { padding: 12px 6px; color: var(--red); font-size: 12px; line-height: 1.6; }
 .side-empty { padding: 22px 8px; color: var(--muted); font-size: 12.5px; line-height: 1.7; text-align: center; }
@@ -2046,7 +2046,7 @@ onUnmounted(() => {
 .line-btn:hover:not(:disabled) { border-color: var(--brand); color: var(--brand); }
 .line-btn:disabled { opacity: 0.45; cursor: default; }
 .replay-tag {
-  flex: none; font-size: 10px; padding: 1px 7px; border-radius: 999px;
+  flex: none; font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
   background: var(--brand-soft); color: var(--brand); border: 1px solid var(--acc-dim);
 }
 .replay-label {
@@ -2085,7 +2085,7 @@ onUnmounted(() => {
   overflow: hidden; background: var(--bg-3); border: 1px solid var(--line);
 }
 .epg-logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.epg-logo-text { font-size: 14px; font-weight: 700; line-height: 1; color: var(--muted); }
+.epg-logo-text { font-size: 15px; font-weight: 700; line-height: 1; color: var(--muted); }
 .epg-ch {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-weight: 700; color: var(--text-0);
@@ -2099,7 +2099,7 @@ onUnmounted(() => {
 }
 .ph-tag.ghost { background: var(--bg-3); color: var(--fg-muted); border-color: var(--line2); }
 .epg-now-title {
-  margin: 8px 0 2px; font-size: 20px; font-weight: 800; color: var(--text-0);
+  margin: 8px 0 2px; font-size: 19px; font-weight: 800; color: var(--text-0);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .epg-now-desc {
@@ -2127,7 +2127,7 @@ onUnmounted(() => {
 }
 .es-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .es-status {
-  flex: none; font-size: 10px; padding: 1px 7px; border-radius: 999px;
+  flex: none; font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
   border: 1px solid var(--line2); background: var(--bg-2); color: var(--fg-muted);
 }
 .es-status.now { color: var(--brand); background: var(--brand-soft); border-color: var(--acc-dim); }
@@ -2189,7 +2189,7 @@ onUnmounted(() => {
 .tl-tick.hour::after { height: 11px; background: var(--text-1); }
 .tl-tick-label {
   position: absolute; top: 0; left: 0; transform: translateX(-50%);
-  font-family: var(--mono); font-size: 9.5px; color: var(--faint); white-space: nowrap;
+  font-family: var(--mono); font-size: 10.5px; color: var(--faint); white-space: nowrap;
 }
 .tl-tick.hour .tl-tick-label { color: var(--text-1); font-weight: 600; }
 .tl-track { position: relative; height: 64px; margin-top: 2px; }
@@ -2215,7 +2215,7 @@ onUnmounted(() => {
   box-shadow: 0 0 0 1px var(--brand) inset;
 }
 .tl-block.past.selected { opacity: 0.85; }
-.tl-b-time { flex: none; font-family: var(--mono); font-size: 9.5px; color: var(--faint); white-space: nowrap; }
+.tl-b-time { flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--faint); white-space: nowrap; }
 .tl-block.on .tl-b-time { color: var(--brand); }
 .tl-b-title {
   min-width: 0; font-size: 11.5px; line-height: 1.35;
@@ -2235,7 +2235,7 @@ onUnmounted(() => {
 .tl-nowlabel {
   position: absolute; top: -15px; left: -1px; transform: translateX(-50%);
   padding: 1px 6px; border-radius: 999px; white-space: nowrap;
-  background: var(--brand); color: var(--on-brand); font-size: 9.5px; font-weight: 600;
+  background: var(--brand); color: var(--on-brand); font-size: 10.5px; font-weight: 600;
 }
 /* `#926` 节目块悬停浮层（fixed 定位，不被滚动容器裁切） */
 .tl-tip {
@@ -2252,7 +2252,7 @@ onUnmounted(() => {
   font-size: 12.5px; color: var(--text-0);
 }
 .tl-tip-status {
-  flex: none; font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  flex: none; font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
   border: 1px solid var(--line2); background: var(--bg-3); color: var(--fg-muted);
 }
 .tl-tip-status.now { color: var(--brand); background: var(--brand-soft); border-color: var(--acc-dim); }
@@ -2273,8 +2273,8 @@ onUnmounted(() => {
   text-align: center; padding: 30px; color: var(--muted);
 }
 .main-empty-icon { font-size: 44px; color: var(--faint); margin-bottom: 8px; }
-.main-empty h2 { margin: 0 0 8px; font-size: 17px; color: var(--text-0); }
-.main-empty p { max-width: 520px; margin: 0 0 16px; font-size: 13px; line-height: 1.7; }
+.main-empty h2 { margin: 0 0 8px; font-size: 19px; color: var(--text-0); }
+.main-empty p { max-width: 760px; margin: 0 0 16px; font-size: 13px; line-height: 1.7; }
 .main-empty code { font-family: var(--mono); font-size: 12px; }
 .main-empty-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .main-empty-btn {
@@ -2294,7 +2294,7 @@ onUnmounted(() => {
   display: flex; flex-direction: column; gap: 10px;
 }
 .lcard-head { display: flex; align-items: center; }
-.lcard-head b { font-size: 14px; }
+.lcard-head b { font-size: 15px; }
 .lclose {
   margin-left: auto; border: none; background: none; color: var(--muted);
   cursor: pointer; font-size: 13px;
@@ -2323,7 +2323,7 @@ onUnmounted(() => {
   appearance: none; font-family: var(--font); width: 100%;
 }
 .ldrop:hover { border-color: var(--brand); }
-.ldrop-icon { font-size: 22px; color: var(--muted); margin-bottom: 4px; }
+.ldrop-icon { font-size: 19px; color: var(--muted); margin-bottom: 4px; }
 .lhint { margin: 0; font-size: 11.5px; color: var(--faint); line-height: 1.6; }
 .lerr { margin: 0; font-size: 12px; color: var(--red); line-height: 1.6; }
 .lcard-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
@@ -2356,7 +2356,7 @@ onUnmounted(() => {
 .lbtn.primary { background: var(--brand); border-color: var(--brand); color: var(--on-brand); }
 .lbtn:disabled { opacity: 0.55; cursor: default; }
 
-@media (max-width: 900px) {
+@media (max-width: 860px) {
   .live-side { width: 220px; }
 }
 </style>

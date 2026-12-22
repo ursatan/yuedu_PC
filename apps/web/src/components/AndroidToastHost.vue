@@ -60,7 +60,7 @@ const { items, dismiss } = useAndroidToasts();
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 22px;
   padding: 10px 18px;
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.55;
   text-align: center;
   word-break: break-word;

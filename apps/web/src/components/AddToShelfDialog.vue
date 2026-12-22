@@ -159,7 +159,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .ats-head {
   display: flex; align-items: center; gap: 8px;
   padding: 11px 14px; border-bottom: 1px solid var(--border);
-  color: var(--text-0); font-size: 14px; min-width: 0;
+  color: var(--text-0); font-size: 15px; min-width: 0;
 }
 .ats-sub { font-size: 11.5px; color: var(--muted); max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ats-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; }

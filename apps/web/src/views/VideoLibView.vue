@@ -217,7 +217,7 @@ function removeRow(c: Card): void {
 }
 .vl-header { flex: none; padding: 14px 16px; }
 .vl-title { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
-.vl-title h2 { margin: 0; font-size: 17px; font-weight: 700; }
+.vl-title h2 { margin: 0; font-size: 19px; font-weight: 700; }
 .vl-total { font-size: 11.5px; color: var(--muted); }
 .vl-tabs { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .vl-tab {
@@ -232,7 +232,7 @@ function removeRow(c: Card): void {
 
 .empty-state { text-align: center; padding: 70px 30px; }
 .empty-icon { font-size: 42px; margin-bottom: 10px; }
-.empty-state h2 { margin: 0 0 8px; font-size: 17px; }
+.empty-state h2 { margin: 0 0 8px; font-size: 19px; }
 .empty-state p { color: var(--muted); font-size: 13px; max-width: 460px; margin: 0 auto 20px; line-height: 1.7; }
 .empty-btn { padding: 9px 18px; border-radius: 9px; border: 1px solid var(--line2); background: var(--bg-3); color: var(--text); font-size: 13px; cursor: pointer; }
 .empty-btn.primary { background: linear-gradient(135deg, var(--acc), #9b8bff); border: none; color: var(--on-brand); }

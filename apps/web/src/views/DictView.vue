@@ -292,7 +292,7 @@ function onResultClick(e: MouseEvent): void {
 .dict-html { font-size: 13px; line-height: 1.8; color: var(--text-1); word-break: break-word; }
 .dict-html :deep(img) { max-width: 100%; }
 .dict-html :deep(a) { color: var(--brand); }
-.dict-html :deep(h1), .dict-html :deep(h2), .dict-html :deep(h3) { font-size: 14px; margin: 10px 0 4px; }
+.dict-html :deep(h1), .dict-html :deep(h2), .dict-html :deep(h3) { font-size: 15px; margin: 10px 0 4px; }
 /* 站点返回的短文本提示（未收录该词 / 404） */
 .dict-note { font-size: 12.5px; color: var(--fg-muted); background: var(--bg-3); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; }
 .dict-note code { font-family: var(--mono); font-size: 11.5px; color: var(--text-0); word-break: break-all; }
@@ -323,7 +323,7 @@ function onResultClick(e: MouseEvent): void {
 /* ── #267 导入预览 ─────────────────────────────── */
 .pv { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--bg-2, rgba(127,127,127,0.06)); }
 .pv-stats { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
-.pv-stats b { font-size: 14px; margin-left: 2px; }
+.pv-stats b { font-size: 15px; margin-left: 2px; }
 .pv-n.green b { color: var(--green, #22c55e); }
 .pv-n.orange b { color: var(--orange, #d08700); }
 .pv-n.red b { color: var(--red, #ef4444); }

@@ -584,7 +584,7 @@ function close(): void {
   background: transparent;
   color: var(--text-2, #666);
   cursor: pointer;
-  font-size: 14px;
+  font-size: 15px;
   padding: 2px 6px;
 }
 .msv-body { flex: 1; display: flex; gap: 10px; padding: 10px; min-height: 0; }

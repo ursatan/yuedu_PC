@@ -314,7 +314,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border, #333a47);
   background: var(--bg-1, #1b1f27);
   color: inherit;
-  font-size: 16px;
+  font-size: 15px;
   letter-spacing: 1px;
   outline: none;
 }

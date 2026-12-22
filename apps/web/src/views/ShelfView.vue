@@ -1073,7 +1073,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 /* 左栏：固定高度，中间「分组列表」撑满剩余空间，组多时只在这一段滚 */
 .bs-side { padding: 14px 10px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .bs-head { padding: 0 6px; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
-.bs-title { font-size: 14px; font-weight: 700; min-width: 0; }
+.bs-title { font-size: 15px; font-weight: 700; min-width: 0; }
 .bs-title span { display: block; font-size: 11px; color: var(--muted); font-weight: 400; margin-top: 3px; }
 /* `#214`：入口排在标题**下方**一行，两枚按钮等宽（左栏 230px 下也不再被标题挤成竖排） */
 .bs-tools { display: flex; gap: 8px; }
@@ -1109,7 +1109,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .imp-count { flex: 1; font-size: 11.5px; color: var(--muted); }
 .imp-warn { margin: 6px 0 0; font-size: 11px; color: #ff8a8a; line-height: 1.6; }
 .imp-badge {
-  flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10px;
+  flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10.5px;
   color: var(--state-warning); border: 1px solid var(--acc-dim); background: var(--surface-raised);
 }
 .imp-badge.zip { color: var(--muted); border-color: var(--line2); background: transparent; }
@@ -1150,7 +1150,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .bs-row.on { background: var(--brand-soft); color: #fff; }
 .bs-row .ic { width: 20px; text-align: center; flex: none; }
 .bs-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bs-rowhint { font-size: 10px; color: var(--faint); flex: none; }
+.bs-rowhint { font-size: 10.5px; color: var(--faint); flex: none; }
 .bs-row.on .bs-rowhint { color: rgba(255, 255, 255, 0.7); }
 .bs-row em { font-style: normal; font-size: 11px; color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 1px 8px; flex: none; }
 .bs-row.on em { background: rgba(255, 255, 255, 0.15); color: #fff; }
@@ -1169,7 +1169,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 /* 右栏：标题栏固定，书格区域（`.bm-body`）独立滚动 */
 .bs-main { padding: 14px 16px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .bm-head { display: flex; align-items: baseline; gap: 10px; }
-.bm-head h2 { margin: 0; font-size: 16px; }
+.bm-head h2 { margin: 0; font-size: 15px; }
 .bm-head .sub { font-size: 12px; color: var(--muted); }
 .bm-body {
   margin-top: 12px;
@@ -1210,7 +1210,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
 /* 窄窗口：改成上下两段（左栏限高、右栏占剩余高度继续独立滚）——
    `grid-template-rows: auto minmax(0, 1fr)` 是右栏能真正收缩并滚动的前提，整页仍不滚。 */
-@media (max-width: 1000px) {
+@media (max-width: 1024px) {
   .bs-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);

@@ -867,7 +867,7 @@ watch(() => [al.usingHttpTts, al.usingEdgeTts], checkEngine);
 .al-range { flex: 1; min-width: 120px; accent-color: var(--brand); }
 
 /* 窄窗口：设置面板改为**占满可用宽度**（320px 在手机上会溢出） */
-@media (max-width: 720px) {
+@media (max-width: 760px) {
   .al-set { right: clamp(8px, 3vw, 28px); left: clamp(8px, 3vw, 28px); width: auto; }
 }
 </style>

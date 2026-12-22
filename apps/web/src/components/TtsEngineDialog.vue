@@ -419,8 +419,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   font-size: 12px; color: var(--text-1);
 }
 .tts-dlg-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
-.tts-dlg-head b { font-size: 14px; color: var(--text-0); }
-.tts-x { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; padding: 2px 6px; border-radius: 6px; }
+.tts-dlg-head b { font-size: 15px; color: var(--text-0); }
+.tts-x { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; padding: 2px 6px; border-radius: 6px; }
 .tts-x:hover { color: var(--text-0); background: var(--bg-3); }
 
 .tts-paste { border: 1px dashed var(--border-strong); border-radius: 8px; padding: 8px 10px; margin-bottom: 12px; }
@@ -458,7 +458,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 }
 .tts-dlg-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 
-@media (max-width: 640px) {
+@media (max-width: 760px) {
   .tts-grid { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

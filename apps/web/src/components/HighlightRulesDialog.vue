@@ -284,7 +284,7 @@ const stats = computed(() => ({
   background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r); box-shadow: var(--shadow);
 }
 .hr-imp-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
-.hr-imp-head strong { font-size: 14.5px; color: var(--text-0); }
+.hr-imp-head strong { font-size: 15px; color: var(--text-0); }
 .hr-imp-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 8px; }
 .hr-imp-body label { font-size: 12px; color: var(--text-1); }
 .hr-imp-body textarea {

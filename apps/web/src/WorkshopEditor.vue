@@ -2835,7 +2835,7 @@ defineExpose({ syncJsonToRaw });
 
 <style scoped>
 .we { display: flex; flex-direction: column; overflow: hidden; }
-.we-head { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 14px; flex-wrap: wrap; }
+.we-head { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 15px; flex-wrap: wrap; }
 .we-toggle { display: flex; gap: 3px; align-items: center; font-size: 12px; color: var(--muted); cursor: pointer; }
 .we-tabs { display: flex; gap: 2px; padding: 8px 14px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .we-tab {
@@ -2894,7 +2894,7 @@ defineExpose({ syncJsonToRaw });
   background: var(--bg-3); border-radius: 4px; padding: 4px 6px; margin-top: 4px;
   white-space: pre-wrap; word-break: break-all; max-height: 260px; overflow: auto;
 }
-.we-probe-sample-idx { font-size: 10px; color: var(--faint); margin-top: 4px; }
+.we-probe-sample-idx { font-size: 10.5px; color: var(--faint); margin-top: 4px; }
 /* `#556` 发现试跑：分类表 / 语法纠正 */
 .we-ex-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .we-ex-kind { font-size: 10.5px; color: var(--acc); background: var(--bg-1); border-radius: 4px; padding: 1px 5px; }
@@ -2916,7 +2916,7 @@ defineExpose({ syncJsonToRaw });
   background: var(--bg-1); font-size: 11px; color: var(--text-1);
 }
 .we-lu-cell-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.we-lu-cell-pct { color: var(--faint); font-size: 10px; flex-shrink: 0; }
+.we-lu-cell-pct { color: var(--faint); font-size: 10.5px; flex-shrink: 0; }
 .we-lu-code { margin-top: 6px; }
 .we-lu-code summary { font-size: 11px; color: var(--muted); cursor: pointer; }
 .we-lu-pre {

@@ -211,7 +211,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .abu-head {
   display: flex; align-items: center; gap: 8px;
   padding: 11px 14px; border-bottom: 1px solid var(--border);
-  color: var(--text-0); font-size: 14px; min-width: 0;
+  color: var(--text-0); font-size: 15px; min-width: 0;
 }
 .abu-sub { font-size: 11.5px; color: var(--muted); }
 .abu-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; }

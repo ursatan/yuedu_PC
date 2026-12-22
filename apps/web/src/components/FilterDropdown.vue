@@ -118,7 +118,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
 /* `#284` 计数与箭头**居右**：文字占满中间（与 SourceGroupFilter 的 .sg-text flex:1 同一套，
    分组组件本来就是数字+箭头贴右，引擎/类型对齐它） */
 .fd-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fd-caret { font-size: 10px; opacity: 0.75; flex-shrink: 0; }
+.fd-caret { font-size: 10.5px; opacity: 0.75; flex-shrink: 0; }
 .fd-n {
   font-style: normal; font-family: var(--mono); font-size: 10.5px; flex-shrink: 0;
   color: var(--fg-muted); background: var(--bg-3); border-radius: 999px; padding: 1px 7px;

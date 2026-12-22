@@ -6015,7 +6015,7 @@ watch(
   color: var(--fg, inherit); border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer;
 }
 @media (prefers-reduced-motion: reduce) { .rd-inf-dot { animation: none; opacity: 0.8; } }
-.rd-title { font-weight: 700; font-size: 17px; }
+.rd-title { font-weight: 700; font-size: 19px; }
 .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 /* 简介的样式已移入 RichIntro（需要 pre-wrap 与 iframe 两种形态）；本类不再使用 */
 
@@ -6037,7 +6037,7 @@ watch(
 .det-fields {
   flex: 2 1 0; min-width: 0; min-height: 260px;
   display: flex; flex-direction: column; gap: 4px; justify-content: space-between;
-  font-size: 19.5px; /* 用户要求信息区字号 ×1.5（13 → 19.5） */
+  font-size: 19px; /* 用户要求信息区字号 ×1.5（13 → 19.5） */
 }
 .det-name-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .det-name { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: 29px; line-height: 1.3; } /* `#593` 用户要 -2（31 ⇒ 29） */
@@ -6061,7 +6061,7 @@ watch(
 .det-link {
   min-width: 0; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   background: none; border: 0; padding: 0; color: var(--brand, #4c8bf5);
-  font-size: 19.5px; cursor: pointer; text-decoration: underline dotted;
+  font-size: 19px; cursor: pointer; text-decoration: underline dotted;
 }
 .det-ellipsis { max-width: 100%; }
 /* ── 中区：简介（默认 200 字 / 富文本按高度折叠 / 宽 70% 居中）────────────── */
@@ -6552,7 +6552,7 @@ watch(
   display: inline-flex; align-items: center; justify-content: center;
   border: 0; border-radius: 999px; cursor: pointer;
   background: transparent; color: var(--text-1);
-  font-size: 17px; line-height: 1; font-family: var(--font);
+  font-size: 19px; line-height: 1; font-family: var(--font);
   padding: 0;
 }
 .se-paged-arrow:hover:not(:disabled) { background: var(--brand-soft); color: var(--brand); }
@@ -6686,7 +6686,7 @@ watch(
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--muted, #8a8f98); font-size: 11px;
 }
-.rd-ch .badge { flex: none; font-size: 10px; padding: 0 4px; border-radius: 3px; margin-left: 4px; }
+.rd-ch .badge { flex: none; font-size: 10.5px; padding: 0 4px; border-radius: 3px; margin-left: 4px; }
 .rd-ch .badge.vip { background: var(--state-warning); color: var(--on-brand); }
 .rd-ch .badge.pay { background: #a33; color: #fff; }
 /* `#294` 「当前章」的选中态：只描个边在密集目录里根本认不出来（用户 2026-10-05 实测
@@ -6773,7 +6773,7 @@ watch(
   position: absolute; right: 14px; top: 14px; z-index: 2;
   width: 38px; height: 38px; border-radius: 50%;
   background: rgba(255, 255, 255, 0.12); color: #fff; border: 1px solid rgba(255, 255, 255, 0.28);
-  font-size: 18px; line-height: 1; cursor: pointer;
+  font-size: 19px; line-height: 1; cursor: pointer;
 }
 .rd-cv-close:hover { background: rgba(255, 255, 255, 0.22); }
 .rd-cv-nav {
@@ -7142,7 +7142,7 @@ watch(
 /* ★ `v-html` 注入的内容**没有 scoped 属性** ⇒ 它下面的选择器必须用 `:deep()`
    （否则规则整条失效；探针靠 `getComputedStyle(...).cursor === 'pointer'` 抓到过这个疏漏） */
 .rd-dict-html :deep(img) { max-width: 100%; height: auto; }
-.rd-dict-html :deep(h1), .rd-dict-html :deep(h2), .rd-dict-html :deep(h3) { font-size: 13.5px; margin: 10px 0 4px; color: var(--text-0); }
+.rd-dict-html :deep(h1), .rd-dict-html :deep(h2), .rd-dict-html :deep(h3) { font-size: 13px; margin: 10px 0 4px; color: var(--text-0); }
 .rd-dict-html :deep(a) { color: var(--brand); }
 /* 字典站自己的样式表不会加载（我们只渲染 HTML）⇒ 发音按钮/表格/列表要我们自己给基础样式 */
 .rd-dict-html :deep(table) { border-collapse: collapse; max-width: 100%; }
@@ -7185,10 +7185,10 @@ watch(
 .rd-more-item:hover:not(:disabled) { background: var(--brand-soft); color: var(--brand); }
 .rd-more-item:disabled { opacity: 0.45; cursor: default; }
 .rd-more-icon { width: 16px; text-align: center; flex: none; }
-.rd-more-pin { margin-left: auto; font-size: 10px; opacity: 0.8; }
+.rd-more-pin { margin-left: auto; font-size: 10.5px; opacity: 0.8; }
 /* `#254` 开关型菜单项的当前状态（开=品牌色，关=灰） */
 .rd-more-state {
-  margin-left: auto; font-size: 10px; padding: 1px 6px; border-radius: 999px;
+  margin-left: auto; font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
   border: 1px solid var(--border); color: var(--muted);
 }
 .rd-more-state.on { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
@@ -7206,8 +7206,8 @@ watch(
   border-radius: 10px; padding: 14px 16px; box-shadow: var(--shadow);
 }
 .rd-toolset-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.rd-toolset-head strong { flex: 1; font-size: 14px; }
-.rd-toolset-x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; }
+.rd-toolset-head strong { flex: 1; font-size: 15px; }
+.rd-toolset-x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; }
 .rd-toolset-hint { margin: 0 0 8px; font-size: 12px; color: var(--muted); line-height: 1.6; }
 .rd-toolset-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -7516,7 +7516,7 @@ watch(
 .se-mask.rd-small-mini .se-body .rd-chapter.rd-book-title {
   margin-top: 0 !important;
   margin-bottom: 4px !important;
-  font-size: 16px !important;
+  font-size: 15px !important;
   line-height: 1.3 !important;
 }
 
@@ -7539,7 +7539,7 @@ watch(
 }
 .rd-review-badge::after {
   content: attr(data-n); position: absolute; inset: 0; display: flex; align-items: center;
-  justify-content: center; font-size: 10px; line-height: 1;
+  justify-content: center; font-size: 10.5px; line-height: 1;
 }
 .rd-review-badge:hover { background: var(--brand); color: var(--on-brand); }
 .rd-rv-mask {

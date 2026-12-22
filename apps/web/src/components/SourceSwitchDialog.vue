@@ -313,7 +313,7 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
 .dlg { width: min(760px, 96vw); display: flex; flex-direction: column; box-shadow: var(--shadow); }
 .dlg-head {
   display: flex; align-items: center; gap: 10px;
-  padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 14px;
+  padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 15px;
 }
 .dlg-head .sub { color: var(--muted); font-size: 12px; }
 /* `#286` 控制行：分组筛选 + 复选框 + 重新搜索（与对话框头分开，body 只放结果） */

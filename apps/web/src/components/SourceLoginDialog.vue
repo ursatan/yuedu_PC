@@ -1061,7 +1061,7 @@ defineExpose({ loadPlan });
 }
 .lg-panel { width: min(560px, 92vw); max-height: 84vh; overflow: auto; padding: 16px 18px; background: var(--bg); }
 .lg-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-.lg-head h4 { margin: 0; font-size: 14px; }
+.lg-head h4 { margin: 0; font-size: 15px; }
 .lg-state { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 /*
  * loginUi 行区：**单一 flex 容器**（对齐 Legado `FlexboxLayout`）。

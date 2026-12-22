@@ -440,7 +440,7 @@ const coverAutoStyle = computed(() => {
 }
 .pl-head .pl-close { min-width: 32px; padding: 0 9px; }
 .pl-head > span[style*="flex: 1"] { flex: 0 0 8px !important; }
-.pl-title { font-size: 14.5px; font-weight: 700; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.pl-title { font-size: 15px; font-weight: 700; color: var(--text-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .pl-sub { display: flex; gap: 6px; align-items: center; margin-top: 3px; flex-wrap: wrap; }
 .pl-idx { font-size: 11.5px; color: var(--faint); font-family: var(--mono); }
 /* `position: relative`：选集浮层以**播放区**为边界（用户 B：不再挤压视频） */

@@ -165,7 +165,7 @@ function openBook(key: string): void {
 .row-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .tip { margin: 8px 0 0; line-height: 1.75; color: var(--muted); font-size: 12.5px; }
 .tip b { color: var(--text); }
-@media (max-width: 900px) { .card { padding: 12px 12px; } }
+@media (max-width: 860px) { .card { padding: 12px 12px; } }
 .dl-set {
   display: flex; align-items: center; gap: 8px; margin-top: 8px;
   font-size: 12px; color: var(--muted);
@@ -180,7 +180,7 @@ function openBook(key: string): void {
   flex: none; cursor: pointer; background: var(--bg-soft);
 }
 .dl-cover-none {
-  display: flex; align-items: center; justify-content: center; font-size: 20px;
+  display: flex; align-items: center; justify-content: center; font-size: 19px;
 }
 .dl-main { flex: 1; min-width: 0; }
 .dl-title {

@@ -2244,10 +2244,10 @@ watch(section, (s) => {
                 <div v-if="themeImportParsed.error" class="err" style="font-size: 12px; color: var(--red, #ef4444)">{{ themeImportParsed.error }}</div>
                 <template v-else>
                   <div style="display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted)">
-                    <span>共解析 <b style="font-size: 14px">{{ themeImportParsed.valid.length + themeImportParsed.rejected.length }}</b> 套</span>
-                    <span class="green">新增 <b style="font-size: 14px">{{ themeImportParsed.valid.length - themeImportDupNames.size }}</b></span>
-                    <span style="color: var(--orange, #d08700)">重复 <b style="font-size: 14px">{{ themeImportDupNames.size }}</b></span>
-                    <span style="color: var(--red, #ef4444)">错误 <b style="font-size: 14px">{{ themeImportParsed.rejected.length }}</b></span>
+                    <span>共解析 <b style="font-size: var(--fs-title)">{{ themeImportParsed.valid.length + themeImportParsed.rejected.length }}</b> 套</span>
+                    <span class="green">新增 <b style="font-size: var(--fs-title)">{{ themeImportParsed.valid.length - themeImportDupNames.size }}</b></span>
+                    <span style="color: var(--orange, #d08700)">重复 <b style="font-size: var(--fs-title)">{{ themeImportDupNames.size }}</b></span>
+                    <span style="color: var(--red, #ef4444)">错误 <b style="font-size: var(--fs-title)">{{ themeImportParsed.rejected.length }}</b></span>
                   </div>
                   <div v-if="themeImportParsed.valid.length" style="margin-top: 8px; max-height: 200px; overflow: auto; border: 1px solid var(--border); border-radius: 6px">
                     <table style="width: 100%; border-collapse: collapse; font-size: 12px">
@@ -3724,7 +3724,7 @@ watch(section, (s) => {
 /* R17 P0-1：颜色行的控件区（4+3 色块 + 「自动」+ 对比度提示）。
    宽屏靠右占一列；≤1200 铺满并按 4 列网格排（见文件末尾的 1200 断点）。 */
 .setting-colors { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
-.color-item { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; color: var(--muted); }
+.color-item { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10.5px; color: var(--muted); }
 /* R17 P0-1：色块命中区 ≥32×32（原 40×26 高度不够，1024 下被压成细条后几乎点不到） */
 .color-item input[type="color"] {
   width: 40px; height: 32px; padding: 0; border: 1px solid var(--border); border-radius: 6px;
@@ -3745,7 +3745,7 @@ watch(section, (s) => {
   border: 1px solid var(--border); border-radius: 12px;
 }
 .about-id { min-width: 0; }
-.about-name { font-size: 18px; font-weight: 800; color: var(--text-0); display: flex; align-items: center; gap: 8px; }
+.about-name { font-size: 19px; font-weight: 800; color: var(--text-0); display: flex; align-items: center; gap: 8px; }
 .about-ver {
   font-family: var(--mono); font-size: 11px; font-weight: 600;
   padding: 1px 8px; border-radius: 999px;
@@ -3820,7 +3820,7 @@ watch(section, (s) => {
  * 改法：说明在上、控件在下；控件区铺满并允许换行；色板固定 4 列（7 色块 = 4 + 3 两行），
  * 「自动」独占一行。宽屏（>1200，含 1440 回归档）保持原来的左右一行，不产生多余换行。
  * ========================================================================== */
-@media (max-width: 1200px) {
+@media (max-width: 1100px) {
   .setting-row { flex-direction: column; align-items: stretch; gap: 10px; }
   .setting-info { min-width: 0; flex: 1 1 auto; }
   .setting-input, .setting-colors { flex: 1 1 auto; width: 100%; }
@@ -3834,13 +3834,13 @@ watch(section, (s) => {
   .color-row .btn { grid-column: 1 / -1; justify-self: start; }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 860px) {
   .about-row { grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .about-log li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
 /* 窄窗口：左栏改成横排的分区条（仍然固定），右栏继续独立滚。
    `grid-template-rows: auto minmax(0, 1fr)` 保证右栏拿到剩余高度且能滚。 */
-@media (max-width: 900px) {
+@media (max-width: 860px) {
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -3880,7 +3880,7 @@ watch(section, (s) => {
 /* `#284` 主题下拉按钮：名字居左、▾ 贴右（与筛选组件对齐） */
 .theme-dd-btn { min-width: 200px; display: flex; align-items: center; gap: 6px; text-align: left; }
 .theme-dd-cur { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.theme-dd-caret { font-size: 10px; opacity: 0.75; flex-shrink: 0; }
+.theme-dd-caret { font-size: 10.5px; opacity: 0.75; flex-shrink: 0; }
 .theme-dd-list {
   position: absolute; top: calc(100% + 4px); left: 0; min-width: 240px; max-height: 260px; overflow: auto; z-index: 40;
   background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow); padding: 4px;

@@ -465,7 +465,7 @@ const wrapVars = computed(() => ({
 <style scoped>
 .cf-wrap { width: 100%; }
 .cf-compact { overflow: auto; cursor: text; }
-.cf-tip { font-size: 10px; color: #475569; margin-top: 1px; user-select: none; }
+.cf-tip { font-size: 10.5px; color: #475569; margin-top: 1px; user-select: none; }
 .cf-mask { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); display: flex; align-items: center; justify-content: center; z-index: 90; }
 .cf-panel { width: min(1100px, 95vw); height: 88vh; background: #0b1220; border: 1px solid #334155; border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; }
 .cf-head { display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid #1e293b; font-size: 13px; flex-wrap: wrap; }

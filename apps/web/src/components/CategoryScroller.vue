@@ -448,7 +448,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   top: -6px;
   right: -6px;
   font-style: normal;
-  font-size: 10px;
+  font-size: 10.5px;
   background: var(--brand);
   color: var(--on-brand);
   border-radius: 999px;
@@ -488,7 +488,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
 }
 .pop-close {
   cursor: pointer;
-  font-size: 20px;
+  font-size: 19px;
   line-height: 1;
   color: var(--muted);
   padding: 0 4px;

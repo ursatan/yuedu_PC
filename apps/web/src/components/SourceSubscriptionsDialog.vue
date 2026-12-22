@@ -219,7 +219,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .dlg { width: min(720px, 96vw); display: flex; flex-direction: column; box-shadow: var(--shadow); }
 .dlg-head {
   display: flex; align-items: center; gap: 10px;
-  padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 14px;
+  padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 15px;
 }
 .dlg-head .sub { color: var(--muted); font-size: 12px; }
 .dlg-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
@@ -257,7 +257,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 .sub-time { font-size: 11px; color: var(--muted); margin-top: 3px; }
 .sub-ops { display: flex; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
 .tag {
-  flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10px;
+  flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10.5px;
   color: var(--acc); border: 1px solid var(--acc-dim);
 }
 </style>

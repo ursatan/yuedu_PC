@@ -168,20 +168,20 @@ function whenLabel(ts?: number): string {
 .hero::after { content: ''; position: absolute; right: -60px; top: -60px; width: 300px; height: 300px; border-radius: 50%; background: radial-gradient(circle, var(--acc-glow), transparent 65%); }
 .hero::before { content: ''; position: absolute; right: 80px; bottom: -80px; width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(circle, var(--brand-soft), transparent 65%); }
 .hero .in { position: relative; z-index: 1; }
-.hero h2 { font-size: 24px; font-weight: 800; letter-spacing: 1px; }
+.hero h2 { font-size: 26px; font-weight: 800; letter-spacing: 1px; }
 .hero p { color: var(--muted); margin-top: 8px; font-size: 13px; }
 .hstats { display: flex; gap: 26px; margin-top: 18px; }
-.hstat b { font-size: 20px; font-family: var(--mono); color: var(--cy); display: block; }
+.hstat b { font-size: 19px; font-family: var(--mono); color: var(--cy); display: block; }
 .hstat i { font-style: normal; font-size: 11px; color: var(--muted); }
 /* R50：回到 4 张卡（影院源把 MacCMS + TVBox 合在一张，数字是全部影视源） */
 .mini-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 22px; }
 .mstat { padding: 16px; display: flex; flex-direction: column; gap: 6px; cursor: pointer; transition: all var(--dur-2); }
 .mstat:hover { background: var(--bg-2); filter: brightness(1.06); }
-.mstat b { font-size: 22px; font-family: var(--mono); }
+.mstat b { font-size: 19px; font-family: var(--mono); }
 .mstat span { font-size: 12px; color: var(--muted); }
 .mstat .trend { font-size: 11px; }
 .sec-head { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
-.sec-head h2 { font-size: 16px; font-weight: 700; margin: 0; }
+.sec-head h2 { font-size: 15px; font-weight: 700; margin: 0; }
 .sec-head .sub { font-size: 12px; color: var(--muted); }
 .sec-head .more { margin-left: auto; font-size: 12px; color: var(--cy); cursor: pointer; }
 .sec-head .more:hover { text-decoration: underline; }
@@ -213,7 +213,7 @@ function whenLabel(ts?: number): string {
 .empty-sec { display: flex; align-items: center; gap: 16px; padding: 22px 24px; background: var(--bg-1); }
 .empty-sec .es-ic { font-size: 34px; width: 60px; height: 60px; display: flex; align-items: center; justify-content: center; border-radius: 16px; background: linear-gradient(135deg, rgba(108, 124, 255, 0.18), rgba(80, 200, 255, 0.18)); border: 1px solid var(--line); flex-shrink: 0; }
 .empty-sec .es-text { flex: 1; }
-.empty-sec .es-t { font-weight: 700; font-size: 14px; }
+.empty-sec .es-t { font-weight: 700; font-size: 15px; }
 .empty-sec .es-s { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .empty-sec .es-s a { cursor: pointer; color: var(--cy); }
 .empty-btn { padding: 9px 16px; border-radius: 9px; border: 1px solid var(--line2); background: var(--bg-3); color: var(--text); font-size: 13px; cursor: pointer; white-space: nowrap; }

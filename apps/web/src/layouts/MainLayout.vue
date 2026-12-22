@@ -768,7 +768,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
    只把宿主从 el-plus 的 <li> 换成真实 <a>。改数值请先跑视觉基线 --compare。 */
 .menu-item {
   display: flex; align-items: center; box-sizing: border-box; height: 40px; line-height: 40px; padding: 0 10px;
-  margin-bottom: 2px; border-radius: 8px; color: var(--text-1); font-size: 14px; text-decoration: none;
+  margin-bottom: 2px; border-radius: 8px; color: var(--text-1); font-size: 15px; text-decoration: none;
   cursor: pointer; white-space: nowrap; transition: background-color var(--dur-3), color var(--dur-3);
 }
 .menu-item:hover { background: var(--bg-3); }
@@ -799,7 +799,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   white-space: nowrap; overflow: hidden;
 }
 .footer-icon, .footer-narrow { justify-content: center; }
-.footer-mini { font-size: 10px; }
+.footer-mini { font-size: 10.5px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .dot.ok { background: var(--green); animation: pulse 2.4s infinite; }
 .dot.warn { background: var(--yellow, #ffb020); }
@@ -809,14 +809,14 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 .sync-tag {
   flex: 1 1 auto; min-width: 0;
   overflow: hidden; text-overflow: ellipsis;
-  padding: 1px 6px; border-radius: 6px; font-size: 10px;
+  padding: 1px 6px; border-radius: 6px; font-size: 10.5px;
 }
 .sync-tag.warn { background: rgba(255, 176, 32, 0.16); color: var(--yellow, #ffb020); }
 .sync-tag.bad { background: rgba(255, 84, 112, 0.16); color: var(--red); }
 .sync-retry {
   flex-shrink: 0;
   padding: 1px 7px; border-radius: 6px; cursor: pointer;
-  font-size: 10px; font-family: var(--font);
+  font-size: 10.5px; font-family: var(--font);
   background: var(--bg-3); color: var(--text-1); border: 1px solid var(--border-strong);
 }
 .sync-retry:hover:not(:disabled) { background: var(--brand-soft); color: var(--brand); }
@@ -827,7 +827,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
   flex-shrink: 0;
   display: inline-flex; align-items: center; gap: 4px;
   padding: 2px 7px; border-radius: 6px; cursor: pointer;
-  font-size: 10px; font-family: var(--font);
+  font-size: 10.5px; font-family: var(--font);
   background: var(--bg-3); color: var(--text-1); border: 1px solid var(--border-strong);
 }
 .nav-restart:hover:not(:disabled) { background: var(--brand-soft); color: var(--brand); }
@@ -908,7 +908,7 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
 .crumb-text { font-weight: 600; color: var(--text-0); }
 /* 顶栏右侧动作（新建源 / 设置）已移除：搜索框保持原来的 640px 上限，
    不随空出来的位置拉长（`flex: 1` 只吃剩余空间，到达上限就停）。 */
-.global-search { flex: 1; max-width: 640px; }
+.global-search { flex: 1; max-width: 760px; }
 /* 顶栏右侧常驻数据徽标：告诉用户「这页连的是哪一套、读哪个目录」 */
 .data-badge {
   margin-left: auto;

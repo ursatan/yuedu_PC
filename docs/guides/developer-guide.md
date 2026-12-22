@@ -1022,10 +1022,11 @@ node apps/web/scripts/audit-ui.mjs --selftest        # 6/6：证明阈值与过�
 
 - 判据四类：字号不在六档 + 三标题档（且 <29）⇒ 越档；`@media` 宽度不在五档 ⇒ 越档；
   `transition` 里出现裸时长（`1ms` 兜底除外）⇒ 越档；`.btn*` 的 `height/min-height` 不在三档 ⇒ 越档。
-- **存量按文件登记**在 `apps/web/scripts/design-scale-baseline.json`，**只许减少**：新增一处就红；
-  收缩后跑 `--update` 把基线一起改小（diff 里能看见）。
-- 本轮实测：**动效 115 处 → 0 越档**（`transition` 时长全部换成 `--dur-*`，`animation` 的循环时长不动）、
-  **按钮 30px → 32（档 3）**；字号越档 **117**、断点越档 **11** 属存量，按基线锁定，后续逐轮收敛。
+- **存量按文件登记**在 `apps/web/scripts/design-scale-baseline.json`，**只许减少**；收缩后跑 `--update` 把基线一起改小（diff 里能看见）。
+- 本轮实测（R55 → R56）：动效 **115 处 → 0 越档**（`transition` 时长全部换成 `--dur-*`，`animation` 的循环时长不动）、
+  按钮 30px → **`--btn-h-3`(32)**；R56 把字号 **117 处**、断点 **13 处**全部并入档位 ⇒ 四类**均为 0 越档**，
+  基线文件随之归零（从「只许减少」升级为「一律为 0」）。
+- 改字号/断点必须同时做三件事：`check-design-scale` 为 0、重采 9 张视觉基线、在 `docs/ref/visual-baseline-changelog.md` 记一行。
 - 回归锁：`apps/web/tests/design-scale-55.test.ts`（令牌在册 / 动效与按钮 0 越档 / 字号与断点等于基线）。
 
 ### 9.5 前端测试

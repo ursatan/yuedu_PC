@@ -1363,7 +1363,7 @@ function onColorInput(k: string, e: Event): void {
 .rsp-preset-swatch {
   width: 48px; height: 64px; border-radius: 6px;
   display: flex; align-items: center; justify-content: center;
-  font-size: 14px; font-weight: 700;
+  font-size: 15px; font-weight: 700;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
 }
 .rsp-preset-label { font-size: 11.5px; color: var(--muted); }
@@ -1449,7 +1449,7 @@ function onColorInput(k: string, e: Event): void {
   min-width: 52px; text-align: right; font-size: 12px; color: var(--text-0); font-variant-numeric: tabular-nums;
   font-family: var(--mono);
 }
-.rsp-value small { margin-left: 2px; color: var(--muted); font-size: 10px; }
+.rsp-value small { margin-left: 2px; color: var(--muted); font-size: 10.5px; }
 
 .rsp-btns { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .rsp-btn {

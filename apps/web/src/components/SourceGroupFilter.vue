@@ -112,10 +112,10 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
 }
 .sg-btn.open { filter: brightness(1.1); }
 .sg-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sg-caret { font-size: 10px; opacity: 0.85; flex-shrink: 0; }
+.sg-caret { font-size: 10.5px; opacity: 0.85; flex-shrink: 0; }
 .kc-ico { font-size: 13px; flex-shrink: 0; }
 .kc-n {
-  font-style: normal; font-size: 10px; flex-shrink: 0;
+  font-style: normal; font-size: 10.5px; flex-shrink: 0;
   background: rgba(255, 255, 255, 0.15); color: #fff;
   border-radius: 999px; padding: 1px 6px;
 }

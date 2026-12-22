@@ -848,7 +848,7 @@ watch(() => a.index, () => {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .mp-title {
-  margin-top: 6px; font-size: 22px; font-weight: 800; line-height: 1.3; letter-spacing: -0.01em;
+  margin-top: 6px; font-size: 19px; font-weight: 800; line-height: 1.3; letter-spacing: -0.01em;
   color: var(--ink); word-break: break-word;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
@@ -1173,7 +1173,7 @@ watch(() => a.index, () => {
 @media (max-height: 820px) {
   .mp-cover-wrap { width: min(62%, 232px); }
   .mp-wave { height: 50px; }
-  .mp-title { font-size: 20px; }
+  .mp-title { font-size: 19px; }
   .mp-tbtn.play { width: 68px; height: 68px; }
   .mp-tool { height: 44px; }
   .mp-stage { gap: 16px; }
@@ -1186,7 +1186,7 @@ watch(() => a.index, () => {
   .mp-tbtn { width: 44px; height: 44px; }
   .mp-dock { margin-bottom: 12px; }
 }
-@media (max-width: 520px) {
+@media (max-width: 760px) {
   .mp-mask { padding: 2vh 8px; }
   .mp-panel { height: 96vh; max-width: calc(100vw - 16px); }
 }

@@ -136,7 +136,7 @@ body {
   overflow: hidden;
   color: var(--text-0);
   font-family: var(--font);
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
@@ -187,7 +187,7 @@ body::before {
 .tag.orange { background: rgba(251, 146, 60, 0.12); color: var(--orange); }
 
 .sec-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-.sec-head h2 { font-size: 16px; font-weight: 700; margin: 0; }
+.sec-head h2 { font-size: 15px; font-weight: 700; margin: 0; }
 .sec-head .sub { color: var(--muted); font-size: 12px; }
 
 /* `#337`：grid 子项默认 min-width:auto ⇒ 卡片里 `white-space:nowrap` 的标题/信息行
@@ -228,7 +228,7 @@ body::before {
 }
 .cat-chip:hover { color: var(--text); border-color: var(--line2); }
 .cat-chip.on { background: var(--brand-soft); border-color: var(--acc-dim); color: var(--brand); } /* 柔色底上用品牌色而不是白字（亮底主题下白字看不见） */
-.cat-chip .n { font-family: var(--mono); font-size: 10px; opacity: 0.7; }
+.cat-chip .n { font-family: var(--mono); font-size: 10.5px; opacity: 0.7; }
 
 /* 封面海报（2:3）+ 渐变占位 */
 .poster-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); }
@@ -281,7 +281,7 @@ body::before {
       比例对齐后零裁切，装饰线相对位置恒定。 */
 .item-card .cover { width: 84px; height: 126px; object-fit: cover; border-radius: 8px; background-color: var(--bg3); flex: none; cursor: pointer; }
 .item-card .body { min-width: 0; flex: 1; display: flex; flex-direction: column; }
-.item-card .title { font-weight: 700; font-size: 14px; cursor: pointer; }
+.item-card .title { font-weight: 700; font-size: 15px; cursor: pointer; }
 .item-card .title:hover { color: #a5b1ff; }
 .item-card .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .item-card .summary {
