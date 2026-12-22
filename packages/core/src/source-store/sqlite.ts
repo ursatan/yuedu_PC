@@ -608,6 +608,39 @@ export class SourceDb {
     return n;
   }
 
+  /**
+   * R65（B4 收口）**真删之后压缩库文件**（`VACUUM`）。
+   *
+   * 为什么必须单独做：SQLite 删行只把页标成空闲（进 `freelist`），**文件不会变小** ——
+   * 用户「清空回收站」后看 `yuedu.db` 一个字节没少，就会认为「没删掉」。
+   *
+   * 口径：
+   *  · 字节数用 `PRAGMA page_count × page_size` 算（这是库的逻辑大小，不受 WAL / 文件系统簇取整影响）；
+   *  · 同时回 `freelist_count`（空闲页数）——`VACUUM` 之后应为 **0**，这条是回归锁的判据；
+   *  · `VACUUM` 需要独占写锁：调用方在**没有事务、没有在飞写入**时调（本仓的入口只有
+   *    清空回收站与数据管理页的「压缩数据库」，两者都是用户显式动作）。
+   */
+  vacuum(): { beforeBytes: number; afterBytes: number; savedBytes: number; freelistBefore: number; freelistAfter: number } {
+    const num = (sql: string, key: string): number => {
+      const row = this.conn.prepare(sql).get() as Record<string, unknown> | undefined;
+      const n = Number(row?.[key] ?? 0);
+      return Number.isFinite(n) ? n : 0;
+    };
+    const size = (): number => num('PRAGMA page_count', 'page_count') * num('PRAGMA page_size', 'page_size');
+    const free = (): number => num('PRAGMA freelist_count', 'freelist_count');
+    const beforeBytes = size();
+    const freelistBefore = free();
+    this.conn.exec('VACUUM');
+    const afterBytes = size();
+    return {
+      beforeBytes,
+      afterBytes,
+      savedBytes: Math.max(0, beforeBytes - afterBytes),
+      freelistBefore,
+      freelistAfter: free(),
+    };
+  }
+
   /* ---------------- 导出 / 导入（Legado JSON 数组） ---------------- */
 
   /** 导出为 Legado 兼容 JSON（**数组**，与上游 `Backup.kt` 的 `bookSource.json` 同形） */

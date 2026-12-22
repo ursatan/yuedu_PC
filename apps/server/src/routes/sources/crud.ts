@@ -335,7 +335,15 @@ app.post('/api/sources/clear-removed', async () => {
 app.post<{ Body: { ids?: string[] } }>('/api/sources/purge-removed', async (req) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter((x) => typeof x === 'string') : [];
   const purged = ids.length ? sourceLayer.purgeSome(ids) : sourceLayer.purgeSome(sourceLayer.removedIds());
-  return { purged };
+  /**
+   * R65（B4 收口）：**真删之后压缩库文件**。
+   *
+   * SQLite 删行只把页标成空闲，文件一个字节都不会小 —— 用户「清空回收站」后看到
+   * `yuedu.db` 没变，就会以为「没删掉」。所以这里必须接着 `VACUUM`。
+   * 只有真的删掉了才压（`purged === 0` 时 VACUUM 是白跑一遍全库重写，纯浪费 IO）。
+   */
+  const vacuum = purged > 0 ? sourceLayer.vacuum() : undefined;
+  return { purged, ...(vacuum ? { vacuum } : {}) };
 });
 
 // 批量静态校验（M5）

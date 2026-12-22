@@ -24,19 +24,22 @@ import type { FastifyInstance } from 'fastify';
 import type { createAudioCache } from '../../audio-cache';
 import type { createCacheStore } from '../../cache-store';
 import { dirUsage, retentionConfigFromEnv, sweepRetention } from '../../retention';
+import type { SourceDbLayer } from '../../source-db';
 
 export interface MaintenanceRoutesDeps {
   /** `DATA_DIR`（装配时算好的；与保留期清扫同一个） */
   dataDir: string;
   cacheStore: ReturnType<typeof createCacheStore>;
   audioCache: ReturnType<typeof createAudioCache>;
+  /** 源库层：压缩数据库要经它（口径只一份，见 `source-db.ts`） */
+  sourceLayer: SourceDbLayer;
 }
 
 /** 数据库三件套（WAL 模式下 `-wal`/`-shm` 可能各占不少） */
 const DB_FILES = ['yuedu.db', 'yuedu.db-wal', 'yuedu.db-shm'];
 
 export function registerMaintenanceRoutes(app: FastifyInstance, deps: MaintenanceRoutesDeps): void {
-  const { dataDir, cacheStore, audioCache } = deps;
+  const { dataDir, cacheStore, audioCache, sourceLayer } = deps;
 
   /**
    * 数据盘点（只读）。
@@ -89,5 +92,19 @@ export function registerMaintenanceRoutes(app: FastifyInstance, deps: Maintenanc
     const rc = retentionConfigFromEnv();
     const r = await sweepRetention({ dataDir, logDays: rc.logDays, cacheDays: rc.cacheDays });
     return r;
+  });
+
+  /**
+   * R65（B4 收口）**压缩数据库**（`VACUUM`）。
+   *
+   * 与「清空回收站后自动压缩」是**同一份实现**（`SourceDbLayer.vacuum` → `SourceDb.vacuum`）；
+   * 这里的价值是：用户即使不删源，也能手动把历史膨胀（删书 / 删记录 / 删源留下的空闲页）压掉。
+   *
+   * 判据看 `freelistAfter === 0`（压缩后不该再有空闲页），不是只看文件变小 ——
+   * 库本来就紧凑时 `savedBytes` 可以为 0，那是正常结果，不是失败。
+   */
+  app.post('/api/maintenance/vacuum', async () => {
+    const r = sourceLayer.vacuum();
+    return { ok: true, ...r };
   });
 }

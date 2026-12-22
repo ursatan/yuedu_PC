@@ -280,6 +280,16 @@ export class SourceDbLayer {
     return n;
   }
 
+  /**
+   * R65（B4 收口）真删之后压缩库文件（见 `SourceDb.vacuum`）。
+   *
+   * 为什么放在**层**而不是路由：清空回收站（路由）与数据管理页「压缩数据库」是两条入口，
+   * 压缩口径必须只有一份；路由只负责把结果回给前端。
+   */
+  vacuum(): ReturnType<SourceDb['vacuum']> {
+    return this.db.vacuum();
+  }
+
   /** 直接暴露底层库（迁移脚本/诊断用） */
   get raw(): SourceDb {
     return this.db;

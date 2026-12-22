@@ -40,6 +40,16 @@ export interface SweepResult {
   auditFile: string;
 }
 
+/** R65：压缩数据库（`VACUUM`）的结果 —— 字节数是库的逻辑大小（页数 × 页大小） */
+export interface VacuumResult {
+  ok: boolean;
+  beforeBytes: number;
+  afterBytes: number;
+  savedBytes: number;
+  freelistBefore: number;
+  freelistAfter: number;
+}
+
 /** 只读盘点；接口不可用（服务端偏旧）返回 null，由调用方显示一行说明而不是报错 */
 export async function fetchMaintenanceData(): Promise<MaintenanceData | null> {
   try {
@@ -57,6 +67,17 @@ export async function runRetentionSweep(): Promise<SweepResult | null> {
     const r = await fetch('/api/maintenance/sweep', { method: 'POST' });
     if (!r.ok) return null;
     return (await r.json()) as SweepResult;
+  } catch {
+    return null;
+  }
+}
+
+/** R65：压缩数据库（服务端 `VACUUM`）；失败返回 null */
+export async function runDbVacuum(): Promise<VacuumResult | null> {
+  try {
+    const r = await fetch('/api/maintenance/vacuum', { method: 'POST' });
+    if (!r.ok) return null;
+    return (await r.json()) as VacuumResult;
   } catch {
     return null;
   }

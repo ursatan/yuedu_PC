@@ -259,6 +259,7 @@ POST /api/live/sources/:id/local
 POST /api/local-books/import
 POST /api/local-books/import-archive
 POST /api/maintenance/sweep
+POST /api/maintenance/vacuum
 POST /api/proxy
 POST /api/remote-browser/close
 POST /api/remote-browser/input

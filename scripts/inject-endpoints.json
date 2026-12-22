@@ -1,6 +1,6 @@
 {
   "note": "R31 inject 端点快照：每个 PATH 只注入 GET（不触发写操作），status 0 = 注入超时、null = 需出网未注入",
-  "routeLines": 213,
+  "routeLines": 214,
   "endpoints": [
     {
       "path": "*",
@@ -396,6 +396,12 @@
       "path": "/api/maintenance/sweep",
       "method": "GET",
       "url": "/api/maintenance/sweep",
+      "status": 404
+    },
+    {
+      "path": "/api/maintenance/vacuum",
+      "method": "GET",
+      "url": "/api/maintenance/vacuum",
       "status": 404
     },
     {

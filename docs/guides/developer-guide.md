@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 21 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **854** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **855** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -471,7 +471,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R64 复算（数字只引脚本，不手抄）**：`test-count` **4,376**（4,374 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4、R64 +9）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R62 时为 4,367 / 364,620 B / 181 例（数字存档）。
+- **R65 复算（数字只引脚本，不手抄）**：`test-count` **4,383**（4,381 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4、R64 +9、R65 +7）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R64 时为 4,376 / 364,620 B / 181 例（数字存档）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -696,6 +696,12 @@ R15 已把 5 条平台敏感断言改成显式 `path.win32` / `path.posix` 构�
   缓存（服务端四类合计）/ 朗读音频 / 日志 / 正文块（`blobs`）/ 数据库（`yuedu.db[-wal|-shm]`），外加 `retention` 配置与合计。
   它与「缓存治理」（`GET /api/cache/stats`）**允许不相等**：前者答「磁盘上是什么」，后者答「配额够不够」，
   缓存目录里可能有已判过期、尚未被扫掉的文件。
+- **真删 + 压缩（R65）**：SQLite 删行只把页标成空闲（进 `freelist`），**文件不会变小** ⇒
+  `POST /api/sources/purge-removed` 在真的删掉条目后接一次 `VACUUM`（返回 `vacuum: {beforeBytes, afterBytes, savedBytes, freelistBefore, freelistAfter}`）；
+  `purged === 0` 时**不压**（白跑一遍全库重写）。
+  手动入口 `POST /api/maintenance/vacuum`（同一份实现：`SourceDbLayer.vacuum → SourceDb.vacuum`），
+  判据看 **`freelistAfter === 0`**，不看「文件一定变小」—— 本来就紧凑时 `savedBytes` 可以是 0，那不是失败。
+  字节数用 `PRAGMA page_count × page_size` 算（库的逻辑大小），不受 WAL / 文件系统簇取整影响。
 
 ### 6.8 备份与恢复
 
@@ -1158,7 +1164,8 @@ node apps/web/scripts/audit-ui.mjs --selftest        # 6/6：证明阈值与过�
 
 - **位置**：设置 → 「数据与保留期」（`section === 'data'`，紧跟「缓存治理」）。
 - **组件** `src/components/MaintenancePanel.vue`：五组固定行（缓存 / 音频 / 日志 / 正文块 / 数据库）+ 合计 +
-  「刷新」「立即清理过期」。取数只经 `src/utils/maintenance.ts`（面板里**不许**出现 `fetch('/api/…')`）。
+  「刷新」「立即清理过期」；数据库行另有「压缩数据库」（R65，`POST /api/maintenance/vacuum`）。取数只经 `src/utils/maintenance.ts`
+  （面板里**不许**出现 `fetch('/api/…')`）。
 - **口径**：保留天数（7 / 90）**只从接口显示**，前端不硬编码、不自己算「哪些文件过期」；
   清扫由服务端 `sweepRetention` 完成（见 §6.7.1）。
 - **合同**：设置页分区数从 15 → **16**；`tests/mount/settings-view-smoke.mount.ts` 的 `SECTIONS` 与新面板桩要同步，

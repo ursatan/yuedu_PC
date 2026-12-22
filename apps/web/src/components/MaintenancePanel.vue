@@ -46,15 +46,26 @@
         </span>
         <span class="maint-note">
           <template v-if="g.retentionDays">超过 {{ g.retentionDays }} 天自动清</template>
-          <template v-else-if="g.key === 'db'">只有「清空回收站」才会真正缩小（VACUUM 见后续轮次）</template>
+          <template v-else-if="g.key === 'db'">清空回收站会自动压缩；也可以点右侧「压缩数据库」手动压</template>
           <template v-else>可在「缓存治理」里按类清理</template>
         </span>
+      </div>
+      <div v-if="g.key === 'db'" class="maint-actions">
+        <button
+          class="btn sm" :disabled="busy || vacuuming" data-maint-vacuum
+          title="VACUUM：把删行留下的空闲页真正还给磁盘（会短暂独占写锁）"
+          @click="vacuumDb"
+        >{{ vacuuming ? '压缩中…' : '压缩数据库' }}</button>
       </div>
     </div>
 
     <p v-if="lastSweep" class="maint-result" data-maint-result>
       上次手动清理：删除 {{ lastSweep.deleted }} 个文件 / {{ fmtBytes(lastSweep.bytes) }}
       （扫描 {{ lastSweep.scanned }} 个；审计 {{ lastSweep.auditFile }}）
+    </p>
+    <p v-if="lastVacuum" class="maint-result" data-maint-vacuum-result>
+      上次压缩数据库：{{ fmtBytes(lastVacuum.beforeBytes) }} → {{ fmtBytes(lastVacuum.afterBytes) }}
+      （回收 {{ fmtBytes(lastVacuum.savedBytes) }}；空闲页 {{ lastVacuum.freelistBefore }} → {{ lastVacuum.freelistAfter }}）
     </p>
   </div>
 </template>
@@ -67,18 +78,20 @@
 import { onMounted, ref } from 'vue';
 import { toast } from '../toast';
 import {
-  fetchMaintenanceData, runRetentionSweep,
-  type MaintenanceData, type MaintenanceGroup, type SweepResult,
+  fetchMaintenanceData, runDbVacuum, runRetentionSweep,
+  type MaintenanceData, type MaintenanceGroup, type SweepResult, type VacuumResult,
 } from '../utils/maintenance';
 
 const busy = ref(false);
 const sweeping = ref(false);
+const vacuuming = ref(false);
 const unavailable = ref(false);
 const dataDir = ref('');
 const groups = ref<MaintenanceGroup[]>([]);
 const totalBytes = ref(0);
 const retention = ref({ enabled: true, logDays: 7, cacheDays: 90 });
 const lastSweep = ref<SweepResult | null>(null);
+const lastVacuum = ref<VacuumResult | null>(null);
 
 const MB = 1024 * 1024;
 
@@ -127,6 +140,27 @@ async function sweep(): Promise<void> {
     await refresh();
   } finally {
     sweeping.value = false;
+  }
+}
+
+/** R65：压缩数据库（`VACUUM`）——与「清空回收站后自动压缩」是服务端同一份实现 */
+async function vacuumDb(): Promise<void> {
+  vacuuming.value = true;
+  try {
+    const r = await runDbVacuum();
+    if (!r) {
+      toast('压缩没有跑成：服务端未响应', 'error');
+      return;
+    }
+    lastVacuum.value = r;
+    toast(
+      r.savedBytes > 0
+        ? `数据库已压缩，回收 ${fmtBytes(r.savedBytes)}`
+        : '数据库已经很紧凑，没有可回收的空间',
+    );
+    await refresh();
+  } finally {
+    vacuuming.value = false;
   }
 }
 
