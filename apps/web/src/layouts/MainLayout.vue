@@ -34,6 +34,14 @@ import { useOverlayHistory } from '../overlay-history';
 import { useVodStore } from '../stores/vod';
 // R57（B9）：懒加载路由的真实等待细条（逻辑在 src/route-progress.ts）
 import RouteProgress from '../components/RouteProgress.vue';
+// R59（B9）：任务中心（右侧常显入口，非模态）。**异步加载**：它要读 health / downloads 两个 store，
+// 静态引入会把下载管理器 + 体检轮询一起拽进 entry（实测 +15,239 B）⇒ 与播放器/阅读器同一条 R24 纪律：
+// 组件本体走 chunk，入口只留一个异步占位（首帧后立即请求，不影响可见性：有任务才会出胶囊）。
+const TaskCenter = defineAsyncComponent({
+  loader: () => import('../components/TaskCenter.vue'),
+  delay: 0,
+  timeout: 20_000,
+});
 // `#1067` 书源体检 HUD：跨页面常显（任务持有在 `stores/health.ts`，这里只挂一次）
 import HealthHud from '../components/HealthHud.vue';
 import { useHealthStore } from '../stores/health';
@@ -716,6 +724,8 @@ watch(navMode, (v) => localStorage.setItem(NAV_STORE_KEY, v), { immediate: true 
     </div>
     <!-- R33：`readerEverOpened` 一旦为 true 就不再卸载（见上方「阅读浮层懒加载」三条） -->
     <ReaderOverlay v-if="r.open || readerEverOpened" />
+    <!-- R59（B9）：任务中心（右下角胶囊 → 面板；体检/下载/书架更新都在这里可见） -->
+    <TaskCenter />
     <!-- 全局浮层：影视链（详情 → 播放；原为整页路由，见 components/VDetailOverlay.vue） -->
     <VDetailOverlay />
     <!-- `#392` 唤起导入宿主（`#343`）：**常驻且不受任何浮层门控** ——

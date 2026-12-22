@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useSourcesStore } from '../stores/sources';
 import { useReaderStore } from '../stores/reader';
+// R59（B9）：书架批量更新是「视图发起、没有全局 store」的长任务 ⇒ 注册到任务中心
+import { useTasksStore } from '../stores/tasks';
 import { useDiscoverStore } from '../stores/discover';
 // `#145`：主题 4 档（取值与文案照抄上游 arrays.xml 的 theme_mode）
 import { READER_THEME_MODES as THEME_MODES } from '../styles/reader-theme';
@@ -110,6 +112,7 @@ import {
 
 const st = useSourcesStore();
 const reader = useReaderStore();
+const tasks = useTasksStore();
 const disc = useDiscoverStore();
 const replaceRules = useReplaceRulesStore();
 const dict = useDictStore();
@@ -1192,10 +1195,13 @@ async function toggleShelfUpdate(on: boolean) {
 async function runShelfUpdateNow() {
   opsBusy.value = 'run';
   opsMsg.value = null;
+  // R59：注册到任务中心（离开设置页也能看到「正在更新」；结束后保留一行结论）
+  tasks.start('shelf-update', '书架批量更新', { detail: '正在逐本检查新增章节…', to: '/settings' });
   try {
     const r = await runShelfUpdate();
     shelfUp.value = r.status;
     const names = r.status.updatedNames;
+    tasks.finish('shelf-update', 'done', names.length ? `有新增：${names.join('、')}` : '全部书目无新增章节');
     opsMsg.value = {
       kind: 'ok',
       text: names.length
@@ -1204,6 +1210,7 @@ async function runShelfUpdateNow() {
     };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
+    tasks.finish('shelf-update', msg.includes('409') ? 'done' : 'failed', msg.includes('409') ? '正在更新中（已有一轮在跑）' : msg);
     // 409 = 已经在跑（可能是定时轮到了）——如实说，别当错误吓人
     opsMsg.value = msg.includes('409')
       ? { kind: 'warn', text: '正在更新中，稍等片刻即可' }
