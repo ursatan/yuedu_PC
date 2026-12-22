@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 21 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **850** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **851** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -143,8 +143,8 @@ PP-03 的约束：UI/运行期/视觉三类数字**先落脚本、再引用**；
 
 | 指标 | 当前值 | 取数命令 |
 |---|---:|---|
-| 对比度失败（`audit-contrast`，自足对） | 失败 **0** 处（R37 起点 72；`pairs` **268** —— R49 品牌标拆成「容器 + 字形」少 1 对，R57 `.toast-more` +1，R58 `.dlg-x` +1，R59 任务中心行 +1，R60 关闭控件配色统一 +23，见 §5.2 注） | `node apps/web/scripts/audit-ui.mjs --json` |
-| 小字号（`audit-font-11`） | ≤11px **289** 处（≤11.5px 439；R59 任务中心的状态角标用了 `--fs-2`(11px) +1） | 同上 |
+| 对比度失败（`audit-contrast`，自足对） | 失败 **0** 处（R37 起点 72；`pairs` **266** —— R49 品牌标拆成「容器 + 字形」少 1 对，R57 `.toast-more` +1，R58 `.dlg-x` +1，R59 任务中心行 +1，R60 关闭控件配色统一 +23，R62 `.rd-toolset-x` 改复用 `.dlg-x` 删两条自足对 −2，见 §5.2 注） | `node apps/web/scripts/audit-ui.mjs --json` |
+| 小字号（`audit-font-11`） | ≤11px **289** 处（≤11.5px **440**；R59 任务中心的状态角标用了 `--fs-2`(11px) +1；R62 只删配色覆盖、未动字号，脚本现值 440） | 同上 |
 | 假按钮（`audit-fake-button`） | `@click` **118** 处（R37 起点 140，R38 改 21 处；R50 首页统计回到 4 卡 = 回到 R38 之后的数；R58 `CategoryScroller` 的 `.pop-close` 由 `span` 换成真按钮 −1） | 同上 |
 | `@media`（`audit-media`） | **27** 块 / 16 个文件（R37 加 1 块全局减少动效兜底；R50 撤掉 R49 首页 5 卡的 2 条折行；R51 播放失败骨架加 1 条 `prefers-reduced-motion`） | 同上 |
 | `outline: none\|0`（`audit-focus`） | **35** 处（R37 未增减；焦点改用 `:focus-visible` 补环，不靠删 `outline`） | 同上 → `focus.outlineNone` |
@@ -471,7 +471,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R61 复算（数字只引脚本，不手抄）**：`test-count` **4,363**（4,361 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R60 时为 4,353 / 364,620 B / 181 例（数字存档）。
+- **R62 复算（数字只引脚本，不手抄）**：`test-count` **4,367**（4,365 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R61 时为 4,363 / 364,620 B / 181 例（数字存档）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -1118,6 +1118,17 @@ node apps/web/scripts/audit-ui.mjs --selftest        # 6/6：证明阈值与过�
    侧滑目录把「↻ 更新目录」从标题栏移到「筛选 + 正倒序」行右侧（`margin-left: auto`，按钮档 2 = 26px ≈ 筛选框 26px），
    标题栏只剩 4 个 tab + ✕ ⇒ 不再换行；换源面板控制行 `flex-wrap: nowrap` + 分组下拉可压缩（`flex: 1 1 150px`）⇒ 恢复一行。
 - 回归锁：`apps/web/tests/ui-close-and-buttons-60.test.ts`（5 条，含「草稿 RSS 源也能自动取文章页」的服务端源码锁）。
+
+**R62（用户 2026-12-22 实测）浮层头部同高 + 关闭圆角：**
+
+1. **同排只能一档高** —— 头部一开始是 `.btn.mini`(22)，同一行的关闭是 `.dlg-x`(32) ⇒ 一行两档。高亮规则管
+   理对话框的三枚动作（导入 / 导出 / ＋ 新建）与书内备注对话框的「＋ 新建」全部提到 **`.btn`(32)**。
+2. **`rd-toolset-x` 不要再单写盒子** —— 它原来只有 `background:none; border:0`（R60 只补了配色）⇒ 无圆角、
+   尺寸随内容。现在模板写 `class="dlg-x rd-toolset-x"`：盒子/圆角/配色都由 `.dlg-x` 给，
+   `rd-toolset-x` 只留作探针与挂载用例的稳定选择器。
+3. 通用守卫：任何 `*-head` 里若 `.dlg-x` 与 `.btn.mini` 并存即判红。**唯一例外**是 `VDetailOverlay.vue:vd-head`
+   —— R50 已用 scoped `.vd-head .btn.mini { height: 32px … }` 显式提到 32px（改 class 会连带改宽度/字号，没有必要）。
+- 回归锁：`apps/web/tests/dialog-head-buttons-62.test.ts`（4 条）。
 
 ### 9.4.6 R59 / B9 任务中心（三源合一）
 

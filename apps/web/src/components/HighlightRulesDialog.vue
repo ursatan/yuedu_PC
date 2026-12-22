@@ -153,9 +153,11 @@ const stats = computed(() => ({
         <strong>高亮规则</strong>
         <span class="hr-count" data-hr-mgr-count>{{ stats.enabled }}/{{ stats.total }} 启用</span>
         <span style="flex: 1"></span>
-        <button class="btn mini" data-hr-mgr-import @click="importOpen = true; importItems = []; importError = ''">导入</button>
-        <button class="btn mini" data-hr-mgr-export @click="exportRules">导出</button>
-        <button class="btn mini primary" data-hr-mgr-new @click="openCreate">＋ 新建</button>
+        <!-- R62（用户 2026-12-22）：三枚动作按钮提到按钮档 3（32px），与同排 `.dlg-x` 同高
+             —— 原来是 `.btn.mini`（22px），一行里「有高有低」。 -->
+        <button class="btn" data-hr-mgr-import @click="importOpen = true; importItems = []; importError = ''">导入</button>
+        <button class="btn" data-hr-mgr-export @click="exportRules">导出</button>
+        <button class="btn primary" data-hr-mgr-new @click="openCreate">＋ 新建</button>
         <button class="dlg-x" type="button" aria-label="关闭" title="关闭" data-hr-mgr-close @click="emit('close')">✕</button>
       </div>
 

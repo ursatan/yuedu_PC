@@ -4543,7 +4543,10 @@ watch(
         <div class="rd-toolset">
           <div class="rd-toolset-head">
             <strong>标题栏按钮显示设置</strong>
-            <button class="rd-toolset-x" title="关闭" @click="toolSettingsOpen = false">✕</button>
+            <!-- R62（用户 2026-12-22）：原来只有裸样式（`background:none; border:0`）⇒ 无圆角、尺寸随内容。
+                 改成复用全站唯一关闭控件 `.dlg-x`（32×32 / 圆角 8 / 实底 + 描边）；
+                 `rd-toolset-x` 保留为探针与挂载用例的稳定选择器。 -->
+            <button class="dlg-x rd-toolset-x" title="关闭" @click="toolSettingsOpen = false">✕</button>
           </div>
           <p class="rd-toolset-hint">关掉的按钮<b>不会消失</b> —— 它们收进「更多」菜单，照样能点到。</p>
           <!-- `#806` `D8`：标题栏整条显隐的开关（与上面的「按钮是否常显」是两件事，互不影响） -->
@@ -7214,7 +7217,7 @@ watch(
 }
 .rd-toolset-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .rd-toolset-head strong { flex: 1; font-size: 15px; }
-.rd-toolset-x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; }
+/* R62：`.rd-toolset-x` 的盒子交给 `.dlg-x`（原来这里是 `background:none; border:0` ⇒ 无圆角） */
 .rd-toolset-hint { margin: 0 0 8px; font-size: 12px; color: var(--muted); line-height: 1.6; }
 .rd-toolset-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -7577,7 +7580,5 @@ watch(
 .rd-cv-close { background: var(--bg3); border: 1px solid var(--line2); color: var(--text); }
 .rd-cv-close:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
 
-/* R60 统一关闭控件配色（用户 2026-12-22）：默认实底色块 + 描边，hover 蓝边 */
-.rd-toolset-x { background: var(--bg3); border: 1px solid var(--line2); color: var(--text); }
-.rd-toolset-x:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
+/* R62：`.rd-toolset-x`（按钮显示设置）改成复用 `.dlg-x`，不再单列配色覆盖 */
 </style>
