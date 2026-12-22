@@ -24,7 +24,8 @@ test('#582 L1 java 桩：showBrowser 把 HTML 包成 data URL 并通知宿主', 
 });
 
 test('#582 worker 侧：showBrowser 同名语义（模板串内禁止反引号）', () => {
-  const W = read('sandbox/worker-pool.ts');
+  // R68（B13 第 0 步）：worker 源码本体搬到 `sandbox/worker-src.ts`
+  const W = read('sandbox/worker-src.ts');
   assert.match(W, /showBrowser: \(url, html\) =>/, 'worker 必须有 showBrowser');
   assert.match(W, /rpcNoWait\('browser', \{ url: u, kind: 'show' \}\)/, 'worker 也要走 browser 通道');
   assert.match(W, /'data:text\/html;base64,' \+ Buffer\.from\(h, 'utf8'\)\.toString\('base64'\)/, 'worker 也要转 data URL');

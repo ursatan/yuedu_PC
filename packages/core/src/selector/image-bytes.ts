@@ -291,7 +291,7 @@ export function materializeImageBindings(bindings: Record<string, unknown>): Rec
 }
 
 /**
- * `#759` worker 侧的字节→流重建函数源码（注入 `sandbox/worker-pool.ts` 的 `WORKER_SRC`）。
+ * `#759` worker 侧的字节→流重建函数源码（注入 `sandbox/worker-src.ts` 的 `WORKER_SRC`）。
  *
  * ⚠️ **不能用 `String(asImageStreamResult)`**：构建链（tsx / esbuild keepNames）会往函数体里
  * 注入 `__name(...)` 辅助调用，worker 加载期直接 `__name is not defined`（实测踩过）。

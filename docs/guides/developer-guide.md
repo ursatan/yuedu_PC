@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 21 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **859** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **861** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -476,7 +476,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R67 复算（数字只引脚本，不手抄）**：`test-count` **4,391**（4,389 通过 / 2 跳过；Windows 本机串行实测，0 fail；R67 +4）· `entry-chunk` **363,712 B** · `test-mount` **181** 例。R66 时为 4,387 / 364,620 B / 181 例（数字存档；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4、R64 +9、R65 +7、R66 +4、R67 +4）。
+- **R68 复算（数字只引脚本，不手抄）**：`test-count` **4,395**（4,393 通过 / 2 跳过；Windows 本机串行实测，0 fail；R68 +4）· `entry-chunk` **363,712 B** · `test-mount` **181** 例。R67 时为 4,391 / 363,712 B / 181 例（数字存档；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4、R64 +9、R65 +7、R66 +4、R67 +4、R68 +4）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -910,7 +910,7 @@ routes/run.ts
 
 ### 8.5 沙箱与网络门禁（敏感区）
 
-- `packages/core/src/sandbox/`：vm 上下文、worker 池（`worker-pool.ts` **4,754 行**，取数 `wc -l packages/core/src/sandbox/worker-pool.ts`）、DOM worker、`java` 桥 Proxy。**未实现方法返回空串**是刻意行为（兼容旧源），也让「静默失败」成为最常见坑（L131）。
+- `packages/core/src/sandbox/`：vm 上下文、worker 池（宿主 `worker-pool.ts` **670 行** + worker 源码本体 `worker-src.ts` 4,103 行，取数 `wc -l packages/core/src/sandbox/worker-pool.ts`；R68 拆开，模板串原样搬进后者）、DOM worker、`java` 桥 Proxy。**未实现方法返回空串**是刻意行为（兼容旧源），也让「静默失败」成为最常见坑（L131）。
 - `packages/core/src/net/`：出站护栏（私网/协议/端口/体积/超时）、DNS 固定、重定向策略、字符集。
 - 两处改动必须专项评审：会同时影响四个引擎与 `/api/proxy`；任何「顺手放宽」都会变成 SSRF 或资源耗尽面。
 
@@ -922,18 +922,18 @@ routes/run.ts
 
 | 能力 | 行为 | 证据 |
 |---|---|---|
-| 超时切断 | 预算到点 `terminate` 该 worker，本次求值以 `JS_TIMEOUT` 结束，主线程继续响应（探针 800ms 预算实测 814ms 切断） | `worker-pool.ts:4540` |
-| 崩溃补位 | 当前批 `failAll` → 摘死槽 → `refill` → `flush`；池容量下一拍恢复，`__yueduPoolState` 暴露 `{size, alive, refillFailures}` | `worker-pool.ts:4625-4633`、`:4739` |
-| 排队 deadline | 入队即记 `deadline`，池全忙/全崩时也按 `timeoutMs` 以 `JS_TIMEOUT` 结束（不再无限等） | `worker-pool.ts:4384`、`:4721` |
+| 超时切断 | 预算到点 `terminate` 该 worker，本次求值以 `JS_TIMEOUT` 结束，主线程继续响应（探针 800ms 预算实测 814ms 切断） | `worker-pool.ts:457` |
+| 崩溃补位 | 当前批 `failAll` → 摘死槽 → `refill` → `flush`；池容量下一拍恢复，`__yueduPoolState` 暴露 `{size, alive, refillFailures}` | `worker-pool.ts:542-550`、`:656` |
+| 排队 deadline | 入队即记 `deadline`，池全忙/全崩时也按 `timeoutMs` 以 `JS_TIMEOUT` 结束（不再无限等） | `worker-pool.ts:301`、`:638` |
 | 日志脱敏 | `java.log` / 超时日志 / `EngineError.rule` 共用 `sandbox/redact.ts`，凭据串输出 `token=***`，源地址与中文正文不受影响 | `sandbox/redact.ts:2-8` |
 
-**不能**（vm 模式的注入白名单，`worker-pool.ts:3806-3811`）：
+**不能**（vm 模式的注入白名单，`worker-src.ts:2480-2506` 的 `__yueduWebGlobals`）：
 
 - `process` / `require` / `Buffer` / `module` / `global` **一律不注入** —— worker 线程里的 `require` 是 Node 注入的，给了就等于 RCE。
 - `console` **不在注入表里**，但 **Node 会给每个 vm context 带上宿主 `console`**（R29 探针实测 realm 内 `typeof console === 'object'`）：
   也就是说 `console.log` 打得出来、但**不脱敏**，会绕过 `redact()`。规则要打日志请用 `java.log`，不要写 `console.log`。
-- 注入的是「无害 Web 面」：`URL` / `URLSearchParams` / `TextEncoder` / `TextDecoder` / `atob` / `btoa` / `structuredClone` / `performance` / `crypto` / `AbortController` / `fetch` / 计时器（`worker-pool.ts:2492-2511`）。
-- 隔离**不是**「进了 vm 就绝对安全」：contextified 对象只暴露显式注入的键，且每次求值按「内置键清单 + 值快照」复位（`worker-pool.ts:2400-2490`）。
+- 注入的是「无害 Web 面」：`URL` / `URLSearchParams` / `TextEncoder` / `TextDecoder` / `atob` / `btoa` / `structuredClone` / `performance` / `crypto` / `AbortController` / `fetch` / 计时器（`worker-src.ts:2480-2515`）。
+- 隔离**不是**「进了 vm 就绝对安全」：contextified 对象只暴露显式注入的键，且每次求值按「内置键清单 + 值快照」复位（`worker-src.ts:2388-2478`）。
 
 ### 8.6 源健康与巡检
 

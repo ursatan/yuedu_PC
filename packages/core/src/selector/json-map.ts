@@ -57,7 +57,7 @@ export function attachJsonMapMethods<T>(v: T): T {
 }
 
 /**
- * 沙箱注入源码（worker 侧用）：由 `worker-pool.ts` 拼进 `WORKER_SRC`。
+ * 沙箱注入源码（worker 侧用）：由 `sandbox/worker-src.ts` 拼进 `WORKER_SRC`。
  * ⚠️ 注释里**不能出现反引号**（整段在 TS 模板串里）。
  */
 export const JSON_MAP_METHODS_SOURCE = `

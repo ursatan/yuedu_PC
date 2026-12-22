@@ -2997,7 +2997,7 @@ function makeCacheStub(variables: VariableStore): Record<string, unknown> {
 /**
  * 构造 this 上下文：`this.M / this.get / this.put / this.setHeaders / this.encode / this.getHeaderMap`。
  *
- * ⚠️ 这张面必须与 worker 里的 `thisScope`（`worker-pool.ts` 的 WORKER_SRC）**逐项一致** ——
+ * ⚠️ 这张面必须与 worker 里的 `thisScope`（`worker-src.ts` 的 WORKER_SRC）**逐项一致** ——
  * 否则「同一份源在带 java.ajax 的规则（走 worker）与不带（走 L1）」表现不同。
  * 实测：晋江文学 v3.6+ 的 jsLib 调 `this.getHeaderMap()`，worker 侧原本连这个方法都没有 → NOT_A_FUNCTION。
  *

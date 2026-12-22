@@ -87,6 +87,10 @@ if (process.argv.includes('--child-logs')) {
     const calls = poolSrc.match(/redact\(/g) ?? [];
     assert.ok(calls.length >= 3, `redact 调用点必须 ≥3，实得 ${calls.length}`);
     assert.match(poolSrc, /from '\.\/redact'/, '必须从 sandbox/redact 导入（不许各写一遍）');
+    // R68：worker 侧那份「同一函数源码」的注入点在 `sandbox/worker-src.ts`（worker-pool.ts 只剩宿主池）
+    const workerSrc = fs.readFileSync(fileURLToPath(new URL('../sandbox/worker-src.ts', import.meta.url)), 'utf8');
+    assert.match(workerSrc, /redact\.toString\(\)/, 'worker 侧必须注入同一份 `redact` 函数源码');
+    assert.match(workerSrc, /from '\.\/redact'/, 'worker 源码模块也要从 sandbox/redact 导入');
     const redactSrc = fs.readFileSync(fileURLToPath(new URL('../sandbox/redact.ts', import.meta.url)), 'utf8');
     assert.equal((redactSrc.match(/export function redact\(/g) ?? []).length, 1, 'redact 只能有一份实现');
   });
