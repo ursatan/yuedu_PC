@@ -18,6 +18,8 @@ import {
 } from '@yuedu/core';
 import type { SourceDb, createFileKeyValueStore } from '@yuedu/core';
 import { coverLane } from '../../cover-lane';
+// R61（B4）：慢路由 top-10（按路由归一；`?reset=1` 一起清零）
+import { resetRouteTimings, topSlowRoutes } from '../../route-timings';
 import type { SourceDbLayer } from '../../source-db';
 import type { createForegroundGate } from '../../foreground-gate';
 
@@ -71,6 +73,7 @@ app.get('/api/diag', async (req) => {
     coverLane().resetStats();
     memPeakHeapMB = 0;
     foregroundGate.resetCounters();
+    resetRouteTimings();
   }
   const m = process.memoryUsage();
   const mb = (n: number) => Math.round(n / 1048576);
@@ -122,6 +125,11 @@ app.get('/api/diag', async (req) => {
      */
     jslibHints: listJsMirrorHints(),
     net: { ...netStats },
+    /**
+     * R61（B4）：**慢路由 top-10** —— 按路由归一的 p95 降序（query 丢掉、路径里的 id 段归一）。
+     * 「设置页保存要等几秒」这类问题原来只能猜；`blocks` 只抓同步停摆，异步慢这里才看得见。
+     */
+    slowRoutes: topSlowRoutes(10),
     /**
      * `#200` 流量护栏快照（域名/任务/全局三层 + 熔断）：
      * 看 `global.inFlight`（全局在飞）、`domains[]`（各域名在飞与上限）、`breakers`（熔断数）、

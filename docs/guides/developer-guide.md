@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 21 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **849** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **850** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -471,7 +471,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R60 复算（数字只引脚本，不手抄）**：`test-count` **4,353**（4,351 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R59 时为 4,348 / 364,620 B / 181 例（数字存档）。
+- **R61 复算（数字只引脚本，不手抄）**：`test-count` **4,363**（4,361 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R60 时为 4,353 / 364,620 B / 181 例（数字存档）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -671,6 +671,26 @@ R15 已把 5 条平台敏感断言改成显式 `path.win32` / `path.posix` 构�
 - 失败负缓存：`createFailureGate`（`proxy-guard.ts`），URL 15 分钟、host 60s 内 3 次失败短路 5 分钟。
 - 封面独立通道：`cover-lane.ts`，与普通网络请求分开排队，避免封面洪峰拖慢 API。
 
+### 6.7.1 保留期清扫（R61 / B4）
+
+`retention.ts` 负责「`data/` 只增不减」这件事，默认口径 **日志 7 天 / 缓存 90 天**：
+
+| 目录 | 天数 | 内容 |
+|---|---|---|
+| `logs/` | **7** | 崩溃日志、停摆报告、审计行本身（只承诺最近 7 天可查） |
+| `cache/` | **90** | 封面 / 漫画 / 图片 / 本地书解析结果（`cache-store` 落盘的那部分） |
+| `blobs/` | **90** | 正文块等内容寻址目录 |
+| `audio-cache/` | **90** | TTS 朗读缓存 |
+
+- **不碰**：`yuedu.db`、`vault.key`、`server.pid`、`doctor-patrol.json`、`tvbox-packages/`（凭据 / 运行态 / 转存工作区各有归属）。
+- 判据：按 **mtime**，不按文件名猜；目录只有变空才删；目录不存在不报错。
+- **审计行**：每轮写一行 `logs/audit-YYYY-MM.jsonl`（`{at, action:'retention', deleted, bytes, scanned, logDays, cacheDays, logCutoff, cacheCutoff, byDir}`）——
+  删了 0 个也照写，「没清理」与「没跑」必须能分开。
+- 调度：`createApp()` 里启动后 **90s** 跑一轮、之后每 24h 一轮，`unref` 不挡退出；清扫**不挂在请求上**（否则会污染慢路由读数）。
+- 开关：`YUEDU_RETENTION=0` 关闭、`YUEDU_LOG_RETENTION_DAYS` / `YUEDU_CACHE_RETENTION_DAYS` 改天数。
+- 回归锁：`apps/server/src/retention.test.ts`（4 条：只删过期 / 只动四类目录 / 审计与 dryRun / 目录缺失与 env）与
+  `apps/server/src/route-timings.test.ts`（3 条）＋ `src/__tests__/diag-slow-routes-61.test.ts`（3 条行为锁）。
+
 ### 6.8 备份与恢复
 
 两条线：
@@ -727,7 +747,10 @@ runtimeSourceCache.json  勾了源变量才有；同上
 ### 6.10 可观测性
 
 - `/api/health`：进程事实（pid/uptime/serverTime），`no-store`，不碰源库。
-- `/api/diag`：网络护栏、流量、阻塞计数、内存/峰值、DOM 后端、KV 写队列、封面通道、前台优先级、源库 PRAGMA 等。
+- `/api/diag`：网络护栏、流量、阻塞计数、内存/峰值、DOM 后端、KV 写队列、封面通道、前台优先级、源库 PRAGMA、**慢路由 top-10（R61）**等。
+- **慢路由（R61 / B4）**：`route-timings.ts` 在 `onResponse` 里按**归一后的路由**记账（query 丢掉，数字 / uuid / 长 id 段 → `:id`；
+  最多 200 条、每条留最近 64 个样本算 p95）。`/api/diag.slowRoutes` 按 p95 降序给 10 条，**只出现过 1 次**的路由恒排最后
+  （冷启动的 3s 不该压过稳定 800ms 的接口）；`?reset=1` 与 `net`/`priority` 一起清零。它补的正是 `blocks` 抓不到的**异步慢**。
 - `/api/system/errors`：崩溃日志文件与最近记录。
 - `/api/system/identity`：app/mode/port/pid/dataDir/sourceDb。
 - 日志：`server.log`（log-sink worker 异步落盘）、`stall-report.log`（主线程停摆）、`logs/crash-*.log`（未捕获异常）。
@@ -1207,6 +1230,9 @@ pnpm --filter @yuedu/web build            # 前端产物
 | `YUEDU_DOCTOR_PATROL` | 源医生巡检 | 开 |
 | `YUEDU_BATCH_PROCESS` | 批处理子进程 | 开 |
 | `YUEDU_CSP` | `0` = 关闭桌面主窗的 CSP（Report-Only）注入（R39，排查白屏/资源被拦时用） | 开（仅报告不拦截） |
+| `YUEDU_RETENTION` | `0` = 关闭保留期清扫（R61，见 §6.7.1） | 开 |
+| `YUEDU_LOG_RETENTION_DAYS` | 日志保留天数（R61；`0` 合法 = 全清） | 7 |
+| `YUEDU_CACHE_RETENTION_DAYS` | 缓存 / 正文块 / 朗读音频保留天数（R61） | 90 |
 
 > 完整清单以 `apps/server/src/app.ts`、`app-deps.ts` 的 `process.env` 读取点为准；新增 env 必须同时更新本节与 §5.4 的测试隔离清单。
 

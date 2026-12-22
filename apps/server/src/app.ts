@@ -50,6 +50,10 @@ import { resolvePySidecarAssets, resolveSidecarAssets } from './sidecar-assets-p
 import { buildParseUrl, loadTvboxParse } from './tvbox-parse';
 import { loadTvboxCookies } from './tvbox-cookies';
 import { cleanupPanWorkspaces } from './tvbox-pan-cleanup';
+// R61（B4）：保留期清扫（日志 7 天 / 缓存 90 天，清完写审计行）
+import { retentionConfigFromEnv, sweepRetention } from './retention';
+// R61（B4）：按路由归一的耗时环（`/api/diag.slowRoutes` 的取数）
+import { recordRoute } from './route-timings';
 import { resolveDataDir } from './data-dir';
 // R23 SRV-08：请求体上限分档（全局 16MB / 导入与备份 64MB）
 import { BODY_LIMIT_DEFAULT } from './body-limits';
@@ -828,15 +832,20 @@ app.addHook('onRequest', async (req, reply) => {
    就能直接点名「卡死时在飞的是哪个请求」—— 首要嫌疑是静态文件服务的
    `fs.readFileSync`（server-bundle 18MB / web dist assets，首访 + Defender 扫描），
    但**先取证再定罪**。收尾走 onSend + onResponse 双保险（trackEnd 幂等，重复调用无害）。 */
-type StallEnd = { __stallEnd?: () => void };
+type StallEnd = { __stallEnd?: () => void; __t0?: number };
 app.addHook('onRequest', async (req) => {
-  (req as unknown as StallEnd).__stallEnd = trackStart(`req ${req.method} ${maskUrlQuery(String(req.url)).slice(0, 90)}`);
+  const r = req as unknown as StallEnd;
+  r.__stallEnd = trackStart(`req ${req.method} ${maskUrlQuery(String(req.url)).slice(0, 90)}`);
+  // R61：慢路由 top-10（按路由归一，见 `route-timings.ts`）
+  r.__t0 = Date.now();
 });
 app.addHook('onSend', async (req) => {
   (req as unknown as StallEnd).__stallEnd?.();
 });
 app.addHook('onResponse', async (req) => {
-  (req as unknown as StallEnd).__stallEnd?.();
+  const r = req as unknown as StallEnd;
+  r.__stallEnd?.();
+  if (typeof r.__t0 === 'number') recordRoute(req.method, String(req.url ?? '/'), Date.now() - r.__t0);
 });
 
 /**
@@ -2455,6 +2464,37 @@ app.all('/api/*', async (req, reply) =>
  * 注册位置不变（/api/* 的 JSON 404 之后），仍是路由表最后一条。
  */
 app.get('/*', async (req, reply) => serveWeb(req, reply));
+
+  /**
+   * R61（B4）**保留期清扫**：启动后 90s 跑一轮，之后每 24h 一轮（`unref` ⇒ 不挡退出）。
+   *
+   * 口径见 `retention.ts`：`logs/` 7 天、`cache|blobs|audio-cache/` 90 天，按 mtime 判，
+   * 每轮写一行审计（`logs/audit-YYYY-MM.jsonl`）。环境变量：`YUEDU_RETENTION=0` 关闭，
+   * `YUEDU_LOG_RETENTION_DAYS` / `YUEDU_CACHE_RETENTION_DAYS` 改天数（默认 7 / 90）。
+   *
+   * 为什么放启动而不是请求里：清扫是 IO 密集且**没人等着看结果**；挂在请求上会让某一次
+   * 打开设置页莫名变慢，正好与「慢路由」要诊断的问题混淆。
+   */
+  {
+    const rc = retentionConfigFromEnv();
+    if (rc.enabled) {
+      const run = (): void => {
+        void sweepRetention({ dataDir: DATA_DIR, logDays: rc.logDays, cacheDays: rc.cacheDays })
+          .then((r) => {
+            console.log(
+              `[retention] 清理 ${r.deleted} 个文件 / ${(r.bytes / 1048576).toFixed(1)}MB` +
+                `（日志 >${r.logDays} 天、缓存 >${r.cacheDays} 天；扫 ${r.scanned} 个，审计 ${r.auditFile}）`,
+            );
+          })
+          .catch((e: unknown) => {
+            // 磁盘只读 / 被占用：保留期不是业务功能，失败只留痕，不影响服务
+            console.warn(`[retention] 跳过：${e instanceof Error ? e.message : String(e)}`);
+          });
+      };
+      globalThis.setTimeout(run, 90_000).unref?.();
+      globalThis.setInterval(run, 24 * 3600_000).unref?.();
+    }
+  }
 
   /**
    * `#242` **PID 文件**（`data/server.pid`）—— 让「端口被占」这件事能被说清楚。
