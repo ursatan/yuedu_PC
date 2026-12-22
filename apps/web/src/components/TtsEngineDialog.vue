@@ -461,4 +461,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 @media (max-width: 760px) {
   .tts-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* R60 统一关闭控件配色（用户 2026-12-22）：默认实底色块 + 描边，hover 蓝边，与 .btn/.dlg-x 一致 */
+.tts-x { background: var(--bg3); border: 1px solid var(--line2); color: var(--text); }
+.tts-x:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
 </style>

@@ -718,4 +718,8 @@ onBeforeUnmount(() => io?.disconnect());
 .item-card .title { appearance: none; background: none; border: 0; padding: 0; font-family: var(--font); text-align: left; color: inherit; }
 .fade-enter-active, .fade-leave-active { transition: opacity var(--dur-1) ease; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
+
+/* R60 统一关闭控件配色（用户 2026-12-22）：默认实底色块 + 描边，hover 蓝边，与 .btn/.dlg-x 一致 */
+.sp-close { background: var(--bg3); border: 1px solid var(--line2); color: var(--text); }
+.sp-close:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
 </style>

@@ -2359,4 +2359,12 @@ onUnmounted(() => {
 @media (max-width: 860px) {
   .live-side { width: 220px; }
 }
+
+/* R60 统一关闭控件配色（用户 2026-12-22）：默认实底色块 + 描边，hover 蓝边，与 .btn/.dlg-x 一致 */
+.lclose { background: var(--bg3); border: 1px solid var(--line2); color: var(--text); }
+.lclose:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
+
+/* R60 统一关闭控件配色（用户 2026-12-22）：默认实底色块 + 描边，hover 蓝边 */
+.es-close { background: var(--bg3); border: 1px solid var(--line2); color: var(--text); }
+.es-close:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
 </style>

@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 21 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **848** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **849** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -143,7 +143,7 @@ PP-03 的约束：UI/运行期/视觉三类数字**先落脚本、再引用**；
 
 | 指标 | 当前值 | 取数命令 |
 |---|---:|---|
-| 对比度失败（`audit-contrast`，自足对） | 失败 **0** 处（R37 起点 72；`pairs` **245** —— R49 品牌标拆成「容器 + 字形」少 1 对，R57 `.toast-more` +1，R58 `.dlg-x` +1，R59 任务中心行 +1，见 §5.2 注） | `node apps/web/scripts/audit-ui.mjs --json` |
+| 对比度失败（`audit-contrast`，自足对） | 失败 **0** 处（R37 起点 72；`pairs` **268** —— R49 品牌标拆成「容器 + 字形」少 1 对，R57 `.toast-more` +1，R58 `.dlg-x` +1，R59 任务中心行 +1，R60 关闭控件配色统一 +23，见 §5.2 注） | `node apps/web/scripts/audit-ui.mjs --json` |
 | 小字号（`audit-font-11`） | ≤11px **289** 处（≤11.5px 439；R59 任务中心的状态角标用了 `--fs-2`(11px) +1） | 同上 |
 | 假按钮（`audit-fake-button`） | `@click` **118** 处（R37 起点 140，R38 改 21 处；R50 首页统计回到 4 卡 = 回到 R38 之后的数；R58 `CategoryScroller` 的 `.pop-close` 由 `span` 换成真按钮 −1） | 同上 |
 | `@media`（`audit-media`） | **27** 块 / 16 个文件（R37 加 1 块全局减少动效兜底；R50 撤掉 R49 首页 5 卡的 2 条折行；R51 播放失败骨架加 1 条 `prefers-reduced-motion`） | 同上 |
@@ -362,7 +362,7 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 
 **R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后）：当轮 raw / gzip 为 740,489 B / 261,957 B（占门槛 28.3% / 32.0%；已被上条 R37 取代，数字仅存档）；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
 
-**R59 复算**（`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **729.83 kB / gzip 258.91 kB**（747,342 B / 265,121 B）；入口 chunk `assets/index-*.js` **364,620 B**（R58 364,379 → +241）。**这里有一次「差点吃进 15 kB」的记录**：任务中心要读 health / downloads 两个 store，静态引入时 entry 从 364,379 直接涨到 **379,618 B（+15,239）**；改成 `defineAsyncComponent(() => import('…/TaskCenter.vue'))`（首帧后立即请求，不用等用户点）后回到 364,620 —— 与 R24 播放器/阅读器同一条纪律：**store 依赖重的组件不许进 entry**。**R58 复算**（数字存档）：729.59 / 258.80 kB（747,101 B / 265,014 B）、入口 **364,379 B**。**R57**：729.53 / 258.82 kB（747,043 B / 265,031 B）、入口 364,321 B。**R55**：726.61 / 257.63 kB（744,048 B / 263,818 B）、入口 361,326 B。**R37 基线**（base `e478928`）是 723.03 kB / 255.84 kB、入口 **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
+**R60 复算**（`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **729.83 kB / gzip 258.90 kB**（747,342 B / 265,109 B）；入口 chunk `assets/index-*.js` **364,620 B**（与 R59 持平：本轮只改模板 class、CSS 与一处服务端逻辑，没有新增入口模块）。**R59 复算**：729.83 / 258.91 kB（747,342 B / 265,121 B）、入口 364,620 B —— 其中记了一次「差 15 kB 就吃进 entry」：任务中心静态引入时 **379,618 B**，改 `defineAsyncComponent` 后回到 364,620。**R58**：729.59 / 258.80 kB（747,101 B / 265,014 B）、入口 364,379 B。**R57**：729.53 / 258.82 kB（747,043 B / 265,031 B）、入口 364,321 B。**R55**：726.61 / 257.63 kB（744,048 B / 263,818 B）、入口 361,326 B。**R37 基线**（base `e478928`）是 723.03 kB / 255.84 kB、入口 **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
 
 **R30 复算**（ElementPlus 按需落地后）：首屏的原值是 1,194,856 B / gzip 415,708 B（占门槛 45.6% / 50.7%），入口 chunk 814,935 B。那次降幅来自两件事（都是「按需」，不是挪 chunk）：`vendor-element-*.js` 939,407 → **195,428 B**（14 个组件深路径注册，不再整包 `import ElementPlus`），全量 CSS 735,431 → **451,805 B**（`vendor-element-*.css` 364,058 → 80,432 B，15 条组件 `style/css` 取代 `dist/index.css`）。改注册表时跑 `node apps/web/scripts/check-el-registry.mjs`。
 
@@ -471,7 +471,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R59 复算（数字只引脚本，不手抄）**：`test-count` **4,348**（4,346 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`；R57 +2、R59 +4）。R58 时为 4,343 / 364,379 B / 177 例（数字存档）。
+- **R60 复算（数字只引脚本，不手抄）**：`test-count` **4,353**（4,351 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R59 时为 4,348 / 364,620 B / 181 例（数字存档）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -1083,6 +1083,18 @@ node apps/web/scripts/audit-ui.mjs --selftest        # 6/6：证明阈值与过�
   控制行的源数下拉与「⟳ 重新搜索」从 `.sm`(26) 提到 32 档；`.sg-wrap` 自带的 `margin-bottom: 10px`（左栏场景的间距）
   在 `.sw-ctrl` 里 `:deep()` 归零 —— 它就是「同一行有高有低」的直接原因。
 - 回归锁：`apps/web/tests/close-controls-58.test.ts`（5 条：无文字关闭 / `.dlg-x` 尺寸 / 按钮三档显式 / 换源面板无底部横条 / `.sg-wrap` margin 归零）。
+
+**R60（用户 2026-12-22 实测）三处收口：**
+
+1. `.dlg-x` **默认态**改成与 `.btn` 同一体系：`background: var(--bg3)` + `border: 1px solid var(--line2)`，hover 变 `--bg4` + `--acc-dim` 蓝边
+   （原来只有 hover 才出色块）。阅读器 / 播放器 / 影视详情标题栏的 ✕ 本来就挂这个类，一起生效。
+2. 另有 **11 个特性类**（`vc-x` / `tts-x` / `msv-x` / `vf-x` / `al-set-x` / `rd-cv-close` / `rd-toolset-x` / `lclose` / `es-close` / `sp-close` / `pop-close`）
+   在各 scoped 样式末尾追加同色覆盖（同选择器后置 ⇒ 生效），避免「有的有块、有的没块」。**例外**：toast 里的 ✕（`.toast .x`）保持无块 ——
+   它在彩色 toast 卡片内部，加色块会变成「块中块」（回执备查）。
+3. 书籍详情页「继续阅读 / 开始阅读 / 加入书架 / 删除书籍」从 `.btn.mini`(22) 提到 **`.btn`(32)**，与影视详情「▶ 播放」同高；
+   侧滑目录把「↻ 更新目录」从标题栏移到「筛选 + 正倒序」行右侧（`margin-left: auto`，按钮档 2 = 26px ≈ 筛选框 26px），
+   标题栏只剩 4 个 tab + ✕ ⇒ 不再换行；换源面板控制行 `flex-wrap: nowrap` + 分组下拉可压缩（`flex: 1 1 150px`）⇒ 恢复一行。
+- 回归锁：`apps/web/tests/ui-close-and-buttons-60.test.ts`（5 条，含「草稿 RSS 源也能自动取文章页」的服务端源码锁）。
 
 ### 9.4.6 R59 / B9 任务中心（三源合一）
 

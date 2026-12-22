@@ -5057,9 +5057,9 @@ watch(
               </div>
               <!-- 用户要求：「加入书架/删除书籍」「开始阅读/继续阅读」一行，放在分类行下方 -->
               <div class="det-actions">
-                <button class="btn mini primary" :disabled="!r.detail.chapters?.length" @click="startReading()">{{ readStartLabel }}</button>
-                <button v-if="!r.inCurrentShelf" class="btn mini" @click="openShelfDialog('add')">加入书架</button>
-                <button v-else class="btn mini" @click="r.toggleShelf()">删除书籍</button>
+                <button class="btn primary" :disabled="!r.detail.chapters?.length" @click="startReading()">{{ readStartLabel }}</button>
+                <button v-if="!r.inCurrentShelf" class="btn" @click="openShelfDialog('add')">加入书架</button>
+                <button v-else class="btn" @click="r.toggleShelf()">删除书籍</button>
               </div>
             </div>
           </div>
@@ -5161,10 +5161,7 @@ watch(
               搜索{{ r.bookSearchHits.length ? `（${r.bookSearchHits.length}）` : '' }}
             </button>
             <span style="flex: 1"></span>
-            <button class="btn mini" :disabled="refreshing || r.detailLoading" title="重新拉取目录（书架里的书会同步更新本地目录信息）" @click="updateToc()">
-              {{ refreshing ? '⟳ 更新中…' : '↻ 更新目录' }}
-            </button>
-            <button class="btn mini" @click="sidePanel = false">✕</button>
+            <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="sidePanel = false">✕</button>
           </div>
 
           <!-- 目录 tab -->
@@ -5178,6 +5175,14 @@ watch(
                 </button>
                 <span class="rd-order-label" :class="{ on: tocDesc }">倒序</span>
               </div>
+              <!-- R60（用户 2026-12-22）：原来在标题栏里，四个 tab 一起时会把 ✕ 挤到第二行 ⇒
+                   移到「筛选 + 正倒序」这行右侧，高度对齐左侧筛选框（按钮档 2 = 26px ≈ 筛选框 26px）。 -->
+              <button
+                class="btn sm rd-side-update" :disabled="refreshing || r.detailLoading"
+                title="重新拉取目录（书架里的书会同步更新本地目录信息）" @click="updateToc()"
+              >
+                {{ refreshing ? '⟳ 更新中…' : '↻ 更新目录' }}
+              </button>
             </div>
             <div class="rd-toc rd-toc-side" ref="sideTocEl">
               <template v-for="({ ch, i }) in tocList" :key="'s' + i">
@@ -6961,6 +6966,8 @@ watch(
 }
 .rd-side-tab.on { color: var(--text-0); font-weight: 700; box-shadow: inset 0 -2px 0 var(--brand); }
 .rd-side-tools { display: flex; align-items: center; gap: 8px; padding: 10px 12px 4px; }
+/* R60：更新目录挪到这一行最右（原来在标题栏里把 ✕ 挤下去） */
+.rd-side-update { margin-left: auto; flex: 0 0 auto; }
 /* 侧滑目录**单列**（用户 A 要求）：宽度只有 400px，两列会把标题挤断 */
 .rd-toc-side { flex: 1; min-height: 0; max-height: none; overflow: auto; padding: 6px 12px 14px; grid-template-columns: 1fr; }
 .rd-bm-list { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
@@ -7565,4 +7572,12 @@ watch(
    塞 32px 会顶出浮层；只加 min-size，不动布局结构。 */
 /* R37：非小窗形态下关闭按钮的触控目标 ≥32×32；R50b 起整条标题栏都是 32px，这条只作显式声明保留 */
 .se-mask:not(.rd-small) .se-head .btn[data-small-close] { min-width: 32px; min-height: 32px; }
+
+/* R60 统一关闭控件配色（用户 2026-12-22）：默认实底色块 + 描边，hover 蓝边，与 .btn/.dlg-x 一致 */
+.rd-cv-close { background: var(--bg3); border: 1px solid var(--line2); color: var(--text); }
+.rd-cv-close:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
+
+/* R60 统一关闭控件配色（用户 2026-12-22）：默认实底色块 + 描边，hover 蓝边 */
+.rd-toolset-x { background: var(--bg3); border: 1px solid var(--line2); color: var(--text); }
+.rd-toolset-x:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
 </style>

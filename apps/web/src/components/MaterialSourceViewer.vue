@@ -691,4 +691,8 @@ function close(): void {
 .msv-sub { border: 1px solid var(--border, #ddd); border-radius: 6px; padding: 8px; background: var(--bg-2, #fafafa); display: flex; flex-direction: column; min-height: 0; }
 .msv-sub-head { font-size: 11.5px; color: var(--text-1, #333); margin-bottom: 6px; }
 .msv-sub-body { border: 1px solid var(--border, #e5e5e5); border-radius: 5px; margin-top: 6px; max-height: 30vh; }
+
+/* R60 统一关闭控件配色（用户 2026-12-22）：默认实底色块 + 描边，hover 蓝边，与 .btn/.dlg-x 一致 */
+.msv-x { background: var(--bg3); border: 1px solid var(--line2); color: var(--text); }
+.msv-x:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
 </style>

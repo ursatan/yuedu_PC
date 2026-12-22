@@ -870,4 +870,8 @@ watch(() => [al.usingHttpTts, al.usingEdgeTts], checkEngine);
 @media (max-width: 760px) {
   .al-set { right: clamp(8px, 3vw, 28px); left: clamp(8px, 3vw, 28px); width: auto; }
 }
+
+/* R60 统一关闭控件配色（用户 2026-12-22）：默认实底色块 + 描边，hover 蓝边，与 .btn/.dlg-x 一致 */
+.al-set-x { background: var(--bg3); border: 1px solid var(--line2); color: var(--text); }
+.al-set-x:hover { background: var(--bg4); border-color: var(--acc-dim); color: var(--text); }
 </style>

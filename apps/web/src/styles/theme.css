@@ -185,12 +185,14 @@ body::before {
 .dlg-x {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
   width: var(--btn-h-3); height: var(--btn-h-3); padding: 0;
-  border: 1px solid transparent; border-radius: 8px; background: transparent;
-  color: var(--fg-secondary); font-size: var(--fs-title); line-height: 1;
+  /* R60（用户 2026-12-22）：默认态与 `.btn` 同一套（实底色块 + 描边），
+     原来只有 hover 才出色块 ⇒ 和标题栏里其它按钮「不是一个体系」。 */
+  border: 1px solid var(--line2); border-radius: 8px; background: var(--bg3);
+  color: var(--text); font-size: var(--fs-title); line-height: 1;
   cursor: pointer; font-family: var(--font);
   transition: background var(--dur-1), color var(--dur-1), border-color var(--dur-1);
 }
-.dlg-x:hover { background: var(--bg-2); color: var(--fg-primary); border-color: var(--border); }
+.dlg-x:hover { background: var(--bg4); color: var(--text); border-color: var(--acc-dim); }
 .dlg-x:disabled { opacity: 0.5; cursor: default; }
 /* 头部里的关闭统一靠右（原来每个对话框各写 `style="margin-left: auto"`） */
 .dlg-head .dlg-x { margin-left: auto; }

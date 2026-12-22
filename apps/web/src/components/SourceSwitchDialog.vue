@@ -314,12 +314,15 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
 /* `#286` 控制行：分组筛选 + 复选框 + 重新搜索（与对话框头分开，body 只放结果）
    R58：行内控件统一 32px 档（分组下拉 `.sg-btn`、源数下拉、重新搜索都是 `--btn-h-3`），
    并把 `.sg-wrap` 自带的 `margin-bottom: 10px`（左栏场景的间距）在这里归零 —— 它就是
-   「有高有低」的直接原因（其余控件没有外边距）。 */
+   「有高有低」的直接原因（其余控件没有外边距）。
+   R60（用户 2026-12-22）：**必须一行**（原来会换行）⇒ 不换行 + 分组下拉可压缩（文本自带省略号）。 */
 .sw-ctrl {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
   padding: 10px 16px; border-bottom: 1px solid var(--border);
 }
-.sw-ctrl :deep(.sg-wrap) { margin-bottom: 0; flex: 0 1 240px; min-width: 180px; }
+.sw-ctrl :deep(.sg-wrap) { margin-bottom: 0; flex: 1 1 150px; min-width: 110px; }
+.sw-ctrl .sw-ck, .sw-ctrl .sw-scope { flex: 0 0 auto; }
+.sw-n { flex: 0 0 auto; max-width: 124px; }
 .sw-ck { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--text); cursor: pointer; white-space: nowrap; }
 .sw-scope { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .dlg-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow: auto; }

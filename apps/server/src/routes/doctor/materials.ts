@@ -95,6 +95,26 @@ app.post<{
       source: raw,
       vars: diagVars(b.sourceId),
     });
+    /**
+     * R60（用户 2026-12-22 实测）：**草稿源（未保存）也要能自动取文章页**。
+     *
+     * 根因：`articleCandidates` 只在有 `sourceId` 时注入（它要 `hub.category()` 把列表解成
+     * 「第 1 篇文章地址」），于是「规则工坊 → 新建 RSS 源 → WEB_VIEW → 自动取文章页」在**保存前一律失败**，
+     * 保存后再点就成功 —— 用户看到的就是「同样的按钮、存不保存结果不一样」。
+     * 这里给草稿**临时注册**一个内存源实例（不落盘），用完即删，走的完全是保存后那条链路。
+     */
+    let tempId: string | null = null;
+    if (!b.sourceId && target === 'article') {
+      const id = `__draft_probe_${Date.now().toString(36)}`;
+      try {
+        hub.importSource(raw, { id, state: { enabled: true } });
+        tempId = id;
+      } catch {
+        tempId = null; // 草稿还编译不过 ⇒ 保持旧行为（仍可手填文章地址）
+      }
+    }
+    const sid = b.sourceId ?? tempId ?? undefined;
+    try {
     const r = await resolveRssMaterial({
       target,
       ...(typeof b.url === 'string' && b.url.trim() ? { url: b.url.trim() } : {}),
@@ -121,7 +141,7 @@ app.post<{
            */
           source: probeEnv.env.sourceData ?? raw,
         }),
-      ...(b.sourceId
+      ...(sid
         ? {
             /**
              * `#1028` 文章**候选**（不是「第一篇」）：首篇常是镜像/失效页，交给取页链逐个试。
@@ -129,8 +149,8 @@ app.post<{
              */
             articleCandidates: async (catRaw: string, from: 'category' | 'search') => {
               const list = from === 'search'
-                ? await hub.search(b.sourceId!, keywordIn || RSS_MATERIAL_KEYWORD, 1)
-                : await hub.category(b.sourceId!, { explore: catRaw }, 1);
+                ? await hub.search(sid!, keywordIn || RSS_MATERIAL_KEYWORD, 1)
+                : await hub.category(sid!, { explore: catRaw }, 1);
               return (list.items ?? [])
                 .slice(0, MAX_ARTICLE_TRIES)
                 .map((it) => {
@@ -141,7 +161,7 @@ app.post<{
             },
           }
         : {}),
-      fetch: async (url, init) => fetchProbePage(url, b.sourceId, b.cs, init),
+      fetch: async (url, init) => fetchProbePage(url, sid, b.cs, init),
     });
     if (notes.length) r.errors.unshift(...notes);
     return {
@@ -156,6 +176,10 @@ app.post<{
       ...(r.keyword ? { keyword: r.keyword } : {}),
       ms: r.ms,
     };
+    } finally {
+      // 临时源只活这一次请求：留着会让它出现在源列表/发现页里
+      if (tempId) hub.sources.remove(tempId);
+    }
   }
   if (!['detail', 'toc', 'content'].includes(target)) {
     return reply.code(400).send({ error: 'BAD_TARGET', detail: 'target 只支持 detail / toc / content / list / article' });
