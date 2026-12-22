@@ -170,7 +170,7 @@ watch(
         <span class="sp-tip">字段：{{ fieldLabel || '（未指定）' }}</span>
         <span style="flex: 1"></span>
         <span class="sp-tip">物料 {{ html.length }} 字符 · 脚本已剥离（只读，点击不会跳转）</span>
-        <button class="btn sm ghost" @click="emit('update:open', false)">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('update:open', false)">✕</button>
       </div>
       <div class="sp-body">
         <div class="sp-frame">

@@ -114,12 +114,12 @@ test('#459 三个浮层都按「打开/关闭」入出 Esc 栈，且不再互相
   // 关闭按钮必须还在（「只能通过关闭按钮 / Esc 关闭」的前提）
   // `#872`：按钮已改走 `closeFromButton()`（小窗态先退小窗），断言对齐真实控件；
   // 同时锁住它仍落到同一个「退当前最上层」语义，避免以后只改字面量就悄悄断了关闭链。
-  assert.match(READER, /<button class="btn mini rd-small-keep" data-small-close @click="closeFromButton\(\)">关闭<\/button>/);
+  assert.match(READER, /<button class="dlg-x rd-small-keep" type="button" aria-label="关闭" title="关闭" data-small-close @click="closeFromButton\(\)">✕<\/button>/);
   assert.match(READER, /function closeFromButton\(\)[^{]*\{[\s\S]{0,160}closeTopLayer\(\);/);
   // `#912`：按钮已改走 `closePlayer()`（先清网盘临时文件），断言对齐真实控件；
   // 同时锁住它仍落到 `p.close()`，避免以后只改字面量就悄悄断了关闭链。
   // R37 / B8-1：按钮多挂了一个 `pl-close`（触控目标 ≥32×32 的唯一挂钩，见 PlayerOverlay 样式块）
-  assert.match(PLAYER, /<button class="btn mini pl-close" @click="closePlayer\(\)">关闭<\/button>/);
+  assert.match(PLAYER, /<button class="dlg-x pl-close" type="button" aria-label="关闭" title="关闭" @click="closePlayer\(\)">✕<\/button>/);
   assert.match(PLAYER, /function closePlayer\(\)[^{]*\{[\s\S]{0,160}p\.close\(\);/);
-  assert.match(VDETAIL, /<button class="btn mini" @click="vod\.closeDetail\(\)">关闭<\/button>/);
+  assert.match(VDETAIL, /<button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="vod\.closeDetail\(\)">✕<\/button>/);
 });

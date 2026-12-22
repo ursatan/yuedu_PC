@@ -343,7 +343,7 @@ async function onReset(): Promise<void> {
           <input v-model="host" class="sc-input" data-sc-host spellcheck="false" placeholder="example.com 或 *.example.com" />
         </span>
         <span style="flex: 1"></span>
-        <button class="btn mini" data-sc-close @click="emit('close')">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" data-sc-close @click="emit('close')">✕</button>
       </div>
       <p class="sc-hint sc-hint-bar">裸域名同时作用于其子域；`*.example.com` 只作用于子域。配置只存本地。CSS/JS 编辑区双击放大（放大后 Ctrl+F 搜索）。</p>
 

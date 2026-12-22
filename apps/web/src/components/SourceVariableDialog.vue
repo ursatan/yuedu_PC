@@ -80,7 +80,7 @@ async function save(): Promise<void> {
       <div class="dlg-head">
         <b>⚙ 源变量</b>
         <span class="sub">{{ props.name || props.id }}</span>
-        <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div class="dlg-body">
@@ -103,7 +103,6 @@ async function save(): Promise<void> {
       </div>
 
       <div class="dlg-foot">
-        <button class="btn sm ghost" @click="emit('close')">关闭</button>
         <button class="btn sm primary" :disabled="saving || loading" @click="save()">
           {{ saving ? '保存中…' : '保存' }}
         </button>

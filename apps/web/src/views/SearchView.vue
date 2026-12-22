@@ -344,7 +344,7 @@ onBeforeUnmount(() => io?.disconnect());
             <div v-if="srcListOpen" class="src-popup">
               <div class="sp-head">
                 <b>源列表 · {{ panelSources.length }} 项</b>
-                <button type="button" class="sp-close" title="关闭源列表" @click="srcListOpen = false">×</button>
+                <button type="button" class="sp-close" aria-label="关闭" title="关闭源列表" @click="srcListOpen = false">✕</button>
               </div>
               <div class="sp-search"><input v-model="srcFilter" placeholder="搜索 名称 / URL / 注释 / 分组…" /></div>
               <div class="sp-list">
@@ -686,7 +686,7 @@ onBeforeUnmount(() => io?.disconnect());
   display: flex; flex-direction: column; overflow: hidden;
 }
 .sp-head { display: flex; justify-content: space-between; align-items: center; padding: 9px 13px; border-bottom: 1px solid var(--border); font-size: 13px; }
-.sp-close { cursor: pointer; font-size: 19px; color: var(--muted); padding: 0 4px; line-height: 1; appearance: none; background: none; border: 0; font-family: var(--font); }
+.sp-close { width: var(--btn-h-3); height: var(--btn-h-3); padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; font-size: 19px; color: var(--muted); padding: 0 4px; line-height: 1; appearance: none; background: none; border: 0; font-family: var(--font); }
 .sp-close:hover { color: var(--text); }
 .sp-search { padding: 8px 13px; border-bottom: 1px solid var(--border); }
 .sp-search input { width: 100%; height: 32px; border: 1px solid var(--border-strong); background: var(--bg-2); color: var(--text); border-radius: 8px; padding: 0 10px; font-size: 12.5px; outline: none; }

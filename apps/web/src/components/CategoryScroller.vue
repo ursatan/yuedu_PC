@@ -312,7 +312,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
       <ul v-if="popVisible" class="cs-popup">
         <li class="pop-head">
           <div><b>{{ popTitle ? popTitle + ' · ' : '' }}{{ categories.length }} 项</b></div>
-          <span class="pop-close" @click="popVisible = false">×</span>
+          <button class="pop-close" type="button" aria-label="关闭" title="关闭" @click="popVisible = false">✕</button>
         </li>
         <li v-if="searchable" class="pop-search">
           <input v-model="search" placeholder="筛选…" @keydown.esc="popVisible = false" />
@@ -486,7 +486,7 @@ watch(() => props.scopeKey, () => { restoreAndCenter(); });
   color: var(--text-0);
   font-size: 13px;
 }
-.pop-close {
+.pop-close { width: var(--btn-h-3); height: var(--btn-h-3); padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
   cursor: pointer;
   font-size: 19px;
   line-height: 1;

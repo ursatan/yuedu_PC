@@ -432,7 +432,7 @@ onBeforeUnmount(() => {
       <div class="dlg-head">
         <b>＋ 导入源</b>
         <span class="sub">支持 Legado 书源 / Legado RSS 订阅源 JSON、MacCMS 影视源（含「name,apiUrl」文本清单）</span>
-        <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div class="dlg-body">

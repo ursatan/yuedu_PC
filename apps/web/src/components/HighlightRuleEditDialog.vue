@@ -115,7 +115,7 @@ const num = (e: Event, fallback: number): number => {
       <div class="hr-dlg-head">
         <strong>{{ creating ? '新建高亮规则' : '编辑高亮规则' }}</strong>
         <span style="flex: 1"></span>
-        <button class="btn mini" data-hr-dlg-cancel @click="emit('close')">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" data-hr-dlg-cancel @click="emit('close')">✕</button>
       </div>
 
       <div v-if="draft" class="hr-dlg-body">

@@ -146,7 +146,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       <div class="dlg-head">
         <b>📡 源订阅</b>
         <span class="sub">更新前强制预览：新增与可更新条目都先看得到</span>
-        <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
       <div class="dlg-body">
         <p class="hint">
@@ -201,9 +201,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             </div>
           </li>
         </ul>
-      </div>
-      <div class="dlg-foot">
-        <button class="btn sm ghost" @click="emit('close')">关闭</button>
       </div>
     </div>
   </div>

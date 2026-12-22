@@ -91,7 +91,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <strong>{{ title }}</strong>
         <span class="ats-sub" v-if="bookTitle" :title="bookTitle">{{ bookTitle }}</span>
         <span style="flex: 1"></span>
-        <button class="btn mini" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div class="ats-body">

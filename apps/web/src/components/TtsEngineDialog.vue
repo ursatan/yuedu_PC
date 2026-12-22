@@ -420,7 +420,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 }
 .tts-dlg-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .tts-dlg-head b { font-size: 15px; color: var(--text-0); }
-.tts-x { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; padding: 2px 6px; border-radius: 6px; }
+.tts-x { width: var(--btn-h-3); height: var(--btn-h-3); padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; padding: 2px 6px; border-radius: 6px; }
 .tts-x:hover { color: var(--text-0); background: var(--bg-3); }
 
 .tts-paste { border: 1px dashed var(--border-strong); border-radius: 8px; padding: 8px 10px; margin-bottom: 12px; }

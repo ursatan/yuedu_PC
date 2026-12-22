@@ -156,7 +156,7 @@ const stats = computed(() => ({
         <button class="btn mini" data-hr-mgr-import @click="importOpen = true; importItems = []; importError = ''">导入</button>
         <button class="btn mini" data-hr-mgr-export @click="exportRules">导出</button>
         <button class="btn mini primary" data-hr-mgr-new @click="openCreate">＋ 新建</button>
-        <button class="btn mini" data-hr-mgr-close @click="emit('close')">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" data-hr-mgr-close @click="emit('close')">✕</button>
       </div>
 
       <div class="hr-mgr-body">
@@ -195,7 +195,7 @@ const stats = computed(() => ({
           <div class="hr-imp-head">
             <strong>导入高亮规则</strong>
             <span style="flex: 1"></span>
-            <button class="btn mini" @click="importOpen = false">关闭</button>
+            <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="importOpen = false">✕</button>
           </div>
           <div class="hr-imp-body">
             <label>粘贴规则 JSON（Legado 导出格式：<code>{"type":"highlightRule","rules":[…]}</code>）</label>

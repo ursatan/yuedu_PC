@@ -115,7 +115,7 @@ async function clear(): Promise<void> {
     <div class="ce-panel" role="dialog" aria-label="换封面" data-cover-editor>
       <div class="ce-head">
         <strong>换封面</strong>
-        <button class="ce-x" title="关闭" data-cover-close @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" data-cover-close @click="emit('close')">✕</button>
       </div>
 
       <div class="ce-body">
@@ -144,8 +144,6 @@ async function clear(): Promise<void> {
 
       <div class="ce-foot">
         <button class="btn" :disabled="busy || !hasCustom" data-cover-clear @click="clear">↺ 清除自定义</button>
-        <span class="ce-spacer" />
-        <button class="btn" data-cover-cancel @click="emit('close')">关闭</button>
       </div>
     </div>
   </div>

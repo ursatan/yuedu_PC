@@ -93,7 +93,7 @@ async function purgeSelected(): Promise<void> {
       <div class="dlg-head">
         <b>🗑 源回收站</b>
         <span class="sub">删除的源都进这里（用户源连配置一起存），随时可恢复</span>
-        <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div class="dlg-body">

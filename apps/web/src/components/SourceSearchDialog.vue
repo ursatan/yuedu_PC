@@ -429,7 +429,7 @@ function readMergedFirst(hit: MergedHit): void {
       <div class="dlg-head">
         <b>⌕ 搜索</b>
         <span class="sub">{{ scopeLabel || `对 ${ids.length} 个源搜索` }}<template v-if="ids.length < scopeIds.length">（取列表前 {{ MAX_SRCS }} 个）</template></span>
-        <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <!-- `#288` 搜索栏：历史面板（点输入框弹出，平铺 chips + 单删 + 清空） -->

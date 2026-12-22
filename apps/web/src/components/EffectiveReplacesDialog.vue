@@ -77,7 +77,7 @@ function onSaved(x: ReplaceRule): void {
         <strong>起效的替换规则</strong>
         <span class="eff-sub">本章正文</span>
         <span style="flex: 1"></span>
-        <button class="btn mini" data-eff-close-btn @click="emit('close')">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" data-eff-close-btn @click="emit('close')">✕</button>
       </div>
 
       <div class="eff-body">

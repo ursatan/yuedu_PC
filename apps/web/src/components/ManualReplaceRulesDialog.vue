@@ -78,7 +78,7 @@ function save(): void {
       <div class="dlg-head">
         <b>手动规则集</b>
         <span class="sub">这本书只用勾中的规则（上层语义：接管 + 无视启用与范围）</span>
-        <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div class="dlg-body">

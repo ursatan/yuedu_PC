@@ -841,7 +841,7 @@ watch(() => [al.usingHttpTts, al.usingEdgeTts], checkEngine);
 .al-set-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 /* 面板右上角的关闭按钮（用户 2026-10-02 要求）。
    `position:absolute` 脱离文档流 ⇒ 不占面板内一行的宽度，也不会把第一行（音色）挤窄。 */
-.al-set-x {
+.al-set-x { width: var(--btn-h-3); height: var(--btn-h-3); padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
   position: absolute; top: 6px; right: 6px; z-index: 1;
   width: 24px; height: 24px; padding: 0;
   display: flex; align-items: center; justify-content: center;

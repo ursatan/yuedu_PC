@@ -218,7 +218,7 @@ onMounted(() => {
       <div class="dlg-head">
         <b>⇩ 导入净化规则</b>
         <span class="sub">Legado / 本仓净化规则 JSON（字段同名，缺省字段取默认值）</span>
-        <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div class="dlg-body">

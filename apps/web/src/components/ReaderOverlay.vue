@@ -4532,7 +4532,7 @@ watch(
         </span>
         <!-- `#370`：关闭 = 退当前最上层（正文层开着 → 回详情页；详情页 → 整关回发现页）。
              「网页即正文」会话（`r.webDoc`，openWeb 合成详情）无详情层可退 → 直接整关。 -->
-        <button class="btn mini rd-small-keep" data-small-close @click="closeFromButton()">关闭</button>
+        <button class="dlg-x rd-small-keep" type="button" aria-label="关闭" title="关闭" data-small-close @click="closeFromButton()">✕</button>
       </div>
       </div>
       <!-- 按钮显隐设置（`#221`）：**只渲染正文页自己的按钮**（`#227`）——
@@ -5309,7 +5309,7 @@ watch(
             {{ r.prefs.shareLayout ? '共用布局（所有书生效）' : (r.hasBookReadStyle ? '当前为本书覆盖' : '本书覆盖（尚未单独设置）') }}
           </span>
           <span style="flex: 1"></span>
-          <button class="btn mini" @click="readStyleOpen = false">关闭</button>
+          <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="readStyleOpen = false">✕</button>
         </div>
         <!-- `#814` 自动滚动（`#808` `D9`）—— 用户 2026-11-06 实测「样式面板里找不到开关和速度滑块」：
              原来它被放进「更多 → 标题栏按钮显示设置」那一层（那是**按钮显隐**的设置，不是阅读行为），
@@ -5583,7 +5583,7 @@ watch(
         <div class="rd-hl-note-head">
           <strong>备注</strong>
           <span style="flex: 1"></span>
-          <button class="btn mini" data-hl-note-close @click="hlNoteOpen = false">关闭</button>
+          <button class="dlg-x" type="button" aria-label="关闭" title="关闭" data-hl-note-close @click="hlNoteOpen = false">✕</button>
         </div>
         <p class="rd-hl-note-quote">{{ hlMenuText }}</p>
         <textarea
@@ -5603,7 +5603,7 @@ watch(
         <div class="rd-dict-head">
           <strong>查词：{{ dict.word }}</strong>
           <span style="flex: 1"></span>
-          <button class="btn mini" @click="dict.lookupOpen = false">关闭</button>
+          <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="dict.lookupOpen = false">✕</button>
         </div>
         <!-- tab 条：每条字典一个；`✓` = 已查过（点它只是切过去看，不重复请求） -->
         <div class="rd-dict-tabs">
@@ -5776,7 +5776,7 @@ watch(
         <div class="rd-rv-head">
           <b>第 {{ reviewOpenPara + 1 }} 段 · 段评 {{ reviewItems.length }} 条</b>
           <span style="flex: 1"></span>
-          <button class="btn sm" @click="reviewOpenPara = null">关闭</button>
+          <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="reviewOpenPara = null">✕</button>
         </div>
         <div class="rd-rv-list">
           <p v-if="reviewLoading" class="rd-rv-tip">加载中…</p>
@@ -6769,7 +6769,7 @@ watch(
   /* 图片自己吃点击 ⇒ 点图不关；点图四周的空白才落到根节点（`@click.self`）关闭 */
   pointer-events: auto;
 }
-.rd-cv-close {
+.rd-cv-close { width: var(--btn-h-3); height: var(--btn-h-3); padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
   position: absolute; right: 14px; top: 14px; z-index: 2;
   width: 38px; height: 38px; border-radius: 50%;
   background: rgba(255, 255, 255, 0.12); color: #fff; border: 1px solid rgba(255, 255, 255, 0.28);

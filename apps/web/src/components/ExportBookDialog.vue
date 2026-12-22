@@ -205,7 +205,7 @@ const fmtBytes = (n: number): string => (n < 1024 ? `${n} B` : n < 1048576 ? `${
       <div class="ex-head">
         <strong>⤓ 导出《{{ title }}》</strong>
         <span style="flex: 1"></span>
-        <button class="btn mini" :disabled="running" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" :disabled="running" @click="emit('close')">✕</button>
       </div>
 
       <div class="ex-body">
@@ -281,7 +281,6 @@ const fmtBytes = (n: number): string => (n < 1024 ? `${n} B` : n < 1048576 ? `${
 
       <div class="ex-foot">
         <button v-if="running" class="btn mini" @click="cancel">取消</button>
-        <button v-else class="btn mini" @click="emit('close')">关闭</button>
         <button class="btn mini primary" :disabled="!canRun" @click="run">
           {{ running ? '导出中…' : done ? '重新导出' : '开始导出' }}
         </button>

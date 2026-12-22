@@ -73,7 +73,7 @@ const num = (e: Event, fallback: number): number => {
       <div class="rr-dlg-head">
         <strong>{{ creating ? '新增净化规则' : '编辑净化规则' }}</strong>
         <span style="flex: 1"></span>
-        <button class="btn mini" data-rr-dlg-cancel @click="emit('close')">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" data-rr-dlg-cancel @click="emit('close')">✕</button>
       </div>
 
       <div v-if="draft" class="rr-dlg-body">

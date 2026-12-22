@@ -252,7 +252,7 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.vc-x {
+.vc-x { width: var(--btn-h-3); height: var(--btn-h-3); padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--border, #333a47);
   border-radius: 6px;
   background: transparent;

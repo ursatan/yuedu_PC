@@ -60,7 +60,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
       <div class="ged-head">
         <strong>{{ title }}</strong>
         <span style="flex: 1"></span>
-        <button class="btn mini" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
       <div class="ged-body">
         <label class="ged-row">

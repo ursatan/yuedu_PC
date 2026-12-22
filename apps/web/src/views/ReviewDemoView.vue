@@ -94,7 +94,7 @@ onMounted(() => void load());
         <div class="dlg-head">
           <b>第 {{ openAt + 1 }} 段 · 段评 {{ detail.length }} 条</b>
           <span style="flex: 1"></span>
-          <button class="btn sm" @click="openAt = null">关闭</button>
+          <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="openAt = null">✕</button>
         </div>
         <div class="list">
           <div v-for="c in detail" :key="c.id" class="item" :data-review-id="c.id">

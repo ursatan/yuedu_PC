@@ -298,7 +298,7 @@ const coverAutoStyle = computed(() => {
             title="重新解析当前这一集的播放地址（不动选集与线路）" @click="p.playAt(p.session.index)"
           >{{ p.loading ? '⟳ 解析中…' : '↻ 刷新' }}</button>
         </template>
-        <button class="btn mini pl-close" @click="closePlayer()">关闭</button>
+        <button class="dlg-x pl-close" type="button" aria-label="关闭" title="关闭" @click="closePlayer()">✕</button>
       </div>
 
       <div class="pl-body">

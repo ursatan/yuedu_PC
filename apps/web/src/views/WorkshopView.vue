@@ -1318,7 +1318,7 @@ async function copyImgRule(): Promise<void> {
         </div>
         <div class="gap-actions">
           <button class="btn sm ghost" :disabled="gapLoading" @click="openGaps()">刷新</button>
-          <button class="btn sm ghost" @click="gapOpen = false">关闭</button>
+          <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="gapOpen = false">✕</button>
         </div>
       </div>
 

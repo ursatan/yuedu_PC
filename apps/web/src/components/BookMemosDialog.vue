@@ -103,7 +103,7 @@ function fmtTime(ms: number): string {
         <span class="bm-book">{{ bookName }}<template v-if="bookAuthor"> · {{ bookAuthor }}</template></span>
         <span style="flex: 1"></span>
         <button class="btn mini primary" data-bm-new @click="openNew">＋ 新建</button>
-        <button class="btn mini" data-bm-close @click="emit('close')">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" data-bm-close @click="emit('close')">✕</button>
       </div>
 
       <div class="bm-body">

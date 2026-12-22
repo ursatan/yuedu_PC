@@ -157,22 +157,43 @@ body::before {
 /* ---- 通用组件 ---- */
 .card { background: var(--bg-1); border: 1px solid var(--border); border-radius: var(--r); }
 .btn {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 8px 16px; border-radius: 9px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: var(--btn-h-3); padding: 0 16px; border-radius: 9px;
   border: 1px solid var(--line2); background: var(--bg3);
   color: var(--text); font-size: 13px; cursor: pointer;
   transition: all var(--dur-2); font-family: var(--font);
+  white-space: nowrap;
 }
 .btn:hover { background: var(--bg4); border-color: var(--acc-dim); }
 .btn:disabled { opacity: 0.5; cursor: default; }
 /* R38：主按钮文字由 --on-brand 给（#4F8CFF 上深字）；渐变末端提亮到 #9b8bff，否则深字压在最深一端只有 4.47:1 */
 .btn.primary { background: linear-gradient(135deg, var(--acc), #9b8bff); border: none; color: var(--on-brand); }
 .btn.primary:hover { box-shadow: 0 4px 18px var(--acc-glow); }
-.btn.sm { padding: 5px 10px; font-size: 12px; }
+.btn.sm { height: var(--btn-h-2); padding: 0 10px; font-size: 12px; }
 .btn.ghost { background: transparent; }
 .btn.danger { border-color: rgba(255, 84, 112, 0.5); color: var(--red); background: rgba(255, 84, 112, 0.08); }
 .btn.danger:hover { background: rgba(255, 84, 112, 0.16); }
-.btn.mini { padding: 2px 8px; font-size: 11px; border-radius: 6px; }
+.btn.mini { height: var(--btn-h-1); padding: 0 8px; font-size: 11px; border-radius: 6px; }
+
+/**
+ * R58（用户点名）：**全站唯一的关闭控件** `.dlg-x`。
+ *
+ * 「各界面/浮层的关闭功能，有的是『关闭』、有的是『✕/X』⇒ 全部统一成 ✕」。
+ * 尺寸取按钮档 3（32px = 触控下限），字形 `✕`（U+2715，比 `×` 更居中）。
+ * 放在 theme.css 而不是各组件里：避免再各写一个 `-x` 类、也保证 35 处一起变。
+ */
+.dlg-x {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--btn-h-3); height: var(--btn-h-3); padding: 0;
+  border: 1px solid transparent; border-radius: 8px; background: transparent;
+  color: var(--fg-secondary); font-size: var(--fs-title); line-height: 1;
+  cursor: pointer; font-family: var(--font);
+  transition: background var(--dur-1), color var(--dur-1), border-color var(--dur-1);
+}
+.dlg-x:hover { background: var(--bg-2); color: var(--fg-primary); border-color: var(--border); }
+.dlg-x:disabled { opacity: 0.5; cursor: default; }
+/* 头部里的关闭统一靠右（原来每个对话框各写 `style="margin-left: auto"`） */
+.dlg-head .dlg-x { margin-left: auto; }
 
 .tag {
   display: inline-flex; align-items: center; gap: 4px;

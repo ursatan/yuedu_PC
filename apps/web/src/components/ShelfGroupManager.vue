@@ -69,7 +69,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           书架 {{ reader.bookShelf.length }} 本（未分组 {{ reader.ungroupedCount }}）
         </span>
         <span style="flex: 1"></span>
-        <button class="btn mini" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div class="sgm-toolbar">
@@ -116,10 +116,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
             <span class="sgm-knob"></span>
           </button>
         </div>
-      </div>
-
-      <div class="sgm-foot">
-        <button class="btn mini" @click="emit('close')">关闭</button>
       </div>
     </div>
 

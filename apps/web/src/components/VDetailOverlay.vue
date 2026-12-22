@@ -385,7 +385,7 @@ const posterAutoStyle = computed(() => {
           class="btn mini" :disabled="refreshing || loading"
           title="重新拉取详情与选集（不动播放状态）" @click="reloadDetail()"
         >{{ refreshing ? '⟳ 刷新中…' : '↻ 刷新' }}</button>
-        <button class="btn mini" @click="vod.closeDetail()">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="vod.closeDetail()">✕</button>
       </div>
 
       <div class="vd-body">

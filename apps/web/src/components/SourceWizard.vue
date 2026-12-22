@@ -257,7 +257,7 @@ function goto(i: number): void {
         <strong>🪄 写源向导</strong>
         <span class="sw-tip">按形态生成骨架（线路池 + 播放器）；选择器与正文提取仍需按站点改写</span>
         <span style="flex: 1"></span>
-        <button class="btn sm ghost" @click="close">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="close">✕</button>
       </div>
 
       <div class="sw-body">

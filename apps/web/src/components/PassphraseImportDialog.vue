@@ -141,7 +141,7 @@ async function readClipboardAndGo(): Promise<void> {
       <div class="dlg-head">
         <b>🔗 口令导入</b>
         <span class="sub">粘贴别人发来的分享口令（形如「复制口令到阅读导入…¥Legado^」）</span>
-        <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div class="dlg-body">

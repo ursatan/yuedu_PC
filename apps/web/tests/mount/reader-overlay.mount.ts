@@ -121,7 +121,7 @@ describe('ReaderOverlay 挂载即断言（行为基线）', () => {
     });
     const closeBtn = w.find('button[data-small-close]');
     expect(closeBtn.exists()).toBe(true);
-    expect(closeBtn.text()).toBe('关闭');
+    expect(closeBtn.text()).toBe('✕');
   });
 });
 

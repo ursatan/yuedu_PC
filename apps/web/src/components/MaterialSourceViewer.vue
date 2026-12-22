@@ -579,7 +579,7 @@ function close(): void {
   color: var(--text-1, #222);
 }
 .msv-grow { flex: 1; }
-.msv-x {
+.msv-x { width: var(--btn-h-3); height: var(--btn-h-3); padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
   border: none;
   background: transparent;
   color: var(--text-2, #666);

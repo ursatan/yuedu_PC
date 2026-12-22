@@ -203,7 +203,7 @@ const isEmpty = computed(() => isHighlightStyleEmpty(draft.value));
       <div class="hls-head">
         <strong>高亮样式</strong>
         <span style="flex: 1"></span>
-        <button class="btn mini" data-hls-close @click="emit('close')">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" data-hls-close @click="emit('close')">✕</button>
       </div>
 
       <div class="hls-body">

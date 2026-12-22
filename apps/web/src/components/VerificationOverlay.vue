@@ -287,7 +287,7 @@ onBeforeUnmount(() => {
 .vf-phase.vf-failed {
   color: var(--red, #e5534b);
 }
-.vf-x {
+.vf-x { width: var(--btn-h-3); height: var(--btn-h-3); padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: transparent;

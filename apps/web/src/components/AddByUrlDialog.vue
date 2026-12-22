@@ -128,7 +128,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <strong>🔗 粘贴链接加书</strong>
         <span class="abu-sub">自动识别该用哪个书源</span>
         <span style="flex: 1"></span>
-        <button class="btn mini" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div class="abu-body">
@@ -187,10 +187,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           <code>,{"origin":"…"}</code>，再比域名，最后在所有启用的源里整串匹配。
           详情页里点「加入书架」才会入库。
         </p>
-      </div>
-
-      <div class="abu-foot">
-        <button class="btn mini" @click="emit('close')">关闭</button>
       </div>
     </div>
   </div>

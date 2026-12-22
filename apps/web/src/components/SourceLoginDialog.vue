@@ -882,7 +882,7 @@ defineExpose({ loadPlan });
     <div class="lg-panel card">
       <div class="lg-head">
         <h4>登录 · {{ sourceName || sourceId }}</h4>
-        <button class="btn sm" @click="emit('close')">关闭</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div v-if="loading" class="lg-hint">读取登录方案…</div>

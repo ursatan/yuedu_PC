@@ -745,7 +745,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
         <div v-if="localImportResult" class="bs-local-tip">
           <span v-if="localImportResult.ok.length">✅ 本次导入 {{ localImportResult.ok.length }} 本：{{ localImportResult.ok.join('；') }}</span>
           <span v-if="localImportResult.bad.length" class="bad">⚠️ {{ localImportResult.bad.length }} 个失败：{{ localImportResult.bad.join('；') }}</span>
-          <button class="bs-invert" @click="localImportResult = null">关闭</button>
+          <button class="dlg-x bs-invert" type="button" aria-label="关闭" title="关闭" @click="localImportResult = null">✕</button>
         </div>
         <!-- 5-3 管理模式：左侧提供「全选 + 批量操作」（用户要求） -->
         <div v-if="manageMode" class="bs-batch">

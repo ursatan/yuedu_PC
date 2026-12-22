@@ -2136,7 +2136,7 @@ onUnmounted(() => {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 13px; color: var(--text-0);
 }
-.es-close {
+.es-close { width: var(--btn-h-3); height: var(--btn-h-3); padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
   margin-left: auto; flex: none; border: none; background: none;
   color: var(--faint); cursor: pointer; font-size: 11px; padding: 2px 3px;
 }
@@ -2295,7 +2295,7 @@ onUnmounted(() => {
 }
 .lcard-head { display: flex; align-items: center; }
 .lcard-head b { font-size: 15px; }
-.lclose {
+.lclose { width: var(--btn-h-3); height: var(--btn-h-3); padding: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
   margin-left: auto; border: none; background: none; color: var(--muted);
   cursor: pointer; font-size: 13px;
 }

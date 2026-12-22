@@ -85,7 +85,7 @@ onMounted(() => void load());
       <div class="dlg-head">
         <b>📤 分享源口令</b>
         <span class="sub">{{ sourceName || sourceId }}</span>
-        <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <div class="dlg-body">
@@ -140,7 +140,6 @@ onMounted(() => void load());
 
       <div class="dlg-foot">
         <button class="btn sm ghost" :disabled="busy" @click="retry">重新分享</button>
-        <button class="btn sm" @click="emit('close')">关闭</button>
       </div>
     </div>
   </div>

@@ -227,7 +227,7 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
       <div class="dlg-head">
         <b>换源</b>
         <span class="sub">同类源搜索「{{ keyword }}」· 同作品多源归并 · 点源名切换</span>
-        <button class="btn mini ghost" style="margin-left: auto" @click="emit('close')">✕</button>
+        <button class="dlg-x" type="button" aria-label="关闭" title="关闭" @click="emit('close')">✕</button>
       </div>
 
       <!-- `#286` 控制行：分组筛选（换组重搜）+ 两个复选框 + 源数（#289 可调）+ 重新搜索
@@ -249,7 +249,7 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
         </label>
         <span style="flex: 1"></span>
         <!-- `#289` 搜索源数可调（原硬编码 30；9999 = 不截断） -->
-        <select v-model.number="maxSrcs" class="btn sm sw-n" title="对分组内前 N 个源发起搜索（全量跑要等几分钟）">
+        <select v-model.number="maxSrcs" class="btn sw-n" title="对分组内前 N 个源发起搜索（全量跑要等几分钟）">
           <option :value="10">前 10 源</option>
           <option :value="20">前 20 源</option>
           <option :value="30">前 30 源</option>
@@ -262,7 +262,7 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
              并立刻重开）。禁用会让「慢源挂住」时的用户没有中止手段，且症状与
              `#292` 修掉的「`loading` 卡死 ⇒ 按钮永久禁掉」无法区分。 -->
         <button
-          class="btn sm"
+          class="btn"
           :title="loading ? '正在搜索：点击可中止当前搜索并重新搜索' : '对当前分组内的源重新搜索'"
           @click="doSearch"
         >⟳ 重新搜索</button>
@@ -294,11 +294,6 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
           </div>
         </div>
       </div>
-
-      <div class="dlg-foot">
-        <!-- `#286` 复选框行已有 ⟳ 刷新（= 原来的「重新搜索」，用户指出功能重叠）⇒ 底部只留关闭 -->
-        <button class="btn sm ghost" @click="emit('close')">关闭</button>
-      </div>
     </div>
   </div>
 </template>
@@ -316,15 +311,18 @@ function pick(hit: MergedHit, ref0: MergedHit['sources'][number]): void {
   padding: 12px 16px; border-bottom: 1px solid var(--border); font-size: 15px;
 }
 .dlg-head .sub { color: var(--muted); font-size: 12px; }
-/* `#286` 控制行：分组筛选 + 复选框 + 重新搜索（与对话框头分开，body 只放结果） */
+/* `#286` 控制行：分组筛选 + 复选框 + 重新搜索（与对话框头分开，body 只放结果）
+   R58：行内控件统一 32px 档（分组下拉 `.sg-btn`、源数下拉、重新搜索都是 `--btn-h-3`），
+   并把 `.sg-wrap` 自带的 `margin-bottom: 10px`（左栏场景的间距）在这里归零 —— 它就是
+   「有高有低」的直接原因（其余控件没有外边距）。 */
 .sw-ctrl {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   padding: 10px 16px; border-bottom: 1px solid var(--border);
 }
+.sw-ctrl :deep(.sg-wrap) { margin-bottom: 0; flex: 0 1 240px; min-width: 180px; }
 .sw-ck { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--text); cursor: pointer; white-space: nowrap; }
 .sw-scope { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .dlg-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow: auto; }
-.dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); }
 .hint { font-size: 12px; color: var(--muted); }
 .sw-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 .sw-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
