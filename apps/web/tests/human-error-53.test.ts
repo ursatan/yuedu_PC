@@ -38,7 +38,9 @@ test('① 唯一实现在 core 契约层，并从 `@yuedu/core/contract` 导出'
 });
 
 test('② api.ts 是唯一消费点：describeRunError 先翻人话', () => {
-  assert.match(API, /import \{ humanizeErrorText \} from '@yuedu\/core\/contract';/);
+  // R67：同一出口还多带了 `apiErrorText`（错误体取文本），所以不再钉死导入清单，
+  // 只要求「从契约层导入」这一条不破。
+  assert.match(API, /import \{[^}]*\bhumanizeErrorText\b[^}]*\} from '@yuedu\/core\/contract';/);
   assert.match(API, /export function describeRunError[\s\S]{0,600}humanizeErrorText\(tag\)/);
   assert.match(API, /humanizeErrorText\(`\$\{tag\}：\$\{reason\}`\)/);
 });

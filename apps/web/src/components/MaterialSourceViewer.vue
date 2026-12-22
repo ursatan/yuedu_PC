@@ -15,6 +15,7 @@
  * `AnalyzeRule` ⇒「这里命中几个」与「引擎实际取到几个」同口径。
  */
 import { computed, nextTick, ref, watch } from 'vue';
+import { apiErrorText } from '@yuedu/core/contract';
 import RuleFieldEditor from '../RuleFieldEditor.vue';
 
 const props = defineProps<{
@@ -224,7 +225,7 @@ async function probeWith(selector: string, content: string): Promise<{
         why: String(c['why'] ?? ''),
       })),
     ms: typeof j.ms === 'number' ? j.ms : 0,
-    error: String(j.error ?? ''),
+    error: apiErrorText(j, ''),
     note: String(j.note ?? ''),
   };
 }

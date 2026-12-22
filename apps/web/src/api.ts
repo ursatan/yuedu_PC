@@ -6,7 +6,7 @@ import { requestVerification } from './utils/verification-gate';
 // `#208` ⑤ UI 集成：口令解码与直链规则类型来自契约层（深路径入口，见 `core/contract/index.ts` 的「两处放行」）
 import type { DirectLinkUploadRule, SourceHealth } from '@yuedu/core/contract';
 // R53：错误码 → 人话的唯一实现也在契约层（纯函数，无 node: 依赖，放行依据见 `contract/index.ts`）
-import { humanizeErrorText } from '@yuedu/core/contract';
+import { apiErrorText, humanizeErrorText } from '@yuedu/core/contract';
 // P0（解耦加固）：`/api/*` 的请求/响应 DTO 已收进契约层（`@yuedu/core/contract/api`）。
 // 这里**原样 re-export** ⇒ 调用方（views/stores）继续从 `../api` 取类型，import 路径不必改；
 // 服务端用的是同一份声明，改字段名两侧会一起报错（此前只有跑起来才知道）。
@@ -385,21 +385,21 @@ export async function updateSource(
     body: JSON.stringify({ id, raw, ...(opts.migrateId ? { migrateId: true } : {}) }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
 export async function getCmsCategories(id: string): Promise<{ count: number; items: CmsCategoryItem[] }> {
   const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/categories`);
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
 export async function refreshCmsCategories(id: string): Promise<{ count: number; items: CmsCategoryItem[] }> {
   const r = await fetch(`${BASE}/sources/${encodeURIComponent(id)}/categories/refresh`, { method: 'POST' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
@@ -458,7 +458,7 @@ export async function evalSourceUi(
     body: JSON.stringify({ sourceId, ...opts }),
   });
   const j = (await r.json()) as { error?: string; value?: string; browserUrl?: string; toasts?: string[] };
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
@@ -469,7 +469,7 @@ export async function setSourceVariable(id: string, value: string): Promise<stri
     body: JSON.stringify({ value }),
   });
   const j = (await r.json()) as { value?: string };
-  if (!r.ok) throw new Error(String((j as { error?: string }).error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return typeof j.value === 'string' ? j.value : '';
 }
 
@@ -496,7 +496,7 @@ export async function setSourceOrder(
     body: JSON.stringify({ position }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
@@ -856,7 +856,7 @@ export async function verifyCodeRefresh(id: string): Promise<boolean> {
 /** 导出只为可测（纯函数，无副作用）；调用方仍走 `runAction` */
 export function describeRunError(j: unknown, status: number): string {
   const obj = (j ?? {}) as Record<string, unknown>;
-  const tag = String(obj.error ?? status);
+  const tag = apiErrorText(obj, status);
   const detail = (obj.detail ?? {}) as Record<string, unknown>;
   const reason = typeof detail.input === 'string' ? detail.input.trim() : '';
   if (!reason || tag.includes(reason)) return humanizeErrorText(tag);
@@ -949,7 +949,7 @@ export async function createSource(
     body: JSON.stringify(raw),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
@@ -1056,7 +1056,7 @@ export async function verifySource(id: string, opts: VerifyOpts = {}): Promise<V
     body: JSON.stringify(opts),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
@@ -1080,21 +1080,21 @@ export async function startHealthCheck(opts: HealthCheckOpts = {}): Promise<Heal
     body: JSON.stringify(opts),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
 export async function getHealthJob(jobId: string): Promise<HealthJob> {
   const r = await fetch(`${BASE}/sources/health/jobs/${encodeURIComponent(jobId)}`);
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
 export async function cancelHealthJob(jobId: string): Promise<HealthJob> {
   const r = await fetch(`${BASE}/sources/health/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
@@ -1126,7 +1126,7 @@ export async function installTvboxPackage(
     body: JSON.stringify({ name, zipBase64 }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as TvboxPackageInstallResult;
 }
 
@@ -1146,7 +1146,7 @@ export async function uploadTvboxAssets(
     body: JSON.stringify({ files }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as TvboxAssetUploadResult;
 }
 
@@ -1181,7 +1181,7 @@ export async function importPreview(body: ImportInput): Promise<ImportPreview> {
     const cands = Array.isArray((j as { navCandidates?: unknown }).navCandidates)
       ? ((j as { navCandidates: string[] }).navCandidates as string[])
       : undefined;
-    const err = new Error(String(j.error ?? r.status)) as Error & { navCandidates?: string[] };
+    const err = new Error(apiErrorText(j, r.status)) as Error & { navCandidates?: string[] };
     if (cands?.length) err.navCandidates = cands;
     throw err;
   }
@@ -1226,7 +1226,7 @@ export async function saveTvboxCookies(data: TvboxCookies): Promise<TvboxCookies
     body: JSON.stringify(data),
   });
   const j = (await r.json()) as TvboxCookies & { ok?: boolean };
-  if (!r.ok) throw new Error(String((j as { error?: string }).error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return { global: String(j.global ?? ''), bySite: j.bySite ?? {}, byPan: j.byPan ?? {} };
 }
 
@@ -1245,7 +1245,7 @@ export async function startPanLogin(platform: PanPlatform): Promise<{ ok: boolea
     body: JSON.stringify({ platform }),
   });
   const j = (await r.json()) as { ok?: boolean; error?: string; label?: string };
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return { ok: Boolean(j.ok), label: j.label };
 }
 
@@ -1266,7 +1266,7 @@ export async function harvestPanLogin(platform: PanPlatform): Promise<PanHarvest
     body: JSON.stringify({ platform }),
   });
   const j = (await r.json()) as PanHarvestResult;
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
@@ -1315,7 +1315,7 @@ export async function saveTvboxParse(parseUrl: string): Promise<{ ok: boolean; p
     body: JSON.stringify({ parseUrl }),
   });
   const j = (await r.json()) as { ok?: boolean; parseUrl?: string; detail?: string; error?: string };
-  if (!r.ok) throw new Error(String(j.detail ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'detail'));
   return { ok: true, parseUrl: String(j.parseUrl ?? '') };
 }
 
@@ -1329,21 +1329,21 @@ export async function startPreviewJob(body: ImportInput): Promise<string> {
     body: JSON.stringify(body),
   });
   const j = (await r.json()) as { id?: string; error?: string };
-  if (!r.ok || !j.id) throw new Error(String(j.error ?? r.status));
+  if (!r.ok || !j.id) throw new Error(apiErrorText(j, r.status));
   return j.id;
 }
 
 export async function getPreviewJob(id: string): Promise<PreviewJob> {
   const r = await fetchOrExplain(`${BASE}/sources/import-preview-job/${encodeURIComponent(id)}`, { method: 'GET' });
   const j = (await r.json()) as PreviewJob & { error?: string };
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j;
 }
 
 export async function getImportJob(jobId: string): Promise<ImportJobProgress> {
   const r = await fetchOrExplain(`${BASE}/sources/import/${encodeURIComponent(jobId)}`, { method: 'GET' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as ImportJobProgress;
 }
 
@@ -1363,7 +1363,7 @@ export async function importCommit(
     body: JSON.stringify({ ...body, async: true }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   if (typeof j?.jobId !== 'string') return j as ImportResult; // 旧服务端：同步协议
   let p: ImportJobProgress;
   for (;;) {
@@ -1383,7 +1383,7 @@ export async function importCommit(
 export async function getSourceSubscriptions(): Promise<SourceSubscription[]> {
   const r = await fetchOrExplain(`${BASE}/source-subscriptions`, { method: 'GET' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return (j.items ?? []) as SourceSubscription[];
 }
 
@@ -1394,7 +1394,7 @@ export async function putSourceSubscriptions(items: SourceSubscription[]): Promi
     body: JSON.stringify({ items }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return (j.items ?? []) as SourceSubscription[];
 }
 
@@ -1414,13 +1414,13 @@ export async function importTvboxSubscription(body: {
     body: JSON.stringify(body),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as TvboxSubscriptionImportResult;
 }
 export async function getTvboxSubscriptions(): Promise<TvboxSubscriptionsPayload> {
   const r = await fetchOrExplain(`${BASE}/tvbox/subscriptions`, { method: 'GET' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return {
     items: (j.items ?? []) as TvboxSubscription[],
     active: (j.active ?? null) as TvboxActiveRepo | null,
@@ -1437,7 +1437,7 @@ export async function previewActivateTvboxSubscription(id: string): Promise<Tvbo
     body: '{}',
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as TvboxActivatePreview;
 }
 
@@ -1456,7 +1456,7 @@ export async function activateTvboxSubscription(id: string): Promise<TvboxActiva
     const detail = Array.isArray(j.lines) && j.lines.length
       ? `（${j.lines.map((x: TvboxActivationLine) => `${x.name}：${x.error ?? '无站点'}`).join('；')}）`
       : '';
-    throw new Error(String(j.error ?? r.status) + detail);
+    throw new Error(apiErrorText(j, r.status) + detail);
   }
   return j as TvboxActivationResult;
 }
@@ -1468,7 +1468,7 @@ export async function putTvboxSubscriptions(items: TvboxSubscription[]): Promise
     body: JSON.stringify({ items }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return (j.items ?? []) as TvboxSubscription[];
 }
 
@@ -1511,7 +1511,7 @@ export async function importLiveSource(body: {
     body: JSON.stringify(body),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as LiveSourceImportResult;
 }
 
@@ -1526,7 +1526,7 @@ export async function updateLiveSource(
     body: JSON.stringify(patch),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j.source as LiveSourceItem;
 }
 
@@ -1534,7 +1534,7 @@ export async function updateLiveSource(
 export async function saveLiveSourceLocal(id: string): Promise<LiveSourceItem> {
   const r = await fetchOrExplain(`${BASE}/live/sources/${encodeURIComponent(id)}/local`, { method: 'POST' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j.source as LiveSourceItem;
 }
 
@@ -1542,7 +1542,7 @@ export async function saveLiveSourceLocal(id: string): Promise<LiveSourceItem> {
 export async function deleteLiveSourceLocal(id: string): Promise<LiveSourceItem> {
   const r = await fetchOrExplain(`${BASE}/live/sources/${encodeURIComponent(id)}/local`, { method: 'DELETE' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j.source as LiveSourceItem;
 }
 
@@ -1550,14 +1550,14 @@ export async function deleteLiveSourceLocal(id: string): Promise<LiveSourceItem>
 export async function copyLiveSource(id: string): Promise<LiveSourceItem> {
   const r = await fetchOrExplain(`${BASE}/live/sources/${encodeURIComponent(id)}/copy`, { method: 'POST' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j.source as LiveSourceItem;
 }
 
 export async function getLiveSources(): Promise<LiveSourceItem[]> {
   const r = await fetchOrExplain(`${BASE}/live/sources`, { method: 'GET' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return (j.items ?? []) as LiveSourceItem[];
 }
 
@@ -1575,7 +1575,7 @@ export async function getLivePlaylist(id: string, refresh = false, merge = true)
     { method: 'GET' },
   );
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as LivePlaylistResult;
 }
 
@@ -1583,7 +1583,7 @@ export async function deleteLiveSource(id: string): Promise<void> {
   const r = await fetchOrExplain(`${BASE}/live/sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!r.ok) {
     const j = await r.json().catch(() => ({}));
-    throw new Error(String((j as { error?: string }).error ?? r.status));
+    throw new Error(apiErrorText(j, r.status));
   }
 }
 
@@ -1607,7 +1607,7 @@ export async function getLiveEpg(
     body: JSON.stringify({ channels, ...(epg ? { epg } : {}), ...(options?.schedule ? { schedule: true } : {}) }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as LiveEpgResult;
 }
 
@@ -1617,7 +1617,7 @@ export async function getLiveEpg(
 export async function getEpgSources(): Promise<EpgSourcesResult> {
   const r = await fetchOrExplain(`${BASE}/live/epg-sources`, { method: 'GET' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as EpgSourcesResult;
 }
 
@@ -1628,7 +1628,7 @@ export async function addEpgSource(body: { name?: string; url: string }): Promis
     body: JSON.stringify(body),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as EpgSourcesResult;
 }
 
@@ -1642,28 +1642,28 @@ export async function updateEpgSource(
     body: JSON.stringify(patch),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as EpgSourcesResult;
 }
 
 export async function copyEpgSource(id: string): Promise<EpgSourcesResult> {
   const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}/copy`, { method: 'POST' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as EpgSourcesResult;
 }
 
 export async function activateEpgSource(id: string): Promise<EpgSourcesResult> {
   const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}/activate`, { method: 'POST' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as EpgSourcesResult;
 }
 
 export async function deactivateEpgSource(id: string): Promise<EpgSourcesResult> {
   const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}/deactivate`, { method: 'POST' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as EpgSourcesResult;
 }
 
@@ -1675,14 +1675,14 @@ export async function moveEpgSource(id: string, direction: 'up' | 'down'): Promi
     body: JSON.stringify({ direction }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as EpgSourcesResult;
 }
 
 export async function deleteEpgSource(id: string): Promise<EpgSourcesResult> {
   const r = await fetchOrExplain(`${BASE}/live/epg-sources/${encodeURIComponent(id)}`, { method: 'DELETE' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as EpgSourcesResult;
 }
 
@@ -1694,7 +1694,7 @@ export async function replaceRuleImportPreview(body: { text?: string; url?: stri
     body: JSON.stringify(body),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return j as ReplaceRuleImportPreview;
 }
 
@@ -1729,7 +1729,7 @@ export async function putDirectLinkRule(body: { paste: string } | { rule: Direct
     body: JSON.stringify(body),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return j as DirectLinkState;
 }
 
@@ -1750,7 +1750,7 @@ export async function testDirectLink(rule?: DirectLinkState['rule']): Promise<Di
     body: JSON.stringify(rule ? { rule } : {}),
   });
   const j = await r.json();
-  if (!r.ok) return { ok: false, error: String(j.message ?? j.error ?? r.status) };
+  if (!r.ok) return { ok: false, error: apiErrorText(j, r.status, 'message') };
   return j as DirectLinkTestOutcome;
 }
 
@@ -1820,7 +1820,7 @@ export async function putWebDav(
     body: JSON.stringify(body),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return j as WebDavState;
 }
 
@@ -1842,7 +1842,7 @@ export async function testWebDav(config?: Partial<WebDavPublicConfig>): Promise<
    * 归到 `unconfigured` 才能让界面说「账号密码还没填齐」，
    * 而不是冤枉 DNS/端口/证书（`#298` 实测踩过：密码被抹空时报的是「连不上这个地址」）。
    */
-  if (!r.ok) return { ok: false, kind: 'unconfigured', detail: String(j.message ?? j.error ?? r.status) };
+  if (!r.ok) return { ok: false, kind: 'unconfigured', detail: apiErrorText(j, r.status, 'message') };
   return j as WebDavCheckOutcome;
 }
 
@@ -1850,7 +1850,7 @@ export async function testWebDav(config?: Partial<WebDavPublicConfig>): Promise<
 export async function syncWebDav(opts: { pullOnly?: boolean } = {}): Promise<WebDavSyncReport> {
   const r = await fetchOrExplain(`${BASE}/webdav/sync${opts.pullOnly ? '?pull=1' : ''}`, { method: 'POST' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return j as WebDavSyncReport;
 }
 
@@ -1858,7 +1858,7 @@ export async function syncWebDav(opts: { pullOnly?: boolean } = {}): Promise<Web
 export async function listWebDavBackups(): Promise<WebDavBackupItem[]> {
   const r = await fetchOrExplain(`${BASE}/webdav/backups`, { method: 'GET' });
   const j = (await r.json()) as Partial<WebDavBackupsPayload> & { message?: string; error?: string };
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return j.backups ?? [];
 }
 
@@ -1881,7 +1881,7 @@ export async function webDavBackup(
     body: JSON.stringify(body),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return j as WebDavBackupResult;
 }
 
@@ -1894,7 +1894,7 @@ export async function webDavBackup(
 export async function getBackupOptions(): Promise<BackupOptionsPayload> {
   const r = await fetchOrExplain(`${BASE}/backup/options`, { method: 'GET' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return j as BackupOptionsPayload;
 }
 
@@ -1906,7 +1906,7 @@ export async function getBackupOptions(): Promise<BackupOptionsPayload> {
 export async function getBackupModes(): Promise<BackupModesPayload> {
   const r = await fetchOrExplain(`${BASE}/backup/modes`, { method: 'GET' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return j as BackupModesPayload;
 }
 
@@ -1926,7 +1926,7 @@ export async function inspectBackupZip(
     body: file,
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.detail ?? j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'detail'));
   return j as BackupInspectResult;
 }
 
@@ -1942,7 +1942,7 @@ export async function applyBackup(
     body: JSON.stringify({ token, ...(options ? { options } : {}), ...(password ? { password } : {}) }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.detail ?? j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'detail'));
   return j as Record<string, unknown>;
 }
 
@@ -1965,7 +1965,7 @@ export async function exportBackupZip(
     let detail = String(r.status);
     try {
       const j = await r.json();
-      detail = String(j.detail ?? j.message ?? j.error ?? detail);
+      detail = apiErrorText(j, detail, 'detail');
     } catch { /* 非 JSON */ }
     throw new Error(detail);
   }
@@ -2002,7 +2002,7 @@ export async function webDavRestore(
     body: JSON.stringify({ name, ...(password ? { password } : {}), mode }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return j as WebDavRestoreResult;
 }
 
@@ -2016,7 +2016,7 @@ export async function getBookMemos(bookUrl?: string): Promise<BookMemo[]> {
   const qs = bookUrl ? `?bookUrl=${encodeURIComponent(bookUrl)}` : '';
   const r = await fetchOrExplain(`${BASE}/user/book-memos${qs}`, { method: 'GET' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return (j.memos ?? []) as BookMemo[];
 }
 
@@ -2030,7 +2030,7 @@ export async function saveBookMemo(memo: BookMemo): Promise<void> {
     let detail = String(r.status);
     try {
       const j = await r.json();
-      detail = String(j.detail ?? j.message ?? j.error ?? detail);
+      detail = apiErrorText(j, detail, 'detail');
     } catch { /* ignore */ }
     throw new Error(detail);
   }
@@ -2039,14 +2039,14 @@ export async function saveBookMemo(memo: BookMemo): Promise<void> {
 export async function deleteBookMemo(time: number): Promise<boolean> {
   const r = await fetchOrExplain(`${BASE}/user/book-memos?time=${encodeURIComponent(String(time))}`, { method: 'DELETE' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return !!j.ok;
 }
 
 export async function getSearchHistory(limit = 20): Promise<SearchHistoryEntry[]> {
   const r = await fetchOrExplain(`${BASE}/user/search-history?limit=${limit}`, { method: 'GET' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return (j.history ?? []) as SearchHistoryEntry[];
 }
 
@@ -2058,21 +2058,21 @@ export async function recordSearchHistory(word: string): Promise<SearchHistoryEn
     body: JSON.stringify({ word }),
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return (j.entry ?? null) as SearchHistoryEntry | null;
 }
 
 export async function deleteSearchHistory(word: string): Promise<boolean> {
   const r = await fetchOrExplain(`${BASE}/user/search-history?word=${encodeURIComponent(word)}`, { method: 'DELETE' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return !!j.ok;
 }
 
 export async function clearSearchHistory(): Promise<number> {
   const r = await fetchOrExplain(`${BASE}/user/search-history?all=1`, { method: 'DELETE' });
   const j = await r.json();
-  if (!r.ok) throw new Error(String(j.message ?? j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status, 'message'));
   return Number(j.cleared ?? 0);
 }
 
@@ -2090,7 +2090,7 @@ export async function setAssetTtl(ttlDays: number): Promise<{ ttlDays: number }>
     body: JSON.stringify({ ttlDays }),
   });
   const j = (await r.json()) as { ttlDays?: number; error?: string };
-  if (!r.ok) throw new Error(String(j.error ?? r.status));
+  if (!r.ok) throw new Error(apiErrorText(j, r.status));
   return { ttlDays: Number(j.ttlDays ?? ttlDays) };
 }
 

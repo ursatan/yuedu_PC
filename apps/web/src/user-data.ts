@@ -34,6 +34,8 @@ import type {
   /** 全局阅读偏好（Legado `ReadConfig` 的全局部分）—— 契约里的真实名字是 GlobalReaderPrefs */
   GlobalReaderPrefs,
 } from '@yuedu/core/contract';
+// R67（B6）：错误体取文本的唯一出口（对象形错误体不再变 `[object Object]`，见 `contract/human-error.ts`）
+import { apiErrorText } from '@yuedu/core/contract';
 
 const BASE = '/api/user';
 
@@ -422,7 +424,7 @@ export async function getLocalBookContent(
   if (!r.ok) {
     let j: { error?: string; detail?: string } | null = null;
     try { j = text ? JSON.parse(text) : null; } catch { /* 非 JSON（网关错误页等）*/ }
-    throw new UserDataError(String(j?.detail || j?.error || `HTTP ${r.status}`), r.status);
+    throw new UserDataError(apiErrorText(j, `HTTP ${r.status}`, 'detail'), r.status);
   }
   return JSON.parse(text) as { title: string; paragraphs: string[]; html?: string };
 }
@@ -467,7 +469,7 @@ export async function uploadBookCover(bookUrl: string, file: File): Promise<Cove
     if (isMissingRoute(j, r.status)) throw new UserDataError(ROUTE_MISSING_HINT, r.status);
     // 服务端的中文 detail 对用户有意义（类型不支持 / 超 8MB），别吞成「HTTP 400」
     const o = j as { detail?: string; error?: string } | null;
-    throw new UserDataError(String(o?.detail || o?.error || `HTTP ${r.status}`), r.status);
+    throw new UserDataError(apiErrorText(o, `HTTP ${r.status}`, 'detail'), r.status);
   }
   return j as CoverUploadResult;
 }

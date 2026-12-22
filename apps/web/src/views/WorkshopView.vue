@@ -31,6 +31,8 @@ import { diagnoseFailure } from '@yuedu/core/diagnose'; // 纯字符串匹配，
  * `#695` 改用 `verifySourceStream`：逐段返回，界面边跑边出时间轴。
  */
 import { runAction, verifySourceStream, type VerifyLogLine, type VerifyOpts, type VerifyOutcome } from '../api';
+// R67（B6）：错误体取文本的唯一出口（`st.error` 可能是对象形错误体）
+import { apiErrorText } from '@yuedu/core/contract';
 
 const route = useRoute();
 const router = useRouter();
@@ -442,7 +444,7 @@ const chainFlow = computed(() => {
           ? ('running' as const)
           : ('skipped' as const),
       ok: !!st?.ok,
-      error: st && !st.ok ? String(st.error ?? '') : '',
+      error: st && !st.ok ? apiErrorText(st, '') : '',
       detail: st?.detail ?? '',
       ms: st?.ms,
       skippedRule: st?.skipped === true,

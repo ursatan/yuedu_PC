@@ -149,6 +149,50 @@ export function humanizeErrorText(raw: string): string {
   return s;
 }
 
+/** 从 `error` / `message` / `detail` 里取文本的三档优先级（对应调用点原来的 `??` 链） */
+export type ApiErrorPrefer = 'error' | 'message' | 'detail';
+
+/** 把任意字段值转成文本：字符串原样、数字/布尔转串、对象取其 `message`/`code`/`detail` */
+function fieldText(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  if (v && typeof v === 'object') {
+    const o = v as { message?: unknown; code?: unknown; detail?: unknown };
+    return fieldText(o.message) || fieldText(o.code) || fieldText(o.detail);
+  }
+  return '';
+}
+
+/**
+ * **R67（B6）前端唯一的「从响应体取错误文本」出口** —— 取代散在 `api.ts` 里的 60+ 处
+ * `String(j.error ?? r.status)`。
+ *
+ * ## 为什么必须收口
+ * 这些手写拼接有三个真实缺陷：
+ *  ① 服务端 `SRV-05` 的统一错误体是 `{ error: { code, message, detail? } }`（**对象**），
+ *     `String({...})` 得到的是 `[object Object]` —— 用户界面上真的会出现这串；
+ *  ② 优先级各处不一（`error` 优先 / `message` 优先 / `detail` 优先），同一份响应体在不同
+ *     调用点给出不同文案，排查时无法判断「到底哪层坏了」；
+ *  ③ 取不到字段时退化成裸状态码（`"502"`），换个地方又要重新想一遍要不要补 `HTTP_`。
+ *
+ * ## 口径
+ * · 只**取文本**，不翻译（翻译仍归 `humanizeErrorText`，展示层再调，避免套娃）；
+ * · 优先级由 `prefer` 指定，等价于原调用点的 `??` 链，其余两档作为兜底依次尝试；
+ * · 全都取不到 ⇒ `String(fallback)`（传状态码或占位文案，与原行为逐字节一致）。
+ *
+ * 回归锁：`apps/web/tests/api-error-text-67.test.ts`（三档优先级 + 对象错误体 + 源码面归零）。
+ */
+export function apiErrorText(body: unknown, fallback: string | number, prefer: ApiErrorPrefer = 'error'): string {
+  const o = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  const order: ApiErrorPrefer[] =
+    prefer === 'message' ? ['message', 'error', 'detail'] : prefer === 'detail' ? ['detail', 'message', 'error'] : ['error', 'message', 'detail'];
+  for (const k of order) {
+    const t = fieldText(o[k]).trim();
+    if (t) return t;
+  }
+  return String(fallback);
+}
+
 /**
  * 给 `catch (e)` 用：把任意异常转成一句人话（永远不会抛）。
  *
