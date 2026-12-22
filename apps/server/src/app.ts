@@ -1164,6 +1164,9 @@ registerSystemClusters(app, {
   batchRunner,
   crashLogDir: CRASH_LOG_DIR,
   clearPidFile,
+  // R64：数据盘点 + 手动保留期清扫（`routes/system/maintenance.ts`）
+  cacheStore,
+  audioCache,
 });
 
 // 批4 C4-5 / Task5：源库路由簇（`routes/sources/{crud,import,health,export}.ts`）。
@@ -1731,6 +1734,21 @@ async function replaceSourceById(id: string, raw: unknown, reply: FastifyReply, 
     persistSource(id); // 编辑落库
     markSourcesChanged('编辑源');
     /**
+     * R64（B4 **定点失效**）：改源后**只清这个源**的图片缓存（封面 / 图片 / 漫画）。
+     *
+     * 为什么在保存时清：用户改源的典型动机就是「封面/图片抓错了」；不清的话同一个
+     * `<sourceId>|<url>` key 仍会命中旧字节，看起来像「改了没用」。
+     * 为什么**只清该源**：全量清会把用户其它源的图片缓存一起打掉（下次全量回源）。
+     *
+     * 清理失败不影响保存（缓存是加速层，不是数据）。
+     */
+    let cacheCleared: { items: number; bytes: number } | undefined;
+    try {
+      cacheCleared = await cacheStore.clearSource(id);
+    } catch {
+      /* 清缓存失败只丢加速，不影响已保存的源 */
+    }
+    /**
      * `#1050` 身份字段变了（改域名）且用户确认了迁移 ⇒ 把 id 一起搬过去。
      * 为什么放在 `replaceSource` 之后：先让新 raw **过一遍编译**（编译不过就不该动 id），
      * 再搬家；失败（新 id 被占）时**保留旧 id**（源本身已按新 raw 保存好，功能不受影响）。
@@ -1764,6 +1782,8 @@ async function replaceSourceById(id: string, raw: unknown, reply: FastifyReply, 
       // `#1050` 前端据此把地址栏/选中态切到新 id（否则下一次保存还是打到旧 id）
       ...(idChanged ? { idChanged } : {}),
       ...(idChangeSkipped ? { idChangeSkipped } : {}),
+      // R64：本轮清掉的该源图片缓存（0 条时不出现，避免响应里塞噪音）
+      ...(cacheCleared && cacheCleared.items > 0 ? { cacheCleared } : {}),
     };
     return r && typeof r === 'object' && !Array.isArray(r) ? { ...(r as Record<string, unknown>), ...extra } : { result: r, ...extra };
   } catch (e) {
@@ -2020,6 +2040,17 @@ async function deleteSourceCascade(id: string): Promise<{ ok: boolean; clearedKe
    */
   sessionUaBySource.delete(id);
   antibot.popupCooldownAt.delete(id);
+  /**
+   * R64（B4 定点失效）：删源时一并清掉**该源**的图片缓存。
+   *
+   * 不清的后果：重新导入同一个源（同 id）后，旧封面会「复活」—— 与 `#918` 那条
+   * 「删源后旧登录态复活」是同一类隐性残留，只是这一份在缓存里而不在 KV 里。
+   */
+  try {
+    await cacheStore.clearSource(id);
+  } catch {
+    /* 缓存清理失败不影响删源本身 */
+  }
   return { ok: true, clearedKeys: cleared };
 }
 

@@ -25,6 +25,7 @@ import type { TtsStore } from '../tts-store';
 import { registerAssetRoutes } from './system/assets';
 import { registerBrowserCacheRoutes } from './system/browser-cache';
 import { registerDiagRoutes } from './system/diag';
+import { registerMaintenanceRoutes } from './system/maintenance';
 import { registerOpsRoutes } from './system/ops';
 import { registerShelfRoutes } from './system/shelf';
 import { registerLiveRoutes } from './live';
@@ -72,12 +73,15 @@ export function registerSystemClusters(
   deps: DepsOf<typeof registerAssetRoutes> &
     DepsOf<typeof registerDiagRoutes> &
     DepsOf<typeof registerShelfRoutes> &
-    DepsOf<typeof registerOpsRoutes>,
+    DepsOf<typeof registerOpsRoutes> &
+    DepsOf<typeof registerMaintenanceRoutes>,
 ): void {
   registerAssetRoutes(app, deps);
   registerDiagRoutes(app, deps);
   registerShelfRoutes(app, deps);
   registerOpsRoutes(app, deps);
+  // R64：新簇只追加在末尾（路由树顺序 = 契约，见文件头「铁律」）
+  registerMaintenanceRoutes(app, deps);
 }
 
 /**

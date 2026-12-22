@@ -26,6 +26,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import type { AppHandle } from './app';
 
@@ -97,7 +98,8 @@ test('#ARCH-03 路由清单与 golden 逐行一致（按 METHOD PATH 排序，�
       '# 更新：UPDATE_ROUTES_GOLDEN=1 pnpm --filter @yuedu/server test（只有显式给变量才允许覆写）',
       '',
     ].join('\n');
-    fs.mkdirSync(path.dirname(GOLDEN_URL.pathname), { recursive: true });
+    // R64：Windows 上 `URL.pathname` 是 `/F:/…`，直接喂 `fs` 会 ENOENT ⇒ 必须先 `fileURLToPath`
+    fs.mkdirSync(path.dirname(fileURLToPath(GOLDEN_URL)), { recursive: true });
     fs.writeFileSync(GOLDEN_URL, `${header}${actual.join('\n')}\n`, 'utf8');
     return;
   }

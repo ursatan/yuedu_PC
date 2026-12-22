@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
  * **SettingsView 挂载用例**（P2-37 / R36 T3）。
- * 只测结构与状态：15 个分区都能渲染、切换后内容区真的换掉；不测像素、不碰后端。
- * 子面板（字典 / EPG / 朗读 / 缓存治理 / 净化 / 站点定制）用桩替换 —— 它们各有独立的网络初始化。
+ * 只测结构与状态：16 个分区都能渲染、切换后内容区真的换掉；不测像素、不碰后端。
+ * 子面板（字典 / EPG / 朗读 / 缓存治理 / 净化 / 站点定制 / 数据与保留期）用桩替换 —— 它们各有独立的网络初始化。
  */
 import { h } from 'vue';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -18,6 +18,7 @@ const panel = (name: string) => ({ default: { name, render: () => h('div', { 'da
 vi.mock('../../src/components/ReplaceRulesPanel.vue', () => panel('replace-rules'));
 vi.mock('../../src/components/SiteCustomizeDialog.vue', () => panel('site-dialog'));
 vi.mock('../../src/components/CacheGovernancePanel.vue', () => panel('cache-panel'));
+vi.mock('../../src/components/MaintenancePanel.vue', () => panel('maint-panel'));
 vi.mock('../../src/components/EpgSourcesPanel.vue', () => panel('epg-panel'));
 vi.mock('../../src/components/TtsEnginePanel.vue', () => panel('tts-panel'));
 vi.mock('../../src/views/DictView.vue', () => panel('dict-view'));
@@ -54,6 +55,7 @@ const SECTIONS: Array<{ id: string; name: string; marker?: string; selector?: st
   { id: 'site', name: '站点定制', marker: '站点定制' },
   { id: 'network', name: '服务与网络', marker: '服务与网络' },
   { id: 'cache', name: '缓存治理', marker: 'cache-panel' },
+  { id: 'data', name: '数据与保留期', marker: 'maint-panel' },
   { id: 'backup', name: '数据备份', marker: '数据备份' },
   { id: 'share', name: '源分享', marker: '源分享' },
   { id: 'assets', name: '资源缓存', marker: '资源缓存' },
@@ -87,10 +89,10 @@ afterEach(() => {
 });
 
 describe('SettingsView 挂载基线', () => {
-  test('1) 15 个分区全部可渲染：导航项数量与标题逐条可见', async () => {
+  test('1) 16 个分区全部可渲染：导航项数量与标题逐条可见', async () => {
     const w = await mountView();
     const items = w.findAll('.settings-nav-item');
-    expect(items.length).toBe(15);
+    expect(items.length).toBe(16);
     expect(items.map((i) => i.text())).toEqual(SECTIONS.map((s) => s.name));
     // 默认落在「外观」，内容区标题同步
     expect(w.find('.settings-content h3').text()).toBe('外观');

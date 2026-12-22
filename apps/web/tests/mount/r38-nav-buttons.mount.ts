@@ -60,14 +60,14 @@ afterEach(() => {
 });
 
 describe('R38 设置页分区导航 = 真按钮', () => {
-  test('15 个分区项都是 <button type="button">，全部可聚焦且无 tabindex=-1', async () => {
+  test('16 个分区项都是 <button type="button">，全部可聚焦且无 tabindex=-1', async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const w = mount(SettingsView, { global: { plugins: [pinia] }, attachTo: document.body });
     wrapper = w;
     await w.vm.$nextTick();
     const items = w.findAll('.settings-nav-item');
-    expect(items.length).toBe(15);
+    expect(items.length).toBe(16);
     for (const item of items) {
       const el = item.element as HTMLButtonElement;
       expect(el.tagName).toBe('BUTTON');
@@ -87,14 +87,17 @@ describe('R38 设置页分区导航 = 真按钮', () => {
     wrapper = w;
     await w.vm.$nextTick();
     const items = () => w.findAll('.settings-nav-item');
-    await items()[14]!.trigger('click');
+    // R64：分区数会随功能增加（本轮 +「数据与保留期」）⇒ 这里按「最后一个」定位「关于」，
+    // 不再写死下标，免得每次加分区都要改一处魔数。
+    const last = () => items()[items().length - 1]!;
+    await last().trigger('click');
     await w.vm.$nextTick();
     for (let i = 0; i < 5 && !w.find('.settings-content').text().includes('免责声明'); i += 1) {
       await new Promise((r) => setTimeout(r, 0));
       await w.vm.$nextTick();
     }
     expect(w.find('.settings-content').text()).toContain('免责声明');
-    expect(items()[14]!.attributes('aria-current')).toBe('true');
+    expect(last().attributes('aria-current')).toBe('true');
     await items()[0]!.trigger('click');
     await w.vm.$nextTick();
     expect(w.find('.settings-content h3').text()).toBe('外观');

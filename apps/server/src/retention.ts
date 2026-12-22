@@ -74,6 +74,26 @@ function listFiles(dir: string): string[] {
   return out;
 }
 
+/**
+ * 目录占用（递归；目录不存在 ⇒ 0/0）。
+ *
+ * R64：保留期清扫与「设置页 → 数据与保留期」用它**同一份扫描口径**，
+ * 免得两处各写一个 `readdir` 递归、对「子目录算不算」判得不一样。
+ */
+export function dirUsage(dir: string): { files: number; bytes: number } {
+  let files = 0;
+  let bytes = 0;
+  for (const f of listFiles(dir)) {
+    files += 1;
+    try {
+      bytes += fs.statSync(f).size;
+    } catch {
+      /* 刚好被删/被占用：不计入 */
+    }
+  }
+  return { files, bytes };
+}
+
 /** 读环境变量里的天数（非法值回落默认；0 表示「保留 0 天」= 全清，允许但要在审计里看得见） */
 export function daysFromEnv(raw: string | undefined, def: number): number {
   const text = String(raw ?? '').trim();

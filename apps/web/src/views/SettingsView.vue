@@ -19,6 +19,8 @@ import BrandMark from '../components/BrandMark.vue';
 import SiteCustomizeDialog from '../components/SiteCustomizeDialog.vue';
 // `#816` B5 六类缓存治理（分类占用 / 单类清理 / 配额可调）
 import CacheGovernancePanel from '../components/CacheGovernancePanel.vue';
+// R64（B4）：数据与保留期（五组盘点 + 手动清扫过期）
+import MaintenancePanel from '../components/MaintenancePanel.vue';
 // `#921` 自定义 EPG 源地址簿（同一时刻只启用一条；不内置任何地址）
 import EpgSourcesPanel from '../components/EpgSourcesPanel.vue';
 import TtsEnginePanel from '../components/TtsEnginePanel.vue';
@@ -574,6 +576,8 @@ const SECTIONS = [
   { id: 'network', name: '服务与网络' },
   // `#816` B5：六类缓存治理（分类占用 / 单类清理 / 条数与总上限可调）
   { id: 'cache', name: '缓存治理' },
+  // R64：数据与保留期（五组只读盘点 + 手动跑一轮过期清扫）
+  { id: 'data', name: '数据与保留期' },
   { id: 'backup', name: '数据备份' },
   // `#208` ⑤：源分享（直链上传规则 —— 决定「分享口令」把源文件传到哪个网盘）
   { id: 'share', name: '源分享' },
@@ -2698,6 +2702,11 @@ watch(section, (s) => {
       <!-- `#816` B5 缓存治理 -->
       <template v-else-if="section === 'cache'">
         <CacheGovernancePanel />
+      </template>
+
+      <!-- R64 数据与保留期（只读盘点 + 手动清扫过期） -->
+      <template v-else-if="section === 'data'">
+        <MaintenancePanel />
       </template>
 
       <!-- 数据备份 -->

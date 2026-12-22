@@ -240,6 +240,15 @@ export interface CacheClearResult {
   bytes: number;
 }
 
+/**
+ * R64（B4 **定点失效**）：图片缓存 key 的来源前缀。
+ *
+ * 来源信息本来就在 key 里（`<sourceId>|<原始图片 URL>`，见 `routes/proxy/get.ts`），
+ * 所以「按源失效」**不需要**给索引再加一个 `sourceId` 字段 —— 加字段会出现
+ * 「key 说 A、字段说 B」的双真相。前缀构造只此一处，写 key 与清 key 都调它。
+ */
+export const sourceCacheKeyPrefix = (sourceId: string): string => `${sourceId}|`;
+
 export interface CacheStoreOptions {
   /** 缓存根目录（`DATA_DIR/cache`） */
   dir: string;
@@ -554,6 +563,29 @@ export class CacheStore {
       }
     }
     await this.flush();
+    return { items, bytes };
+  }
+
+  /**
+   * R64（B4 **定点失效**）：只清某个源的图片缓存（封面 / 图片 / 漫画三类）。
+   *
+   * 口径：
+   *  · 判据 = key 的**来源前缀**（`sourceCacheKeyPrefix`），不是再存一份 `sourceId` 字段；
+   *  · 只扫 `SERVER_CACHE_CATEGORIES`（浏览器两类的缓存不在服务端，清不了也不该假装清了）；
+   *  · 命中 0 条也返回 `{items:0}` —— 调用方（保存源 / 删源）不需要区分「本来就没有」与「清空了」。
+   */
+  async clearSource(sourceId: string): Promise<CacheClearResult> {
+    await this.init();
+    const prefix = sourceCacheKeyPrefix(sourceId);
+    let items = 0;
+    let bytes = 0;
+    for (const e of [...this.entries.values()]) {
+      if (!e.key.startsWith(prefix)) continue;
+      items += 1;
+      bytes += e.bytes;
+      await this.removeEntry(e);
+    }
+    if (items > 0) await this.flush();
     return { items, bytes };
   }
 

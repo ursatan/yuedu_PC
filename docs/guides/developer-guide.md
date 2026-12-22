@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 21 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **853** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **854** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -471,7 +471,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R62 复算（数字只引脚本，不手抄）**：`test-count` **4,367**（4,365 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R61 时为 4,363 / 364,620 B / 181 例（数字存档）。
+- **R64 复算（数字只引脚本，不手抄）**：`test-count` **4,376**（4,374 通过 / 2 跳过；Windows 本机串行实测，0 fail；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4、R64 +9）· `entry-chunk` **364,620 B**（`node apps/web/scripts/check-bundle-budget.mjs --json`）· `test-mount` **181** 例（`node scripts/test-count.mjs --mount`）。R62 时为 4,367 / 364,620 B / 181 例（数字存档）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -690,6 +690,12 @@ R15 已把 5 条平台敏感断言改成显式 `path.win32` / `path.posix` 构�
 - 开关：`YUEDU_RETENTION=0` 关闭、`YUEDU_LOG_RETENTION_DAYS` / `YUEDU_CACHE_RETENTION_DAYS` 改天数。
 - 回归锁：`apps/server/src/retention.test.ts`（4 条：只删过期 / 只动四类目录 / 审计与 dryRun / 目录缺失与 env）与
   `apps/server/src/route-timings.test.ts`（3 条）＋ `src/__tests__/diag-slow-routes-61.test.ts`（3 条行为锁）。
+- **手动清扫（R64）**：`POST /api/maintenance/sweep` 调**同一份** `sweepRetention`（不是第二套判据），
+  返回 `deleted/bytes/scanned/auditFile`；设置页「数据与保留期 → 立即清理过期」就是它。审计行与定时那轮长得一样。
+- **数据盘点（R64）**：`GET /api/maintenance/data` 只 `stat`/`readdir`，给**五组固定口径** ——
+  缓存（服务端四类合计）/ 朗读音频 / 日志 / 正文块（`blobs`）/ 数据库（`yuedu.db[-wal|-shm]`），外加 `retention` 配置与合计。
+  它与「缓存治理」（`GET /api/cache/stats`）**允许不相等**：前者答「磁盘上是什么」，后者答「配额够不够」，
+  缓存目录里可能有已判过期、尚未被扫掉的文件。
 
 ### 6.8 备份与恢复
 
@@ -1147,6 +1153,18 @@ node apps/web/scripts/audit-ui.mjs --selftest        # 6/6：证明阈值与过�
 - **入口字节**：组件走 `defineAsyncComponent`（见 §4.5 R59 复算，静态引入会 +15,239 B）。
 - 回归锁：`tests/task-center-59.test.ts`（5 条：百分比边界 / 体检行 / 下载行 / 排序 / 注册表上限与幂等）、
   `tests/mount/task-center.mount.ts`（4 条：无任务不出胶囊 / 打开面板 / 「查看」跳转 / 收起后胶囊消失）。
+
+### 9.4.7 R64 / 数据与保留期（设置页新分区）
+
+- **位置**：设置 → 「数据与保留期」（`section === 'data'`，紧跟「缓存治理」）。
+- **组件** `src/components/MaintenancePanel.vue`：五组固定行（缓存 / 音频 / 日志 / 正文块 / 数据库）+ 合计 +
+  「刷新」「立即清理过期」。取数只经 `src/utils/maintenance.ts`（面板里**不许**出现 `fetch('/api/…')`）。
+- **口径**：保留天数（7 / 90）**只从接口显示**，前端不硬编码、不自己算「哪些文件过期」；
+  清扫由服务端 `sweepRetention` 完成（见 §6.7.1）。
+- **合同**：设置页分区数从 15 → **16**；`tests/mount/settings-view-smoke.mount.ts` 的 `SECTIONS` 与新面板桩要同步，
+  `tests/mount/r38-nav-buttons.mount.ts` 改用「最后一个」定位「关于」（不再写死下标）。
+- 回归锁：`apps/web/tests/maintenance-64.test.ts`（3 条：分区渲染 / 端点唯一 / 保留期不硬编码）、
+  `apps/server/src/__tests__/maintenance-64.test.ts`（3 条：五组形状 / 只读 / 手动清扫与审计）。
 
 ### 9.5 前端测试
 

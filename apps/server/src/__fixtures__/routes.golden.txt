@@ -53,6 +53,7 @@ GET /api/live/sources
 GET /api/local-books/asset
 GET /api/local-books/content
 GET /api/local-books/file
+GET /api/maintenance/data
 GET /api/media-resolve
 GET /api/network-proxy
 GET /api/network-proxy/active
@@ -146,6 +147,7 @@ HEAD /api/live/sources
 HEAD /api/local-books/asset
 HEAD /api/local-books/content
 HEAD /api/local-books/file
+HEAD /api/maintenance/data
 HEAD /api/media-resolve
 HEAD /api/network-proxy
 HEAD /api/network-proxy/active
@@ -256,6 +258,7 @@ POST /api/live/sources/:id/copy
 POST /api/live/sources/:id/local
 POST /api/local-books/import
 POST /api/local-books/import-archive
+POST /api/maintenance/sweep
 POST /api/proxy
 POST /api/remote-browser/close
 POST /api/remote-browser/input

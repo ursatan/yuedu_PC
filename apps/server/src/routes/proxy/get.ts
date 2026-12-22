@@ -24,6 +24,7 @@ import { REFERER_RETRY_STATUS } from '../../proxy-referer';
 import { isImageProxyRequest, proxyHeaderTimeoutMs } from '../../proxy-timeout';
 import { acquireCoverLane, applyPanCookieHeaders, applyProxyCorsException, blockCrossOriginPrivateRedirects, blockCrossOriginPrivateTarget, createCoverFailureRecorder, guardProxyRequest } from './guard';
 import type { ServerCacheCategory } from '../../cache-store';
+import { sourceCacheKeyPrefix } from '../../cache-store';
 import { hlsPlaylistCacheControl, isHlsPlaylist, looksLikeHlsBody } from '../../hls';
 import { decodeProxyTextBody, maybeDecodeImageBytes, maybePatchHtmlDocument, normalizeProxyTextCharset, serveInlineDataImage } from './doc-patch';
 import { sendPassthrough4xx } from './upstream';
@@ -190,7 +191,8 @@ app.get<{ Querystring: { u?: string; r?: string; sid?: string; cover?: string; r
    * 位置要求：必须在 `range` 判完之后 —— 有 Range 的是媒体，永远不吃图片缓存。
    * 分类：`cover=1` → 封面；漫画/图集源 → 漫画；其余 → 图片。
    */
-  const imageCacheKey = sid && !range ? `${sid}|${raw}` : '';
+  // R64：key 的前缀构造收敛到 `sourceCacheKeyPrefix`（「按源失效」按同一前缀清，防漂移）
+  const imageCacheKey = sid && !range ? `${sourceCacheKeyPrefix(sid)}${raw}` : '';
   const imageCacheCategory: ServerCacheCategory | '' = imageCacheKey
     ? req.query.cover === '1'
       ? 'cover'
