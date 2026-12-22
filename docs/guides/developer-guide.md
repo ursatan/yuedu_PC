@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 21 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **851** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **853** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -1182,6 +1182,11 @@ node apps/web/scripts/audit-ui.mjs --selftest        # 6/6：证明阈值与过�
 | P2-bat | `start-server.bat` 写死路径 | 4 处本机绝对路径（旧 `:24/:43/:152/:220`） | `%~dp0` 推导仓库根 | **已修（R34）**，`bat-abs-path` = 0 |
 
 > 已撤回：P2-8「docs 体检超标」——公开快照只有 1 篇，`check:docs` 通过；内部 768 篇超标 0。这是快照裁剪，不是缺陷。
+
+> **R63 追加（方向性评估，不是缺陷项）**：内部评估文档 `docs/ref/general-site-adapter-feasibility-2026-12-22.md`
+> **不随公开快照发布**（与其它 `ref/` 评估同口径，见 §2.5 裁剪表）。结论一句话：
+> 可用现有 L1~L4 渲染层做「页面分析 + 资源嗅探 + 输出分派」，但 **frame/shadow 穿透与网络监听
+> 只能落服务端渲染层**（Web 阅读壳是跨域 `srcdoc`，拿不到 `contentDocument`），且页面规则只做「无源时兜底」。
 
 ---
 
