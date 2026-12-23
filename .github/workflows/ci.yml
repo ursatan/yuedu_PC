@@ -133,7 +133,9 @@ jobs:
   windows:
     name: 质量闸门（windows-latest）
     runs-on: windows-latest
-    timeout-minutes: 30
+    # R74：30 → 45 分钟。测试步改成**串行**（见下），时长会上升；
+    # 依据是 ubuntu 跑同一套全量（串行）实测约 10.5 分钟，windows 少跑 build/perf/mount，串行预计 15–20 分钟。
+    timeout-minutes: 45
     # ⚠️ 这个 job **不跑** `pnpm --filter @yuedu/web build`：构建产物与平台无关，
     #    ubuntu job 已覆盖打包链路；Windows 侧的价值在「路径/文件关联语义」
     #    （`path.win32` vs `path.posix`），加一步 build 只会把时长翻倍而不增信息量。
@@ -153,8 +155,13 @@ jobs:
       - name: pnpm -r typecheck
         run: pnpm -r typecheck
 
-      - name: pnpm -r test
-        run: pnpm -r test
+      # R74：**必须串行**。R68 起 windows job 连续 5 轮红，定位结论是「并发跑包」下
+      # `apps/server` 的登录窗口端到端用例（真 Chromium + 按源 id 固定的 profile 目录）
+      # 与其它包的浏览器类用例抢资源而偶发失败；本地 `test-count.mjs` 与 ubuntu job 一直用
+      # `--workspace-concurrency=1`，所以只有这里红。取证与取舍见
+      # `docs/ref/R74-ci-windows-concurrency-review.md`。
+      - name: pnpm -r test（串行：浏览器类用例并发会抖）
+        run: pnpm -r test --workspace-concurrency=1
 
       - name: pnpm --filter @yuedu/web test:mount
         run: pnpm --filter @yuedu/web test:mount

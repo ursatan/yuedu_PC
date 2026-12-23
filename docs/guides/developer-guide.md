@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 22 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）/ R69 新增 `build-worker-src.mjs`（worker 构建 + 漂移门）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **867** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **868** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -346,6 +346,12 @@ node scripts/check-release-clean.mjs
 改一个字节自校必红、空目录退出码 2、workflow 附件名与脚本常量同名）；**真机两步**（旧版落地 → 检查更新替换 → 坏 sha 拒收）
 仍需真发一次版，执行清单见内部文档 `docs/ref/R66-release-closure-checklist.md`（不随公开快照发布）。
 
+> **R73 已真机执行**（`1.0.26122301`，tag `v1.0.26122301`）：五项全绿 —— 三附件可下载、`Get-FileHash` 与
+> `SHA256SUMS.txt` 四处（含 GitHub API `asset.digest`）逐字一致、旧版 `1.0.26122001` 能起、换名脚本真实执行后新版能起、
+> 坏 sha 拒收且旧目录零改动。两条由此固化的口径：①**`Get-FileHash` 只能对 Release 上的那一份做**（CI 重打包的 zip
+> 与本地包 sha 必然不同）；②版本号是**三处同步**（`apps/desktop` + `apps/web` + 可选的 `version.json`），
+> 漏改 `apps/web` 会被 `build-gate` 用例当场拦下（R73 踩过一次）。取证明细见 `docs/rounds/2026-12-23-147-r73.md`。
+
 ### 4.5 首屏预算
 
 R24 起，Web 构建挂了**首屏字节门槛**：`pnpm --filter @yuedu/web build` = `vite build && node scripts/check-bundle-budget.mjs`（cwd 是 `apps/web`），超标直接 `exit 1`，不允许「顺手加个依赖」把首屏悄悄推大。
@@ -367,7 +373,7 @@ node apps/web/scripts/check-bundle-budget.mjs --json   # 结构化结果，给�
 
 **R33 复算**（阅读浮层 / 音频浮窗 / 导入源对话框改成异步 chunk 后）：当轮 raw / gzip 为 740,489 B / 261,957 B（占门槛 28.3% / 32.0%；已被上条 R37 取代，数字仅存档）；入口 chunk `assets/index-*.js` **360,568 B**，per-chunk 的 `index` 上限同步从 830,000 收到 **500,000 B**（`vendor-element` 220,000 与 closure 两条不动），`manualChunks` 仍分出 vendor 块 **6** 个。降的是「首屏用不到的本仓代码」，形态一律是 **异步 + `v-if="… || everOpened"` 门控（打开过不卸载）+ 空闲预取 + `onError` 重试一次**，不是 `v-if` 摘模板：异步块 `ReaderOverlay-*.js` 338,000 B（gzip 116,465）/ `AudioPlayer-*.js` 25,701 B / `ImportSourcesDialog-*.js` 28,647 B，三个都**不在** `index.html` 的 `modulepreload` 里。
 
-**R67 复算**：首屏 **729.39 kB / gzip 259.07 kB**（746,891 B / 265,292 B）、入口 chunk `assets/index-*.js` **363,712 B**（−908 B：73 处内联错误文本拼接收口成一个共享函数，压缩器更好啃；本轮无新增模块）。**R60 复算**（`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **729.83 kB / gzip 258.90 kB**（747,342 B / 265,109 B）；入口 chunk `assets/index-*.js` **364,620 B**（与 R59 持平：本轮只改模板 class、CSS 与一处服务端逻辑，没有新增入口模块）。**R59 复算**：729.83 / 258.91 kB（747,342 B / 265,121 B）、入口 364,620 B —— 其中记了一次「差 15 kB 就吃进 entry」：任务中心静态引入时 **379,618 B**，改 `defineAsyncComponent` 后回到 364,620。**R58**：729.59 / 258.80 kB（747,101 B / 265,014 B）、入口 364,379 B。**R57**：729.53 / 258.82 kB（747,043 B / 265,031 B）、入口 364,321 B。**R55**：726.61 / 257.63 kB（744,048 B / 263,818 B）、入口 361,326 B。**R37 基线**（base `e478928`）是 723.03 kB / 255.84 kB、入口 **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
+**R73 复算**：首屏 **729.39 kB / gzip 259.06 kB**（746,891 B / 265,279 B）、入口 chunk `assets/index-*.js` **363,712 B**（与 R67 持平；gzip 比 R67 少 13 B 是重新构建的压缩微差）。**R67 复算**：首屏 **729.39 kB / gzip 259.07 kB**（746,891 B / 265,292 B）、入口 chunk `assets/index-*.js` **363,712 B**（−908 B：73 处内联错误文本拼接收口成一个共享函数，压缩器更好啃；本轮无新增模块）。**R60 复算**（`pnpm --filter @yuedu/web build` 后取 `--json` 的 `rawBytes` / `gzipBytes`）：首屏 **729.83 kB / gzip 258.90 kB**（747,342 B / 265,109 B）；入口 chunk `assets/index-*.js` **364,620 B**（与 R59 持平：本轮只改模板 class、CSS 与一处服务端逻辑，没有新增入口模块）。**R59 复算**：729.83 / 258.91 kB（747,342 B / 265,121 B）、入口 364,620 B —— 其中记了一次「差 15 kB 就吃进 entry」：任务中心静态引入时 **379,618 B**，改 `defineAsyncComponent` 后回到 364,620。**R58**：729.59 / 258.80 kB（747,101 B / 265,014 B）、入口 364,379 B。**R57**：729.53 / 258.82 kB（747,043 B / 265,031 B）、入口 364,321 B。**R55**：726.61 / 257.63 kB（744,048 B / 263,818 B）、入口 361,326 B。**R37 基线**（base `e478928`）是 723.03 kB / 255.84 kB、入口 **360,459 B**（比 R33 少 109 B：侧栏由 `el-menu` / `el-menu-item` 换成原生 `<nav>` + `<a>`，省下的正好抵掉 skip link 与两处 `inert`）；per-chunk 上限（`index` 500,000 / `vendor-element` 220,000）与 closure 门槛都不动，`manualChunks` 仍分出 vendor 块 **6** 个。入口预算是**顶格**的（R33 的 360,568 B 即上限），所以任何入 entry 的字节都必须从 entry 里省出来 —— 这也是导入源对话框没接背景 `inert` 的直接原因（要 138 B 全局信号，见 §9.4.1）。
 
 **R30 复算**（ElementPlus 按需落地后）：首屏的原值是 1,194,856 B / gzip 415,708 B（占门槛 45.6% / 50.7%），入口 chunk 814,935 B。那次降幅来自两件事（都是「按需」，不是挪 chunk）：`vendor-element-*.js` 939,407 → **195,428 B**（14 个组件深路径注册，不再整包 `import ElementPlus`），全量 CSS 735,431 → **451,805 B**（`vendor-element-*.css` 364,058 → 80,432 B，15 条组件 `style/css` 取代 `dist/index.css`）。改注册表时跑 `node apps/web/scripts/check-el-registry.mjs`。
 
