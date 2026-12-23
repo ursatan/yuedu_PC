@@ -1,5 +1,5 @@
 /**
- * R69（D-13 第一步）：worker 侧三个纯函数的**真 TS 版本**。
+ * R69（D-13 第一步）/ R70：worker 侧纯函数的**真 TS 版本**。
  *
  * ## 为什么单独放一个文件
  * `new Worker(WORKER_SRC, { eval: true })` 要的是**最终 JS 文本**，而 core 仍然没有 dist
@@ -18,11 +18,11 @@
  * · 与 `selector/js.ts`（宿主 L1）的同名实现必须**逐条同语义**：改这里先看 L1 那条。
  */
 
-/** 由 `worker-src.ts` 模板提供（函数声明提升 ⇒ 本块可以在它们之前调用） */
-declare function toKeyBytes(v: unknown): Buffer;
-declare function decodeAutoCipher(s: unknown): Buffer;
-
-/** `node:crypto` 的最小面（模板顶部 `const { createCipheriv, createDecipheriv } = require('node:crypto')`） */
+/**
+ * `node:crypto` 的最小面（模板顶部
+ * `const { createHash, createHmac, createCipheriv, createDecipheriv, …, createPrivateKey, createPublicKey, … } = require('node:crypto')`）。
+ * 只用得到的部分；`createPrivateKey` / `createPublicKey` 的返回值在本文件里只是透传（由模板交给 createSign 等）。
+ */
 type WorkerCipher = {
   setAutoPadding(on: boolean): void;
   update(data: Buffer): Buffer;
@@ -30,6 +30,8 @@ type WorkerCipher = {
 };
 declare const createCipheriv: (algorithm: string, key: Buffer, iv: Buffer | null) => WorkerCipher;
 declare const createDecipheriv: (algorithm: string, key: Buffer, iv: Buffer | null) => WorkerCipher;
+declare function createPrivateKey(opts: unknown): unknown;
+declare function createPublicKey(opts: unknown): unknown;
 
 /** `createSymmetricCrypto` 的返回面（Legado `SymmetricCrypto` 的 8 个方法） */
 type SymCrypto = {
@@ -207,13 +209,115 @@ function __yueduHeaderArg(h: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
+// —— R70 第一块：#540 aes/des 旧 API 家族的小助手（与 L1 侧同语义：iv 空串视为无 iv；base64 串先解成字节）——
+// #540 iv 原样透传：ArgsBase64 变体传 Uint8Array（String() 会拼成 "18,52,..." 炸掉）
+function symIv(iv: unknown): unknown {
+  return iv === undefined || iv === null || iv === '' ? undefined : iv;
+}
+function b64Bytes(s: unknown): Uint8Array {
+  return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'base64'));
+}
+// #540 createAsymmetricCrypto 的 DER 包装（hutool KeyUtil 收 PKCS1，Node 只认 PKCS8/SPKI）
+function derLen(n: number): Buffer {
+  if (n < 0x80) return Buffer.from([n]);
+  var bytes: number[] = [];
+  for (var x = n; x > 0; x >>>= 8) bytes.unshift(x & 0xff);
+  return Buffer.from([0x80 | bytes.length].concat(bytes));
+}
+var RSA_ALG_ID: Buffer = Buffer.from('300d06092a864886f70d0101010500', 'hex');
+function wrapPkcs1Private(pkcs1: Buffer): Buffer {
+  var inner = Buffer.concat([Buffer.from([0x02, 0x01, 0x00]), RSA_ALG_ID, Buffer.from([0x04]), derLen(pkcs1.length), pkcs1]);
+  return Buffer.concat([Buffer.from([0x30]), derLen(inner.length), inner]);
+}
+function wrapPkcs1Public(pkcs1: Buffer): Buffer {
+  var bits = Buffer.concat([Buffer.from([0x03]), derLen(pkcs1.length + 1), Buffer.from([0x00]), pkcs1]);
+  var inner = Buffer.concat([RSA_ALG_ID, bits]);
+  return Buffer.concat([Buffer.from([0x30]), derLen(inner.length), inner]);
+}
+// B-12 createSign 的 charset -> Buffer 编码（与宿主 selector/js.ts 的 signCharsetOf 同一判据）
+function signCharset(cs: unknown): string {
+  var k = String(cs == null ? '' : cs).trim().toLowerCase().replace(/[_-]/g, '');
+  if (!k || k === 'utf8') return 'utf-8';
+  if (k === 'utf16le' || k === 'unicode') return 'utf16le';
+  if (k === 'latin1' || k === 'iso88591') return 'latin1';
+  if (k === 'ascii') return 'ascii';
+  if (k === 'base64') return 'base64';
+  if (k === 'hex') return 'hex';
+  throw new Error('createSign: 不支持的 charset「' + String(cs) + '」（可用 UTF-8 / UTF-16LE / ISO-8859-1 / ASCII）');
+}
+// B-12 createSign 的密钥解析（PEM 或 base64 DER；PKCS1 自动包一层，与 createAsymmetricCrypto 同口径）
+function readSignKey(v: unknown, priv: boolean): unknown {
+  if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
+    var der0 = Buffer.isBuffer(v) ? v : Buffer.from(v);
+    if (priv) {
+      try { return createPrivateKey({ key: der0, format: 'der', type: 'pkcs8' }); }
+      catch (e) { return createPrivateKey({ key: wrapPkcs1Private(der0), format: 'der', type: 'pkcs8' }); }
+    }
+    try { return createPublicKey({ key: der0, format: 'der', type: 'spki' }); }
+    catch (e) { return createPublicKey({ key: wrapPkcs1Public(der0), format: 'der', type: 'spki' }); }
+  }
+  var text = String(v == null ? '' : v).trim();
+  if (/-----BEGIN [A-Z ]+-----/.test(text)) {
+    return priv ? createPrivateKey({ key: text }) : createPublicKey({ key: text });
+  }
+  var der = Buffer.from(text.replace(/\s+/g, ''), 'base64');
+  if (priv) {
+    try { return createPrivateKey({ key: der, format: 'der', type: 'pkcs8' }); }
+    catch (e) { return createPrivateKey({ key: wrapPkcs1Private(der), format: 'der', type: 'pkcs8' }); }
+  }
+  try { return createPublicKey({ key: der, format: 'der', type: 'spki' }); }
+  catch (e) { return createPublicKey({ key: wrapPkcs1Public(der), format: 'der', type: 'spki' }); }
+}
+
+// —— R70 第二块：与宿主 L1（core/selector/js.ts）同名的工具函数 ——
+// key/iv 归一：ByteArray（Uint8Array/number[]）直用；字符串按 UTF-8
+function toKeyBytes(v: unknown): Buffer {
+  if (v instanceof Uint8Array) return Buffer.from(v);
+  if (Array.isArray(v)) return Buffer.from((v as number[]).map((x) => Number(x) & 0xff));
+  return Buffer.from(String(v ?? ''), 'utf-8');
+}
+// 密文解码（hutool SecureUtil.decode）：全 hex → hex，否则 → base64
+function decodeAutoCipher(s: unknown): Buffer {
+  const t = String(s ?? '').trim();
+  if (t && /^[0-9a-fA-F]+$/.test(t) && t.length % 2 === 0) return Buffer.from(t, 'hex');
+  return Buffer.from(t, 'base64');
+}
+// Java 摘要算法名 → Node 名（"SHA-256"→"sha256"，"HmacSHA256"→"sha256"）
+function digestAlgoName(algorithm: unknown): string {
+  let raw = String(algorithm ?? 'md5').trim().toLowerCase().replace(/[-_]/g, '');
+  if (raw.startsWith('hmac')) raw = raw.slice(4);
+  const aliases: Record<string, string> = { sha: 'sha1', md5: 'md5' };
+  return aliases[raw] ?? raw;
+}
+
+// —— R70 第三块：cache.getInt/getLong/getDouble/getFloat 的数值化（Legado CacheManager 同名方法）——
+// 未命中或非数字 → null（不是 0/NaN），与 get() 的 null 语义一致。
+function cacheNum(v: unknown, truncate?: boolean): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  var x = Number(v);
+  if (!Number.isFinite(x)) return null;
+  return truncate ? Math.trunc(x) : x;
+}
+
 /**
- * 三个函数由**模板里的其它片段**按名字调用（同一个 worker 书写域），本文件里没有调用点
+ * 上面这些函数由**模板里的其它片段**按名字调用（同一个 worker 书写域），本文件里没有调用点
  * ⇒ 用一条纯类型声明把它们「挂」在一起，既让 `noUnusedLocals` 认可，又**不发射任何代码**
  * （产物里不会出现这一行；`worker-build-69` ③ 与 `--check` 都会盯着产物）。
+ * R70：新增的 11 个名字必须一起登记，否则 `pnpm -r typecheck` 会在本文件报「已声明但从未读取」。
  */
 declare const __yueduWorkerPartsSurface: readonly [
   typeof __yueduSymCrypto,
   typeof __yueduJsonPathGetLocal,
   typeof __yueduHeaderArg,
+  typeof symIv,
+  typeof b64Bytes,
+  typeof derLen,
+  typeof wrapPkcs1Private,
+  typeof wrapPkcs1Public,
+  typeof signCharset,
+  typeof readSignKey,
+  typeof toKeyBytes,
+  typeof decodeAutoCipher,
+  typeof digestAlgoName,
+  typeof cacheNum,
 ];

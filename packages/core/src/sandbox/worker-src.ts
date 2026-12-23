@@ -91,7 +91,7 @@ function __yueduShuttered(p) {
   return false;
 }
 
-// —— R69（D-13 第一步）：下面这三个纯函数已搬进 sandbox/worker-parts/legacy-helpers.ts（真 TS），
+// —— R69（D-13 第一步）/ R70：下面这批纯函数已搬进 sandbox/worker-parts/legacy-helpers.ts（真 TS），
 //    由 node scripts/build-worker-src.mjs 用 TypeScript Compiler API 转成 JS 文本，
 //    产物 worker-parts.generated.ts 入库，这里用插值拼回来（worker 侧第 10 处插值）。
 ${WORKER_PARTS_SOURCE}
@@ -125,95 +125,15 @@ function httpRpcSpec(raw, fallback) {
 // （worker 里阻塞只影响本脚本；**L1/主线程里阻塞会把整个事件循环拖住 → 其它源全部超时**）
 globalThis.__yueduInWorker = true;
 
-// #540 aes/des 旧 API 家族的小助手（与 L1 侧同语义：iv 空串视为无 iv；base64 串先解成字节）
-// #540 iv 原样透传：ArgsBase64 变体传 Uint8Array（String() 会拼成 "18,52,..." 炸掉）
-function symIv(iv) { return iv === undefined || iv === null || iv === '' ? undefined : iv; }
-function b64Bytes(s) { return new Uint8Array(Buffer.from(String(s == null ? '' : s), 'base64')); }
-// #540 createAsymmetricCrypto 的 DER 包装（hutool KeyUtil 收 PKCS1，Node 只认 PKCS8/SPKI）
-function derLen(n) {
-  if (n < 0x80) return Buffer.from([n]);
-  var bytes = [];
-  for (var x = n; x > 0; x >>>= 8) bytes.unshift(x & 0xff);
-  return Buffer.from([0x80 | bytes.length].concat(bytes));
-}
-var RSA_ALG_ID = Buffer.from('300d06092a864886f70d0101010500', 'hex');
-function wrapPkcs1Private(pkcs1) {
-  var inner = Buffer.concat([Buffer.from([0x02, 0x01, 0x00]), RSA_ALG_ID, Buffer.from([0x04]), derLen(pkcs1.length), pkcs1]);
-  return Buffer.concat([Buffer.from([0x30]), derLen(inner.length), inner]);
-}
-function wrapPkcs1Public(pkcs1) {
-  var bits = Buffer.concat([Buffer.from([0x03]), derLen(pkcs1.length + 1), Buffer.from([0x00]), pkcs1]);
-  var inner = Buffer.concat([RSA_ALG_ID, bits]);
-  return Buffer.concat([Buffer.from([0x30]), derLen(inner.length), inner]);
-}
-// B-12 createSign 的 charset -> Buffer 编码（与宿主 selector/js.ts 的 signCharsetOf 同一判据）
-function signCharset(cs) {
-  var k = String(cs == null ? '' : cs).trim().toLowerCase().replace(/[_-]/g, '');
-  if (!k || k === 'utf8') return 'utf-8';
-  if (k === 'utf16le' || k === 'unicode') return 'utf16le';
-  if (k === 'latin1' || k === 'iso88591') return 'latin1';
-  if (k === 'ascii') return 'ascii';
-  if (k === 'base64') return 'base64';
-  if (k === 'hex') return 'hex';
-  throw new Error('createSign: 不支持的 charset「' + String(cs) + '」（可用 UTF-8 / UTF-16LE / ISO-8859-1 / ASCII）');
-}
-// B-12 createSign 的密钥解析（PEM 或 base64 DER；PKCS1 自动包一层，与 createAsymmetricCrypto 同口径）
-function readSignKey(v, priv) {
-  if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
-    var der0 = Buffer.isBuffer(v) ? v : Buffer.from(v);
-    if (priv) {
-      try { return createPrivateKey({ key: der0, format: 'der', type: 'pkcs8' }); }
-      catch (e) { return createPrivateKey({ key: wrapPkcs1Private(der0), format: 'der', type: 'pkcs8' }); }
-    }
-    try { return createPublicKey({ key: der0, format: 'der', type: 'spki' }); }
-    catch (e) { return createPublicKey({ key: wrapPkcs1Public(der0), format: 'der', type: 'spki' }); }
-  }
-  var text = String(v == null ? '' : v).trim();
-  if (/-----BEGIN [A-Z ]+-----/.test(text)) {
-    return priv ? createPrivateKey({ key: text }) : createPublicKey({ key: text });
-  }
-  var der = Buffer.from(text.replace(/\s+/g, ''), 'base64');
-  if (priv) {
-    try { return createPrivateKey({ key: der, format: 'der', type: 'pkcs8' }); }
-    catch (e) { return createPrivateKey({ key: wrapPkcs1Private(der), format: 'der', type: 'pkcs8' }); }
-  }
-  try { return createPublicKey({ key: der, format: 'der', type: 'spki' }); }
-  catch (e) { return createPublicKey({ key: wrapPkcs1Public(der), format: 'der', type: 'spki' }); }
-}
-
-// —— 与宿主 L1（core/selector/js.ts）同名的工具函数：两处需同步维护 ——
-// key/iv 归一：ByteArray（Uint8Array/number[]）直用；字符串按 UTF-8
-function toKeyBytes(v) {
-  if (v instanceof Uint8Array) return Buffer.from(v);
-  if (Array.isArray(v)) return Buffer.from(v.map((x) => Number(x) & 0xff));
-  return Buffer.from(String(v ?? ''), 'utf-8');
-}
-// 密文解码（hutool SecureUtil.decode）：全 hex → hex，否则 → base64
-function decodeAutoCipher(s) {
-  const t = String(s ?? '').trim();
-  if (t && /^[0-9a-fA-F]+$/.test(t) && t.length % 2 === 0) return Buffer.from(t, 'hex');
-  return Buffer.from(t, 'base64');
-}
-// Java 摘要算法名 → Node 名（"SHA-256"→"sha256"，"HmacSHA256"→"sha256"）
-function digestAlgoName(algorithm) {
-  let raw = String(algorithm ?? 'md5').trim().toLowerCase().replace(/[-_]/g, '');
-  if (raw.startsWith('hmac')) raw = raw.slice(4);
-  const aliases = { sha: 'sha1', md5: 'md5' };
-  return aliases[raw] ?? raw;
-}
+// #540 / B-12 的 RSA·DES 小助手（symIv / b64Bytes / derLen / wrapPkcs1Private / wrapPkcs1Public /
+// signCharset / readSignKey）、toKeyBytes / decodeAutoCipher / digestAlgoName 与 cacheNum
+// 已在 R70 迁进 sandbox/worker-parts/legacy-helpers.ts（真 TS），上面第 10 处插值把它们的 JS 拼回来；
+// 函数声明提升 ⇒ 本行以下的调用点不受影响。
 
 // this 上下文：对齐 Legado（this.put/get/M 跨脚本存取）与 L1 的 makeThisScope —— **逐项一致**。
 // ⚠️ 这张面此前**定义了却从未接到作用域上**（this.getHeaderMap / this.put 全缺），
 // 于是「带 java.ajax 的规则（走 worker）」里 jsLib 的 this.xxx() 会抛 NOT_A_FUNCTION。
 // get/put 经 RPC 回宿主（同一份变量链：本地 variables ⊕ 按源持久），与 java.get/java.put 同语义。
-// cache.getInt/getLong/getDouble/getFloat 的数值化（Legado CacheManager 的同名方法）：
-// 未命中或非数字 → null（不是 0/NaN），与 get() 的 null 语义一致。
-function cacheNum(v, truncate) {
-  if (v === null || v === undefined || v === '') return null;
-  var x = Number(v);
-  if (!Number.isFinite(x)) return null;
-  return truncate ? Math.trunc(x) : x;
-}
 
 const thisScope = {
   M: (k) => rpc('javaVarGet', { k: String(k) }) || '',

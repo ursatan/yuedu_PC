@@ -9,9 +9,11 @@
  * ## 这 3 条锁什么
  *  ① **漂移**：产物必须与源码一致（`--check` 退出码 0）——「改了 TS 忘了构建」立刻红；
  *  ② **落地**：产物文本**逐字**出现在 `WORKER_SRC` 里，且整段仍可被 `vm.Script` 解析、
- *     三个函数名都还在（少一个 = worker 缺 AES/DES、JSON 就地取值或头规整）；
- *  ③ **边界**：模板串里**不再**有那三个函数的实现（只留插值），part 源文件是真 TS
+ *     每个已迁函数名都还在（少一个 = worker 缺 AES/DES、JSON 就地取值、头规整、RSA·DES 助手或 cacheNum）；
+ *  ③ **边界**：模板串里**不再**有这些函数的实现（只留插值），part 源文件是真 TS
  *     （有类型注解、无 `import`/`export` —— 否则编译产物会被拼成模块语法，eval 直接炸）。
+ *
+ * R70 追加：`symIv` … `cacheNum` 共 11 个（三块各自独立，见 part 里的「R70 第一/二/三块」分段）。
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,6 +28,27 @@ import { WORKER_PARTS_SOURCE } from '../sandbox/worker-parts.generated';
 
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const read = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+/** 已迁进 `worker-parts` 的名字：R69 三个 + R70 三块共 11 个 */
+const MIGRATED = [
+  '__yueduSymCrypto',
+  '__yueduJsonPathGetLocal',
+  '__yueduHeaderArg',
+  // R70 第一块（#540 / B-12 RSA·DES 助手）
+  'symIv',
+  'b64Bytes',
+  'derLen',
+  'wrapPkcs1Private',
+  'wrapPkcs1Public',
+  'signCharset',
+  'readSignKey',
+  // R70 第二块（与宿主 L1 同名）
+  'toKeyBytes',
+  'decodeAutoCipher',
+  'digestAlgoName',
+  // R70 第三块（cache.getInt 家族）
+  'cacheNum',
+] as const;
 
 /** 跑构建脚本的 `--check`（异步 spawn：本机沙箱下同步 spawn 会 EBUSY） */
 function checkDrift(): Promise<{ code: number | null; out: string }> {
@@ -48,25 +71,30 @@ test('R69 ① 构建产物与 worker-parts 源码一致（改 TS 必须重新构
 });
 
 test('R69 ② 产物逐字拼进 WORKER_SRC，且整段仍可解析', () => {
-  assert.ok(WORKER_PARTS_SOURCE.length > 4_000, `产物只有 ${WORKER_PARTS_SOURCE.length} 字符，不像三个函数的体量`);
+  assert.ok(WORKER_PARTS_SOURCE.length > 4_000, `产物只有 ${WORKER_PARTS_SOURCE.length} 字符，不像这些函数的体量`);
   assert.ok(WORKER_SRC.includes(WORKER_PARTS_SOURCE), 'WORKER_SRC 里必须逐字含构建产物（插值不能丢）');
   assert.doesNotThrow(() => new vm.Script(WORKER_SRC), 'WORKER_SRC 仍是可编译的 JS 文本');
-  for (const name of ['__yueduSymCrypto', '__yueduJsonPathGetLocal', '__yueduHeaderArg']) {
+  for (const name of MIGRATED) {
     assert.ok(WORKER_SRC.includes(`function ${name}(`), `${name} 必须还在 worker 里`);
     assert.ok(WORKER_PARTS_SOURCE.includes(`function ${name}(`), `${name} 应由构建产物提供，而不是手抄进模板`);
   }
+  // `RSA_ALG_ID` 是 var 而不是函数：单独锁一条，避免「只搬了包装函数、常量留在模板」的半搬状态
+  assert.ok(WORKER_PARTS_SOURCE.includes('var RSA_ALG_ID ='), 'RSA_ALG_ID 应随 wrapPkcs1* 一起搬进 part');
 });
 
 test('R69 ③ 边界：模板只留插值，part 源必须是「脚本风格的真 TS」', () => {
   const src = read('packages/core/src/sandbox/worker-src.ts');
   assert.match(src, /\$\{WORKER_PARTS_SOURCE\}/, 'worker-src.ts 必须用插值取产物');
   assert.match(src, /from '\.\/worker-parts\.generated'/, 'worker-src.ts 必须 import 产物');
-  for (const name of ['__yueduSymCrypto', '__yueduJsonPathGetLocal', '__yueduHeaderArg']) {
+  for (const name of MIGRATED) {
     assert.ok(!src.includes(`function ${name}(`), `${name} 的实现不该再留在模板里（它已搬进 worker-parts）`);
   }
+  assert.ok(!src.includes('var RSA_ALG_ID'), 'RSA_ALG_ID 也不该留在模板里（随 wrapPkcs1* 一起搬走）');
 
   const part = read('packages/core/src/sandbox/worker-parts/legacy-helpers.ts');
   assert.ok(!/^\s*(?:import|export)\b/m.test(part), 'part 必须是脚本风格（无 import/export），否则产物会是模块语法');
   assert.match(part, /: unknown/, 'part 必须带类型注解（否则「真 TS」没有意义）');
-  assert.match(part, /^declare function toKeyBytes\(/m, '跨作用域名字要用 declare 声明（不发射代码）');
+  // R70：`toKeyBytes` 从「declare（模板提供）」变成了本文件的真实现 ⇒ 必须没有 declare、必须有实现
+  assert.ok(!/^declare function toKeyBytes\(/m.test(part), 'toKeyBytes 已迁进 part，不能再 declare');
+  assert.match(part, /^function toKeyBytes\(/m, 'toKeyBytes 的实现必须在 part 里');
 });
