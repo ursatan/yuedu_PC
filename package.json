@@ -13,6 +13,7 @@
     "test": "pnpm -r test",
     "test:all": "pnpm -r typecheck && pnpm -r test && pnpm --filter @yuedu/web test:mount",
     "lint": "node scripts/lint.mjs",
+    "build:worker": "node scripts/build-worker-src.mjs",
     "check:docs": "node scripts/docs-size.mjs",
     "check:web-el-registry": "pnpm --filter @yuedu/web check:el-registry",
     "docs:check": "node scripts/check-docs-numbers.mjs",

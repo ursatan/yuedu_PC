@@ -63,6 +63,11 @@ jobs:
       - name: 架构判据五条（scripts/check-arch.mjs）
         run: node scripts/check-arch.mjs
 
+      # R69（D-13 第一步）：worker 侧引入了**构建步骤**（真 TS → JS 文本 → 入库产物）。
+      # 产物入库意味着「改了 worker-parts/*.ts 却忘了构建」会静默留在仓库里 ⇒ 这里做漂移门。
+      - name: worker 构建产物漂移（scripts/build-worker-src.mjs --check）
+        run: node scripts/build-worker-src.mjs --check
+
       - name: pnpm -r typecheck
         run: pnpm -r typecheck
 

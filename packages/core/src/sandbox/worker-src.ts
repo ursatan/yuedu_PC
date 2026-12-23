@@ -9,14 +9,22 @@
  *  ③ 发布的桌面端是 Electron 内嵌 Node，拿不到 `--experimental-strip-types` 这类运行期擦除。
  * ⇒ 真「TS 化」需要先决策 D-13（core 是否引入构建步骤），见 `docs/ref/R68-b13-worker-src-review.md`。
  *
+ * ## R69 / D-13 已落的第一步：**只给 worker 引入构建步骤**
+ * core 仍然不出 dist、`exports` 全指源码（11 个包继续源码直编）。只有 worker 侧**纯函数**搬进了
+ * `sandbox/worker-parts/*.ts`（真 TS），由 `node scripts/build-worker-src.mjs`（TypeScript Compiler API，
+ * 零新依赖）在**构建期**转成 JS 文本 → `worker-parts.generated.ts`（入库，`--check` 防漂移）
+ * → 本文件用插值拼回来。所以下面模板串里「禁反引号 / 禁 `${`」的限制，对已迁移的片段**不再适用**。
+ * 决策与两条路线的取舍：`docs/ref/R69-d13-build-step-review.md`。
+ *
  * ## 写作雷区（踩过五次，改这里先读）
  * · 模板串内**不许出现反引号**（会截断字符串）—— 需要字符串时用单引号拼接；
  * · 模板串内**不许写 `${`**—— 除非就是下面的「共享源码插值」；
- * · 正则按**最终 JS** 书写：TS 模板串里 `\\s` 才会输出成 `\s`。
+ * · 正则按**最终 JS** 书写：`String.raw` 不转义反斜杠，写 `\s` 就是 `\s`（别写成 `\\s`）。
  *
  * ## 插值只许来自「宿主与 worker 共用的同一份源码」
  * `redact` / URL 构造 / JS 错误解释 / JSON-Map 方法 / okhttp Headers / 图片字节 / shutter 两份字面量 ——
  * 这些原本就是「两处漂移过」的地方，所以用 import + 插值，而不是手抄一份。
+ * 第 10 处是 `WORKER_PARTS_SOURCE`（构建产物，同一份源码的编译结果）。
  */
 
 import { URL_PREP_SOURCE } from '../net/url-prep';
@@ -31,6 +39,8 @@ import { OK_HEADERS_SOURCE } from '../selector/ok-headers';
 import { shutterLiterals } from '../selector/java-shutter';
 // R26 §3：日志脱敏（worker 侧用同一份函数源码，插值到模板里）
 import { redact } from './redact';
+// R69（D-13 第一步）：worker 侧纯函数的**构建产物**（源头 `sandbox/worker-parts/*.ts`）
+import { WORKER_PARTS_SOURCE } from './worker-parts.generated';
 
 export const WORKER_SRC = String.raw`
 const { parentPort } = require('node:worker_threads');
@@ -81,157 +91,10 @@ function __yueduShuttered(p) {
   return false;
 }
 
-/* 对称加密工厂（Legado JsEncodeUtils.kt:45-75 / hutool SymmetricCrypto 的等价物）。
-   抽成顶层函数：createSymmetricCrypto 与 aesBase64DecodeToString 都要用它，
-   避免两处各写一份导致漂移（历史上就这么漂过：worker 的 aesBase64DecodeToString
-   自己拼算法名 → 不支持 DES、固定 base64 解 → 宜搜小说正文在 worker 路径恒空）。
-   注意：本段在 String.raw 模板内，注释里不能出现反引号。 */
-function __yueduSymCrypto(transformation, key, iv) {
-        const parts = String(transformation).split('/');
-        const alg = (parts[0] || 'aes').toLowerCase();
-        const mode = (parts[1] || 'cbc').toLowerCase();
-        const pad = (parts[2] || 'pkcs5').toLowerCase();
-        const keyBuf = toKeyBytes(key);
-        // 算法名映射 + DES 退化 —— 与 L1 同一份逻辑（见 selector/js.ts 的同名注释）
-        const isDes = alg === 'des' || alg === 'desede' || alg === 'tripledes' || alg === 'des3';
-        let algoName;
-        let keyUse = keyBuf;
-        if (isDes) {
-          const m = mode === 'ecb' ? 'ecb' : mode;
-          if (alg === 'des') {
-            if (keyBuf.length !== 8) throw new Error('createSymmetricCrypto: DES key 长度须 8 字节，当前 ' + keyBuf.length);
-            keyUse = Buffer.concat([keyBuf, keyBuf, keyBuf]);
-            algoName = 'des-ede3-' + m;
-          } else {
-            if (keyBuf.length === 16) algoName = 'des-ede-' + m;
-            else if (keyBuf.length === 24) algoName = 'des-ede3-' + m;
-            else throw new Error('createSymmetricCrypto: DESede key 长度须 16/24 字节，当前 ' + keyBuf.length);
-          }
-        } else {
-          if (![16, 24, 32].includes(keyBuf.length)) throw new Error('createSymmetricCrypto: AES key 长度须 16/24/32 字节，当前 ' + keyBuf.length);
-          algoName = alg + '-' + keyBuf.length * 8 + '-' + (mode === 'ecb' ? 'ecb' : mode);
-        }
-        const algo = algoName;
-        const ivBuf = iv !== undefined && iv !== null && mode !== 'ecb' ? toKeyBytes(iv) : null;
-        const toBytes = (d) => {
-          if (d instanceof Uint8Array) return Buffer.from(d);
-          if (Array.isArray(d)) return Buffer.from(d);
-          return Buffer.from(String(d), 'utf-8');
-        };
-        const enc = (d) => { const c = ivBuf ? createCipheriv(algo, keyUse, ivBuf) : createCipheriv(algo, keyUse, null); if (pad === 'nopadding') c.setAutoPadding(false); return Buffer.concat([c.update(d), c.final()]); };
-        const dec = (d) => { const c = ivBuf ? createDecipheriv(algo, keyUse, ivBuf) : createDecipheriv(algo, keyUse, null); if (pad === 'nopadding') c.setAutoPadding(false); return Buffer.concat([c.update(d), c.final()]); };
-        return {
-          encrypt: (d) => Array.from(enc(toBytes(d))),
-          decrypt: (d) => Array.from(dec(toBytes(d))),
-          encryptStr: (d) => enc(toBytes(d)).toString('utf-8'),
-          decryptStr: (d) => dec(d instanceof Uint8Array ? Buffer.from(d) : decodeAutoCipher(String(d))).toString('utf-8'),
-          encryptBase64: (d) => enc(toBytes(d)).toString('base64'),
-          decryptBase64: (d) => dec(Buffer.from(String(d), 'base64')).toString('utf-8'),
-          encryptHex: (d) => enc(toBytes(d)).toString('hex'),
-          decryptHex: (d) => dec(Buffer.from(String(d), 'hex')).toString('utf-8'),
-        };
-}
-
-/**
- * #657 worker 内就地取 JSON 字段（java.getString('$.a.b[0]') 不再回宿主）。
- *
- * 目录求值的最大头就在这里：qimao 聚合 MD3 实测 1652 章要 6600+ 次 rpc('evalRule')，
- * 每次 worker 都卡在 Atomics.wait 等宿主回信 —— 而取一个 JSON 字段既不需要 DOM
- * 也不需要正则/JS 引擎，宿主那边只是白跑一趟往返。
- *
- * 只在**最朴素**的形态下接管（否则返回 undefined，调用方照旧回宿主）：
- *  · 规则 = $ 后面只跟 .name 与 [n]（不含 ||、##、<js>、@、通配、内嵌 {$.x}）；
- *  · 值 = 对象，或能 JSON.parse 的字符串（HTML / 纯文本 ⇒ 不接管）。
- * 取值与转字符串逐条对齐宿主 jsonpath.ts 的 jsonValueToText（对象 ⇒ JSON.stringify）。
- *
- * 注意：本段位于模板串内，禁反引号与美元花括号。
- */
-var __yueduJsonMemoKey = null;
-var __yueduJsonMemoVal = undefined;
-function __yueduJsonPathGetLocal(value, rule) {
-  if (typeof rule !== 'string') return undefined;
-  if (!/^\$(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[\d+\])+$/.test(rule)) return undefined;
-  var obj = value;
-  if (typeof value === 'string') {
-    /* 同一章的 chapterUrl / updateTime 用同一份 $ ⇒ 一槽 memo 省掉第二次 parse */
-    if (__yueduJsonMemoKey === value) {
-      obj = __yueduJsonMemoVal;
-    } else {
-      var head = value.charAt(0);
-      if (head !== '{' && head !== '[') return undefined;
-      try {
-        obj = JSON.parse(value);
-      } catch (e) {
-        return undefined;
-      }
-      __yueduJsonMemoKey = value;
-      __yueduJsonMemoVal = obj;
-    }
-  }
-  if (obj == null || typeof obj !== 'object') return undefined;
-  var cur = obj;
-  var rest = rule.slice(1);
-  var seg = /^\.([A-Za-z_$][A-Za-z0-9_$]*)|^\[(\d+)\]/;
-  while (rest.length) {
-    var m = seg.exec(rest);
-    if (!m) return undefined;
-    if (m[1] !== undefined) cur = cur[m[1]];
-    else cur = cur[Number(m[2])];
-    if (cur == null) return undefined;
-    rest = rest.slice(m[0].length);
-  }
-  if (typeof cur === 'object') {
-    try {
-      return JSON.stringify(cur);
-    } catch (e) {
-      return String(cur);
-    }
-  }
-  return String(cur);
-}
-
-/**
- * #643 java.post/get/head/ajaxAll 第三参「头」实参规整（与宿主 L1 的 normalizeJsHeaderArg 同语义）。
- *
- * 上游 JsExtensions 的签名是 headers: String?，内部 GSON.fromJsonObject 解析
- * ⇒ 源传的是 JSON 字符串。此前 worker 把字符串直接当对象用，源写的 Referer 等头被静静丢掉。
- *
- * 注意：本注释位于模板串内，禁反引号与美元花括号。
- */
-function __yueduHeaderArg(h) {
-  if (h === undefined || h === null) return undefined;
-  if (typeof h === 'string') {
-    var t = h.trim();
-    if (!t) return undefined;
-    try {
-      var o = JSON.parse(t);
-      if (o && typeof o === 'object' && !Array.isArray(o)) return o;
-    } catch (e) {}
-    return undefined;
-  }
-  /**
-   * #1011 Map-like（new Packages.java.util.HashMap() 当 header）：
-   * worker 的 HashMap 把键存在自有字段 m 里，直接当对象遍历只会得到一条「m」头，
-   * 真正的 Referer/Content-Type 全丢。判据用鸭子类型 keySet()+get()（与宿主 L1 同语义）。
-   * 注意：本段位于模板串内，禁止反引号与美元花括号。
-   */
-  if (typeof h === 'object' && typeof h.keySet === 'function' && typeof h.get === 'function') {
-    try {
-      var ks = h.keySet();
-      var out = {};
-      var arr = Object.prototype.toString.call(ks) === '[object Array]' ? ks : [];
-      for (var i = 0; i < arr.length; i++) {
-        var v = h.get(arr[i]);
-        if (v !== undefined && v !== null) out[String(arr[i])] = String(v);
-      }
-      return out;
-    } catch (e) {
-      return undefined;
-    }
-  }
-  if (typeof h === 'object') return h;
-  return undefined;
-}
+// —— R69（D-13 第一步）：下面这三个纯函数已搬进 sandbox/worker-parts/legacy-helpers.ts（真 TS），
+//    由 node scripts/build-worker-src.mjs 用 TypeScript Compiler API 转成 JS 文本，
+//    产物 worker-parts.generated.ts 入库，这里用插值拼回来（worker 侧第 10 处插值）。
+${WORKER_PARTS_SOURCE}
 
 function httpRpcSpec(raw, fallback) {
   const p = __yueduPrepareUrl(String(raw == null ? '' : raw));
