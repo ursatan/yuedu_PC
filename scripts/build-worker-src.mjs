@@ -31,7 +31,10 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(import.meta.dirname, '..');
 
 /** 构建输入（顺序 = 拼接顺序；只放「脚本风格」的 worker 片段） */
-const PARTS = ['packages/core/src/sandbox/worker-parts/legacy-helpers.ts'];
+const PARTS = [
+  'packages/core/src/sandbox/worker-parts/legacy-helpers.ts',
+  'packages/core/src/sandbox/worker-parts/stubs-this-scope.ts',
+];
 
 /** 构建产物（入库；`worker-src.ts` 从它取字符串） */
 const OUT = 'packages/core/src/sandbox/worker-parts.generated.ts';
@@ -50,6 +53,10 @@ const toLf = (s) => s.replace(/\r\n/g, '\n');
 /** 单文件：TS 源码 → JS 文本（类型注解、`declare` 全部消失） */
 function compilePart(rel) {
   const src = toLf(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
+  // 源文件级判据（R72 起）：只允许 `import type`（它不发射）；值导入 / `export` 一律抛。
+  // 这一条比「只看产物」更早报错：产物里的模块语法可能是值导入留下的，报错信息指不到源头文件。
+  const srcMod = src.match(/^\s*(?:import(?!\s+type\b)|export)\b/m);
+  if (srcMod) throw new Error(`${rel} 出现模块语法（${srcMod[0].trim()}）—— worker 片段只允许 import type`);
   const out = ts.transpileModule(src, { compilerOptions, fileName: path.basename(rel) }).outputText;
   const body = toLf(out).replace(/\n+$/, '');
   if (!body.trim()) throw new Error(`${rel} 编译出空文本`);

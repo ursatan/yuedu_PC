@@ -29,7 +29,7 @@ import { WORKER_PARTS_SOURCE } from '../sandbox/worker-parts.generated';
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const read = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-/** 已迁进 `worker-parts` 的名字：R69 三个 + R70 三块共 11 个 */
+/** 已迁进 `worker-parts` 的名字：R69 三个 + R70 三块 11 个 + R72 工厂 1 个 */
 const MIGRATED = [
   '__yueduSymCrypto',
   '__yueduJsonPathGetLocal',
@@ -48,6 +48,8 @@ const MIGRATED = [
   'digestAlgoName',
   // R70 第三块（cache.getInt 家族）
   'cacheNum',
+  // R72（D-13 第二档 S1.1）：this 作用域的工厂版
+  'createWorkerThisScope',
 ] as const;
 
 /** 跑构建脚本的 `--check`（异步 spawn：本机沙箱下同步 spawn 会 EBUSY） */
@@ -90,11 +92,37 @@ test('R69 ③ 边界：模板只留插值，part 源必须是「脚本风格的�
     assert.ok(!src.includes(`function ${name}(`), `${name} 的实现不该再留在模板里（它已搬进 worker-parts）`);
   }
   assert.ok(!src.includes('var RSA_ALG_ID'), 'RSA_ALG_ID 也不该留在模板里（随 wrapPkcs1* 一起搬走）');
+  // R72：thisScope 是「对象字面量」不是函数，单列一条（否则只查 `function` 会漏掉它）
+  assert.ok(!src.includes('const thisScope = {'), 'thisScope 的字面量不该再留在模板里');
+  assert.match(src, /const thisScope = createWorkerThisScope\(\{ rpc \}\);/, '模板里要留装配行（工厂的唯一调用点）');
 
-  const part = read('packages/core/src/sandbox/worker-parts/legacy-helpers.ts');
-  assert.ok(!/^\s*(?:import|export)\b/m.test(part), 'part 必须是脚本风格（无 import/export），否则产物会是模块语法');
-  assert.match(part, /: unknown/, 'part 必须带类型注解（否则「真 TS」没有意义）');
+  // 产物必须是纯脚本：`import type` 在源码里合法，但绝不能漏进产物
+  assert.ok(!/^\s*(?:import|export)\b/m.test(WORKER_PARTS_SOURCE), '构建产物里不能出现 import/export');
+
+  // 扫**全部** part 源文件（除类型文件）：脚本风格 + 真 TS
+  const dir = 'packages/core/src/sandbox/worker-parts';
+  const parts = fs
+    .readdirSync(path.join(ROOT, dir))
+    .filter((f) => f.endsWith('.ts') && f !== 'worker-types.ts');
+  assert.ok(parts.length >= 2, `part 源文件应至少有 2 个，实测 ${parts.join(', ')}`);
+  for (const f of parts) {
+    const body = read(`${dir}/${f}`);
+    // R72 起允许 `import type`（不发射）；值导入与 `export` 仍然禁止
+    assert.ok(
+      !/^\s*(?:import(?!\s+type\b)|export)\b/m.test(body),
+      `${f} 只能是脚本风格（允许 import type；禁止值导入与 export）`,
+    );
+    assert.match(body, /:\s*[A-Za-z_$]/, `${f} 必须带类型注解（否则「真 TS」没有意义）`);
+  }
+
+  const part = read(`${dir}/legacy-helpers.ts`);
   // R70：`toKeyBytes` 从「declare（模板提供）」变成了本文件的真实现 ⇒ 必须没有 declare、必须有实现
   assert.ok(!/^declare function toKeyBytes\(/m.test(part), 'toKeyBytes 已迁进 part，不能再 declare');
   assert.match(part, /^function toKeyBytes\(/m, 'toKeyBytes 的实现必须在 part 里');
+
+  // R72：工厂的签名必须是「收 deps」，而不是继续借模板的全局名
+  const factory = read(`${dir}/stubs-this-scope.ts`);
+  assert.match(factory, /^import type \{[^}]*\} from '\.\/worker-types';/m, '工厂的类型契约来自 worker-types（import type）');
+  assert.match(factory, /function createWorkerThisScope\(deps: ThisScopeDeps\): ThisScope/, '工厂必须显式收 deps 并声明返回面');
+  assert.match(factory, /const rpc = deps\.rpc;/, '工厂必须从 deps 取 rpc（不许直接引用模板的全局 rpc）');
 });

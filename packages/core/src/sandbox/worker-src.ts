@@ -135,32 +135,9 @@ globalThis.__yueduInWorker = true;
 // 于是「带 java.ajax 的规则（走 worker）」里 jsLib 的 this.xxx() 会抛 NOT_A_FUNCTION。
 // get/put 经 RPC 回宿主（同一份变量链：本地 variables ⊕ 按源持久），与 java.get/java.put 同语义。
 
-const thisScope = {
-  M: (k) => rpc('javaVarGet', { k: String(k) }) || '',
-  get: (k) => rpc('javaVarGet', { k: String(k) }) || '',
-  /**
-   * 与 L1 的 makeThisScope.put 同两形态（两面必须逐项一致）：
-   *  · 单参 = 保存整份源变量（qyyuapi 系 jsLib 的 this.put(obj) 约定）
-   *    —— 走 sourceCall 回宿主的 source 桩 setVariable，与 L1 同一落点；
-   *    不能用 javaVarPut：那是「把 kv 并进源变量 JSON」，会把整份 JSON 再套一层
-   *    （历史坏值形如 中括号object Object 中括号:undefined）。
-   *  · 双参 = put(k, v)，保持原行为。
-   * 注意：本段在 String.raw 模板内，注释禁反引号与美元花括号。
-   */
-  put: (k, v) => {
-    if (v === undefined) {
-      var __t = typeof k === 'string' ? k : JSON.stringify(k);
-      rpc('sourceCall', { m: 'setVariable', args: [__t == null ? '' : __t] });
-      return k;
-    }
-    rpc('javaVarPut', { k: String(k), v: String(v) });
-    return v;
-  },
-  setHeaders: () => undefined,
-  encode: (s) => encodeURIComponent(String(s)),
-  // Legado BaseSource.getHeaderMap()：jsLib 里常写 this.getHeaderMap() 取签名字段
-  getHeaderMap: () => rpc('getSourceHeaders', {}) || {},
-};
+// R72（D-13 第二档 S1.1）：thisScope 已迁进 sandbox/worker-parts/stubs-this-scope.ts（真 TS），
+// 依赖只有 rpc ⇒ 模块级只建一次；下面这行装配就是它唯一的调用点（函数声明提升，位置无所谓）。
+const thisScope = createWorkerThisScope({ rpc });
 
 /**
  * 「#484「 **命名空间常量外提**（worker 侧）。

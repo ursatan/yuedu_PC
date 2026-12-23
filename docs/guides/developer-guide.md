@@ -132,7 +132,7 @@ node -p "Object.keys(require('./packages/facade/package.json').dependencies).joi
 |---|---|---|---|
 | 根 `package.json` 脚本 | 7 个（`typecheck` / `test` / `test:all` / `check:docs` / `check:web-el-registry` / `docs:check` / `inject:snapshot`） | 18 个，含 `check:release` / `check:web-core` / `yuedu` | 裁剪，不是缺陷 |
 | `scripts/` | 22 个（`docs-size.mjs` / `check-release-clean.mjs` / `release-notes.mjs` / `cycle-check.mjs` / `probe-sandbox-r25.mts` / `check-docs-numbers.mjs` / `inject-snapshot.mts` / `inject-endpoints.json` / `stress-tests.mjs` / `guardrail-selftest.mjs` / `check-version-sync.mjs` / `check-arch.mjs` / `flk-probe.mjs` / `check-log-query.mjs` / `test-count.mjs` / `env-inventory.mjs` / `lint.mjs` / `check-no-explicit-any.mjs` / `check-no-important.mjs` / `release-checksums.mjs` / R54 新增 `capture-guide-shots.mjs`（手册配图采集）/ R69 新增 `build-worker-src.mjs`（worker 构建 + 漂移门）） | 另有 5 个内部脚本（`src.mts` / `source-tdd.mts` / `gen-app-icon.mjs` / `run-node-cpu.ps1` / `probe-203-read-aloud.mjs`） | 裁剪 |
-| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **866** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
+| `docs/` | 16 篇（README + 四册 + 2 个索引 + 6 篇 ADR + 2 篇 ref + `images/README.md`；连根目录 3 篇共 19 篇），`docs-size` 超标 0 | **867** 篇（含内部报告与归档；`node scripts/docs-size.mjs` 实测），`docs-size` 超标 0 | 裁剪 |
 | `pnpm yuedu` / `scripts/source-tdd.mts` | 不存在 | 存在，`README.md:59-62` 与之一致 | 裁剪 |
 
 `start-server.bat` 的 4 处本机绝对路径（旧 `:24/:43/:152/:220`）已在 R34 改为 `%~dp0` 推导仓库根；P2-bat 关闭（见 §10）。
@@ -476,7 +476,7 @@ node scripts/check-release-clean.mjs
 
 - `pnpm -r typecheck`：**12/12** 通过（12 个包带 `typecheck` 脚本；`apps/desktop` 没有）。
 - `pnpm --filter @yuedu/web test:mount`：**175/175**，36 个 `.mount.ts`（取数 `git ls-files 'apps/web/**' | grep -c 'mount.ts$'`）。
-- **R70 复算（数字只引脚本，不手抄）**：`test-count` **4,398**（4,396 通过 / 2 跳过；Windows 本机串行实测，0 fail；本轮只改既有用例，计数不变）· `entry-chunk` **363,712 B** · `test-mount` **181** 例。R69 时为 4,398 / 363,712 B / 181 例（数字存档；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4、R64 +9、R65 +7、R66 +4、R67 +4、R68 +4、R69 +3、R70 +0）。
+- **R72 复算（数字只引脚本，不手抄）**：`test-count` **4,398**（4,396 通过 / 2 跳过；Windows 本机串行实测，0 fail；本轮只加严既有用例的断言，条数不变）· `entry-chunk` **363,712 B** · `test-mount` **181** 例。R70/R71 时为 4,398 / 363,712 B / 181 例（数字存档；R57 +10、R58 +5、R59 +5、R60 +5、R61 +10、R62 +4、R64 +9、R65 +7、R66 +4、R67 +4、R68 +4、R69 +3、R70 +0、R71 +0、R72 +0）。
 - `node scripts/cycle-check.mjs packages/core`：**SCC 0**（376 文件 / 899 条静态 import 边，`exit 0`）。
 
 **2 条跳过都不是失败**：desktop 的集成用例要先构建三产物；engine-tvbox 的「真实规则文件」缺 `data/TVBox/**/007影视.js` 语料。口径是 **Windows 串行全量**（`--workspace-concurrency=1`）—— Linux 上空语料 + 无 JDK 会多 3 条平台跳过（engine-legado / sidecar-jvm / server），总数 4,245 不变；并行抖动值不入册。
@@ -910,10 +910,11 @@ routes/run.ts
 
 ### 8.5 沙箱与网络门禁（敏感区）
 
-- `packages/core/src/sandbox/`：vm 上下文、worker 池（宿主 `worker-pool.ts` **670 行** + worker 源码本体 `worker-src.ts` **3,886 行**，取数 `wc -l packages/core/src/sandbox/worker-pool.ts`；R68 拆开，模板串原样搬进后者）、DOM worker、`java` 桥 Proxy。**未实现方法返回空串**是刻意行为（兼容旧源），也让「静默失败」成为最常见坑（L131）。
+- `packages/core/src/sandbox/`：vm 上下文、worker 池（宿主 `worker-pool.ts` **670 行** + worker 源码本体 `worker-src.ts` **3,863 行**，取数 `wc -l packages/core/src/sandbox/worker-pool.ts`；R68 拆开，模板串原样搬进后者）、DOM worker、`java` 桥 Proxy。**未实现方法返回空串**是刻意行为（兼容旧源），也让「静默失败」成为最常见坑（L131）。
   - R69（D-13 第一步）：worker 侧**纯函数**已迁成真 TS —— 源头 `sandbox/worker-parts/*.ts`（`legacy-helpers.ts` **323 行**），`node scripts/build-worker-src.mjs` 用 TypeScript Compiler API 编译成 JS 文本，产物 `sandbox/worker-parts.generated.ts`（**337 行**，**入库**）由 `worker-src.ts` 插值拼回 `WORKER_SRC`。core **仍不出 dist**（`exports` 全指源码，11 个包源码直编）；产物漂移由 `--check`（CI）与 `worker-build-69` 用例守。评审见 `docs/ref/R69-d13-build-step-review.md`。
   - R70（同一构建步骤的第二批）：再迁 **11 个纯函数**，分三块各自独立可 revert —— ①`#540` / B-12 的 RSA·DES 助手（`symIv` / `b64Bytes` / `derLen` / `wrapPkcs1Private` / `wrapPkcs1Public` / `signCharset` / `readSignKey` + 常量 `RSA_ALG_ID`）；②与宿主 L1 同名的 `toKeyBytes` / `decodeAutoCipher` / `digestAlgoName`（迁入后**删掉** part 里对应的 `declare`，否则编译产物里会出现两份实现）；③`cacheNum`（`cache.getInt` 家族数值化）。**零行为变更**：正文逐行照搬，只加类型注解；模板侧只留一条指针注释，行数 **3,966 → 3,886**。
   - R71（D-13 **第二档设计**，零代码改动）：剩下的三块都是「有状态 / 走 IPC」，不能再整段切片 —— `declare` 只能声明**顶层名**，借不到 `runEval` 的每次求值局部（`ruleState` / `localVars` / `bindings`）。判定 **工厂 + 依赖注入**：`createWorkerXxx(deps)` 收 `{ rpc }` / `{ rpc, rpcNoWait, hostProxy, …, state }`，模板只留装配行。实测：`thisScope` 26 行（只依赖 `rpc`）、`cookie` 18 行、`cache` 27 行、`java` 桩 **612 行**（11 顶层 + 5 局部、31 种 RPC）、`runEval` **1,091 行**（模板 28%）；全模板 `rpc` 字面量调用 **119 处 / 50 种方法**。前提已验证：`import type` 在 `ts.transpileModule` 下**整行消失**（产物仍是脚本），构建判据要放宽成「源码只允许 `import type`、产物出现任何 `import`/`export` 才抛」。序列 S1.1→S1.3→S2→S3 每步独立 revert；**S3 是止损点**（S1+S2 后模板 ≈3,207 行）。设计与判据见 `docs/ref/R71-d13-second-tier-design.md`。
+  - R72（D-13 第二档 **S1.1 落地**）：`thisScope` 从模板对象字面量改成工厂 `sandbox/worker-parts/stubs-this-scope.ts`（**53 行**，`createWorkerThisScope(deps: ThisScopeDeps): ThisScope`），注入契约放 `sandbox/worker-parts/worker-types.ts`（**38 行**，只放 `type`，被 `import type` 引用、**不进产物**）。模板侧只剩装配行 `const thisScope = createWorkerThisScope({ rpc });`，行数 **3,886 → 3,863**；产物 **337 → 367 行**。构建脚本新增**源文件级**判据（只允许 `import type`，值导入/`export` 立即抛），比原来「只看产物」更早指到出错文件。`worker-build-69` ③ 同时泛化成扫**全部** part 源文件，并加「模板里不许再有 `const thisScope = {`」「产物里不许出现 `import`/`export`」两条。
 - `packages/core/src/net/`：出站护栏（私网/协议/端口/体积/超时）、DNS 固定、重定向策略、字符集。
 - 两处改动必须专项评审：会同时影响四个引擎与 `/api/proxy`；任何「顺手放宽」都会变成 SSRF 或资源耗尽面。
 
