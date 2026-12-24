@@ -1,0 +1,2637 @@
+/**
+ * @yuedu/server —— **装配层**（Fastify 实例 + 路由 + 各存储/信号闸的构造）
+ *
+ * 为什么要从 `index.ts` 拆出来（批3「服务端可测化」）：
+ *  · 旧 `index.ts` 是「模块顶层构造 + 末尾 `app.listen`」的单体入口 —— `import` 它就会真的开始听端口，
+ *    所以任何针对路由的测试都只能「读源码做文本断言」（仓内曾有 7 个这样的测试）；
+ *  · 现在这里只提供 `createApp()`：**纯装配、不监听端口、不装进程级信号**，
+ *    测试可以拿到 Fastify 实例走 `app.inject()`；
+ *  · `index.ts` 只剩启动（listen / PID / 信号 / 崩溃处理），行为与拆分前逐行一致。
+ *
+ * ★ 纪律：这里的路由/判据是**原样搬移**（不是改写）。要改行为请单独提交并说明。
+ */
+import path from 'node:path';
+import fs from 'node:fs';
+import { domainToUnicode } from 'node:url';
+import Fastify from 'fastify';
+import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
+import { EngineHub, createVaultStore } from '@yuedu/facade';
+import { createDoctorPatrol, type PatrolCollectRow } from './doctor-patrol'; // #552 离线巡检（调度/落盘/播报出口）
+// `#756` C：交互优先级闸（前台在飞计数 + 图片解密让路 + `/api/diag.priority` 计数）
+import { createForegroundGate } from './foreground-gate';
+// `#746` B1：源体检 / 批量校验搬到独立子进程（默认由 `YUEDU_BATCH_PROCESS` 控制，`=0` 回落同进程）
+// `#753` B2：登录求值 / Cookie 写 / 源变更失效钩子（`YUEDU_B2_PROCESS=1` 才启用，默认关）
+import { createBatchRunner, batchProcessEnabled, b2ProcessEnabled, type BatchRunner } from './batch-runner';
+// R5 Task 2：存储/缓存/进程设施/渲染器的**构造装配**（`createApp()` 只留装配与生命周期）
+import { createDeps } from './app-deps';
+// `D5` 导入分片执行 + 失败聚合（纯逻辑在 import-job.ts，便于单测）
+// `B21` 远程书源订阅：地址簿（只记 URL；内容更新永远走「导入源」的强制预览）
+import { closeAllSessions } from './remote-browser';
+// R46：4 个原先内联在装配层的路由簇（顺序 = 原注册位置，逐段调用）
+import { registerSourceSubscriptionRoutes } from './routes/sources/subscriptions';
+import { registerSourceReviewRoutes } from './routes/sources/review';
+import { registerReviewFixtureRoutes } from './routes/review/fixture';
+import { registerDoctorGapRoutes } from './routes/doctor/gaps';
+import { registerDoctorPatrolStatusRoutes } from './routes/doctor/patrol-status';
+// R47：体检/批量校验**任务表 + 串行队列 + 4 段路由**（状态归属见 `verify-jobs.ts` 头注）
+import { createVerifyJobStore, publicHealthJob, registerVerifyRoutes } from './routes/sources/verify-jobs';
+// R47：5 处小路由簇（渲染桥 / 解析页直链 / 单源开关+校验 / 字典查词 / 站点定制）
+import { registerRendererBridgeRoute } from './routes/system/renderer-bridge';
+import { registerMediaResolveRoute } from './routes/media';
+import { registerSourceStateRoutes } from './routes/sources/state';
+import { registerDictRoute } from './routes/dict';
+import { registerSiteCustomizeRoutes } from './routes/site-customize';
+
+// `#919` 当前启用仓库台账：切换仓库时只清理上一仓导入且未被用户改过的源
+import { createCatvodModuleLoader } from './tvbox-catvod-modules';
+import { createTvboxJarRuntime } from './tvbox-jar-runtime';
+import { createTvboxPyRuntime } from './tvbox-py-runtime';
+import { resolvePySidecarAssets, resolveSidecarAssets } from './sidecar-assets-path';
+import { buildParseUrl, loadTvboxParse } from './tvbox-parse';
+import { loadTvboxCookies } from './tvbox-cookies';
+import { cleanupPanWorkspaces } from './tvbox-pan-cleanup';
+// R61（B4）：保留期清扫（日志 7 天 / 缓存 90 天，清完写审计行）
+import { retentionConfigFromEnv, sweepRetention } from './retention';
+// R61（B4）：按路由归一的耗时环（`/api/diag.slowRoutes` 的取数）
+import { recordRoute } from './route-timings';
+import { resolveDataDir } from './data-dir';
+// R23 SRV-08：请求体上限分档（全局 16MB / 导入与备份 64MB）
+import { BODY_LIMIT_DEFAULT } from './body-limits';
+import { BROWSER_UA, explainNonConfig, extractConfigUrls, importUa, looksLikeHtml } from './import-fetch';
+// `#1087` 在线 JS 蜘蛛：导入期下载规则并注入 `_ruleText`（只 http(s)、≤2MB、不自动随远端更新）
+import { pruneSpiderCache } from './tvbox-online-js';
+import { LegadoEngine } from '@yuedu/engine-legado';
+import { classifyLoginUrl } from '@yuedu/engine-legado';
+import { sourceStorageKeys } from '@yuedu/engine-legado';
+import { MacCmsEngine } from '@yuedu/engine-maccms';
+import { RssEngine } from '@yuedu/engine-rss';
+import {
+  TvBoxEngine,
+  detectRepoScope,
+  mergeRepoConfigs,
+  expandRepoTree,
+  absolutizeSite,
+  unwrapConfigShell,
+} from '@yuedu/engine-tvbox';
+// 取图/媒体代理必须走**同一份网络护栏**（见 proxyHttp）——此前用裸 fetch，一页 60 张封面
+// 就是 60 个无上限的上游请求（用户实测过「同局域网其它设备卡死」的自伤形态）。
+import {
+  createHttpClient,
+  normalizeLocalBookOriginName,
+  // `#558` 试跑物料取页链（详情←发现/搜索、目录←详情、正文←目录）+ 物料格式化
+  // `#1028` RSS 列表/文章物料的形态判定（与「格式化」同一份判据）
+  // `#651` 源库存储（SQLite）
+  SourceDb,
+  // `#943` 网盘 CDN 直链识别（缺 Cookie 会 412，必须服务端代取）
+  // `#1050` 源身份（= bookSourceUrl / sourceUrl / apiUrl，唯一判据在 core）
+  sourceIdentityOf,
+} from '@yuedu/core';
+import type { UnifiedDetail } from '@yuedu/core';
+import { AssetStore, DEFAULT_ASSET_TTL_DAYS, ttlDaysToMs, ASSET_TTL_DAYS } from '@yuedu/core';
+import { DemoEngine } from './demo-engine';
+// `#453`（D13 = A+B）：常驻浏览器会话（按 `src:<sourceId>` 隔离，登录窗与内容页渲染共用同一实例）
+import { renderHtmlScript } from './browser-session';
+// `#482` Web 端内嵌验证窗（服务端半边：screencast 帧 + 输入回灌 + 清关判据）
+import { setVerifyCookieSink, setVerifyUaSink } from './verification';
+// R45：有头过盾（`#564`，唯一实现）搬出为工厂 —— 装配只传 hub / 会话 / 落盘 / 指纹
+import { createAntibotPass } from './antibot-pass';
+// R45：源级 Cookie（加密落盘 / Set-Cookie 回收 / 启动恢复）搬出为工厂
+import { createSourceCookies } from './source-cookies';
+// R45：`#747` 图片解密的串行闸 + 前台让路搬出为工厂
+import { createImageDecodeQueue } from './image-decode-queue';
+// `#727` java.getVerificationCode：人工输入验证码 + Cookie 回收（桌面端内置窗口）
+import {
+  requestVerificationCode,
+  setVerificationCodeSink,
+} from './verification-code';
+// Task D：12 个路由簇的**注册装配**（import + 依赖字面量 + 注册映射）已集中到 `routes/index.ts`。
+// 本文件只在原来的行位置调用各「簇族」方法 —— 注册顺序 = `printRoutes` 契约，不许合并或挪位。
+import {
+  createAudioClusters,
+  createProxyClusters,
+  createSourceClusters,
+  createTvboxClusters,
+  registerBrowserCacheCluster,
+  registerDoctorCluster,
+  registerLiveCluster,
+  registerSystemClusters,
+  registerTtsCluster,
+} from './routes/index';
+import { createRemoteBrowserRoutes } from './routes/browser/remote-browser';
+import { createVerifyRoutes } from './routes/browser/verify';
+import { createShareRoutes } from './routes/storage/share';
+import { createWebdavRoutes } from './routes/storage/webdav';
+import { createBackupRoutes } from './routes/storage/backup';
+import { createRunRoutes } from './routes/run';
+// R42：轻量探针簇（`/api/engines` / `/api/health`）
+import { registerProbeRoutes } from './routes/system/probes';
+import { createLoginRoutes } from './routes/login';
+import { createAudioOffline } from './routes/audio/offline';
+import { createUserDataRoutes } from './routes/user-data';
+import { parseLivePlaylist } from './live-playlist';
+// `B6` 书源体检结果（五态 + 质量分 + `dead` 3 天跳过）持久化
+import { createSourceHealthStore } from './source-health';
+// `#1069` 体检抽样（轮转）已随两端点搬到 `routes/sources/verify-jobs.ts`
+// `#460` 卡死取证看门狗（独立线程量主线程心跳；用户报「卡离线 + cmd 无信息」的判据设施）
+// 看门狗的**安装**已随 `createDeps()` 搬到 `app-deps.ts`；这里只剩请求级埋点 `trackStart`
+import { trackStart } from './stall-watch';
+// `#R35` 日志脱敏：埋点标签里的 `req.url` 带 query（`?sign=`/`?token=`）⇒ 键保留、值替换
+import { maskUrlQuery } from './proxy-failure-log';
+// `#651` 源库：运行时唯一的源存储（SQLite，替代旧的 `source-overlay.ts` JSON 覆盖层）
+import { SourceDbLayer } from './source-db';
+import { migrateLegacySources } from './source-migrate';
+// `#310` 能力事实（hasSearch / hasExplore）—— 抽成纯函数以便单测（见 src/source-caps.ts）
+import { computeHasSearch, computeHasExplore, computeWebViewOnly, computeHasContentRule, computeHasStartPage, sourceTypeOf } from './source-caps';
+// 前端产物目录解析（纯函数，自己一个文件是为了能单测 —— index.ts 有启动副作用）
+import { serveWeb } from './static-serve';
+// R95（O2b）：`/api/*` 文本类响应按需 gzip（判据与理由见 reply-compress.ts）
+import { compressReplyOnSend } from './reply-compress';
+// `#394` 解析云二级解析已随 `/api/media-resolve` 搬到 `routes/media.ts`
+// `#968`/`#967` 失败负缓存与主机短断路（`createFailureGate` 实例仍由本文件持有并注入 routes/proxy.ts）
+import { createFailureGate } from './proxy-guard';
+// `#R18-P0-2` 源侧请求头的 provenance：`declared` = 作者静态 header 里显式声明的凭据类键
+import { mergeSourceProxyHeaders, type SourceProxyHeaders } from './proxy-source-headers';
+// `#210` 运维：崩溃留痕 + 定时更新书架（两者都可独立单测，index.ts 只做接线）
+import { recordCrash } from './crash-log';
+import { ShelfUpdater, detailIdFromBookUrl } from './shelf-updater';
+import { corsOriginFor, corsPreflightFor } from './cors';
+import { inboundVerdict, warnInboundReject } from './inbound-guard';
+import { countRejected, countResponse } from './counters';
+import { runDispose } from './app-dispose';
+import type { UserDataStore } from '@yuedu/core';
+import {
+  createWorkerSandboxPool,
+  createFileKeyValueStore,
+  harvestHosts,
+  // `#743` P0：三个盲区阻塞埋点之一 —— `/api/proxy` 文本通道（解码/补丁/重写）
+  lintSource, // #550 源医生·编辑器内联诊断（与 #542 同一判据）
+  sourceKindOf, // #552 源形态判定的唯一实现（inspect 与离线巡检共用）
+  type ValidationIssue,
+  // `#386` 引擎接入系统代理（运行期开关，设置页「服务与网络」）
+  applySystemProxy,
+  // `#439` 响应字节的字符集判定/解码（core 唯一实现）—— `/api/proxy` 文本通路
+  // `#470` 非媒体响应在服务端转缓冲：与 core 同一份令牌桶限速 + 体积护栏 + netStats 计数
+  // `#457`「响应体像不像 HTML 文档」的唯一判据（文档补丁必须先过它）
+  // `#467` 源 header 规则解析的唯一实现（与两引擎同一份；代理侧只走静态 JSON 形态）
+  parseStaticSourceHeader,
+  isScriptSourceHeader,
+  // `#551` 源医生 v2-B/C：单字段试跑 + 选择器探针（复用引擎同一份 AnalyzeRule）
+  // `#559` 自取数列表判定（`<js>` + java.ajax）：决定「页面 404」是正常形态还是真故障
+  // `#561`/`#562` 自取数占位内容 + 挑战页判定（与字段试跑/物料链同一份判据）——
+  // R45 起 `isChallengePage` 只在 `antibot-pass.ts` 里用（`looksLikeChallengePage` 随之搬走）
+  // `#555` 试跑前置判定：搜索关键词口径（URL 求值已改为 `#557` 的 `evalUrlTemplate`）
+  // `#556` 发现规则探针：形态判定 / 真跑分类表 / 语法自动纠正（纯逻辑在 core，端点只做取页）
+  // `#557` URL 模板求值（引擎同一套求值器）+ loginUi 规则校验
+  /**
+   * `#625` URL → 书源识别（上游 `BookshelfViewModel.addBookByUrl`：`,{origin}` → 域名 → pattern）。
+   * 纯函数在 core（`source-match.ts`），端点只做「把 registry 里的源投影成候选集」。
+   */
+  // `#754` DOM 后端启动预热（默认关：YUEDU_DOM_WARMUP=0）+ `/api/diag` 的 worker 状态
+  prewarmDomBackend,
+} from '@yuedu/core';
+import { deriveId } from '@yuedu/facade';
+// P0：`/api/*` 的响应结构唯一声明在契约层（前端 `apps/web/src/api.ts` 引用同一份）
+import type {
+  // `#1058` 源导入 / 导入预览任务 / 净化规则导入预览簇
+  SourceInfo,
+} from '@yuedu/core/contract';
+// `#424`：`/api/proxy` 的媒体流式分支要把 undici 的 web ReadableStream 转成 Node 流管道给客户端
+// `#208` 源分享：配置持久化（上传 + 编口令的实现已随路由搬到 `routes/storage/`）
+import { DirectLinkUploadConfig } from './share-direct-link';
+// `#208` WebDAV：配置持久化（同步/备份实现已随路由搬到 `routes/storage/`）
+import { WebDavConfigStore } from './webdav-sync';
+
+// R42：启动期基础设施（控制台代码页 / SERVER_DIR·REPO_ROOT / AppHandle / 导入抓取）已搬到 `app.bootstrap.ts`。
+// `assertUtf8Console()` 在该模块顶层执行（与搬移前同序：仍然晚于上面这些静态 import）。
+import { REPO_ROOT, fetchImportOnce, type AppHandle } from './app.bootstrap';
+// R42：静态度量 / UA / 正则已搬到 `app.constants.ts`（带 `process.env` 的那几个仍留在本文件：
+// 现状是「每次 createApp() 重读」，提到模块作用域就是行为变更）。
+import {
+  ARM_ONLY_MARK,
+  PAN_SPIDER_API_RE,
+  PROXY_UA_DESKTOP,
+  PROXY_UA_MOBILE,
+  REPO_EXPANSION_MAX,
+  REPO_EXPANSION_TTL_MS,
+  TVBOX_REPO_CONCURRENCY,
+} from './app.constants';
+// R42：`AppHandle` / `fetchImportOnce` 随启动期基础设施搬到 `app.bootstrap.ts`；这里 re-export，
+// 保持 `from '../app'` 的既有引用（测试与 `index.ts`）不变。
+export type { AppHandle } from './app.bootstrap';
+export { fetchImportOnce } from './app.bootstrap';
+
+export function createApp(): AppHandle {
+/**
+ * `#651` **源只从源库读**：`BOOK_DIR` / `CMS_DIR` / `YUEDU_BOOK_DIR` 全部退役
+ * （历史上它们指向「1 源 1 文件」目录，而文件名被当成 id ⇒ 同源两处存、两套 id）。
+ * 这里只剩一个`legacySourceDirs()`：给**升级上来的老数据**做一次性搬迁扫描，扫不到就是空。
+ */
+function legacySourceDirs(): string[] {
+  const out: string[] = [];
+  const root = path.join(REPO_ROOT, 'data', 'sources');
+  try {
+    for (const name of fs.readdirSync(root)) {
+      if (/^book(-\d+)?$/.test(name) && fs.statSync(path.join(root, name)).isDirectory()) {
+        out.push(path.join(root, name));
+      }
+    }
+  } catch {
+    /* 没有 data/sources（正常：已迁完并删除） */
+  }
+  const cms = path.join(REPO_ROOT, 'apps', 'server', 'sources', 'cms');
+  if (fs.existsSync(cms)) out.push(cms);
+  return out;
+}
+/** 运行期数据目录（cookies / 用户源覆盖层 / kv）：可用 YUEDU_DATA_DIR 覆盖 */
+const DATA_DIR = resolveDataDir(REPO_ROOT);
+process.env['YUEDU_DATA_DIR'] ||= DATA_DIR;
+/**
+ * 桌面端 WebView 桥端口（`#453`）：环境变量给初值，运行期还会被 `/api/system/render-bridge` 改写
+ * ⇒ 必须留在本文件用 `let`，渲染器通过 getter 读它（见下面 `createDeps` 的 `renderBridgePort`）。
+ */
+let renderBridgePort = Number(process.env.YUEDU_RENDER_PORT ?? 0);
+/**
+ * R5 Task 2：**依赖装配层**（落盘存储 / 缓存 / 进程设施 / 渲染器）已抽到 `app-deps.ts`。
+ *
+ * 解构名必须与拆分前的 `const` 名**逐字一致**：下游几千行路由与闭包都按这些名字取用，
+ * 改名等于把「纯搬移」变成「连锁改写」。构造顺序仍在 `app-deps.ts` 里按原行序保留
+ * （`setRemoteDataDir` → 各 JSON 存储 → 日志卸载/看门狗 → 用户库 → 渲染层）。
+ */
+const deps = createDeps({ dataDir: DATA_DIR, renderBridgePort: () => renderBridgePort });
+const {
+  sourceSubsStore,
+  tvboxSubsStore,
+  tvboxActiveStore,
+  tvboxLocalRoot: TVBOX_LOCAL_ROOT,
+  liveStore,
+  liveEpg,
+  epgSourcesStore,
+  tvboxAssets,
+  tvboxPackages,
+  spidersDir: SPIDERS_DIR,
+  cacheStore,
+  audioCache,
+  audioJobHistory,
+  browserCfg,
+  blobStore,
+  userStoreReady,
+  userStoreSlot,
+  siteCustomizeStore,
+  ttsStore,
+  webRenderer,
+} = deps;
+/** `#515` 服务端设置（`<data>/browser-config.json`）的读/写：实现与落盘在 `app-deps.ts` */
+const readBrowserCfg = browserCfg.read;
+const writeBrowserCfg = browserCfg.write;
+const PORT = Number(process.env.PORT ?? 3000);
+
+// ---------------------------------------------------------------------------
+// 启动 EngineHub
+// ---------------------------------------------------------------------------
+/**
+ * `B6` **书源体检结果**（五态/质量分/`deadUntil`）。
+ * 独立文件：源定义要能干净导入导出，体检结论是「本机事实」，不该随源走。
+ *
+ * ⚠️ 它**留在本文件**而不是 `app-deps.ts`：`rawOf` 要读 `hub`（引擎注册后的源 raw），
+ * 而 `hub` 的构造依赖本文件的闭包（过盾 / 验证码 / webView），搬不动。
+ */
+const sourceHealthStore = createSourceHealthStore(path.join(DATA_DIR, 'source-health.json'), {
+  // `#1064` 体检结果里带上**静态能力缺口**（L131：调了桥没实现的 `java.*` ⇒ 静默空值）。
+  // `hub` 在本行之后才实例化，但闭包只在体检真正落库时才被调用，不存在 TDZ 问题。
+  rawOf: (id) => (hub.sources.get(id)?.raw ?? undefined) as Record<string, unknown> | undefined,
+});
+
+
+/**
+ * `#495` **反爬触发来源留痕**：`/api/run` 记下「最近一次是哪个客户端（UA/来源页）在访问这个源」，
+ * antibot 撞 CF 时把它打出来。
+ *
+ * 为什么需要：用户报「重启 3000 后没多久任务栏弹起 Chromium（预览是 138阅读网），可我根本没开发现页/搜索」
+ * —— 说明有**某个页面/客户端**在后台发请求，但旧日志只记了源 id，定位不到是谁。
+ * 只在撞 CF（低频）时输出，不刷屏。
+ */
+const lastClientOf = new Map<string, { ua: string; ref: string; act: string; at: number }>();
+
+/** `#483` 主机级「已过 CF」记忆：host → 上次成功重放时刻（见下面 antibotReplay 的说明） */
+/**
+ * `#668` 清关状态**只在 hub 里存一份**（`hub.markCleared / isClearedFor`）。
+ * 本文件原先另有一张 `clearedHosts`，与 hub 的 `antibotClearedHosts` 各自更新 ⇒
+ * 可能出现「预检说已清关、hub 说冷却中」的自相矛盾；而且预检是 host 级、
+ * 目录页清关就跳正文的直连（正文有时本来不需要盾，白等一轮渲染）。
+ * 现在两边都问 hub，粒度是「host + 首段路径」。
+ */
+
+/**
+ * `#967` 代理失败负缓存：同 URL 15 分钟内不再重试、同 host 60 秒内失败 3 次则短路 5 分钟。
+ * `#1009` 封面收紧：连续失败 3 次 ⇒ 该图床短路 **2 分钟**（避免慢图床在整个刷图窗口反复排队）；
+ * URL 负缓存 5 分钟。只影响封面（非封面失败不进这个 gate）。
+ */
+const proxyFailureGate = createFailureGate({
+  urlTtlMs: 5 * 60_000,
+  hostWindowMs: 60_000,
+  hostFailThreshold: 3,
+  hostBlockMs: 2 * 60_000,
+});
+
+/**
+ * `#675` **最近一次为某源开出来的验证窗**（sourceId → 会话）。
+ *
+ * 用户实测（菠萝猫小说 v2.2）：点分类时浏览器确实起来了、状态栏能看到验证码页面，
+ * 但 Web 界面**一点反应都没有**（浮层没弹）⇒ 前端根本没收到 `needVerification`。
+ *
+ * 真因在这条链上：反爬重放（`antibotPassPage`）自己开了窗，但随后 `run` 抛错，
+ * 而 `needVerification()` 只查 `verificationForSource()`（`bySource` 索引）——
+ * 一旦会话处于 `failed`/刚被替换/索引没写进去，就返回 undefined ⇒ 前端只会看到一句
+ * 「NETWORK@request」，没人告诉他要过验证。
+ *
+ * 这里多记一份「刚开过的窗」，作为兜底：只要它不是 closed，就照样把 sessionId 交回前端。
+ */
+const lastOpenedVerify = new Map<string, { id: string; url: string; phase: string }>();
+
+/**
+ * `#658` **过闸会话的 UA**（sourceId → UA；验证清关时由 `setVerifyUaSink` 写入）。
+ *
+ * 为什么放在 hub 之前：`makeContext` 每个请求都要问它（见 HubOptions.sessionUaOf）。
+ *
+ * `#731` **必须持久化**：旧实现只放内存，服务一重启（用户日常就会重启）UA 就丢了，
+ * 而 `cf_clearance` / `acw_sc__v2` 这类凭据仍留在 cookies.json 里 ⇒ 引擎拿「旧 UA + 有效凭据」
+ * 去请求 ⇒ 指纹不匹配 ⇒ 403 ⇒ 又弹验证窗。落盘文件很小（源 id → UA 一行）。
+ */
+const SESSION_UA_FILE = process.env.YUEDU_SESSION_UA_FILE ?? path.join(DATA_DIR, 'session-ua.json');
+const sessionUaBySource = new Map<string, string>();
+function loadSessionUa(): void {
+  try {
+    const o = JSON.parse(fs.readFileSync(SESSION_UA_FILE, 'utf8')) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(o ?? {})) {
+      if (typeof v === 'string' && v.trim()) sessionUaBySource.set(k, v.trim());
+    }
+    console.log(`[yuedu] 已加载 ${sessionUaBySource.size} 条过闸 UA（${SESSION_UA_FILE}）`);
+  } catch {
+    /* 首次运行没有该文件：正常 */
+  }
+}
+function persistSessionUa(): void {
+  try {
+    fs.mkdirSync(path.dirname(SESSION_UA_FILE), { recursive: true });
+    fs.writeFileSync(SESSION_UA_FILE, JSON.stringify(Object.fromEntries(sessionUaBySource), null, 2) + '\n', 'utf8');
+  } catch (e) {
+    console.warn(`[yuedu] 过闸 UA 落盘失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+/** 写入 + 落盘（`setVerifyUaSink` / 验证码回收都走这一条，避免两处各写一遍） */
+function setSessionUa(sourceId: string, ua: string): void {
+  if (!sourceId || !ua) return;
+  sessionUaBySource.set(sourceId, ua);
+  persistSessionUa();
+}
+loadSessionUa();
+const sessionUaOf = (id: string): string | undefined => sessionUaBySource.get(id);
+
+/** `#746` 键值存储文件（子进程只读同一份；写回统一由主进程执行） */
+const KV_FILE = process.env.YUEDU_KV_FILE ?? path.join(DATA_DIR, 'kv.json');
+/**
+ * `#757` E：把「文件 KV」本体单独留一份引用 —— 加解密包装层（`createVaultStore`）只暴露
+ * `get/set/delete`，拿不到 `stats()/flushSync()`；`/api/diag.kv` 与退出 flush 都要用本体。
+ */
+const kvStore = createFileKeyValueStore(KV_FILE);
+const hubKvStore = createVaultStore(kvStore);
+
+/** `#668` 先声明后赋值：`antibotPreflight` 要回调 `hub` 自己（清关状态唯一真源），
+ *  直接 `const hub = new EngineHub({ antibotPreflight: () => hub.… })` 会形成类型自引用（TS7022）。 */
+let hub!: EngineHub;
+hub = new EngineHub({
+  sessionUaOf,
+  timeoutMs: 60_000, // Legado callTimeout（HttpHelper.kt:62）
+  /**
+   * `#608` **单个动作的总超时**（默认 120s，可用 `YUEDU_RUN_TIMEOUT_MS` 覆盖）。
+   *
+   * 为什么要有：HTTP 请求必须有界，否则慢源把一次 `/api/run` 挂死几分钟，前端心跳判「服务离线」。
+   * 与上游的差异：上游只有**单请求** `callTimeout=60s`，没有动作总预算 ⇒ 慢源在 App 里能一直等。
+   * 所以这个值是「产品取舍」而不是移植缺失：网络差/慢站多时调大即可（毫秒）。
+   */
+  ...(Number(process.env.YUEDU_RUN_TIMEOUT_MS) > 0
+    ? { runTimeoutMs: Number(process.env.YUEDU_RUN_TIMEOUT_MS) }
+    : {}),
+  // M4：worker 池沙箱 —— ctx.sandbox 的 JS 在独立线程执行，硬超时自动 terminate
+  sandbox: createWorkerSandboxPool({ size: 4, defaultTimeoutMs: 10_000, memoryLimitMb: 256 }),
+  webRenderer,
+  /**
+   * `#676` `java.webView(html, url, js)` → 真浏览器三段 CDP
+   * （navigate(base) → setDocumentContent → evaluate(returnByValue)）。
+   * 这是爱看吧这类「注入脚本 + 同步 XHR」的源能读到正文的唯一通道。
+   */
+  renderHtmlScript: (html: string, baseUrl: string, js: string, sid: string) =>
+    renderHtmlScript(html, baseUrl, js, { sourceId: sid }),
+  /**
+   * `#727` `java.getVerificationCode(imageUrl)`：
+   * 拉起/复用该源常驻 Chromium（屏幕外）→ 桌面端内置窗口显示验证码画面 → 用户输入 →
+   * 回收 Cookie（与登录窗同一落点）→ 把 code 返回给脚本。60s 超时/关窗取消都会 reject。
+   */
+  verificationCode: (imageUrl: string, sourceId: string) => {
+    /**
+     * 收割 Cookie 的域候选要把**源站**带上：验证码图常挂在 CDN/第三方域，
+     * 只按图片地址筛会把「本次页面加载新种的源站 Cookie」一起丢掉（见 verification-code.ts）。
+     */
+    const raw = hub.sources.get(sourceId)?.raw as Record<string, unknown> | undefined;
+    const srcUrl = String(raw?.['bookSourceUrl'] ?? '');
+    return requestVerificationCode(sourceId, imageUrl, { hosts: harvestHosts([imageUrl, srcUrl]) });
+  },
+  /**
+   * `#481` **反爬自动重放**：引擎请求撞 403/503 + WAF 特征页 ⇒ 用该源的 CDP 常驻会话
+   * 渲染重放（同一会话 = 带着登录态/已过的人机验证），并把会话 cookie 回收进源 CookieJar
+   * （best-effort，落 COOKIES_FILE）。环境开关：`YUEDU_ANTIBOT_REPLAY=0` 关闭。
+   */
+  antibotReplay:
+    String(process.env.YUEDU_ANTIBOT_REPLAY ?? '').toLowerCase() === '0'
+      ? undefined
+      : async (url, sourceId, ctx) => {
+          /**
+           *  **后台任务撞 CF ⇒ 不起有头、静默跳过**（用户实测的真凶：
+           * 每 60min 遍历书架逐本拉 detail，13txt 那本一撞 CF 就弹出 Chromium —— 而用户根本没在操作）。
+           * 后台任务拿到的是「本轮这源没有新内容」，用户主动访问时才会起有头 + 弹验证浮层。
+           */
+          if (ctx?.background) {
+            console.warn(
+              `[hub] antibot: 后台任务撞 WAF ⇒ 跳过（不起有头）· ${sourceId} · ${maskUrlQuery(String(url)).slice(0, 90)}`,
+            );
+            return null;
+          }
+          /**
+           * `#946` **资源类 URL 不起有头**（用户实测：体检 qyyuapi 三源时弹出 Chromium，打开的是
+           * `https://<host>/dy/js/…/sortUrl.js` 这种脚本原文）。
+           *
+           * 为什么必须拦：那些 URL 是源的 `jsLib`/`sortUrl` 外链脚本，要的是**文件字节**，
+           * 不是渲染后的 HTML；开浏览器既拿不到 cookie，也解决不了「本机到该 host 时通时不通」。
+           * 正确做法是 `jslib-mirror` 兜底（`packages/core/src/net/jslib-mirror.ts`）：
+           * 网络失败读 `data/jslib-mirror/<host>/<path>`，连续失败到阈值再提示用户手动放文件。
+           */
+          if (/\.(?:js|mjs|css|map|json|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|mp4|m4s|ts|m3u8)(?:\?|#|$)/i.test(String(url))) {
+            if (process.env['YUEDU_ANTIBOT_DEBUG']) {
+              console.warn(`[hub] antibot: 资源类 URL 不起有头 · ${sourceId} · ${maskUrlQuery(String(url)).slice(0, 90)}`);
+            }
+            return null;
+          }
+          /**
+           *  实现**只留一份**：有头过盾的完整流程在 ；
+           * 这里只补「撞盾后要不要开内嵌验证窗」这一条调用方差异。
+           */
+          const r = await antibotPassPage(url, sourceId, { openVerification: true });
+          return r.html ? { html: r.html } : null;
+        },
+
+  /**
+   * `#519` **已清关 host 直接渲染**：`clearedHosts` 记录「该 host 最近一次渲染成功」，
+   * 30 分钟内对该 host 的新 URL 不再先发一次注定 403 的 HTTP（实测 Node fetch 对 13txt
+   * 恒 403，curl 同期 200 —— 差异是 TLS 指纹），直接进重放，省一次往返。
+   */
+  antibotPreflight: (url: string): boolean => hub.isClearedFor(url),
+  // 共享存储（落盘）：源变量（七猫分组）、发现页输入（infoMap）等按源状态必须跨请求存活。
+  // 路径统一走 DATA_DIR（= REPO_ROOT/data，可用 YUEDU_DATA_DIR 覆盖）——REPO_ROOT 由
+  // findRepoRoot 按 pnpm-workspace.yaml 定位，不再靠 __dirname 上跳层数（曾落到盘根）。
+  // `#616`：登录信息/登录头**落盘加密**（上游 `BaseSource.kt:255-325` 的 AES `userInfo`）；
+  // 包在存储层 ⇒ 引擎侧 6 处读写点无需改动，也不会漏。
+  // `#746` B1：`hubKvStore` 同时是「子进程写回」的唯一执行点（单写者：子进程只发起，主进程落盘）。
+  storage: hubKvStore,
+});
+hub.registerEngine(new LegadoEngine());
+hub.registerEngine(new MacCmsEngine());
+hub.registerEngine(new RssEngine());
+// `#891` S6：jar 源需要 JVM 侧车。惰性创建（首个 jar 请求才编桩/起进程），
+// 常驻进程在 server 关闭时释放。
+const sidecarAssets = resolveSidecarAssets({ repoRoot: REPO_ROOT });
+if (sidecarAssets.missing) {
+  // 不阻断启动：不碰 jar 源的用户完全用不到它。但必须在日志里点名找过哪些位置，
+  // 否则「发布版 jar 源全红、开发机全绿」这类事故要花很久才能定位。
+  console.log(
+    `[tvbox-jar] ⚠️ 未找到 sidecar 资产（jar 源将报「缺少适配层」）。找过：\n  ${sidecarAssets.tried.join('\n  ')}`,
+  );
+} else {
+  console.log(`[tvbox-jar] 适配层资产：${sidecarAssets.dir}`);
+}
+/**
+ * `#964` 资产索引：jar / 脱壳产物 统一登记到 `data/assets/manifest.json`。
+ * 服务端与 jar 运行时**共用同一个实例**（同一份 manifest，避免并发写坏）。
+ */
+/**
+ * `#964` TTL 配置落盘 `data/assets/config.json`（`{ttlDays}`）。读坏 ⇒ 默认 7 天。
+ * 只允许 `3/7/30/0`（0=永久），与设置页选项一致。
+ */
+function assetConfigFile(): string {
+  return path.join(DATA_DIR, 'assets', 'config.json');
+}
+function readAssetTtlDays(): number {
+  try {
+    const j = JSON.parse(fs.readFileSync(assetConfigFile(), 'utf8')) as { ttlDays?: unknown };
+    const n = Number(j.ttlDays);
+    return (ASSET_TTL_DAYS as readonly number[]).includes(n) ? n : DEFAULT_ASSET_TTL_DAYS;
+  } catch {
+    return DEFAULT_ASSET_TTL_DAYS;
+  }
+}
+
+const assetStore = new AssetStore({
+  root: DATA_DIR,
+  defaultTtlMs: ttlDaysToMs(readAssetTtlDays()),
+});
+const tvboxJarRuntime = createTvboxJarRuntime({
+  cacheRoot: path.join(DATA_DIR, 'tvbox-assets'),
+  assets: assetStore,
+  // `#893` 网盘 cookie：每次 prepare 现读配置（用户改完立即生效，不用重启）
+  cookies: () => loadTvboxCookies(DATA_DIR),
+  sidecarAssets: sidecarAssets.dir,
+  onLog: (m: string) => console.log(`[tvbox-jar] ${m}`),
+});
+// `#891` E：py 源需要 CPython 侧车（本地资产 / 在线 .py / 本地包 → 子进程）
+const pySidecarAssets = resolvePySidecarAssets({ repoRoot: REPO_ROOT });
+if (pySidecarAssets.missing) {
+  console.log(
+    `[tvbox-py] ⚠️ 未找到 CPython 侧车资产（py 源将报「缺少 runner」）。找过：\n  ${pySidecarAssets.tried.join('\n  ')}`,
+  );
+} else {
+  console.log(`[tvbox-py] 侧车资产：${pySidecarAssets.dir}`);
+}
+const tvboxPyRuntime = createTvboxPyRuntime({
+  cacheRoot: path.join(DATA_DIR, 'tvbox-assets'),
+  assetsDir: pySidecarAssets.dir,
+  assets: tvboxAssets,
+  packages: tvboxPackages,
+  onLog: (m: string) => console.log(`[tvbox-py] ${m}`),
+});
+  hub.registerEngine(new TvBoxEngine({
+    jarRuntime: tvboxJarRuntime,
+    pyRuntime: tvboxPyRuntime,
+    // 用户自备解析接口：每次播放读一次配置（文件很小，省掉失效缓存的问题）
+    resolveParse: (target: string) => buildParseUrl(loadTvboxParse(DATA_DIR).parseUrl, target),
+    // `#891` C4：catvod 的相对依赖（`./lib/cat.js`）——本地资产按文件名、本地包按包内路径
+    catvodModuleLoader: createCatvodModuleLoader({ assets: tvboxAssets, packages: tvboxPackages }),
+  }));
+hub.registerEngine(new DemoEngine());
+// 演示源：仅供本地 UI 验证完整链路（不参与真实解析）
+hub.importSource(
+  { name: '演示源', kind: 'demo' },
+  { id: 'demo', preferred: 'demo', state: { enabled: true, searchEnabled: true, exploreEnabled: true } },
+);
+
+// ---------------------------------------------------------------------------
+// R45：源级 Cookie（加密落盘 / Set-Cookie 回收 / 启动恢复）与有头过盾
+// ---------------------------------------------------------------------------
+/**
+ * `#616` **Cookie 落盘加密**：`cookies.json` 里是 `cf_clearance` / 登录 session，
+ * 价值等同密码，明文落盘等于「把钥匙放在门垫下」（备份/分享/目录拷贝一次就漏）。
+ * 实现已原样搬到 `source-cookies.ts`（R45）：`persist()` 是唯一写入口，`read()` 兼容旧明文
+ * 就地加密、解不开则改名留档。
+ */
+const sourceCookies = createSourceCookies({ hub, dataDir: DATA_DIR });
+const {
+  file: COOKIES_FILE,
+  persist: persistSourceCookies,
+  mergeSetCookie: mergeSetCookieIntoSource,
+  restore: restoreSourceCookies,
+} = sourceCookies;
+
+/**
+ * `#564` 有头过盾（唯一实现）已原样搬到 `antibot-pass.ts`（R45）。
+ *
+ * `popupCooldownAt` 单独暴露：删源级联要清掉该源的弹窗冷却时间戳（`#668`），
+ * 否则新导入的同 id 源 2 分钟内点不开验证窗。
+ */
+const antibot = createAntibotPass({
+  hub,
+  persistSourceCookies,
+  lastClientOf,
+  lastOpenedVerify,
+  verificationFingerprint,
+});
+const antibotPassPage = antibot.passPage;
+
+// `#386` 引擎系统代理：独立文件持久化（`#238` 纪律——配置不进 300ms 防抖 KV），启动即恢复
+const NETWORK_PROXY_FILE = process.env.YUEDU_NETWORK_PROXY_FILE ?? path.join(DATA_DIR, 'network-proxy.json');
+function loadNetworkProxyConfig(): { enabled: boolean; url: string } {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(NETWORK_PROXY_FILE, 'utf-8')) as { enabled?: boolean; url?: string };
+    return { enabled: cfg.enabled === true, url: typeof cfg.url === 'string' ? cfg.url : '' };
+  } catch {
+    return { enabled: false, url: '' };
+  }
+}
+{
+  const cfg = loadNetworkProxyConfig();
+  if (cfg.enabled) {
+    const r = applySystemProxy(true, cfg.url);
+    console.log(`[yuedu] 系统代理已恢复：${r.ok ? (cfg.url ? maskUrlQuery(cfg.url) : '(环境变量)') : `失败 ${r.error ?? ''}`}`);
+  }
+}
+function saveNetworkProxyConfig(cfg: { enabled: boolean; url: string }): void {
+  try {
+    fs.mkdirSync(path.dirname(NETWORK_PROXY_FILE), { recursive: true });
+    fs.writeFileSync(NETWORK_PROXY_FILE, JSON.stringify(cfg, null, 2), 'utf-8');
+  } catch (e) {
+    console.warn(`[yuedu] 系统代理配置写盘失败：${String((e as Error)?.message ?? e)}`);
+  }
+}
+
+const LOGIN_INFO_FILE = process.env.YUEDU_LOGIN_INFO_FILE ?? path.join(DATA_DIR, 'login-info.json');
+if (fs.existsSync(LOGIN_INFO_FILE)) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(LOGIN_INFO_FILE, 'utf-8')) as Record<string, Record<string, string>>;
+    let n = 0;
+    for (const [id, info] of Object.entries(saved)) if (hub.setSourceLoginInfo(id, info)) n++;
+    console.log(`[yuedu] 已恢复 ${n} 个源的登录信息（账号/密码）`);
+  } catch {
+    /* 忽略坏文件 */
+  }
+}
+
+// ---- 源库（`#651` **单一存储**；旧的「文件源目录 + JSON 覆盖层」已退役）----
+/**
+ * `#651` 运行时唯一的源存储 = `data/yuedu.db` 的 `sources` / `sources_trash`。
+ *
+ * 为什么换掉旧的两处（`data/sources/book-482/*.json` + `data/imported-sources.json`）：
+ *  · 同一个源可能在两处各存一份、id 还不一样（实测 速读谷 / 📚木里聚合）⇒ 按名字只翻一处
+ *    就会「找不到源文件」——这正是用户报的原话；
+ *  · 目录形态要求「文件名即 id」，而文件名必须 `safeSourceId` 安全化（多对一）⇒ **身份被文件名绑架**，
+ *    id 会漂移。上游 legado 没有这个概念：`book_sources` 表 + `bookSourceUrl` 主键。
+ * @see ../packages/core/src/source-store/sqlite.ts  （上游逐条对照 + 2000 源实测）
+ * @see ./source-db.ts                                （hub 适配层，方法名与旧覆盖层一一对应）
+ */
+const SOURCE_DB_FILE = process.env.YUEDU_SOURCE_DB ?? path.join(DATA_DIR, 'yuedu.db');
+const sourceDbOpen = SourceDb.open({ file: SOURCE_DB_FILE });
+for (const w of sourceDbOpen.warnings) console.warn(`[yuedu] ⚠️ ${w}`);
+
+const IMPORTED_FILE = process.env.YUEDU_IMPORTED_FILE ?? path.join(DATA_DIR, 'imported-sources.json');
+
+/**
+ * 首次启动（表空）时只做一件事：**搬迁旧数据**（目录 + 覆盖层，一次性、幂等）。
+ *
+ * 不再有「种子文件」这一路：`#1042` 起**安装即空库**，所有源一律由使用者自己导入
+ * （界面导入 / `node scripts/src.mts import <文件>`）。理由：
+ *  ① 发布包本来就不带任何源，种子只在本机开发时存在 ⇒ 两套行为没有意义；
+ *  ② 静默铺底会让用户分不清「我自己导入的」和「软件替我塞的」。
+ * 空库不是错误，但**必须喊出来**（静默空库会让用户以为「源全丢了」）。
+ */
+
+if (sourceDbOpen.db.count() === 0) {
+  /**
+   * 只扫**真实旧数据**（`data/sources/book-*` 与老 CMS 目录）；`tests/` 已整体删除，
+   * 不存在「误把测试夹具当用户源搬进库」的可能了（`#560` 的坑）。
+   */
+  const legacyDirs = legacySourceDirs();
+  const hasLegacy = fs.existsSync(IMPORTED_FILE) || legacyDirs.some((d) => fs.existsSync(d));
+  if (hasLegacy) {
+    /**
+     * 搬迁的**去重规则**（见 `source-migrate.ts` 头注）：同一 `bookSourceUrl` 以目录源为准，
+     * 因为书架 `books.origin` 引用的是目录源的 id（实测速读谷有 9 本书挂在它上面）。
+     */
+    migrateLegacySources({
+      db: sourceDbOpen.db,
+      dirs: legacyDirs,
+      ...(fs.existsSync(IMPORTED_FILE) ? { overlayFile: IMPORTED_FILE } : {}),
+      log: (m) => console.log(`[yuedu] ${m}`),
+    });
+  }
+  if (sourceDbOpen.db.count() === 0) {
+    console.warn(
+      `[yuedu] ⚠️ 源库为空（${SOURCE_DB_FILE}）：安装即空库是预期状态，所有源由使用者自己导入。` +
+        `用界面导入，或 node scripts/src.mts import <文件>。`,
+    );
+  }
+}
+
+const sourceLayer = new SourceDbLayer(sourceDbOpen.db, hub);
+const ov = sourceLayer.apply();
+
+// `#483`：源都注册完了才恢复 Cookie（顺序错了会静默全丢，见上面 restoreSourceCookies 的说明）
+restoreSourceCookies();
+
+/**
+ * `#560` 的教训保留在这里：**起服务必须把「源从哪来、有多少」喊出来**。
+ * 旧版喊的是目录（`BOOK_DIR`），现在喊的是库文件 + 条数 + 回收站条数。
+ */
+console.log(
+  `[yuedu] 源库：${SOURCE_DB_FILE}（${sourceLayer.size} 条 · 回收站 ${sourceLayer.removedIds().length} 条）` +
+    `；本次装载 ${ov.restored} 条` +
+    (ov.failed ? ` / 失败 ${ov.failed}` : '') +
+    `；引擎：${hub.registry.list().map((e) => e.kind).join(', ')}`,
+);
+
+/**
+ * `#746` B1：**批处理子进程**（源体检 / 静态校验 / 批量在线校验）。
+ *
+ * 为什么搬：这三条路径会跑源 JS + 同步 HTTP（`l1-eval`/`sync-http`），批量时把主线程按死
+ * ⇒ 用户侧表现为「看目录时服务卡住」。搬到独立进程后主线程只剩 IPC 收发。
+ *
+ * 单写者（B1）：子进程只读 `yuedu.db` / `kv.json`；它的 set/delete 经 `onKvWrite` 回到
+ * `hubKvStore` 执行，**落盘只发生在主进程**。体检结果/源标记同理（子进程只回结果）。
+ *
+ * 关停：`YUEDU_BATCH_PROCESS=0` ⇒ 所有调用点回落旧的同进程实现（行为与 `#746` 之前一致）。
+ */
+const batchRunner: BatchRunner = createBatchRunner({
+  env: {
+    YUEDU_DATA_DIR: DATA_DIR,
+    YUEDU_SOURCE_DB: SOURCE_DB_FILE,
+    YUEDU_KV_FILE: KV_FILE,
+    YUEDU_COOKIES_FILE: COOKIES_FILE,
+    // 子进程不跑定时巡检（巡检调度只在主进程）
+    YUEDU_DOCTOR_PATROL: '0',
+  },
+  log: (m) => console.log(m),
+  onKvWrite: (k, v) => {
+    void (v === null ? hubKvStore.delete(k) : hubKvStore.set(k, v));
+  },
+  /**
+   * `#753` B2：子进程登录产出的 Cookie 回来 —— **主进程是唯一物理写者**。
+   *  · 子进程只回**该源**的 map（不回整份 cookies.json），这里合并进 CookieJar 再统一落盘；
+   *  · 登录路由在 B2 路径下**不再自己** `persistSourceCookies()`（同一键只有一条写入发起路径）。
+   */
+  onCookieWrite: (sourceId, cookies) => {
+    if (cookies) hub.mergeSourceCookies(sourceId, cookies);
+    else hub.setSourceCookies(sourceId, '');
+    persistSourceCookies();
+  },
+});
+if (batchProcessEnabled()) {
+  console.log(`[batch] B1 批处理子进程已启用（YUEDU_BATCH_PROCESS=${process.env['YUEDU_BATCH_PROCESS'] ?? '默认开'}）`);
+}
+if (b2ProcessEnabled()) {
+  console.log('[batch] B2 重活下放已启用（YUEDU_B2_PROCESS=1）：登录求值→子进程，源变更→reload+版本闸');
+  /**
+   * **B2 预热**：子进程第一次任务要装载 763 源（实测 8~10s）。启动后在空闲时先付掉这笔钱，
+   * 免得用户第一次点「登录」等 10s（`[stall] slow（循环仍活）` 那条就是这么来的）。
+   * 失败只记日志 —— 下次真实任务会重启并装载。
+   */
+  setTimeout(() => {
+    const t0 = Date.now();
+    void batchRunner
+      .run('warmup')
+      .then((r) => console.log(`[batch] B2 预热完成：${JSON.stringify(r)} · ${Date.now() - t0}ms`))
+      .catch((e) => console.warn(`[batch] B2 预热失败（不影响功能）：${e instanceof Error ? e.message : String(e)}`));
+  }, 1500).unref?.();
+}
+
+/**
+ * 源改动统一落盘入口（**只有一条路**）：
+ *  · raw  → 整行写回源库（`remember` 排队 + `persist` 一次事务）
+ *  · state→ 同一行三个列，不再有「文件源开关寄存在覆盖层」的第二套映射
+ */
+function persistSource(id: string): void {
+  sourceLayer.remember(id);
+  sourceLayer.persist();
+}
+
+/**
+ * `#753` B2：源库变更后的**子进程失效钩子**。
+ *
+ * 只在「用户改了源」的路径上调（导入 / 编辑保存 / 删除 / 恢复 / 开关）——
+ * 批量校验的回放打标（`persistSource`）**不算**：那会每跑完一个校验任务就 bump 版本、
+ * 让子进程丢一次快照（下次任务白付 6s 冷启动）。
+ *
+ * 版本号递增后：
+ *  · 已有子进程 ⇒ 推 `reload`，在飞任务结束后丢 hub 快照；
+ *  · 没有子进程 ⇒ 下次 fork 的第一次任务带新版本；
+ *  · 在飞任务的结果版本已旧 ⇒ 到主进程被 `stale` 闸**丢弃**（不会把旧快照结果写回新状态）。
+ *  `YUEDU_B2_PROCESS` 关时调用仍安全（只是多一次版本号自增，没人消费；不给子进程推送也无人订阅）。
+ */
+function markSourcesChanged(reason: string): void {
+  if (!b2ProcessEnabled()) return;
+  batchRunner.notifySourcesChanged(reason);
+}
+
+// ---------------------------------------------------------------------------
+// Fastify
+// ---------------------------------------------------------------------------
+// R23 SRV-08：全局 bodyLimit 从 256MB 降到 16MB（普通端点不该能收几百 MB）；
+// 大源合集/备份走 64MB —— 见 `body-limits.ts` 与对应路由的 `bodyLimit` 选项。
+const app = Fastify({ logger: false, bodyLimit: BODY_LIMIT_DEFAULT });
+
+/**
+ * R87 `P1-2` **入站来源校验**（评审 `docs/ref/R86-auth-review.md` 方案 B）。
+ *
+ * 挂在 CORS 之前：CORS 只防「跨源读」，这里补「跨源写」与「DNS rebinding 读」。
+ * 两道闸 + 例外清单全在 `inbound-guard.ts`（纯函数，可单测）；`YUEDU_HOST_GUARD=0` 整体回退。
+ */
+const INBOUND_GUARD_ON = process.env.YUEDU_HOST_GUARD !== '0';
+app.addHook('onRequest', async (req, reply) => {
+  const v = inboundVerdict({
+    method: req.method,
+    url: req.url,
+    host: req.headers.host,
+    origin: req.headers.origin,
+    enabled: INBOUND_GUARD_ON,
+  });
+  if (v.ok) return;
+  warnInboundReject(v, { method: req.method, url: req.url, host: req.headers.host, origin: req.headers.origin });
+  countRejected(v.error); // R89 `P2-3`：拒绝也进 `/api/diag.counters`
+  void reply.code(403).send({ ok: false, error: v.error, message: v.message });
+  return reply;
+});
+
+// CORS：**白名单，不是通配**。判据与理由见 `cors.ts`（那里能测；本文件有 app.listen 副作用、不可测）。
+// 一句话版：原先是 `*` 且 `/api` 无鉴权 ⇒ 本机任意网页能读走用户数据与源登录凭据；
+// 而前端全部走相对路径 `/api`（开发走 vite proxy、生产同源）⇒ 收紧后合法路径一个都不受影响。
+app.addHook('onRequest', async (req, reply) => {
+  const allow = corsOriginFor(req.headers.origin);
+  if (allow) {
+    reply.header('Access-Control-Allow-Origin', allow); // 回显来源，**不是 `*`**
+    reply.header('Vary', 'Origin');
+    reply.header('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    reply.header('Access-Control-Allow-Headers', 'content-type');
+  } else {
+    // `#375` 沙箱 iframe 对 `/api/proxy` 的预检放行（`#326` GET 特例的预检半边）。
+    // 判据与安全论证见 `cors.ts` 的 `corsPreflightFor` —— 不满足特例 ⇒ 依旧一个头都不加。
+    const pre = corsPreflightFor(
+      req.headers.origin,
+      req.method,
+      req.url,
+      req.headers['access-control-request-headers'],
+    );
+    if (pre) for (const [k, v] of Object.entries(pre)) reply.header(k, v);
+  }
+  // ★ 不在白名单 ⇒ **一个 CORS 头都不加**，浏览器据此拒绝把响应交给调用方。
+  //  （服务端没法阻止请求本身；能阻止的是「被跨源页面读到」。被拦下的写入也会因预检失败而不发生。）
+  if (req.method === 'OPTIONS') reply.code(204).send();
+});
+
+/* `#477`（2026-10-16）：**全请求埋点** —— TTY 日志之外仍有 5~70s 同步停摆
+   （`recover ms=17367/62313/70562`），`diag.blocks` 只对得上 `data-persist`(912ms) ⇒
+   还有一条**未埋点的同步路径**，发生在 listen 后 / 首次请求。
+   把**每个请求**都变成一个可追踪动作：停摆发生时，看门狗快照（`inflightSnapshot`）
+   就能直接点名「卡死时在飞的是哪个请求」—— 首要嫌疑是静态文件服务的
+   `fs.readFileSync`（server-bundle 18MB / web dist assets，首访 + Defender 扫描），
+   但**先取证再定罪**。收尾走 onSend + onResponse 双保险（trackEnd 幂等，重复调用无害）。 */
+type StallEnd = { __stallEnd?: () => void; __t0?: number };
+app.addHook('onRequest', async (req) => {
+  const r = req as unknown as StallEnd;
+  r.__stallEnd = trackStart(`req ${req.method} ${maskUrlQuery(String(req.url)).slice(0, 90)}`);
+  // R61：慢路由 top-10（按路由归一，见 `route-timings.ts`）
+  r.__t0 = Date.now();
+});
+/* R95（O2b）：**API 文本响应按需 gzip** —— R94 首屏 562 kB 里最大一笔是 `/api/user`（321.5 kB，
+   全未压缩）。判据/边界一律在 `reply-compress.ts`（含「流与 SSE 绝不压」「已有 content-encoding
+   不二次编码」「`Vary` 追加而不是覆盖」）；这里只挂 hook。
+   ★ 必须是**回调式** hook：async hook 会与「onRequest 阶段提前发送的 CORS 预检」抢状态码
+     （详见 `reply-compress.ts` 里那段教训）。
+   位置：**在** `trackEnd` 之前 —— 压缩耗时应算进这条请求的在飞时间，而不是落在埋点之后。 */
+app.addHook('onSend', (req, reply, payload, next) => compressReplyOnSend(req, reply, payload, next));
+app.addHook('onSend', async (req) => {
+  (req as unknown as StallEnd).__stallEnd?.();
+});
+app.addHook('onResponse', async (req, reply) => {
+  const r = req as unknown as StallEnd;
+  r.__stallEnd?.();
+  if (typeof r.__t0 === 'number') recordRoute(req.method, String(req.url ?? '/'), Date.now() - r.__t0);
+  // R89 `P2-3`：吞吐事实（方法 / 状态类）；`/api/diag.counters` 读它，`?reset=1` 清零
+  countResponse(req.method, reply.statusCode);
+});
+
+/**
+ * R23 `SRV-05` **统一错误形状**（只收 3 类，业务形状一律不动）。
+ *
+ * 改前：非法 JSON 走 Fastify 默认体（`FST_ERR_CTP_INVALID_JSON_BODY` 这种内部码直接漏给前端）、
+ * 未知路由是默认 404、未捕获异常没有 request id —— 前端拿到三套互不相同的形状。
+ *
+ * 现在统一为：
+ * ```
+ * { error: { code, message, detail? }, requestId }
+ * ```
+ * · `code` 是**稳定**串（`BAD_JSON` / `NOT_FOUND` / `INTERNAL_ERROR` / `PAYLOAD_TOO_LARGE`）；
+ * · `requestId` 直接用 Fastify 自带的 `request.id`（默认自增，`logger:false` 也存在）；
+ * · **只覆盖**：① 非法 JSON 400、② 未知路由 404、③ 未捕获异常 500（外加 bodyLimit 413，
+ *   否则超限会漏出 Fastify 默认体）；
+ * · 业务路由自己 `reply.code(200).send({error:...})` / `reply.code(4xx).send({error:'CODE'})`
+ *   一个字节都不改（`setErrorHandler` 只在「抛出」时生效，正常 `send` 不经过它）。
+ *
+ * 注册位置在**所有路由之前**，但不新增任何中间件/路由，`printRoutes` 不变（golden 0 diff）。
+ */
+type ErrorEnvelope = { error: { code: string; message: string; detail?: unknown }; requestId: string };
+
+const errorEnvelope = (req: FastifyRequest, code: string, message: string, detail?: unknown): ErrorEnvelope => ({
+  error: { code, message, ...(detail === undefined ? {} : { detail }) },
+  requestId: String(req.id),
+});
+
+app.setErrorHandler<FastifyError>((err, req, reply) => {
+  const code = String((err as { code?: unknown }).code ?? '');
+  const status = Number((err as { statusCode?: unknown }).statusCode ?? 0);
+  // ① 非法 JSON / 解析失败
+  if (code === 'FST_ERR_CTP_INVALID_JSON_BODY' || code === 'FST_ERR_CTP_EMPTY_JSON_BODY') {
+    return reply.code(400).send(errorEnvelope(req, 'BAD_JSON', '请求体不是合法 JSON'));
+  }
+  // bodyLimit 超限（SRV-08 的 16MB / 64MB 分路由）同样不允许漏出 Fastify 默认体
+  if (code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+    return reply.code(413).send(errorEnvelope(req, 'PAYLOAD_TOO_LARGE', '请求体超过上限'));
+  }
+  // 其余 4xx（不支持的 content-type、路由自抛的 4xx）：沿用状态码，错误码沿用 Fastify 的稳定 code
+  if (status >= 400 && status < 500) {
+    return reply.code(status).send(errorEnvelope(req, code || 'BAD_REQUEST', err.message));
+  }
+  // ③ 未捕获异常：对外只给通用文案（不泄漏内部栈），细节进日志并用 requestId 关联
+  console.error(`[yuedu] 未捕获异常 requestId=${String(req.id)}：${err?.stack ?? err?.message ?? String(err)}`);
+  return reply.code(500).send(errorEnvelope(req, 'INTERNAL_ERROR', '服务端内部错误'));
+});
+
+/** ② 未知路由（非 `/api/*` 且非 SPA 兜底能接的方法，如 POST /whatever） */
+app.setNotFoundHandler((req, reply) =>
+  reply.code(404).send(errorEnvelope(req, 'NOT_FOUND', '路由不存在', { method: req.method, path: req.url })),
+);
+
+function publicSource(s: ReturnType<EngineHub['listSources']>[number]): SourceInfo {
+  const raw = (s.raw ?? {}) as Record<string, unknown>;
+  const str = (k: string) => (typeof raw[k] === 'string' ? (raw[k] as string) : undefined);
+  const num = (k: string) => (typeof raw[k] === 'number' ? (raw[k] as number) : undefined);
+  return {
+    id: s.id,
+    kind: s.kind,
+    name: s.name,
+    /**
+     * `#335` **源的源地址**（`bookSourceUrl` / `sourceUrl`）。
+     * 为什么必须下发：`id` 是它**有损规范化**后的形态（路径里的 `/` 也被换成 `_`），
+     * 反解不回原地址；而「网页型订阅源直接打开阅读页」需要**原地址**去取页。
+     */
+    url: str('bookSourceUrl') ?? str('sourceUrl') ?? '',
+    /**
+     * `#307` **源图标** —— 用户口径：「legado 订阅源有 `sourceIcon` 项，如果设置了，
+     * 应加载该地址指向图标；加载失败，或未设置：按我们目前的形式（首字母头像）」。
+     *
+     * ★ 字段出处（已核实，不猜测）：上游 `RssSource.sourceIcon`（`RssSource.kt:21`）。
+     *   `BookSource` **没有**图标字段（grep `Icon` 零命中）⇒ 书源这边恒空、走首字母头像。
+     *   前端只负责「有就显示、失败就回落」，不认上游字段名。
+     */
+    icon: str('sourceIcon'),
+    state: s.state,
+    addedAt: s.addedAt,
+    group: str('bookSourceGroup') ?? str('group'),
+    customOrder: num('customOrder'),
+    respondTime: num('respondTime'),
+    comment: str('bookSourceComment'),
+    loginUrl: str('loginUrl'),
+    lastUpdateTime: num('lastUpdateTime'),
+    // 登录形态：none / url、config-url（开登录页）· js（执行脚本）· ui（loginUi 表单/按钮）
+    // ⚠️ 必须带 loginUi 一起判：`ui` 形态由 loginUi 决定（loginUrl 只是它内部的 login() 脚本）。
+    // 只传 loginUrl 时禁漫天堂这类源会被误报成 'js'，前端源列表的登录标记与实际对话框不一致。
+    /**
+     * `#979` 收尾：**JS 源（`mainJs`）的登录形态**。
+     * 这类源没有 `loginUrl` 字段 —— 登录能力写在脚本里：
+     *  · `loginUi` + `loginAction` 成对声明 ⇒ `ui`（动态登录界面，LoginUiV2）；
+     *  · 只有 `login()` ⇒ `js`（服务端直接跑）；
+     *  照抄 `isJsSource` / 能力判据会让「源列表的登录标记」与实际对话框不一致，所以这里同源判定。
+     */
+    ...(() => {
+      const mainJs = str('mainJs');
+      if (!mainJs) {
+        return {
+          loginKind: classifyLoginUrl(str('loginUrl'), str('loginUi')).kind,
+          loginNeedBrowser: classifyLoginUrl(str('loginUrl'), str('loginUi')).needBrowser,
+        };
+      }
+      const fns = new Set(
+        [...mainJs.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/[^\n]*/g, '$1 ').matchAll(
+          /(?:^|[;\n])\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g,
+        )].map((m) => m[1]!),
+      );
+      const hasUi = fns.has('loginUi') && fns.has('loginAction');
+      return { loginKind: hasUi ? 'ui' : fns.has('login') ? 'js' : 'none', loginNeedBrowser: false };
+    })(),
+    hasLoginInfo: Object.keys(hub.getSourceLoginInfo(s.id)).length > 0,
+    // 是否具备发现能力：对齐 Legado BookSourcePart.hasExploreUrl
+    // （`exploreUrl is not null and trim(exploreUrl) <> ''`）+ DAO「发现」查询的
+    // `enabledExplore = 1 and hasExploreUrl = 1`。ruleExplore 只是解析规则，
+    // 没有 exploreUrl 的源在 Legado 发现页里根本不出现。
+    /**
+     * ⚠️ 上面这条是 `exploreEnabled`（**用户开关**），与 `hasExplore`（**能力事实**）正交。
+     *    RSS 订阅源**没有**发现开关（上游 `RssSource` 无 `enabledExplore`，见 `#310`），
+     *    前端据此不为它渲染滑块；同时发现页对 rss **不读** `exploreEnabled`
+     *    （`apps/web/src/utils/source-gate.ts` 的 `exploreUsable`）——
+     *    否则该值一旦被写脏，源会从发现页消失却没有任何开关能恢复。
+     *
+     * `#310`：判据已抽到 `./source-caps.ts`（`computeHasExplore`）以便单测。
+     */
+    hasExplore: computeHasExplore(s.kind, raw),
+    /**
+     * `#293` **是否具备搜索能力**（源列表的「搜索」滑块 / 🔍 按钮、发现页的 ⌕ 搜索按钮
+     * 全部以它为准 —— 没有搜索规则的源点了也没结果，入口不该出现）。
+     *
+     * `#310`：判据已抽到 `./source-caps.ts`（`computeHasSearch`），
+     * 含「补上 `rss` 分支」的完整依据 —— 那边有单测（`src/__tests__/source-caps.test.ts`）。
+     */
+    hasSearch: computeHasSearch(s.kind, raw),
+    /**
+     * `#335` **网页型订阅源**（`singleUrl === true`）：点开就是一张网页，
+     * 发现页应对它「点源 ⇒ 直接打开阅读页」（判据唯一实现见 `source-caps.ts`）。
+     */
+    webViewOnly: computeWebViewOnly(s.kind, raw),
+    /**
+     * `#1008` **订阅源有没有正文规则**（`ruleContent` / `ruleDescription` 非空）。
+     * 发现页据此决定点文章时「跑规则」还是「加载原网页」（判据见 `source-caps.ts`）。
+     */
+    hasContentRule: computeHasContentRule(s.kind, raw),
+    /**
+     * `#404` **订阅源有「启动页」**（`startHtml` 非空）—— 发现页据此决定是否去调
+     * `action=start` 取启动页 HTML。判据唯一实现见 `source-caps.ts`（静态近似，
+     * 真值以 `start` 返回的 `html` 是否非空为准）。
+     */
+    hasStartPage: computeHasStartPage(s.kind, raw),
+    /**
+     * `#583` **源自绘 UI 的两个开关**（Legado `BookSource.customButton` / `eventListener`）：
+     *  · `customButton`   ⇒ 详情页应显示一枚「源按钮」，点击发 `clickCustomButton`；
+     *  · `eventListener`  ⇒ 源会处理 `callBackJs`（七猫：点书名/按钮弹书评面板）。
+     *
+     * 前端据此决定是否渲染按钮 —— 没有这两个开关的源一个像素都不多。
+     */
+    customButton: raw['customButton'] === true,
+    eventListener: raw['eventListener'] === true,
+    /**
+     * `#237` **源类型**（文本 / 音频 / 图片 / 文件 / 视频）—— 发现页与规则工坊的筛选下拉要用。
+     *
+     * ## 数据来源：上游 `BookSource.bookSourceType`（`BookSource.kt:41`，默认 0）
+     * ⚠️ **别和 `kind` 搞混**：`kind` 是**引擎**（legado / maccms / demo），
+     *   `sourceType` 才是**源产出的内容形态**。两者正交：maccms 源是 `video` 型，
+     *   legado 源可以是文本也可以是视频（红牛资源 `bookSourceType=2` 是图片型）。
+     *
+     * ## 映射照抄引擎侧 `mapKind`（`engine-legado/src/engine.ts:1217`）
+     * 1=音频 2=图片 3=文件 4=视频，**其余（含 0 / 缺省）= 文本**。
+     * ★ 为什么不直接让前端读 raw：raw 是**引擎私有结构**（maccms/demo 根本没有这个字段），
+     *   前端直接读等于把「上游字段名」泄漏到界面层，两边一漂移就出错。
+     *   CMS 源恒 `video`（AppleCMS 就是影视站）—— 这是**能力层面的事实**，不是配置。
+     */
+    // `#893m` 传 raw：TVBox 音乐源（「🎵┃库库┃音乐」这类）要判成 audio，
+    // 否则前端会把它交给视频播放浮层（详细判据见 `source-caps.ts` 的 `isTvBoxMusicSite`）。
+    sourceType: sourceTypeOf(s.kind, num('bookSourceType'), raw),
+    /**
+     * `#238` **是否处于置顶态** —— 由服务端的置顶名单决定（不是前端拿 `customOrder` 猜的）。
+     *
+     * 为什么必须服务端给：多源置顶时，好几个源的 `customOrder` 都比别的小
+     * ⇒ 前端「严格小于其余所有源」那种判据**只可能有一个**成立。
+     */
+    pinned: pinState.ids.includes(s.id),
+    /**
+     * `B6` **体检结果**（五态 + 质量分 + `deadUntil`）。
+     * 前端：源管理列表展示质量列/五态标记；搜索与换源的候选排序按 `effectiveSourceQuality`；
+     * `dead` 且未过期的源不参与搜索/换源（`isSourceHealthDeadActive`）。
+     */
+    health: sourceHealthStore.get(s.id),
+  };
+}
+
+
+// 列出已注册引擎
+// R47：桌面端注册/注销 WebViewProvider 渲染桥端口（`/api/internal/renderer`）搬到
+// `routes/system/renderer-bridge.ts`；`let renderBridgePort` 仍住本文件，按 getter/setter 注入。
+registerRendererBridgeRoute(app, {
+  getPort: () => renderBridgePort,
+  setPort: (port) => { renderBridgePort = port; },
+});
+
+// R42：两条轻量探针（`/api/engines` / `/api/health`）搬到 `routes/system/probes.ts`；
+// 注册位置不变（渲染桥之后、用户数据簇之前）。
+registerProbeRoutes(app, { hub });
+
+// 批4 C4-6：用户数据路由簇已拆到 `routes/user-data.ts`
+// （两段注册：`registerUserHealth` 与原位置一致；`registerUserData` 在 `#210` 运维块之后）
+const userDataRoutes = createUserDataRoutes(app, {
+  dataDir: DATA_DIR,
+  blobStore,
+  userStoreReady,
+  userStoreOr503,
+  cacheStore,
+  resolveImportInput,
+});
+userDataRoutes.registerUserHealth();
+
+/** 取用户数据存储；不可用时回 503 并返回 null（避免每个端点重复 try/catch） */
+async function userStoreOr503(reply: FastifyReply): Promise<UserDataStore | null> {
+  try {
+    const { store, degraded } = await userStoreReady;
+    // 降级（JSON 回落实现）对调用方是重要信息：性能差一个数量级，暴露在响应头里便于排查
+    if (degraded) reply.header('x-yuedu-user-store-degraded', '1');
+    return store;
+  } catch (e) {
+    void reply.code(503).send({
+      error: 'USER_STORE_UNAVAILABLE',
+      detail: String(e instanceof Error ? e.message : e),
+    });
+    return null;
+  }
+}
+
+/* ============================================================================
+ * `#210` 定时更新书架（调度器 + 端点见 /api/shelf-update*）
+ * 依赖注入：store 与 hub 都是本文件的既有单例，这里只包一层。
+ * ========================================================================== */
+const CRASH_LOG_DIR = path.join(DATA_DIR, 'logs');
+const shelfUpdater = new ShelfUpdater({
+  dataDir: DATA_DIR,
+  gapMs: 300,
+  listBooks: async () => {
+    const { store } = await userStoreReady;
+    return store.listBooks();
+  },
+  // ★ `#302` 两处修复（2026-10-06 用户实测「整轮 14 本全失败」）：
+  // ① detail 的 id 不能直接用书行的 bookUrl（那是 encodeItemKey 主键，含 `%00` 分隔符）——
+  //    maccms 书会 SELECTOR_MISS、legado 书 URL 前面多了 sourceId 段。先还原成引擎认识的 id。
+  // ② saveBook 传的是**补丁**（只有 bookUrl/type/lastCheck* 几个键），直接 upsert 会让
+  //    其余字段全是 undefined ⇒ node:sqlite 报「Provided value cannot be bound to SQLite
+  //    parameter 1」⇒ 凡是 detail 拉成功的书也全被记成失败。必须先取原行合并。
+  saveBook: async (b) => {
+    const { store } = await userStoreReady;
+    const cur = await store.getBook(b.bookUrl);
+    if (!cur) {
+      // 书在整轮跑到一半时被移出了书架：不复活、不硬造行（造行必然缺字段）——但必须留痕
+      console.warn(`[shelf-update] 书已不在书架，跳过写回：${b.bookUrl}`);
+      return;
+    }
+    await store.upsertBook(normalizeLocalBookOriginName({ ...cur, ...b }));
+  },
+  // detail 走 hub（护栏/池/trace/超时全部在那层生效）——这里只把「detail 的 id = bookUrl」钉死
+  fetchDetail: async (sourceId, bookUrl) =>
+    (await hub.run(
+      'detail',
+      sourceId,
+      {
+        action: 'detail',
+        id: detailIdFromBookUrl(bookUrl),
+      },
+      undefined,
+      // `#496` 书架定时更新是**后台任务** ⇒ 撞 WAF 时不要起有头（用户没在操作）
+      { background: true },
+    )) as UnifiedDetail,
+  recordCrash: (message) => void recordCrash('record', new Error(message), CRASH_LOG_DIR),
+});
+shelfUpdater.loadConfig(); // 启动即读配置并起 60s 懒时钟（读不到文件 = 默认开 / 60 分钟）
+
+userDataRoutes.registerUserData();
+
+// 列出已导入源
+/**
+ * `#756` C 前台在飞闸（`#747` 的 `foregroundBusy` 升级为可观测模块）。
+ * 维护者：`/api/run`、`/api/run/stream`、`/api/aggregate/search` 三条**交互**路径。
+ * ★ 新加交互路由时必须成对 `enter()/leave()` —— 漏一条就会复现「流式详情被图片解密拖到 8~9s」
+ * （受控实验：40 张 300ms 同步解密图 + `/api/run/stream`，详情 0.9s → 6.8~8.4s）。
+ *
+ * 批4 C4-7：声明位置前移到 system 簇注册之前（`createForegroundGate` 是纯构造、无副作用），
+ * 以便把它**按值**注入 `routes/system.ts`（`/api/diag` 的 `priority` 段与 `?reset=1` 要读同一实例）。
+ */
+const foregroundGate = createForegroundGate({ yieldMaxMs: 5_000 });
+
+/**
+ * `#747` 图片解密的串行闸 + 前台让路（实现已原样搬到 `image-decode-queue.ts`，R45）。
+ * 三条交互路径在飞时解密整体暂停（最长 5s），交互跑完再继续 ⇒ 图片变慢、API 不受拖。
+ */
+const queuedDecodeImage = createImageDecodeQueue({
+  gate: foregroundGate,
+  decodeImage: (sid, opts) => hub.decodeImage(sid, opts),
+});
+
+// 批4 C4-7 / Task5：运维 / 诊断 / 资源缓存 / 书架路由簇（`routes/system/*`）。
+// Task D：四段原本连续注册 ⇒ 交给 `routes/index.ts` 的 `registerSystemClusters` 一次装配（顺序不变）。
+registerSystemClusters(app, {
+  dataDir: DATA_DIR,
+  assetStore,
+  assetConfigFile,
+  readAssetTtlDays,
+  hub,
+  kvStore,
+  sourceDbFile: SOURCE_DB_FILE,
+  sourceDbOpen,
+  sourceLayer,
+  foregroundGate,
+  shelfUpdater,
+  port: PORT,
+  batchRunner,
+  crashLogDir: CRASH_LOG_DIR,
+  clearPidFile,
+  // R64：数据盘点 + 手动保留期清扫（`routes/system/maintenance.ts`）
+  cacheStore,
+  audioCache,
+});
+
+// 批4 C4-5 / Task5：源库路由簇（`routes/sources/{crud,import,health,export}.ts`）。
+// 10 段注册在 `app.ts` 里本来就被其它簇隔开 ⇒ 调用点仍在原位置，保 printRoutes 顺序。
+/**
+ * R47：体检 / 批量校验的**任务表 + 串行队列**归 `routes/sources/verify-jobs.ts` 所有。
+ *
+ * 这里先建状态（只 `new Map()`，无副作用）；4 段任务路由仍在原行位置注册（`registerVerifyRoutes`），
+ * 轮询/中止路由（`routes/sources/health.ts`）经下面的 getter 读**同一份**表。
+ * 不能写成模块级单例：多个 `createApp()`（测试）会互相看见对方的任务。
+ */
+const verifyJobStore = createVerifyJobStore({ hub, sourceHealthStore, batchRunner, persistSource });
+const sourceClusters = createSourceClusters(app, {
+  hub,
+  sourceLayer,
+  batchRunner,
+  sourceHealthStore,
+  liveStore,
+  spidersDir: SPIDERS_DIR,
+  persistSource,
+  markSourcesChanged,
+  publicSource,
+  pruneSpiders,
+  importSourceLabel,
+  liveSourceName,
+  resolveImportInput,
+  livePreviewOf,
+  replaceSourceById,
+  removeSourceById,
+  getPinState: () => pinState,
+  savePins,
+  isPinned: (id: string) => isPinned(id),
+  applyPinOrder,
+  getVerifyJobs: () => verifyJobStore.verifyJobs,
+  getHealthJobs: () => verifyJobStore.healthJobs,
+  publicHealthJob,
+  getShareDlConfig: () => shareDlConfig,
+});
+sourceClusters.list();
+/**
+ * `#1018` **在线规则缓存回收**：`DATA_DIR/spiders/` 是内容寻址缓存，只增不删会一路涨。
+ *
+ * 引用集来自各源 raw 的 `_ruleSha256`（换仓库/刷新规则后的旧 sha 就没人引用了）；
+ * 只删未引用的文件，被引用的永不删（删了该源下次编译就找不到规则）。
+ * 只在「导入完成 / 手动刷新规则」后调一次，不在热路径上。
+ */
+function pruneSpiders(reason: string): void {
+  try {
+    const referenced = new Set<string>();
+    for (const s of hub.sources.list()) {
+      const sha = String((s.raw as Record<string, unknown> | undefined)?.['_ruleSha256'] ?? '').trim();
+      if (sha) referenced.add(sha);
+    }
+    const r = pruneSpiderCache(SPIDERS_DIR, referenced, { onLog: (m) => app.log.info(m) });
+    if (r.deleted) {
+      app.log.info(`[spider] 缓存回收（${reason}）：剩余 ${r.files} 个 / ${Math.round(r.bytes / 1024)}KB`);
+    }
+  } catch {
+    /* 回收失败不影响导入/刷新本体 */
+  }
+}
+
+sourceClusters.rule();
+
+
+/**
+ * 抓取导入文本（`#891`）。
+ *
+ * ★ 必须先用 **TVBox 的 UA**：实测 `tvbox.xn--4kq62z5rby2qupq9ub.top` 这类站点按 UA 分发 ——
+ * `okhttp/3.14.9` 拿到的是真配置（还伪装成 `image/jpeg`），浏览器 UA 只给「线路导航页」。
+ * 拿不到配置再退回浏览器 UA（少数站点反过来歧视 okhttp）；
+ * 两次都是网页 ⇒ 当导航页处理，抽出里面的配置地址让用户选，而不是丢一句「无法识别外壳」。
+ */
+async function fetchImportText(url: string): Promise<{ ok: true; text: string } | { ok: false; error: string; navCandidates?: string[] }> {
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: '只支持 http(s) 地址' };
+
+  let got = await fetchImportOnce(url, importUa());
+  if (got.ok && !looksLikeHtml(got.text)) return got;
+
+  // 换个身份再试一次（浏览器 UA）
+  const second = await fetchImportOnce(url, BROWSER_UA);
+  if (second.ok && !looksLikeHtml(second.text)) return second;
+
+  const final = got.ok ? got : second;
+  if (!final.ok) return final;
+
+  // 两次都是网页：可能是「线路导航页」，把候选地址找出来给用户
+  const candidates = extractConfigUrls(final.text);
+  if (candidates.length) {
+    return {
+      ok: false,
+      error: `该地址是「线路导航页」而不是配置本身（${explainNonConfig(final.text) ?? '返回网页'}）。请改用下面其中一条`,
+      /** `#891` 结构化候选：前端渲染成可点击的线路卡片 */
+      navCandidates: candidates,
+    };
+  }
+  return { ok: false, error: explainNonConfig(final.text) ?? '返回内容不是配置' };
+}
+
+/**
+ * 把配置里每个站点的 `jar` / `ext` / 相对 `api` 补成绝对地址（按配置自身地址解析）。
+ *
+ * 为什么在导入期做而不是运行时：运行时只能看到一条源，已经不知道它当初从哪个地址来的；
+ * 而导入这一刻 base URL 是确知的。补完之后，`jarStore.ensure()` 拿到的永远是可直接下载的地址。
+ */
+function absolutizeConfigJson(json: unknown, baseUrl: string): unknown {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return json;
+  const o = json as Record<string, unknown>;
+  const sites = o['sites'];
+  if (!Array.isArray(sites)) return json;
+  const fixed = sites.map((s) =>
+    s && typeof s === 'object' && !Array.isArray(s) ? absolutizeSite(s as never, baseUrl) : s,
+  );
+  return { ...o, sites: fixed };
+}
+
+/**
+ * `#891` **多仓自动展开**：把 `{"urls":[…]}` 清单抓成一份合并配置。
+ *
+ * 为什么要自动做（而不是让用户先点「展开」）：用户拿到的「订阅地址」十有八九就是多仓清单，
+ * 要求他理解「单仓/多仓」的区别没有意义。这里展开完再交给既有导入链路，
+ * 预览、去重、分诊计数**全部复用**，多仓不需要第二条链路。
+ *
+ * 三条纪律：
+ *  1. **子仓库失败不致命**：12 个仓库挂 1 个是常态，失败的记进 note 让人知道，其余照常合并；
+ *  2. **相对地址要按清单地址补全**（`new URL(rel, baseUrl)`）—— 很多清单里写的是 `./api.json`；
+ *  3. **`clan://` / `file://` 子项服务端读不到**（那是用户本地包），如实标注并引导用「本地包导入」。
+ */
+/** 子仓抓取预算（含嵌套各层）。在线实测有 100 仓的清单，30 太小 ⇒ 环境变量可调 */
+const TVBOX_REPO_MAX = Math.max(1, Number(process.env['YUEDU_TVBOX_REPO_MAX'] ?? 60) || 60);
+/** 下钻层数：真实存在「子仓本身就是多仓」的二级清单 */
+const TVBOX_REPO_DEPTH = Math.max(1, Number(process.env['YUEDU_TVBOX_REPO_DEPTH'] ?? 2) || 2);
+/**
+ * 多仓展开的**总时间预算**（毫秒）。实测尾部死地址会把 54 仓拖过 2 分钟，
+ * 与其无限等，不如到点收工并如实说明还剩几个未抓。
+ */
+const TVBOX_REPO_BUDGET_MS = Math.max(10_000, Number(process.env['YUEDU_TVBOX_REPO_BUDGET_MS'] ?? 120_000) || 120_000);
+
+/**
+ * 展开结果的短期缓存：**预览与提交必须看到同一份展开结果**。
+ *
+ * 为什么必须有：提交时按 `onlyIndexes`（用户勾的行号）入库。若两次展开之间某个子仓库
+ * 从可用变失败，合并后的站点顺序就变了 ⇒ 用户勾的是第 3 行，实际入库的却是第 5 条。
+ * 这种错位比「导入失败」危险得多（静默导错）。⇒ 同一份清单 10 分钟内复用第一次的展开结果。
+ */
+const repoExpansionCache = new Map<string, { text: string; note?: string; at: number }>();
+
+function repoCacheKey(text: string, baseUrl: string): string {
+  // 用「清单原文 + baseUrl」做键：粘贴与 URL 两条路都不会互相污染
+  return `${baseUrl}\u0000${text}`;
+}
+
+/** 多仓展开进度（透传给 engine 的 expandRepoTree） */
+type RepoProgress = (p: { fetched: number; declared: number; depth: number }) => void;
+
+async function expandTvBoxRepo(
+  text: string,
+  baseUrl: string,
+  onProgress?: RepoProgress,
+): Promise<{ text: string; note?: string } | undefined> {
+  const shell = unwrapConfigShell(text);
+  if (!shell.ok || shell.json === undefined) return undefined;
+  if (detectRepoScope(shell.json) !== 'multi') return undefined;
+
+  const key = repoCacheKey(text, baseUrl);
+  const hit = repoExpansionCache.get(key);
+  if (hit && Date.now() - hit.at < REPO_EXPANSION_TTL_MS) {
+    return hit.note !== undefined ? { text: hit.text, note: hit.note } : { text: hit.text };
+  }
+
+  const tree = await expandRepoTree(shell.json, baseUrl, {
+    fetchText: async (u: string) => {
+      const got = await fetchImportText(u);
+      return got.ok ? got.text : undefined;
+    },
+    maxRepos: TVBOX_REPO_MAX,
+    maxDepth: TVBOX_REPO_DEPTH,
+    concurrency: TVBOX_REPO_CONCURRENCY,
+    budgetMs: TVBOX_REPO_BUDGET_MS,
+    ...(onProgress ? { onProgress } : {}),
+  });
+  if (!tree.children.length) return undefined;
+
+  const merged = mergeRepoConfigs(tree.children);
+  const notes = [`多仓已展开：${merged.stats.ok}/${merged.stats.repos} 个子仓库可用`];
+  if (merged.stats.dup) notes.push(`跨仓重复 ${merged.stats.dup} 条已合并`);
+  for (const n of tree.notes) notes.push(n);
+  if (merged.failed.length) {
+    const names = merged.failed.slice(0, 3).map((f) => f.name).join('、');
+    notes.push(`失败 ${merged.failed.length} 个：${names}${merged.failed.length > 3 ? ' 等' : ''}`);
+  }
+  const expandedText = JSON.stringify(merged.config);
+  const note = notes.join('；');
+  if (repoExpansionCache.size >= REPO_EXPANSION_MAX) {
+    const oldest = [...repoExpansionCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) repoExpansionCache.delete(oldest[0]);
+  }
+  repoExpansionCache.set(key, { text: expandedText, note, at: Date.now() });
+  return { text: expandedText, note };
+}
+
+/** 导入入参：text 优先；否则 url 抓取。format 为空/'auto' = 自动识别 */
+/**
+ * `#914` 导入来源标签：配置没写 `name` 时，用它替代「未命名配置」。
+ * URL 导入取主机名（解码 IDN，去掉 `www.`）；粘贴文本没有来源可考，如实说「手动粘贴」。
+ */
+function importSourceLabel(body: { text?: string; url?: string; sourceName?: string } | undefined): string | undefined {
+  // `#920` 文件导入：文件名就是直播源名称（上传端只传 basename）
+  const sourceName = typeof body?.sourceName === 'string' ? path.basename(body.sourceName.trim()) : '';
+  if (sourceName) return sourceName;
+  if (typeof body?.text === 'string' && body.text.trim()) return '手动粘贴的配置';
+  const url = String(body?.url ?? '').trim();
+  if (!url) return undefined;
+  try {
+    const host = domainToUnicode(new URL(url).hostname).replace(/^www\./i, '');
+    return host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `#920` 直播源显示名：文件名去扩展名 / URL 主机名优先，避免把整条 URL 当名称 */
+function liveSourceName(label: string | undefined, url?: string): string {
+  const raw = String(label ?? '').trim();
+  if (raw && raw !== '手动粘贴的配置') {
+    return path.basename(raw).replace(/\.(?:m3u8?|txt|json)$/i, '') || raw;
+  }
+  if (url) {
+    try {
+      const u = new URL(url);
+      const base = path.posix.basename(u.pathname).replace(/\.(?:m3u8?|txt|json)$/i, '');
+      return base || domainToUnicode(u.hostname).replace(/^www\./i, '') || url;
+    } catch {
+      return url;
+    }
+  }
+  return '直播源';
+}
+
+async function resolveImportInput(
+  body: { text?: string; url?: string } | undefined,
+  onProgress?: RepoProgress,
+): Promise<{ ok: true; text: string; note?: string } | { ok: false; error: string; navCandidates?: string[] }> {
+  const text = typeof body?.text === 'string' ? body.text : '';
+  if (text.trim()) {
+    // 粘贴进来的多仓清单：子地址只能是绝对 http(s)，相对的无法补全
+    const exp = await expandTvBoxRepo(text, '', onProgress);
+    return exp ? { ok: true, text: exp.text, note: exp.note } : { ok: true, text };
+  }
+  const url = String(body?.url ?? '').trim();
+  if (!url) return { ok: false, error: 'EMPTY_INPUT' };
+  const got = await fetchImportText(url);
+  if (!got.ok) return got;
+  const exp = await expandTvBoxRepo(got.text, url, onProgress);
+  if (exp) return { ok: true, text: exp.text, note: exp.note };
+  // 单仓也要补相对路径（同一批站点，只是没有子仓这一层）
+  const shell = unwrapConfigShell(got.text);
+  if (shell.ok && shell.json !== undefined) {
+    const fixed = absolutizeConfigJson(shell.json, url);
+    if (fixed !== shell.json) return { ok: true, text: JSON.stringify(fixed) };
+  }
+  return got;
+}
+
+sourceClusters.import();
+// `B21` 源订阅地址簿（GET 列表 / PUT 整体替换）—— R46 搬出为簇文件（注册位置不变）
+registerSourceSubscriptionRoutes(app, { store: sourceSubsStore });
+
+// 批4 C4-8 / Task5：TVBox 路由簇（`routes/tvbox/{subscriptions,cookies,parse,jar-proxy,assets}.ts`）。
+// 9 段注册在 `app.ts` 里本来就被其它簇隔开 ⇒ 逐个注册函数，调用点留在原位置，保 printRoutes 顺序。
+const tvboxClusters = createTvboxClusters(app, {
+  hub,
+  dataDir: DATA_DIR,
+  localRoot: TVBOX_LOCAL_ROOT,
+  subsStore: tvboxSubsStore,
+  activeStore: tvboxActiveStore,
+  assets: tvboxAssets,
+  packages: tvboxPackages,
+  jarRuntime: tvboxJarRuntime,
+  sourceLayer,
+  liveStore,
+  spidersDir: SPIDERS_DIR,
+  fetchImportText,
+  pruneSpiders,
+  markSourcesChanged,
+  deleteSourceCascade,
+  persistDeleteArtifacts,
+});
+tvboxClusters.subscriptions();
+
+
+
+const remoteBrowserRoutes = createRemoteBrowserRoutes(app, { dataDir: DATA_DIR });
+remoteBrowserRoutes.registerRemoteBrowser();
+
+/**
+ * **段评（fixture 先行）** —— R46 三条路由搬出为 `routes/review/fixture.ts`（注册位置不变）。
+ * 用户 2026-12-08：源库 944 条里 `reviewRule` 为 0，先用内置 fixture 把链路跑通。
+ */
+registerReviewFixtureRoutes(app);
+
+// R46：段评（真实源）四条路由 + sourceDeclaresFn 判定搬到 routes/sources/review.ts（注册位置不变）
+registerSourceReviewRoutes(app, { hub });
+
+remoteBrowserRoutes.registerRemoteBrowserStatus();
+
+tvboxClusters.activatePreview();
+
+tvboxClusters.activate();
+
+/** `#920` 预览里的直播清单摘要：facade 只负责识别，频道数/分组数由这里解析补充 */
+function livePreviewOf(text: string, base?: { format?: string; name?: string }) {
+  const p = parseLivePlaylist(text);
+  return {
+    format: p.format,
+    total: p.total,
+    groups: p.groups.length,
+    ...(base?.name ? { name: base.name } : {}),
+  };
+}
+
+// 批4 C4-3：直播 / IPTV 路由簇已拆到 `routes/live.ts`（注册顺序与原位置一致）
+registerLiveCluster(app, { liveStore, liveEpg, epgSourcesStore, liveSourceName });
+
+
+/**
+ * `#891` B2：导入本地蜘蛛文件（`.py` / `.js`，可多选）。
+ *
+ * 行为：**落盘 → 立刻建源**（没有预览环节）。为什么不做预览：这类文件里没有「可预览的条目」，
+ * 能告诉用户的只有「文件名 / 大小 / 归哪个运行时」——落盘后源管理页本来就会显示这些。
+ * 返回 `saved`（落盘结果）/ `imported`（建成的源）/ `failed`（逐条原因），前端据此一次说清结果。
+ */
+/**
+ * TVBox 外部解析接口设置（`#891`）。
+ *
+ * 只存用户自己填的模板；空串 = 关闭。**不内置、不预置任何解析服务**（见 NOTICE）。
+ */
+tvboxClusters.cookie();
+
+tvboxClusters.panLogin();
+
+tvboxClusters.panCleanup();
+
+/**
+ * `#947` **转存前清理**（用户实测：夸克只有 10G，播放前必须腾地方）。
+ *
+ * 为什么放在服务端、放在 `play` 之前：
+ *  · 转存动作发生在第三方 spider jar 里（`csp_PanCms` / `csp_WoggSite`），我们**没有机会插进去**；
+ *    唯一能做的是「调用 play 之前」先把它上次留下的 `/TV` 清干净；
+ *  · 放在服务端 ⇒ Web/桌面/CLI 三个入口都生效，不依赖某个前端是否记得调。
+ *
+ * 与「播后清理」（`/api/tvbox/pan-cleanup`，前端播放结束调用）的分工：
+ *  · 播后：`minAge=30min` + **保留最新一个** ⇒ 保住失败重试/续播窗口；
+ *  · 播前：`minAge=5min` + **不保留** ⇒ 只要不是刚转存的那一集，全删，腾空间优先。
+ *
+ * 只对网盘类 spider（`api` 为 `csp_PanCms` / `csp_WoggSite`）生效；普通源零开销。
+ * 60 秒节流：自动连播时每集都会 play，没必要集集都打三家接口。
+ */
+let lastPrePlayCleanupAt = 0;
+async function prePlayPanCleanup(sourceId: string): Promise<void> {
+  try {
+    const raw = hub.sources.get(sourceId)?.raw as Record<string, unknown> | undefined;
+    const api = String(raw?.['api'] ?? '').trim();
+    if (!PAN_SPIDER_API_RE.test(api)) return;
+    const now = Date.now();
+    if (now - lastPrePlayCleanupAt < 60_000) return;
+    lastPrePlayCleanupAt = now;
+    const results = await cleanupPanWorkspaces('all', {
+      dataDir: DATA_DIR,
+      minAgeMs: 5 * 60_000,
+      keepNewest: false,
+    });
+    /**
+     * `#951` **每次都留一行**（哪怕删 0 个）。
+     *
+     * 理由：之前只在 `deleted>0` 时打日志，导致「播前清理到底有没有跑」在用户机器上**无法取证**
+     * （2026-12-04 实测：播前 `/TV` 是空的，删除数 0 ⇒ 一行日志都没有，看起来像没执行）。
+     * 现在固定输出「扫描 N / 删除 M」，用户/我都能在 `data/server.log` 里直接确认这一步跑过。
+     */
+    const summary = results
+      .map((r) => `${r.platform}=扫描${r.scanned}/删${r.deleted.length}${r.ok ? '' : '(!' + (r.error ?? '失败') + ')'}`)
+      .join(' ');
+    app.log.info(`[pan-cleanup] 转存前清理：${summary} · ${sourceId}`);
+  } catch (e) {
+    // 清理是尽力而为，绝不能让播放因它失败
+    app.log.warn(`[pan-cleanup] 转存前清理异常：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+tvboxClusters.parse();
+
+
+/**
+ * `#954` **ARM 加固包源：自动「丢弃」并提醒**（用户 2026-12-04 拍板：既然不做 ARM native，
+ * 就别让这类源留在可用集合里反复失败）。
+ *
+ * 判据只有一条：错误信息里出现 `ARM 加固包` / `wexguard`（`tvbox-jar-runtime` 的拦截文案）。
+ * 动作（都幂等，重复触发不会叠加）：
+ *  ① 禁用该源（`enabled:false`）⇒ 不再参与搜索/发现/换源，也不会拖慢体检；
+ *  ② 分组追加「ARM不支持」，注释追加 `//arm-only`（与 `//error` 同族，便于筛选与导出时识别）；
+ *  ③ 落盘，并把原因写进日志。
+ * 不做物理删除：用户可能只是想留着看名字，删了还得重新导入；禁用+标注已足够「丢弃」。
+ */
+function quarantineArmOnlySource(sourceId: string): boolean {
+  try {
+    const s = hub.sources.get(sourceId);
+    if (!s) return false;
+    const raw = { ...((s.raw ?? {}) as Record<string, unknown>) };
+    const comment = String(raw['bookSourceComment'] ?? '');
+    if (comment.includes('arm-only')) return false; // 已标过
+    raw['bookSourceComment'] = `${comment ? `${comment} ` : ''}${ARM_ONLY_MARK}`;
+    const group = String(raw['bookSourceGroup'] ?? '');
+    if (!group.includes('ARM不支持')) raw['bookSourceGroup'] = group ? `${group},ARM不支持` : 'ARM不支持';
+    hub.replaceSource(sourceId, raw);
+    hub.setSourceState(sourceId, { enabled: false });
+    persistSource(sourceId);
+    app.log.info(`[arm-only] 已禁用并标注（wexguard ARM 加固包）：${sourceId}`);
+    return true;
+  } catch (e) {
+    app.log.warn(`[arm-only] 标注失败 ${sourceId}：${e instanceof Error ? e.message : String(e)}`);
+    return false;
+  }
+}
+
+tvboxClusters.jarProxy();
+
+tvboxClusters.assets();
+
+/**
+ * `#1050` **改域名 ⇒ 迁 id**（用户 2026-12-12 需求 ⑤-4：旧域名失效，规则其余都还好，
+ * 但改了 `bookSourceUrl` / `sourceUrl` / `apiUrl` 之后 id 还是旧域名）。
+ *
+ * ## 上游 Legado 怎么处理（`F:\legado`，已核对）
+ * · `data/entities/BookSource.kt:27-34`：`@PrimaryKey var bookSourceUrl` —— **URL 本身就是主键**。
+ * · `ui/book/source/edit/BookSourceEditViewModel.kt:52-85`：`save()` 里若 `bookSourceUrl` 变了，
+ *   先 `SourceHelp.deleteBookSource(旧url)` 再 `insert(新)`；没变则 delete+insert(REPLACE)。
+ *   ⇒ **上游不做 id 迁移**，它是「删旧建新」。
+ * · `help/source/SourceHelp.kt:81-99`：删源只清源本身 + 源变量/缓存，**不动书架里的书**
+ *   ⇒ 书仍指向旧 origin，变成「无源」（用户要手动在书里换源）。
+ *
+ * ## 本仓为什么能做迁移而不仅是「删旧建新」
+ * 本仓的 `id` 只是**路由别名**，真正的身份是 `identity` 列（= URL，唯一索引）。
+ * 所以「改 id」是纯搬家：源库一行 + 若干**按 id 寻址**的附属数据。
+ * 要搬的清单（漏一项就是静默丢数据）：
+ *  1. 源库行（`sources` 表，upsert 新 id → remove 旧 id）；
+ *  2. hub 内存表（remove 旧 + import 新，保住开关/名字/顺序）；
+ *  3. 源级运行时数据（登录信息/登录头/Cookie/源变量/源级 KV）→ `hub.renameSourceState`；
+ *  4. 书架 `books.origin`（= 旧 URL）→ 新 URL，否则书变「无源」；
+ *  5. 置顶名单 `source-pins.json`（`ids` + `saved`）；
+ *  6. 体检记录（`source-health.json`）；
+ *  7. 浏览缓存（`removeSource` 内部已整体失效）。
+ *
+ * ⚠️ **不静默执行**：调用方必须显式传 `migrateId: true`（前端先弹确认框）。
+ * 目标 id 已被别的源占用时**不迁**（两个源合并成一个不是本功能该干的事），返回原因。
+ */
+async function migrateSourceId(
+  oldId: string,
+  newId: string,
+  raw: unknown,
+  /** **改之前**的身份（= 旧域名）。必须由调用方传：进来时 hub 里那条源已经换成新 raw 了 */
+  oldIdentity: string,
+): Promise<{ migrated: boolean; reason?: string }> {
+  if (!oldId || !newId || oldId === newId) return { migrated: false };
+  const old = hub.sources.get(oldId);
+  if (!old) return { migrated: false, reason: '源不存在（可能已被删除）' };
+  if (hub.sources.has(newId)) return { migrated: false, reason: `新 id 已被另一个源占用：${newId}` };
+  const newIdentity = String(sourceIdentityOf(raw) ?? '').trim();
+  const stored = sourceLayer.raw.get(oldId);
+  /**
+   * ⚠️ 顺序是有讲究的：调用方在进来之前已经 `replaceSource(旧id, 新raw)` + `persistSource(旧id)`，
+   * 所以**旧行此刻已经带着新身份**。若先 upsert 新行，唯一索引必然撞自己（实测报
+   * 「源身份冲突：'https://新域名' 已由 id=旧id 占用」）⇒ 必须**先删旧行再写新行**。
+   * 删了却写不进去时，用同一份 raw 把旧行原样写回（源不会丢）。
+   */
+  const holder = sourceLayer.raw.getByIdentity(newIdentity);
+  if (holder && holder.id !== oldId) {
+    return { migrated: false, reason: `新域名已被另一个源占用（id=${holder.id}）：${newIdentity}` };
+  }
+  const restoreOldRow = (): void => {
+    try {
+      sourceLayer.raw.upsert({
+        id: oldId,
+        identity: newIdentity,
+        ...(old.name ? { name: old.name } : {}),
+        kind: old.kind,
+        raw,
+        state: stored?.state ?? old.state,
+        ...(stored?.addedAt ? { addedAt: stored.addedAt } : {}),
+      });
+    } catch {
+      /* 写回失败：hub 里还在，下一次保存会重新落库 */
+    }
+  };
+  sourceLayer.raw.remove(oldId);
+  // ① 源库：写新行
+  try {
+    sourceLayer.raw.upsert({
+      id: newId,
+      identity: newIdentity,
+      ...(old.name ? { name: old.name } : {}),
+      kind: old.kind,
+      raw,
+      state: stored?.state ?? old.state,
+      ...(stored?.addedAt ? { addedAt: stored.addedAt } : {}),
+      updatedAt: Date.now(),
+    });
+  } catch (e) {
+    restoreOldRow();
+    return { migrated: false, reason: e instanceof Error ? e.message : String(e) };
+  }
+  // ② hub：换 id（removeSource 内部会失效浏览缓存）
+  hub.removeSource(oldId);
+  hub.importSource(raw, {
+    id: newId,
+    preferred: old.kind,
+    state: stored?.state ?? old.state,
+    ...(old.name ? { name: old.name } : {}),
+  });
+  // ③ 源级运行时数据
+  await hub.renameSourceState(oldId, newId, sourceStorageKeys(oldId), sourceStorageKeys(newId));
+  // ④ 书架 origin（分页扫：用户书架可能上千本）
+  if (oldIdentity && newIdentity) {
+    try {
+      const { store } = await userStoreReady;
+      let moved = 0;
+      for (let offset = 0; ; offset += 500) {
+        const page = await store.listBooks({ limit: 500, offset });
+        if (!page.length) break;
+        for (const b of page) {
+          if (b.origin !== oldIdentity) continue;
+          await store.upsertBook({ ...b, origin: newIdentity });
+          moved += 1;
+        }
+        if (page.length < 500) break;
+      }
+      if (moved) console.log(`[yuedu] 改 id：${moved} 本书的 origin 已跟到新域名`);
+    } catch (e) {
+      console.warn('[yuedu] 改 id 时书架 origin 迁移失败（书会显示无源，可手动换源）：', e instanceof Error ? e.message : e);
+    }
+  }
+  // ⑤ 置顶名单
+  const pinIdx = pinState.ids.indexOf(oldId);
+  if (pinIdx >= 0) {
+    pinState.ids[pinIdx] = newId;
+    if (oldId in pinState.saved) {
+      pinState.saved[newId] = pinState.saved[oldId]!;
+      delete pinState.saved[oldId];
+    }
+    savePins();
+  }
+  // ⑥ 体检记录
+  sourceHealthStore.rename(oldId, newId);
+  console.log(`[yuedu] 源 id 已随域名迁移：${oldId} → ${newId}`);
+  return { migrated: true };
+}
+
+/** `#647` **按 id 保存源**（抽成函数，供两条路由共用）—— 同 `removeSourceById` 的理由：
+ * 超长 id 走路径会 414/400，用户看到的「保存失败」就是这条。 */
+async function replaceSourceById(id: string, raw: unknown, reply: FastifyReply, opts?: { migrateId?: boolean }) {
+  try {
+    const old = hub.sources.get(id);
+    const oldIdentity = old ? String(sourceIdentityOf(old.raw) ?? '').trim() : '';
+    const newIdentity = String(sourceIdentityOf(raw) ?? '').trim();
+    const r = hub.replaceSource(id, raw);
+    persistSource(id); // 编辑落库
+    markSourcesChanged('编辑源');
+    /**
+     * R64（B4 **定点失效**）：改源后**只清这个源**的图片缓存（封面 / 图片 / 漫画）。
+     *
+     * 为什么在保存时清：用户改源的典型动机就是「封面/图片抓错了」；不清的话同一个
+     * `<sourceId>|<url>` key 仍会命中旧字节，看起来像「改了没用」。
+     * 为什么**只清该源**：全量清会把用户其它源的图片缓存一起打掉（下次全量回源）。
+     *
+     * 清理失败不影响保存（缓存是加速层，不是数据）。
+     */
+    let cacheCleared: { items: number; bytes: number } | undefined;
+    try {
+      cacheCleared = await cacheStore.clearSource(id);
+    } catch {
+      /* 清缓存失败只丢加速，不影响已保存的源 */
+    }
+    /**
+     * `#1050` 身份字段变了（改域名）且用户确认了迁移 ⇒ 把 id 一起搬过去。
+     * 为什么放在 `replaceSource` 之后：先让新 raw **过一遍编译**（编译不过就不该动 id），
+     * 再搬家；失败（新 id 被占）时**保留旧 id**（源本身已按新 raw 保存好，功能不受影响）。
+     */
+    let idChanged: { from: string; to: string } | undefined;
+    let idChangeSkipped: string | undefined;
+    if (oldIdentity && newIdentity && oldIdentity !== newIdentity && (opts?.migrateId ?? false)) {
+      const nextId = deriveId(raw, r.kind);
+      const m = await migrateSourceId(id, nextId, raw, oldIdentity);
+      if (m.migrated) idChanged = { from: id, to: nextId };
+      else idChangeSkipped = m.reason ?? '未迁移';
+    }
+    // `#507` 等落盘完成再响应：保存按钮返回即代表「已进库」，重启不丢
+    await sourceLayer.whenIdle();
+    /**
+     * `#1019` **保存即体检**：把 lint 结果挂在响应里（附加字段，不改变原有形状）。
+     *
+     * 为什么在保存时跑：写源的真实循环是「改 → 存 → 跑」，体检若只在单独页面里，
+     * 用户永远不会去点。默认只提示不阻断（`severity==='error'` 也不拦保存）——
+     * 源是用户的，工具只负责把「静默失效」变成「看得见」。
+     * 判据唯一实现在 `packages/core/src/diag/rule-lint.ts`（含 `source-schema.ts`）。
+     */
+    let findings: unknown = [];
+    try {
+      findings = lintSource(raw as Record<string, unknown>, sourceKindOf(raw as Record<string, unknown>));
+    } catch {
+      /* 体检失败不能影响保存本身 */
+    }
+    const extra = {
+      findings,
+      // `#1050` 前端据此把地址栏/选中态切到新 id（否则下一次保存还是打到旧 id）
+      ...(idChanged ? { idChanged } : {}),
+      ...(idChangeSkipped ? { idChangeSkipped } : {}),
+      // R64：本轮清掉的该源图片缓存（0 条时不出现，避免响应里塞噪音）
+      ...(cacheCleared && cacheCleared.items > 0 ? { cacheCleared } : {}),
+    };
+    return r && typeof r === 'object' && !Array.isArray(r) ? { ...(r as Record<string, unknown>), ...extra } : { result: r, ...extra };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return reply.code(400).send({ error: msg });
+  }
+}
+
+sourceClusters.edit();
+/**
+ * 源**置顶 / 置底**（`#166`）+ **多源置顶名单**（`#238`）。
+ *
+ * ## 为什么用 `customOrder`，不新增字段
+ * 上游 `BookSource.customOrder: Int = 0`（`BookSource.kt:46`），且**所有源查询都是
+ * `order by customOrder asc`**（`BookSourceDao.kt:27-101`，含 `book_sources_part` 视图）
+ * ⇒ 「置顶/置底」= 把它改成**同 kind 里的最小值 −1 / 最大值 +1**。
+ * 这是**上游已有的实体**，所以**不需要**往共享契约上加本仓扩展字段
+ * （加扩展字段要区分「上游有/本仓有」，能不加就不加）。
+ *
+ * ## `#238` 为什么必须另存一份「置顶名单」
+ * 2026-10-03 用户实测推翻了原实现的两个假设：
+ *  ① **允许多个源同时置顶**。前端原判据是「`customOrder` 严格小于其余所有源」
+ *     ⇒ 数学上**只可能有一个**满足 ⇒ 点第三个时前两个的箭头就掉回未置顶。
+ *  ② **置顶态要跨刷新存活**。原实现的 `orderBeforePin` 是前端内存 `Map`，刷新即丢；
+ *     而且「取消置顶要排回原位」这件事服务端**根本算不出来**
+ *     （置顶把它覆盖成了 `min−1`，那个数字不含任何原信息）。
+ *
+ * ⇒ 落一份**有序名单**到 `<DATA_DIR>/source-pins.json`：数组顺序 = 用户的置顶先后，
+ *   `saved` 记每个源**置顶前**的 `customOrder` ⇒ 取消时能精确还原。
+ *   最后置顶的排在**最顶**（`unshift`），这与用户要求一致，也与 Legado 的
+ *   `BookSourceViewModel.topSource`（`minOrder - 1 - index`，越靠前越小）同一套语义。
+ *
+ * ⚠️ 名单存**独立文件**而**不是**塞进源实体：源实体会跟着导出/导入到处跑（用户的源是共享的），
+ *   私有字段污染用户数据；名单是**本机 UI 偏好**，与源内容无关。
+ */
+interface PinState {
+  /** 置顶名单，**索引 0 = 最顶**（最后置顶的在最前） */
+  ids: string[];
+  /** 置顶前的 `customOrder`，取消置顶时精确还原 */
+  saved: Record<string, number>;
+}
+
+let pinState: PinState = { ids: [], saved: {} };
+/**
+ * `#238` 名单落盘：**独立文件 + 同步写**，不进 `hub.storage`。
+ *
+ * ## 为什么不用 KV（这是实测踩出来的，不是偏好）
+ * `createFileKeyValueStore` 是「内存 Map + **300ms 防抖**写文件」（`core/src/store.ts:62-68`）。
+ * 探针实测：连续置顶/取消后**直接 kill 进程**，`kv.json` 里**一个键都没有** ——
+ * 防抖窗口内的写全丢了，而**同一时刻 `customOrder` 已经写进源文件落盘了**
+ * ⇒ 重启后「顺序还是置顶后的样子，但没有任何源被标记为置顶」，
+ *   按钮图标全回未置顶，而且用户**再点一次会把它排到最顶而不是取消**（原值也没了）。
+ * 这是「数据写了一半」的不可逆损坏，比丢个 UI 偏好严重得多。
+ *
+ * 置顶是**低频**操作（用户手点），同步写几十字节的 JSON 完全不心疼。
+ */
+const PINS_FILE = path.join(DATA_DIR, 'source-pins.json');
+
+function loadPins(): PinState {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(PINS_FILE, 'utf8')) as Partial<PinState>;
+    return {
+      ids: Array.isArray(parsed.ids) ? parsed.ids.filter((x) => typeof x === 'string') : [],
+      saved: parsed.saved && typeof parsed.saved === 'object' ? (parsed.saved as Record<string, number>) : {},
+    };
+  } catch {
+    // 首次运行 / 文件不存在 / 损坏 ⇒ 空名单（置顶是纯 UI 偏好，丢了不该阻断启动）
+    return { ids: [], saved: {} };
+  }
+}
+
+/** 同步落盘（见上：防抖会丢） */
+function savePins(): void {
+  try {
+    fs.mkdirSync(path.dirname(PINS_FILE), { recursive: true });
+    // 先写临时文件再 rename：断电/强杀时不会留下半截 JSON（rename 在同卷上是原子的）
+    const tmp = `${PINS_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(pinState, null, 2), 'utf8');
+    fs.renameSync(tmp, PINS_FILE);
+  } catch (e) {
+    // 落盘失败要让用户看得见：置顶态丢了但顺序已改 = 状态不一致（见上）
+    console.error('[yuedu] 置顶名单落盘失败：', e instanceof Error ? e.message : String(e));
+  }
+}
+
+pinState = loadPins();
+// 源可能已被删 ⇒ 名单里的悬空 id 清掉，否则它会一直占着一个排序位
+pinState.ids = pinState.ids.filter((id) => hub.sources.has(id));
+if (pinState.ids.length) console.log(`[yuedu] 置顶名单：${pinState.ids.length} 个（最顶 = ${pinState.ids[0]}）`);
+
+const isPinned = (id: string): boolean => pinState.ids.includes(id);
+
+/**
+ * 按名单重算所有置顶源的 `customOrder`（落盘 + 记忆）。
+ *
+ * 取值规则（**必须与 `BookSourceDao` 的 `order by customOrder asc` 一致**）：
+ *   设非置顶源的最小 `customOrder` 为 `base`（没有非置顶源时取 0），
+ *   名单里第 i 个（0 = 最顶）拿 `base - ids.length + i`
+ *   ⇒ 最顶那个最小、整组都排在所有非置顶源之前，且组内顺序 = 用户的置顶先后。
+ */
+async function applyPinOrder(): Promise<void> {
+  const orders = hub
+    .listSources()
+    .map((x) => ({ id: x.id, n: Number((x.raw as Record<string, unknown>)['customOrder'] ?? 0) }))
+    .filter((x) => Number.isFinite(x.n));
+  const base = Math.min(0, ...orders.filter((x) => !isPinned(x.id)).map((x) => x.n));
+  const n = pinState.ids.length;
+  for (let i = 0; i < n; i += 1) {
+    const id = pinState.ids[i]!;
+    const s = hub.sources.get(id);
+    if (!s) continue; // 源已删 ⇒ 名单里的它由 cleanupPins 清掉，这里跳过避免复活
+    (s.raw as Record<string, unknown>)['customOrder'] = base - n + i;
+    persistSource(id);
+  }
+}
+
+/** 清掉名单里已不存在的源（源被删后不留悬空 id，否则它会一直占着一个排序位） */
+function cleanupPins(): void {
+  const before = pinState.ids.length;
+  pinState.ids = pinState.ids.filter((id) => hub.sources.has(id));
+  if (pinState.ids.length !== before) savePins();
+}
+
+sourceClusters.order();
+
+// 删除源（M5 源管理）
+const loginRoutes = createLoginRoutes(app, {
+  hub,
+  dataDir: DATA_DIR,
+  cookiesFile: COOKIES_FILE,
+  loginInfoFile: LOGIN_INFO_FILE,
+  persistSourceCookies,
+  batchRunner,
+});
+loginRoutes.registerLoginWindow();
+
+// ---------------------------------------------------------------------------
+// `#482` Web 端内嵌验证窗（Cloudflare / 验证码：不弹独立 Chrome，在 Web 端浮层里过）
+// ---------------------------------------------------------------------------
+// 通路：服务端那只**常驻会话浏览器**抓 CDP screencast 帧 → SSE 推前端 canvas；
+// 前端鼠标/键盘 → `/input` → CDP `Input.*` 回灌；页面判「已清关」→ `phase` 事件 → 前端自动重试。
+// 浏览器本身被 `Browser.setWindowBounds` 移到屏幕外（保住有头指纹，用户看不到弹窗）。
+
+const verifyRoutes = createVerifyRoutes(app, { hub, verificationFingerprint, persistSourceCookies });
+verifyRoutes.registerVerifyStart();
+
+/**
+ * **类CB（2026-10-26）验证清关后把浏览器 Cookie 收进引擎**。
+ *
+ * 用户实测（Aff）：浮层先显示「已通过验证，正在重试刚才的请求…」然后又回到验证页，
+ * 无限循环 + 服务端堆积 8 条永不关闭的 `/api/verify/:id/stream`。
+ * 真因：浏览器 profile 里已有放行 Cookie，但引擎的源 CookieStore 仍为空 ⇒ 重试必再被挑战。
+ * 这里把「收割 → 合并 → 落盘」三步接上（与 `/login/harvest` 同一条落点）。
+ */
+/**
+ * `#658` 清关时把**浏览器 UA**也收下来：`cf_clearance` 与 UA 绑定，不换 UA 等于白拿 Cookie
+ * （实测 138阅读网：jar 里有 clearance、正文仍 403 ⇒ 又被判「需要人工」反复弹窗）。
+ */
+setVerifyUaSink((sourceId, ua) => {
+  if (!sourceId || !ua) return;
+  setSessionUa(sourceId, ua); // `#731` 内存 + 落盘（重启后仍与凭据同源）
+});
+
+setVerifyCookieSink((sourceId, map) => {
+  if (!Object.keys(map).length) return;
+  hub.mergeSourceCookies(sourceId, map);
+  try {
+    persistSourceCookies();
+  } catch {
+    /* 落盘失败不影响内存态 */
+  }
+});
+
+/**
+ * `#727` `java.getVerificationCode` 收回的 Cookie / UA 落点 —— **与登录/验证窗同一条**：
+ * 内存（`hub.mergeSourceCookies`）→ 加密落盘（`persistSourceCookies`）→ UA 走 `sessionUaBySource`
+ * （`cf_clearance` 与 UA 绑定，见 `#658`）。后续 `/api/proxy` 与引擎请求读的是同一份。
+ */
+setVerificationCodeSink((sourceId, map, ua) => {
+  if (!sourceId) return;
+  if (ua) setSessionUa(sourceId, ua);
+  if (!Object.keys(map).length) return;
+  hub.mergeSourceCookies(sourceId, map);
+  try {
+    persistSourceCookies();
+  } catch {
+    /* 落盘失败不影响内存态 */
+  }
+});
+
+verifyRoutes.registerVerifyWindow();
+
+loginRoutes.registerLoginBrowserData();
+
+verifyRoutes.registerSessions();
+
+loginRoutes.registerLoginClear();
+
+/**
+ * `#647` **按 id 删源**（抽成函数，供「路径版」与「body 版」两条路由共用）。
+ *
+ * 为什么必须有 body 版：源 id = `bookSourceUrl` 规范化，而**部分源的 `bookSourceUrl` 是长文本**
+ * （实测 📚木里聚合：120+ 字符，全是项目说明）⇒ 塞进 `DELETE /api/sources/<id>` 的**路径**
+ * 会撞 URL 长度上限 ⇒ 前端收到 **414**（「删除失败 414」）；同一个源点几次都删不掉。
+ * 走 body 没有长度问题；路径版保留给短 id 与旧前端。
+ */
+async function removeSourceById(id: string, reply: FastifyReply) {
+  const r = await deleteSourceCascade(id);
+  if (!r.ok) return reply.code(404).send({ error: 'SOURCE_NOT_FOUND' });
+  sourceLayer.persist();
+  markSourcesChanged('删除源');
+  persistDeleteArtifacts();
+  return { removed: id, softDeleted: true, clearedKeys: r.clearedKeys };
+}
+
+/**
+ * `#919` 删源级联（供单源删除与「切换 TVBox 仓库」批量清理共用）。
+ *
+ * 只做**内存态 / 源库搬回收站 / 运行时数据清理**，不落盘、不改登录导出文件
+ * —— 批量删几百条时逐条写盘会慢一个数量级，调用方在循环结束后统一收尾。
+ */
+async function deleteSourceCascade(id: string): Promise<{ ok: boolean; clearedKeys: string[] }> {
+  /**
+   * `#645`/`#651` **删除前先取快照**：`hub.removeSource` 之后 hub 里就没有这个源了。
+   * 库里还有整行（正常路径都由 `forget` 从库里取），快照是「刚 import 还没落库就删」时的兜底。
+   */
+  const before = hub.sources.get(id);
+  if (!before) return { ok: false, clearedKeys: [] };
+  const snap = { kind: before.kind, name: before.name, raw: before.raw, state: before.state, addedAt: before.addedAt };
+  const ok = hub.removeSource(id);
+  if (!ok) return { ok: false, clearedKeys: [] };
+  // `B6` 体检记录随源删除一起清掉（否则同 id 重新导入会继承旧的 dead 标记）
+  sourceHealthStore.remove(id);
+  // `#238` 置顶名单里不能留悬空 id（它会一直占着一个排序位，且 applyPinOrder 会跳过它）
+  cleanupPins();
+  // `#645`/`#651`：整行进回收站（raw 一起存）⇒ 任何源都可恢复，不再分「文件源/用户源」
+  sourceLayer.forget(id, snap);
+  /**
+   * **清理该源的运行时数据**（登录信息 / 登录头 / Cookie / 源变量 / 源级 KV / 源缓存）。
+   *
+   * 交接文档 §4.8d 缺口 A：旧实现删源只做 `sources.remove(id)`（一句 `map.delete`），
+   * 这些数据**全部残留** ⇒ 删源后重新导入同一个源，**旧登录态与变量会「复活」**。
+   * 用户 2026-09-25 决策：**删源即清数据**；源本身仍可从回收站恢复，但**数据不还原**。
+   *
+   * `sourceStorageKeys` 由引擎提供（不让这里拼字符串 —— 前缀漂移会导致「清理看起来执行了、
+   * 数据却还在」的静默残留）。
+   */
+  const cleared = await hub.purgeSourceData(id, sourceStorageKeys(id));
+  /**
+   * `#668` **一起清掉两处「过闸记忆」**（此前删源只清 Cookie/变量）：
+   *  · `sessionUaBySource`：该源过闸那只浏览器的 UA —— 留着会让**重新导入的同 id 源**
+   *    带着上一只浏览器的 UA 去请求（`cf_clearance` 早已失效，反而更容易被判定异常）；
+   *  · `antibot.popupCooldownAt`：弹窗冷却时间戳 —— 留着会让新导入的源 2 分钟内点不开验证窗。
+   */
+  sessionUaBySource.delete(id);
+  antibot.popupCooldownAt.delete(id);
+  /**
+   * R64（B4 定点失效）：删源时一并清掉**该源**的图片缓存。
+   *
+   * 不清的后果：重新导入同一个源（同 id）后，旧封面会「复活」—— 与 `#918` 那条
+   * 「删源后旧登录态复活」是同一类隐性残留，只是这一份在缓存里而不在 KV 里。
+   */
+  try {
+    await cacheStore.clearSource(id);
+  } catch {
+    /* 缓存清理失败不影响删源本身 */
+  }
+  return { ok: true, clearedKeys: cleared };
+}
+
+/**
+ * 删源后的落盘收尾：UA 文件 + 登录信息/Cookie 全量导出文件。
+ *
+ * ⚠️ **必须同步刷新这两份「全量导出」文件** —— 登录信息与 Cookie 各有**两条独立落盘路径**：
+ *   ① `hub.storage`（`login-info:<id>` / 源 Cookie，走 kv/DB）
+ *   ② 这两个 JSON 文件（`exportSourceLoginInfo()` / `exportSourceCookies()` 全量导出），
+ *      且**启动时会被载入**（见文件头部的 `if (fs.existsSync(...))`）。
+ * 只清 ① 的话，重启后 ② 会把已删源的登录态**载回来** —— 这就是「删源后旧登录态复活」的另一半根因。
+ * 清理已在 hub 内存态做过，这里直接按当前内存态重写文件即可。
+ */
+function persistDeleteArtifacts(): void {
+  persistSessionUa(); // `#731` 落盘同步（否则重启后已删源的 UA 又「复活」）
+  try {
+    fs.mkdirSync(path.dirname(COOKIES_FILE), { recursive: true });
+    persistSourceCookies();
+    fs.writeFileSync(LOGIN_INFO_FILE, JSON.stringify(hub.exportSourceLoginInfo(), null, 1));
+  } catch {
+    /* 落盘失败不影响内存态（与其它端点同口径） */
+  }
+}
+
+sourceClusters.remove();
+/**
+ * `#550` **源医生 · 编辑器内联诊断**（无 LLM、纯离线）。
+ *
+ * 吃**编辑器里未保存的 raw**（不是磁盘版）⇒ 改一个字就能看到规则有没有问题。
+ * 判据来自 core 的 lint 表（`#542`，与 `pnpm check:lint` 同一实现），不复制。
+ * 返回的 `fix` 是**字节级补丁**（`search`/`replace`，可选 `all`）⇒ 前端一键应用。
+ */
+app.post<{ Body: { raw?: Record<string, unknown> } }>('/api/doctor/inspect', async (req, reply) => {
+  const raw = req.body?.raw;
+  if (!raw || typeof raw !== 'object') return reply.code(400).send({ error: 'RAW_REQUIRED' });
+  const o = raw as Record<string, unknown>;
+  // `#552`：kind 判定收敛到 core 的 `sourceKindOf`（离线巡检共用同一份，防两处漂移）
+  const kind = sourceKindOf(o);
+  const findings = lintSource(o, kind);
+  const counts = { error: 0, warn: 0, info: 0 } as Record<'error' | 'warn' | 'info', number>;
+  for (const f of findings) counts[f.severity] += 1;
+  return { ok: true, kind, counts, findings };
+});
+
+// `#1041` 工坊「能力缺口」面板 —— R46 搬出为 `routes/doctor/gaps.ts`（注册位置不变）
+registerDoctorGapRoutes(app, { hub });
+
+/* ------------------------------------------------------------------ */
+/* `#552` 源医生 v2-F：离线巡检（定时 + 落盘 + 播报出口）                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 巡检实例：判据与差分在 core，这里只给它「怎么取全量源」。
+ *
+ * ⚠️ lint 跑 **raw**（磁盘/导入时的原始 JSON），不是 `rule`（编译后）——
+ * lint 判的是**规则写法**（缺括号、零宽字符、语法错），编译会把这些规范化掉，
+ * 跑编译后的对象等于「看不到用户实际写了什么」（与 `pnpm check:lint` 同一口径）。
+ */
+const doctorPatrol = createDoctorPatrol({
+  /**
+   * `#746` B1：采集（`validateAll` + 全量源清单）默认在**批处理子进程**里做。
+   * 结果回主进程后，差分/落盘/播报仍由本进程完成（单写者：子进程不写 `data/**`）。
+   * 子进程失败 ⇒ 显式日志 + 回落同进程（巡检是后台任务，宁可慢一轮也不留空窗）。
+   */
+  collect: async () => {
+    if (batchProcessEnabled()) {
+      try {
+        const t0 = Date.now();
+        const rows = (await batchRunner.run('patrol')) as PatrolCollectRow[];
+        if (Array.isArray(rows)) {
+          if (b2ProcessEnabled()) {
+            // B2 摘要模式的**唯一可观测证据**：回传体积与耗时（B1 是整份 raw ≈ 1MB）
+            const bytes = Buffer.byteLength(JSON.stringify(rows));
+            console.log(`[batch] 巡检摘要回传：${rows.length} 行 · ${Math.round(bytes / 1024)}KB · ${Date.now() - t0}ms`);
+          }
+          return rows;
+        }
+      } catch (e) {
+        console.warn(`[batch] 源体检测子进程失败，回落主进程：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    const v = hub.validateAll();
+    const structById = new Map(v.results.map((r) => [r.id, r.issues as ValidationIssue[]]));
+    return hub.sources.list().map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      ...(s.name ? { name: s.name } : {}),
+      raw: (s.raw ?? {}) as Record<string, unknown>,
+      issues: structById.get(s.id) ?? [],
+    }));
+  },
+  dataDir: DATA_DIR,
+  log: (m) => console.log(`[doctor] ${m}`),
+});
+
+/**
+ * `#552`/`#558` 巡检**状态出口 + 间隔配置**（4 条路由）—— R46 搬出为
+ * `routes/doctor/patrol-status.ts`（注册位置不变：巡检实例构造之后、源变量簇之前）。
+ */
+registerDoctorPatrolStatusRoutes(app, { dataDir: DATA_DIR, patrol: doctorPatrol });
+
+sourceClusters.variable();
+// `#695` / `#200` / `B6`：单源校验 / 流式校验 / 批量校验队列 / 体检任务
+// R47 搬出为 `routes/sources/verify-jobs.ts`（注册顺序不变：verify → verify/stream → verify-batch → health/check）
+registerVerifyRoutes(app, {
+  store: verifyJobStore,
+  hub,
+  sourceHealthStore,
+  persistSource,
+  quarantineArmOnlySource,
+});
+sourceClusters.health();
+sourceClusters.exportRoute();
+
+/* ---------------- `#208` 源分享（直链上传 + 分享口令） ---------------- */
+
+/**
+ * 直链上传规则的落盘文件。
+ * 可用 `YUEDU_SHARE_DL_FILE` 覆盖 —— 临时实例做冒烟时不该动用户那份配置（见协作要点里的
+ * 「3000 归用户实际使用」）。
+ */
+const SHARE_DL_FILE = process.env.YUEDU_SHARE_DL_FILE ?? path.join(DATA_DIR, 'direct-link-upload.json');
+const shareDlConfig = new DirectLinkUploadConfig(SHARE_DL_FILE);
+
+const shareRoutes = createShareRoutes(app, { shareDlConfig });
+shareRoutes.registerShare();
+
+sourceClusters.share();
+
+/* ---------------- `#208` WebDAV 同步 ---------------- */
+
+/**
+ * WebDAV 配置落盘文件。
+ * 可用 `YUEDU_WEBDAV_FILE` 覆盖 —— 临时实例做冒烟时不该动用户那份配置（见协作要点里的
+ * 「3000 归用户实际使用」）。
+ */
+const WEBDAV_FILE = process.env.YUEDU_WEBDAV_FILE ?? path.join(DATA_DIR, 'webdav.json');
+const webdavConfig = new WebDavConfigStore(WEBDAV_FILE);
+
+const webdavRoutes = createWebdavRoutes(app, {
+  webdavConfig, userStoreOr503, loadNetworkProxyConfig, saveNetworkProxyConfig,
+});
+webdavRoutes.registerNetworkProxy();
+
+webdavRoutes.registerWebdav();
+
+const backupRoutes = createBackupRoutes(app, {
+  hub, sourceLayer, liveStore, ttsStore, webdavConfig, userStoreOr503, markSourcesChanged,
+  persistSourceCookies,
+});
+backupRoutes.registerWebdavBackup();
+
+backupRoutes.registerBackupOptions();
+
+
+
+backupRoutes.registerBackupFiles();
+
+/** 按魔数识别图片类型（解密后的图片上游常给 application/octet-stream） */
+function sniffImageType(b: Uint8Array): string | null {
+  if (b.length < 12) return null;
+  if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return 'image/gif';
+  if (b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
+  // ISO-BMFF（`ftyp`）**不等于 AVIF**：mp4 / m4a / mov 同样是 ftyp 开头，
+  // 按 ftyp 一律当 avif 会把「上游 octet-stream 的音频」改写成 image/avif
+  // （实测 🔊书音M：m4a 经代理后 Content-Type=image/avif）。
+  // 只有 brand 明确是 avif/avis 才认。
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    const brand = String.fromCharCode(b[8] ?? 0, b[9] ?? 0, b[10] ?? 0, b[11] ?? 0).toLowerCase();
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+  }
+  return null;
+}
+
+/**
+ * 代理取图用的**源侧请求头**（2026-09-23 新增，用户实测 ②）。
+ *
+ * 为什么必需：防盗链图站只认「站点自己的 Referer/UA」。实测 📷🔞学姐吧：
+ * 同一张封面 URL —— 带 `Referer: https://<host>` → **200 / 61394 字节**；
+ * 不带（＝浏览器直连本应用页面时的 Referer）→ **404 text/html**。
+ * 前端此前封面用**裸 URL** 直连 → 一律 404 → 被 `@error` 隐藏 → 表现成「无封面」。
+ *
+ * 合并顺序对齐引擎侧 `makeEnv` 的 `getSourceHeaders`（同一语义，防两处漂移）：
+ *   ① 源 `header` 规则（**只处理静态 JSON**；脚本型交给引擎那条路，这里跳过并留痕）
+ *   ② 登录头（`source.putLoginHeader` 持久化的 JSON）——**覆盖** ① 的同名项
+ *   ③ 源 Cookie（`Cookie` 头）
+ * `Referer` 若最后由调用方显式给（`?r=`）则以它为准（前端知道更精确的来源页）。
+ *
+ * `#R18-P0-2` 起额外返回 `declared`（**确实来自 ①** 的凭据类键名，原大小写）：
+ * `/api/proxy` 用它把「作者写死的常量」与「用户登录态」分开 —— 只有后者跨站要丢
+ * （判定见 `proxy-source-headers.ts` 头注）。其余调用方只取 `headers`，行为逐字不变。
+ */
+async function sourceProxyHeaders(sid?: string): Promise<SourceProxyHeaders> {
+  if (!sid || !hub.sources.has(sid)) return { headers: {}, declared: [] };
+  const rawHeader = (hub.sources.get(sid)?.raw as Record<string, unknown> | undefined)?.['header'];
+  let staticHeaders: Record<string, string> | null = null;
+  if (typeof rawHeader === 'string' && rawHeader.trim()) {
+    const t = rawHeader.trim();
+    if (isScriptSourceHeader(t)) {
+      if (!warnedScriptHeader.has(sid)) {
+        warnedScriptHeader.add(sid);
+        console.warn(`[proxy] 源 ${sid} 的 header 是脚本型 —— 取图代理只支持静态 JSON header，本次不带源头`);
+      }
+    } else {
+      // `#467`：与两引擎同一份静态解析（core 唯一实现）；解析不出就少带头，不发错头
+      const parsed = parseStaticSourceHeader(t);
+      if (parsed) staticHeaders = parsed;
+    }
+  }
+  let loginHeaders: Record<string, unknown> | null = null;
+  try {
+    const lh = await hub.loadSourceLoginHeader(sid);
+    if (lh) {
+      const o = JSON.parse(lh) as Record<string, unknown> | null;
+      if (o && typeof o === 'object') loginHeaders = o;
+    }
+  } catch {
+    /* 登录头解析失败忽略 */
+  }
+  let jarCookie = '';
+  try {
+    jarCookie = hub.getSourceCookies(sid) ?? '';
+  } catch {
+    /* ignore */
+  }
+  return mergeSourceProxyHeaders({ staticHeaders, loginHeaders, jarCookie });
+}
+
+/**
+ * `#731` **验证会话与引擎请求的 UA 同源**（断点 2）。
+ *
+ * 取值顺序与引擎实际行为对齐：
+ *   ① `sessionUaBySource`（`#658` 过闸后覆盖写入的那一条）—— 这才是引擎**现在**在用的 UA；
+ *   ② 源静态 header 的 `User-Agent` / `Accept-Language`；
+ *   ③ 都没有 ⇒ 返回空对象，由 `bootInto` 反向登记浏览器 UA（让引擎跟随浏览器）。
+ *
+ * 为什么不能直接用「Chrome 默认 UA」：clearance 与 UA 绑定，两边不一致等于白过闸。
+ */
+async function verificationFingerprint(sid: string): Promise<{ ua?: string; acceptLanguage?: string }> {
+  const saved = sessionUaBySource.get(sid);
+  if (saved) return { ua: saved };
+  try {
+    const h = (await sourceProxyHeaders(sid)).headers;
+    const pick = (name: string): string => {
+      const k = Object.keys(h).find((x) => x.toLowerCase() === name);
+      return k ? String(h[k] ?? '').trim() : '';
+    };
+    const ua = pick('user-agent');
+    const al = pick('accept-language');
+    return { ...(ua ? { ua } : {}), ...(al ? { acceptLanguage: al } : {}) };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * `#428`（`D12`=A）该源是否显式开了「按源忽略 TLS 校验」。
+ *
+ * 只读源的 `state.allowInsecureTls`（用户在源管理里显式勾选，界面带风险提示；缺省 false）。
+ * 用在 `/api/proxy` 两条半边（GET/POST）—— 封面/图片/媒体/沙箱页 ajax 与引擎走**同一条**通路，
+ * 不同步的话会出现「列表能出、封面全裂」这类半通状态。
+ */
+function sourceAllowsInsecureTls(sid?: string): boolean {
+  if (!sid) return false;
+  return hub.sources.get(sid)?.state?.allowInsecureTls === true;
+}
+
+/** 已告警过的「脚本型 header」源（每个只报一次） */
+const warnedScriptHeader = new Set<string>();
+
+/**
+ * 取图/媒体代理专用的 HTTP 客户端 —— **复用引擎同一份网络护栏**
+ * （全局并发 6 / 单主机 2 / 带宽 30% / 响应体 8MB，见 core `net/index.ts`）。
+ *
+ * 为什么必须：2026-09-23 起封面/图片**统一走代理**（防盗链 + 动图透传），
+ * 此前这个路由用的是**裸 `fetch`** —— 一次发现页就可能有 60 张封面在飞，
+ * 无上限扇出正是用户实测过的「占满网络 → 同局域网其它设备卡死」（缺陷类T）的自伤形态。
+ * 走护栏后：并发被 6/2 封顶、单响应体被 8MB 截断，且流量计入 `/api/diag` 的 `netStats`（可观测）。
+ */
+const proxyHttp = createHttpClient();
+
+/* ------------------------------------------------------------------ */
+// 批4 C4-2：源医生「单字段试跑 / 选择器探针 / 物料」已拆到 `routes/doctor.ts`（注册顺序与原位置一致）
+registerDoctorCluster(app, {
+  hub,
+  webRenderer,
+  antibotPassPage,
+  sourceProxyHeaders,
+  sourceAllowsInsecureTls,
+  proxyHttp,
+  PROXY_UA_MOBILE,
+});
+
+// 媒体/图片代理：带 Referer/UA 拉取防盗链资源（漫画图、音频直链、封面）并流式回传
+// 用法：/api/proxy?u=<encodeURIComponent(url)>&r=<referer(可选)>&sid=<源 id>&cover=1
+// `retry=1`：正文图失败后由前端点击重试时附加 —— 响应头预算 10s（cover=1 优先，仍 6s）
+// sid 存在且源声明了 imageDecode / coverDecodeJs 时，服务端在回传前对字节做二次解密
+// （对齐 Legado ImageUtils.decode；浏览器无法执行源 JS）
+//
+// ⚠️ **动图（gif/webp/avif）必须原字节透传**：本路由只做「解密（源要求时）+ content-type 纠正」，
+//    不做任何转码/重编码；解密后的类型用**魔数**判定（`sniffImageType` 已覆盖 gif/webp/avif）
+//    —— 这样封面是动图时浏览器拿到的是原始动图，动画照常播。
+/**
+ * `#691` **封面字节缓存** → `#816` B5 起并入 `cache-store`（`cover` 类）。
+ *
+ * 原因不变：花花短剧/荔枝那类短剧站把图放在 `media.lizdj009.com`，**单张要 8~9 秒**
+ * （实测 curl 直连两轮都是 8.9s，不是我们的问题）。发现页一屏 30 张 ⇒ 在 6 个并发槽下
+ * 要 40s+，用户切来切去永远在看占位图；而同一批封面在几分钟内会被反复请求（切源回来、
+ * 详情页复用、浏览器重排）。
+ *
+ * 判据与边界（不要放大成「代理全缓存」）：
+ *  · 只缓存**完整 200 响应**（图片）；区段/媒体/HTML/JSON 一律不缓存 ——
+ *    那些带时效签名或体积巨大，缓存会引发更奇怪的故障；
+ *  · 键含 `sid`：同一个图床 URL 在不同源下可能要不同的解密规则；
+ *  · 存的是**解密后**的字节（命中零成本）；
+ *  · 上限/TTL 不再写死在这里 —— 由 `cache-store` 的配额（设置页可调）统一裁决。
+ */
+/** 漫画/图集源（Legado `bookSourceType=2`）的页面图单独记到 `manga` 类 */
+function isMangaSource(sid: string): boolean {
+  const s = hub.sources.get(sid);
+  if (!s || String(s.kind) !== 'legado') return false;
+  const raw = (s.raw ?? {}) as Record<string, unknown>;
+  return Number(raw['bookSourceType']) === 2;
+}
+
+
+// 批4 C4-1 / Task5：`/api/proxy`（GET + POST）拆到 `routes/proxy/{guard,get,post,doc-patch,range-hls,upstream}.ts`
+// （注册顺序与原位置一致：GET 先、POST 后，中间不插别的路由）
+const proxyClusters = createProxyClusters(app, {
+  hub,
+  dataDir: DATA_DIR,
+  cacheStore,
+  proxyFailureGate,
+  proxyHttp,
+  sourceProxyHeaders,
+  sourceAllowsInsecureTls,
+  mergeSetCookieIntoSource,
+  sniffImageType,
+  isMangaSource,
+  queuedDecodeImage,
+  PROXY_UA_MOBILE,
+  PROXY_UA_DESKTOP,
+});
+proxyClusters.get();
+proxyClusters.post();
+
+// `#394` 解析云二级解析（`/api/media-resolve`）—— R47 搬出为 `routes/media.ts`（注册位置不变）
+registerMediaResolveRoute(app, { proxyHttp, sourceProxyHeaders, uaDesktop: PROXY_UA_DESKTOP });
+
+loginRoutes.registerCookiesClear();
+
+loginRoutes.registerSourceCookies();
+
+loginRoutes.registerSourceLogin();
+
+// 修改单个源的开关（启用/禁用 · 搜索 · 发现）+ 单源静态校验 —— R47 搬出为
+// `routes/sources/state.ts`（注册位置不变：loginRoutes 之后、字典查词之前）
+registerSourceStateRoutes(app, { hub, persistSource, markSourcesChanged });
+
+// 字典查词（`/api/dict/query`）—— R47 搬出为 `routes/dict.ts`（注册位置不变）
+registerDictRoute(app, { hub });
+
+const runRoutes = createRunRoutes(app, {
+  hub, foregroundGate, lastClientOf, lastOpenedVerify, verificationFingerprint, sourceHealthStore,
+  prePlayPanCleanup, quarantineArmOnlySource,
+});
+runRoutes.registerRun();
+
+// Task5：浏览器共享开关 + 六类缓存治理（原注册位置：音频簇之后、站点定制之前）
+registerBrowserCacheCluster(app, { cacheStore, readBrowserCfg, writeBrowserCfg });
+
+/**
+ * 批4 C4-4 / Task5：音频缓存 / 离线任务路由簇（`routes/audio/{stats,jobs,offline}.ts`）。
+ *
+ * 注册顺序 = 契约（`printRoutes()` 的子节点按注册顺序排列，inject 基线含路由树）：
+ * 缓存直出（`GET /api/audio`、`POST /api/audio/status`）→ 离线任务 4 段 → 缓存治理 6 段。
+ * 引擎状态（任务表 / 并发闸 / 槽位队列）在 `createAudioOffline()` 里只建一份，两处路由共用。
+ */
+const audioOffline = createAudioOffline({
+  hub,
+  audioCache,
+  audioJobHistory,
+  proxyHttp,
+  sourceProxyHeaders,
+  sourceAllowsInsecureTls,
+  PROXY_UA_MOBILE,
+  PROXY_UA_DESKTOP,
+});
+const audioClusters = createAudioClusters(app, {
+  audioCache,
+  audioJobHistory,
+  offline: audioOffline,
+  userStoreOr503,
+});
+audioClusters.cache();
+audioClusters.jobs();
+audioClusters.admin();
+
+// `#568` 站点定制配置（GET/PUT/DELETE `/api/site-customize`）—— R47 搬出为 `routes/site-customize.ts`
+registerSiteCustomizeRoutes(app, { store: siteCustomizeStore });
+
+// `#820` B2 第一批：HTTP TTS 路由（`/api/tts/*`）。UI（设置项/播放按钮）留给后续会话。
+// 复用 `proxyHttp`（同一个加固 HttpClient：超时/体积/重定向护栏都在这一层）。
+registerTtsCluster(app, {
+  store: ttsStore,
+  http: proxyHttp,
+  // `#873` 引擎级 Cookie 罐（`enabledCookieJar` 才读写；落在 DATA_DIR 下）
+  cookieFile: path.join(DATA_DIR, 'tts-cookies.json'),
+});
+
+runRoutes.registerRunStream();
+
+runRoutes.registerAggregate();
+
+// ---------------------------------------------------------------------------
+// 静态资源（apps/web/dist）；缺失则回退一个最小可用页面，保证 API 可演示
+//
+// R42：MIME 表 / ETag·304 / 流式发送 / 回退页已搬到 `static-serve.ts`（原样搬移，语义未改）。
+// 顺序契约不变：`/api/*` 的 JSON 404 仍在这条路由之前注册。
+// ---------------------------------------------------------------------------
+
+/**
+ * `#1060` **未知的 `/api/*` 必须回 JSON 404**，不能落到下面的 SPA 兜底。
+ *
+ * 兜底会把「接口不存在」变成 `200 + index.html` ⇒ 前端 `r.json()` 只报
+ * `Unexpected token '<', "<!doctype "…`（用户实测：工坊「能力缺口」在旧服务端上就是这个错）。
+ * 这行报错把排查方向完全带偏：看起来像前端解析 bug，实际是**服务端没有这条路由**
+ * （打包产物 `server-bundle.mjs` 比源码旧，或路由写错一个字母）。
+ *
+ * 必须注册在 `app.get('/*')` 之前：`/api/*` 比 `/*` 具体，Fastify 会优先它；
+ * 但语义上仍写成「先挡 API、再兜 SPA」，顺序读代码时不至于以为 SPA 兜底能吃掉 API。
+ */
+app.all('/api/*', async (req, reply) =>
+  // R23 SRV-05：与 `setNotFoundHandler` 同一份 envelope（未知路由只有一种形状）
+  reply.code(404).send(errorEnvelope(req, 'NOT_FOUND', '路由不存在', { method: req.method, path: req.url })),
+);
+
+/**
+ * SPA 兜底（通配路由）：实现整块搬到 static-serve.ts 的 serveWeb（R42 原样搬移，语义未改）。
+ * 注册位置不变（/api/* 的 JSON 404 之后），仍是路由表最后一条。
+ */
+app.get('/*', async (req, reply) => serveWeb(req, reply));
+
+  /**
+   * R61（B4）**保留期清扫**：启动后 90s 跑一轮，之后每 24h 一轮（`unref` ⇒ 不挡退出）。
+   *
+   * 口径见 `retention.ts`：`logs/` 7 天、`cache|blobs|audio-cache/` 90 天，按 mtime 判，
+   * 每轮写一行审计（`logs/audit-YYYY-MM.jsonl`）。环境变量：`YUEDU_RETENTION=0` 关闭，
+   * `YUEDU_LOG_RETENTION_DAYS` / `YUEDU_CACHE_RETENTION_DAYS` 改天数（默认 7 / 90）。
+   *
+   * 为什么放启动而不是请求里：清扫是 IO 密集且**没人等着看结果**；挂在请求上会让某一次
+   * 打开设置页莫名变慢，正好与「慢路由」要诊断的问题混淆。
+   */
+  {
+    const rc = retentionConfigFromEnv();
+    if (rc.enabled) {
+      const run = (): void => {
+        void sweepRetention({ dataDir: DATA_DIR, logDays: rc.logDays, cacheDays: rc.cacheDays })
+          .then((r) => {
+            console.log(
+              `[retention] 清理 ${r.deleted} 个文件 / ${(r.bytes / 1048576).toFixed(1)}MB` +
+                `（日志 >${r.logDays} 天、缓存 >${r.cacheDays} 天；扫 ${r.scanned} 个，审计 ${r.auditFile}）`,
+            );
+          })
+          .catch((e: unknown) => {
+            // 磁盘只读 / 被占用：保留期不是业务功能，失败只留痕，不影响服务
+            console.warn(`[retention] 跳过：${e instanceof Error ? e.message : String(e)}`);
+          });
+      };
+      globalThis.setTimeout(run, 90_000).unref?.();
+      globalThis.setInterval(run, 24 * 3600_000).unref?.();
+    }
+  }
+
+  /**
+   * `#242` **PID 文件**（`data/server.pid`）—— 让「端口被占」这件事能被说清楚。
+   *
+   * ## 要解决的真实故障（2026-10-03 用户实测）
+   * 用户「关掉了 cmd 窗口」，再双击 `start-server.bat` 被挡：
+   * `[YueDu] Port 3000 is ALREADY in use.` 让他以为服务已经停了。
+   * 实际占用者是一个**父进程已消失的孤儿**（实测 PID 23304，PPID 12816 已 GONE）——
+   * 它是 `#225` 重启端点用 `detached: true` 拉起来的（见 restart 端点的注释：
+   * 非 detached 的子进程会随父进程一起没，所以必须 detached）。
+   * ⇒ **关 cmd 窗口关不掉它**（它本来就没有控制台），用户陷入「关了又占着」的僵局。
+   *
+   * 落 PID 文件后：`start-server.bat` 能说出「占用者是本项目的服务，PID=xxxx」，
+   * 端点 `/api/system/shutdown` 也能由用户直接把它停掉 —— 不必再去找进程管理器。
+   *
+   * ## 为什么不能只靠端口号
+   * 端口只能证明「有东西在听」，不能证明「那东西是我们自己起的」。
+   * PID 文件里额外记 `port` / `argv` / `startedAt`，供脚本与端点核对，避免误杀别人的进程。
+   */
+  const PID_FILE = path.join(DATA_DIR, 'server.pid');
+
+  function writePidFile(): void {
+    try {
+      fs.writeFileSync(
+        PID_FILE,
+        JSON.stringify({ pid: process.pid, port: PORT, argv: process.argv.slice(1), startedAt: new Date().toISOString() }, null, 2),
+        'utf8',
+      );
+    } catch (e) {
+      // 写不了不能影响服务（顶多用户仍然只能用老办法停它）
+      console.warn('[yuedu] 写 PID 文件失败：', e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** 清 PID 文件 —— 只在**文件里记的确实是自己**时才删（别把别人的记录抹掉） */
+  function clearPidFile(): void {
+    try {
+      if (!fs.existsSync(PID_FILE)) return;
+      const rec = JSON.parse(fs.readFileSync(PID_FILE, 'utf8')) as { pid?: number };
+      if (rec.pid !== process.pid) return;
+      fs.unlinkSync(PID_FILE);
+    } catch {
+      /* 清不掉不影响退出 */
+    }
+  }
+
+  /** listen 成功后：落 PID 文件 → 排巡检 → DOM 预热（顺序与拆分前一致） */
+  function onListened(): void {
+    writePidFile();
+    doctorPatrol.start();
+    void prewarmDomBackend()?.then((r) => {
+      if (r) console.log(`[dom] 预热结果：${JSON.stringify(r)}`);
+    });
+  }
+
+  /** 进程退出收尾（原 `index.ts` 末尾 signal handler 的函数体，逐行搬移；顺序契约见 `app-dispose.ts`） */
+  function dispose(): void {
+    // 先标记「存储槽已释放」：open 若还没落位，迟到的 store 会当场自关（`user-store-slot.ts`）
+    const userStore = userStoreSlot.release();
+    runDispose({
+      flushKv: () => kvStore.flushSync(),
+      flushSources: () => sourceLayer.flushSync(),
+      closeSessions: () => closeAllSessions(),
+      // ★ 必须同步关：`exit` 事件里微任务跑不完，`void close()` 会在 Windows 上留下文件锁
+      closeUserStore: () => userStore?.closeSync(),
+      // ★ 源库是**另一个**句柄（同一个 `<data>/yuedu.db`）：只 flush 不 close ⇒ Windows 上 EBUSY
+      closeSourceStore: () => sourceLayer.close(),
+      closeBlobs: () => blobStore.close(),
+      clearPidFile: () => clearPidFile(),
+    });
+  }
+
+  return { app, port: PORT, crashLogDir: CRASH_LOG_DIR, onListened, dispose };
+}

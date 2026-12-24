@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="悦读 YueDu">
+  <!-- R49：简约风「悦」—— 几何/渐变与 apps/web/src/components/BrandMark.vue 镜像
+       （圆角 = 0.26 × 64 ≈ 17；渐变同 --brand #4f8cff → --accent #a070ff；无投影） -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f8cff" />
+      <stop offset="1" stop-color="#a070ff" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="17" ry="17" fill="url(#g)" />
+  <text
+    x="32" y="33"
+    text-anchor="middle" dominant-baseline="central"
+    font-family="system-ui, 'Microsoft YaHei', 'PingFang SC', sans-serif"
+    font-size="32" font-weight="800" fill="#ffffff"
+  >悦</text>
+</svg>

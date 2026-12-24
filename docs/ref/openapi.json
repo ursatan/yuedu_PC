@@ -1,0 +1,4149 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "悦读（yuedu_PC）服务端 API —— 只读生成",
+    "version": "0.0.0",
+    "description": "由 `scripts/gen-openapi.mjs` 从 `apps/server/src/__fixtures__/routes.golden.txt` 生成。只描述「有哪些接口」（path + method + path 参数），不描述请求体与响应 schema —— 路由本身没有 schema，编造会更糟。HEAD 是 GET 的自动镜像，已省略 94 条。"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:3000",
+      "description": "本机默认端口（桌面形态 3100）"
+    }
+  ],
+  "paths": {
+    "/api/aggregate/search": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "aggregate"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/assets/clean": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "assets"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/assets/config": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "assets"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "assets"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/assets/stats": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "assets"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/cancel": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/clear": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/config": {
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/jobs": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/jobs/history": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/orphans": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/prefetch": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/prune": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/purge-orphans": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/stats": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/audio/status": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "audio"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/backup/apply": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "backup"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/backup/export": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "backup"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/backup/inspect": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "backup"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/backup/modes": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "backup"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/backup/options": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "backup"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/blobs/{key}": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "blobs"
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/browser/context": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cache/clear": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "cache"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cache/config": {
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "cache"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cache/stats": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "cache"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/cookies": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "cookies"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/diag": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "diag"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/diag.counters": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "diag.counters"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/dict/query": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "dict"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/explore-probe": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/fetch-page": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/format": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/inspect": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/java-gaps": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/login-ui": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/material": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/patrol": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/patrol/config": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/patrol/run": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/probe": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/reach": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/search-probe": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/doctor/selector-probe": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "doctor"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/engines": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "engines"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "health"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/internal/renderer": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "internal"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/epg-sources": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/epg-sources/{id}": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "patch": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/epg-sources/{id}/activate": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/epg-sources/{id}/copy": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/epg-sources/{id}/deactivate": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/epg-sources/{id}/move": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/epg/{id}": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/playlist/{id}": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/sources": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/sources/{id}": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/sources/{id}/copy": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/live/sources/{id}/local": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "live"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/local-books/asset": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "local-books"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/local-books/content": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "local-books"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/local-books/file": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "local-books"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/local-books/import": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "local-books"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/local-books/import-archive": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "local-books"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/maintenance/data": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "maintenance"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/maintenance/sweep": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "maintenance"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/maintenance/vacuum": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "maintenance"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/media-resolve": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "media-resolve"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/network-proxy": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "network-proxy"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "network-proxy"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/network-proxy/active": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "network-proxy"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/proxy": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "proxy"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "proxy"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/close": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/download": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/downloads": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/frame": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/input": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/media": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/open": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/quality": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/selection": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/status": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/stream": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/remote-browser/upload": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "remote-browser"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/review/fixture/chapter": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "review"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/review/fixture/rule": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "review"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/review/fixture/run": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "review"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/run": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "run"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/run/stream": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "run"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sessions/{key}": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sessions"
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sessions"
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sessions/render": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sessions"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/share/direct-link": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "share"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "share"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "share"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/share/direct-link/test": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "share"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/shelf-update": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "shelf-update"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/shelf-update/config": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "shelf-update"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/shelf-update/run": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "shelf-update"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/shelf/resolve-url": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "shelf"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/site-customize": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "site-customize"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "site-customize"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "site-customize"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/source-subscriptions": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "source-subscriptions"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "source-subscriptions"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/source-ui/eval": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "source-ui"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/categories": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/categories/refresh": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/content-batch": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/cookies": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/login": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/login-info": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/login/browser-data": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/login/cookies": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/login/harvest": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/login/window": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/order": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/review/detail": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/review/replies": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/review/summary": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/rule/refresh": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/share-passphrase": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/state": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/validate": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/variable": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/verify": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/verify/start": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/{id}/verify/stream": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/clear-removed": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/delete": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/export": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/health": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/health/check": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/health/jobs/{id}": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/health/jobs/{id}/cancel": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/import": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/import-preview": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/import-preview-job": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/import-preview-job/{id}": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/import/{jobId}": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/lint": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/purge-removed": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/restore-removed": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/save": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/validate-all": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/verify-batch": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/sources/verify-jobs/{id}": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "sources"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/system/errors": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/system/flush": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/system/identity": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/system/restart": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/system/shutdown": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tts/config": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tts/edge/speak": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tts/edge/voices": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tts/engines": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tts/segment": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tts/speak": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/assets": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/cookies": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/jar-proxy": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/package": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/package/config": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/packages": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/pan-cleanup": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/pan-login": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/pan-login/harvest": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/pan-login/start": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/pan-login/status": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/parse": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/subscriptions": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/subscriptions/{id}/activate": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/subscriptions/{id}/activate-preview": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/tvbox/subscriptions/import": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "tvbox"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/_health": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/book-memos": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/bookmarks": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/books": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/books/batch": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/books/cover": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/books/cover-url": {
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/books/deleted": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/books/one": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/books/progress": {
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/cache": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/cache/sweep": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/chapters": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/chapters/batch": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/dict-rules": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/groups": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/highlight-rules": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/highlights": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/prefs": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "patch": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/read-records": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/read-sessions": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/read-stats": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/read-time": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/replace-rules": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/replace-rules/import-preview": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/search-history": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/snapshot": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/user/snapshot/import": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "user"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify-code/{id}": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify-code"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify-code"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify-code"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify-code/{id}/claim": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify-code"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify-code/{id}/frame": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify-code"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify-code/{id}/refresh": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify-code"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify-code/{id}/state": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify-code"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify-code/pending": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify-code"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify/{id}": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify/{id}/harvest": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify/{id}/input": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify/{id}/navigate": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/verify/{id}/stream": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "verify"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/webdav": {
+      "delete": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "webdav"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "webdav"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "webdav"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/webdav/backup": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "webdav"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/webdav/backups": {
+      "get": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "webdav"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/webdav/restore": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "webdav"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/webdav/sync": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "webdav"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/webdav/test": {
+      "post": {
+        "summary": "（未标注：由 routes.golden 生成，不含请求体 schema）",
+        "tags": [
+          "webdav"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    }
+  }
+}
