@@ -1,0 +1,204 @@
+# 质量闸门（R15 · P0-1）：让「改坏了 CI 会红」这件事成立。
+#
+# 为什么只有这几条命令：本仓库是**公开快照**，根 package.json 只保留
+# typecheck / test / check:docs，内部脚本（check:release、pnpm yuedu、test:scripts 等）
+# 与 scripts/*.mts 都被 scripts/build-public-tree.mjs 裁掉了 ⇒ CI 不得调用它们。
+# 因此闸门 = 递归 typecheck + 递归 test + Web 挂载用例 +（ubuntu）性能基线。
+# R34 起再加三条「非发布门禁」：依赖环 / 文档体积 / 文档数字对账（全部 node 直调，
+# 并配 scripts/guardrail-selftest.mjs 证明它们会红）。
+#
+# 两个 job 都跑：文件关联 / 形态默认目录 / 侧车资产这类规则在 Windows 与 POSIX
+# 上语义不同（`path.win32` vs `path.posix`），只跑 ubuntu 会漏掉 Windows 侧回归。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 同一 ref 只保留最新一次：连推时不必等旧任务跑完
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    name: 质量闸门（ubuntu-latest）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # 版本读 package.json 的 packageManager（pnpm@11.24.0），这里不写死小版本
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      # --ignore-scripts：不下载 Electron 二进制（桌面端打包不在闸门范围内）
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # R34（PP-02）：三条**非发布**门禁只许 `node scripts/xxx.mjs` 直调。
+      # 公开树会裁掉根 package.json 的脚本名（pruneRootScripts），`pnpm run check:xxx` 在这里不存在；
+      # 三个脚本本身在 KEEP 白名单里，node 直调是公开快照唯一可用形态。
+      - name: 依赖环（core + sidecar-jvm，SCC 必须 0）
+        run: |
+          node scripts/cycle-check.mjs packages/core
+          node scripts/cycle-check.mjs packages/sidecar-jvm
+
+      - name: 文档体积（scripts/docs-size.mjs）
+        run: node scripts/docs-size.mjs
+
+      # 负例自检：把回边加回临时副本必红、把文档数字改错必红（证明上面两条不是「永远绿」）
+      - name: 门禁负例自检（scripts/guardrail-selftest.mjs）
+        run: node scripts/guardrail-selftest.mjs
+
+      # 架构五条：包内环 / 裸 fetch 白名单 / facade→engine / reader 导出冻结 / Web 跨层引用
+      - name: 架构判据五条（scripts/check-arch.mjs）
+        run: node scripts/check-arch.mjs
+
+      # R69（D-13 第一步）：worker 侧引入了**构建步骤**（真 TS → JS 文本 → 入库产物）。
+      # 产物入库意味着「改了 worker-parts/*.ts 却忘了构建」会静默留在仓库里 ⇒ 这里做漂移门。
+      - name: worker 构建产物漂移（scripts/build-worker-src.mjs --check）
+        run: node scripts/build-worker-src.mjs --check
+
+      - name: pnpm -r typecheck
+        run: pnpm -r typecheck
+
+      # R35：跑同一套全量用例（与 `pnpm -r test` 同命令），并把 `# tests/# pass/# skip`
+      # 落到 `tmp/test-count.json` —— 后面的 docs 数字对账读这份产物，不重跑一遍用例。
+      - name: 全量用例 + 记录用例数（scripts/test-count.mjs）
+        run: node scripts/test-count.mjs
+
+      # `#R18` 闸门缺口：类型检查与用例都不会碰打包链路（Vite 的入口/别名/资源解析、
+      # `apps/web` 的构建期常量替换都只在 build 时暴露）⇒ 单独跑一次生产构建。
+      - name: pnpm --filter @yuedu/web build
+        run: pnpm --filter @yuedu/web build
+
+      # R57（B12 接线）：**视觉检测器的负例自证** —— 改一个 CSS 变量必须被逐像素比对看见。
+      # 与下面的软门互补：软门是「有没有变化」，这条是「这个检测器到底会不会红」。
+      # 自起静态服务（dist + 随机端口，零依赖），无 Chrome / 未构建时脚本自己 `[skip]` exit 0。
+      - name: 视觉检测器自证（改一个 CSS 变量必须被拦）
+        run: node apps/web/scripts/visual-guard-selftest.mjs
+
+      # R36：视觉回归**软门**（D-02 轻量版）。`continue-on-error` 的理由：跨平台差异只做「≤2% 宽松档」，
+      # 先跑两轮稳定再转硬门；本 job 不起服务、也不保证有 Chromium ⇒ 脚本自己 `[skip]` + exit 0，
+      # 不许因环境缺失判红（任务书 §2.2）。
+      - name: 视觉基线（Linux 宽松档）
+        continue-on-error: true
+        run: node apps/web/scripts/visual-baseline.mjs --compare --tolerance 0.02
+
+      # R34：文档数字对账（判据「不一致 = 0」，SKIP 允许 >0：公开树只覆盖公开锚点）。
+      # 放在 build 之后，首屏字节两条锚点才能取到真实值。
+      # R35：挂载用例也先落 `tmp/mount-count.json`（docs 对账的 `test-mount` 锚点读它）
+      - name: 挂载用例 + 记录用例数（scripts/test-count.mjs --mount）
+        run: node scripts/test-count.mjs --mount
+
+      - name: 文档数字对账（scripts/check-docs-numbers.mjs）
+        run: node scripts/check-docs-numbers.mjs
+
+      # R35：新增门禁 —— 日志里的 query 必须已脱敏（判据 `\?[a-z]+=[^&*\s]{8,}` = 0）。
+      # 无参数 = 自检（正例 0 / 负例 1），CI 不依赖上一轮遗留的日志文件。
+      - name: 日志 query 脱敏（scripts/check-log-query.mjs）
+        run: node scripts/check-log-query.mjs
+
+      # R36：静态扫描 `apps/server/src/**` 里「把变量 URL 直接拼进日志」的调用点。
+      # 白名单为空（只许减不许增）⇒ 任何新增的 `${url}` 都会在这里红。
+      - name: 日志 URL 静态扫描（scripts/check-log-query.mjs --scan）
+        run: node scripts/check-log-query.mjs --scan
+
+      # R40：lint 两条规则（禁显式 any / 禁裸 !important），零新依赖、存量冻结只减不增。
+      # 入口 `scripts/lint.mjs` 里串起两个扫描脚本；失败时输出 `文件:行`。
+      # （若公开树裁剪了根 package.json 的 `lint` 脚本名，等价命令是 `node scripts/lint.mjs` —— 同一入口。）
+      - name: lint（禁 any / 禁裸 !important）
+        run: pnpm lint
+
+      - name: 性能基线（pageTableRebuilds 必须 = 16）
+        shell: bash
+        run: |
+          out="$(pnpm --filter @yuedu/web perf)"
+          printf '%s\n' "$out"
+          # signatureOnce 是波动指标（CV 上百 %）：只打印，不设阈值
+          if ! printf '%s\n' "$out" | grep -Eq 'pageTableRebuilds *= *16'; then
+            echo "::error::pageTableRebuilds 不等于 16（确定性指标，见 R15 §3）"
+            exit 1
+          fi
+
+  windows:
+    name: 质量闸门（windows-latest）
+    runs-on: windows-latest
+    # R74：30 → 45 分钟。测试步改成**串行**（见下），时长会上升；
+    # 依据是 ubuntu 跑同一套全量（串行）实测约 10.5 分钟，windows 少跑 build/perf/mount，串行预计 15–20 分钟。
+    timeout-minutes: 45
+    # ⚠️ 这个 job **不跑** `pnpm --filter @yuedu/web build`：构建产物与平台无关，
+    #    ubuntu job 已覆盖打包链路；Windows 侧的价值在「路径/文件关联语义」
+    #    （`path.win32` vs `path.posix`），加一步 build 只会把时长翻倍而不增信息量。
+    steps:
+      - uses: actions/checkout@v4
+
+      # R74（真正的根因）：windows runner 默认 `core.autocrlf=true` ⇒ 检出时把仓库里的 LF
+      # 全转成 CRLF。而本仓有**大量「读源码 + 正则含 \n」的用例**（`worker-build-69` 的产物
+      # 逐字节比对、`ui-close-and-buttons-60` ⑤ 的 `finally {…\n…}` 等）⇒ 在 windows 上必然误红。
+      # 这里关掉 autocrlf 并从 HEAD 重新落盘（索引里存的是 LF），让 windows 与 ubuntu 的字节一致。
+      # 取证：docs/ref/R74-ci-windows-concurrency-review.md
+      - name: 行尾归一（关掉 windows 默认的 autocrlf）
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git rm --cached -r -q .
+          git reset --hard -q
+          # 自证：一行 CRLF 都不该剩（排除二进制）
+          if git ls-files --eol | grep -E '^i/lf\s+w/crlf' | grep -qvE '\.(png|jpg|jpeg|ico|zip|woff2?|ttf|jar|exe|dll|node|wasm|pdf|db|gif|webp|mp3|mp4)$'; then
+            echo "::error::仍有文本文件是 CRLF 检出"
+            git ls-files --eol | grep -E '^i/lf\s+w/crlf' | head -5
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: pnpm -r typecheck
+        run: pnpm -r typecheck
+
+      # R74：**必须串行**。R68 起 windows job 连续 5 轮红；R74 复现出「并发跑包时
+      # apps/server 的登录窗口端到端用例（真 Chromium + 按源 id 固定的 profile 目录）会抖」，
+      # 但改成串行后仍红 ⇒ 还有第二个原因未定位。
+      # 因此这里同时加**诊断**：失败时把关键行用 `::error::` 打出来 —— 它会进 GitHub 的
+      # check-run annotations，**不需要 admin 权限**就能通过 API 读到（Actions 日志接口要 admin）。
+      # 取证与取舍见 `docs/ref/R74-ci-windows-concurrency-review.md`。
+      - name: pnpm -r test（串行 + 失败摘要进 annotation）
+        shell: bash
+        run: |
+          # ⚠️ 不能写成 `pnpm ... | tee log`：GitHub 的 bash 是 `bash -eo pipefail {0}`，
+          # 管道一失败就**在取 PIPESTATUS 之前**整步退出 ⇒ 诊断行永远打不出来（R74 栽了三次）。
+          # 用 `|| code=$?` 抑制 -e，再看退出码决定是否甩日志尾部。
+          pnpm -r test --workspace-concurrency=1 > test-output.log 2>&1 || code=$?
+          code=${code:-0}
+          if [ "$code" -ne 0 ]; then
+            # annotation 每个 step 上限 10 条 ⇒ 只取「失败用例名 + 它的 error 首行」各 4 条。
+            # TAP 里失败原因在 `error: |-` 块，取紧随其后的一行（R75 需要它来判断
+            # 是「无桌面会话」还是「profile/端口」）。
+            {
+              grep -a "not ok " test-output.log | head -4
+              awk '/not ok /{hit=1} hit && /error: \|/{getline; print "   => " $0; hit=0}' test-output.log | head -4
+            } | while IFS= read -r l; do
+              echo "::error::$l"
+            done
+          fi
+          exit "$code"
+
+      - name: pnpm --filter @yuedu/web test:mount
+        run: pnpm --filter @yuedu/web test:mount

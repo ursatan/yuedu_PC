@@ -1,0 +1,11 @@
+# 行尾策略（只钉必要的两处，不改全仓）
+#
+# 为什么只有这两行：`scripts/build-worker-src.mjs --check` 把「入库产物」与「现场编译结果」
+# **逐字节**比较，而 GitHub Actions 的 windows runner 默认 `core.autocrlf=true` —— 产物会被
+# checkout 成 CRLF，于是公开仓 windows CI 从 R69 起连续误报「产物已过期」（R74 定位）。
+# 这里把产物与它的源头钉成 LF，使「跨平台逐字节稳定」这条设计前提真正成立。
+#
+# 其余文件**故意不钉**：`worker-src.ts` / `worker-pool.ts` 在历史里是混合行尾，
+# 全仓强制 LF 会产生几千行假 diff（见 docs/rounds/2026-12-23-145-r71.md §7）。
+packages/core/src/sandbox/worker-parts/*.ts text eol=lf
+packages/core/src/sandbox/worker-parts.generated.ts text eol=lf

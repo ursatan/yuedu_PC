@@ -1,0 +1,15 @@
+{
+  "id": "src-e2e5c9f2",
+  "action": "content",
+  "kind": "rss",
+  "recordedAt": "2026-12-12T07:08:48.877Z",
+  "expects": [
+    "html"
+  ],
+  "payload": {
+    "title": "<str:4>",
+    "paragraphs": [],
+    "html": "<str:19295>",
+    "htmlBaseUrl": "https://src-e2e5c9f2.test/<path>"
+  }
+}
