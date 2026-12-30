@@ -1,0 +1,23 @@
+{
+  "id": "src-4d8c9f86",
+  "action": "content",
+  "kind": "rss",
+  "recordedAt": "2026-12-12T09:31:06.649Z",
+  "expects": [
+    "media.url",
+    "media.url~=.m3u8"
+  ],
+  "payload": {
+    "title": "<str:4>",
+    "paragraphs": [],
+    "html": "<str:16959>",
+    "media": {
+      "url": "https://src-4d8c9f86.test/<path.m3u8>",
+      "format": "<str:4>",
+      "alternatives": [
+        "https://src-4d8c9f86.test/<path.m3u8>"
+      ]
+    },
+    "htmlBaseUrl": "https://src-4d8c9f86.test/<path>"
+  }
+}
