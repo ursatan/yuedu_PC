@@ -1,0 +1,23 @@
+{
+  "_comment": "R14 P0-2 共享判据表：server 的 site-same.ts 与 web 的 utils/source-site.ts 各自跑这张表（防两套实现漂移）。same 字段是唯一期望值。",
+  "cases": [
+    { "url": "https://bbs.example.com/forum.php?mod=viewthread&tid=1", "site": "https://bbs.example.com/", "same": true, "why": "同 host" },
+    { "url": "https://m.bbs.example.com/x", "site": "https://bbs.example.com/", "same": true, "why": "子域算同站（img.A.com vs A.com）" },
+    { "url": "https://example.com/x", "site": "https://bbs.example.com/", "same": true, "why": "父域算同站（互为子域）" },
+    { "url": "https://www.example.com/x", "site": "https://example.com/", "same": true, "why": "去 www 后相等" },
+    { "url": "https://bbs.example.com/x", "site": "https://www.bbs.example.com/", "same": true, "why": "源站带 www 也认" },
+    { "url": "https://img.a.com/p.jpg", "site": "https://a.com", "same": true, "why": "A 的子域（正向）" },
+    { "url": "https://a.com/p.jpg", "site": "https://img.a.com", "same": true, "why": "反向：镜像语义是对称的（互为子域）——不是「不放行」" },
+    { "url": "https://other.com/x", "site": "https://bbs.example.com/", "same": false, "why": "异站" },
+    { "url": "https://evil-bbs.example.com/x", "site": "https://bbs.example.com/", "same": false, "why": "不能靠字符串后缀包含误判" },
+    { "url": "https://example.com.evil.test/x", "site": "https://example.com/", "same": false, "why": "父域拼在攻击者域名前缀上不算同站" },
+    { "url": "https://a.com:8443/x", "site": "https://a.com/", "same": false, "why": "URL.host 含端口 ⇒ 端口不同当异站（保守）" },
+    { "url": "http://a.com/x", "site": "https://a.com/", "same": true, "why": "镜像只看 host，不看 scheme" },
+    { "url": "", "site": "https://a.com/", "same": false, "why": "空值 ⇒ 异站（保守）" },
+    { "url": "https://a.com/x", "site": "", "same": false, "why": "源没有站地址 ⇒ 异站（保守）" },
+    { "url": "not a url", "site": "https://a.com/", "same": false, "why": "不可解析 ⇒ 异站（保守）" },
+    { "url": "https://a.com/x", "site": "also not a url", "same": false, "why": "源站地址坏值 ⇒ 异站（保守）" },
+    { "url": "https://127.0.0.1:3000/x", "site": "http://127.0.0.1:3000/", "same": true, "why": "本机开发源：同 host:port 仍算同站" },
+    { "url": "https://127.0.0.1/x", "site": "http://localhost:3000/", "same": false, "why": "127.0.0.1 与 localhost 不是同一 host 串（镜像不做别名解析）" }
+  ]
+}

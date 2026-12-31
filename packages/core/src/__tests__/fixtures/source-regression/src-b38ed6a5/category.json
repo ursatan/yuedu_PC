@@ -1,0 +1,66 @@
+{
+  "id": "src-b38ed6a5",
+  "action": "category",
+  "kind": "rss",
+  "recordedAt": "2026-12-12T09:32:42.009Z",
+  "expects": [
+    "items.length>=3",
+    "items[0].title"
+  ],
+  "payload": {
+    "items": [
+      {
+        "id": "<str:1>",
+        "kind": "<str:7>",
+        "title": "<str:20>",
+        "cover": "https://src-b38ed6a5.test/<path.jpg>",
+        "layout": "<str:9>",
+        "payload": {
+          "link": "https://src-b38ed6a5.test/<path>",
+          "title": "<str:20>",
+          "pubDate": null,
+          "image": "https://src-b38ed6a5.test/<path.jpg>",
+          "description": null,
+          "content": null
+        }
+      },
+      {
+        "id": "<str:1>",
+        "kind": "<str:7>",
+        "title": "<str:18>",
+        "cover": "https://src-b38ed6a5.test/<path.jpg>",
+        "layout": "<str:9>",
+        "payload": {
+          "link": "https://src-b38ed6a5.test/<path>",
+          "title": "<str:18>",
+          "pubDate": null,
+          "image": "https://src-b38ed6a5.test/<path.jpg>",
+          "description": null,
+          "content": null
+        }
+      },
+      {
+        "id": "<str:1>",
+        "kind": "<str:7>",
+        "title": "<str:14>",
+        "cover": "https://src-b38ed6a5.test/<path.webp>",
+        "layout": "<str:9>",
+        "payload": {
+          "link": "https://src-b38ed6a5.test/<path>",
+          "title": "<str:14>",
+          "pubDate": null,
+          "image": "https://src-b38ed6a5.test/<path.webp>",
+          "description": null,
+          "content": null
+        }
+      }
+    ],
+    "page": {
+      "page": 1,
+      "pageCount": 0,
+      "total": 0,
+      "hasMore": true,
+      "nextUrl": "https://src-b38ed6a5.test/<path>"
+    }
+  }
+}

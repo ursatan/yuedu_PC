@@ -1,0 +1,39 @@
+{
+  "id": "src-b38ed6a5",
+  "action": "detail",
+  "kind": "rss",
+  "recordedAt": "2026-12-12T09:32:46.025Z",
+  "expects": [
+    "chapters.length>=1",
+    "title",
+    "chapters[0].payload.link~=http"
+  ],
+  "payload": {
+    "id": "https://src-b38ed6a5.test/<path>",
+    "kind": "<str:7>",
+    "title": "<str:20>",
+    "cover": "https://src-b38ed6a5.test/<path>",
+    "meta": {
+      "来源": "<str:4>",
+      "分组": "<str:5>"
+    },
+    "chapters": [
+      {
+        "title": "<str:20>",
+        "payload": {
+          "origin": "https://src-b38ed6a5.test/<path>",
+          "sort": "<str:2>",
+          "title": "<str:20>",
+          "order": 0,
+          "link": "https://src-b38ed6a5.test/<path>",
+          "pubDate": null,
+          "description": null,
+          "content": null,
+          "image": null,
+          "type": 0
+        },
+        "order": 0
+      }
+    ]
+  }
+}

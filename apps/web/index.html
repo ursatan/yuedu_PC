@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- R49：favicon 与侧栏品牌标同字形（简约「悦」）—— 只声明 SVG 一种。
+         R94：原先还带一行 `<link rel="alternate icon" ... favicon.ico>`，实测首屏浏览器**仍会**
+         下载 `/favicon.ico`（30,334 B，弱网 ≈0.6 s，占首屏总字节 3.8%）—— 现代 Chromium/Edge
+         全都支持 SVG favicon，那行只服务早已不支持的浏览器，代价却落在每一台机器上。
+         文件仍在 `apps/web/public/favicon.ico`（需要时可手动指回），这里不再声明。 -->
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>悦读 YueDu · 统一解析</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
